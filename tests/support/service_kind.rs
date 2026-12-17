@@ -50,15 +50,6 @@ pub(super) fn registry() -> Registry {
         if origin == "built-in" {
             provider = provider
                 .with_explanation(std::rc::Rc::new(move |end, hints| {
-                    if let CallEnd::UnvalidatedOutput { readd, .. } = end
-                        && kind == "fixture.located"
-                    {
-                        return Explanation {
-                            compare_source: Some(readd(" --from '<file>' --replace --dry-run")),
-                            hints: vec!["check the fixture's recorded value".into()],
-                            ..Default::default()
-                        };
-                    }
                     let CallEnd::Invocation { error, control, .. } = end else {
                         return Explanation::default();
                     };

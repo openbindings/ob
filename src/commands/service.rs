@@ -40,8 +40,9 @@ of its operations, ob lists them, marking any with no binding; past 20 it
 says how many and how to list them.
 
 Use --input for inline JSON, @FILE for a file of values, or - for
-standard input. ob checks each value against the operation's schema
-when it has one. With no --input, ob sends no input value.
+standard input. With no --input, ob sends no input value. ob invoke does
+not check values against operation schemas. Use ob validate --operation
+with --input or --output to check values explicitly.
 
 If several bindings can carry the call, choose one with --binding.
 Preflight shows what the binding knows it will ask for. Use
@@ -99,7 +100,7 @@ Exit status:
   2    nothing sent: bad arguments, an unreadable document or input,
        no usable binding, a service the binding could not reach, or a
        deadline or binding that cancelled the call before dispatch
-  3    refused: the document or initial input failed a check, a
+  3    refused: the document failed a check, a
        binding choice or approval is needed, or the binding refused
        the call or needs context
   4    with --preflight, the binding could not answer

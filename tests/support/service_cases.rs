@@ -326,7 +326,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
 /// ob invokes the Tasks HTTP fixture built in and nothing else, so createTask's
 /// binding createTask.mcp, of kind example.mcp@1, is one it cannot invoke.
 #[test]
-fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
+fn j21_j23_selection_frames_and_unsupported_bindings() {
     let d = Dir::new();
     d.store();
     let input = r#"{"title":"Plan"}"#;
@@ -350,7 +350,6 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         "{\"problem\":\"title must not be empty\"}\n",
         "using binding createTask.http\n",
     );
-    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\nhint: ob show tasks.obi.json createTask shows its input schema. Supply an input that satisfies it\n");
     let r = d.invoke(&["listTasks"]);
     let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
     assert_eq!(
@@ -389,15 +388,13 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         let result = d.invoke(&[args, &["-Fjson"]].concat());
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap()
     };
-    let invalid = json_error(&["createTask", "--input", r#"{"title":5}"#]);
-    assert_eq!(
-        invalid["problems"],
-        serde_json::json!([{
-            "location":{"pointer":"/title","line":1,"column":10,"offset":9},
-            "code":"type", "message":"5 is not a string"
-        }])
-    );
-    assert_eq!(invalid["problems"][0]["location"]["pointer"], "/title");
+    // The fixture itself answers even when title has the wrong type.
+    d.invoke(&["createTask", "--input", r#"{"title":5}"#, "-Fjson"])
+        .exact(
+            0,
+            "{\"problem\":\"title must not be empty\"}\n",
+            "using binding createTask.http; this ob cannot invoke createTask.mcp, whose kind is example.mcp@1\n",
+        );
     assert_eq!(
         json_error(&["createTask", "--binding", "createTask.htp"])["suggestion"],
         "createTask.http"
@@ -457,20 +454,19 @@ fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
     run(&["--binding", "s", "--binding", "remote"]).exact(0, "1\n", "using binding b\n");
 }
 #[test]
-fn j18_reachable_external_refuses_before_context_and_dispatch() {
+fn a_missing_operation_schema_resource_does_not_block_a_call() {
     let d = Dir::new();
     let doc=d.sample().replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
     assert_ne!(d.sample(), doc);
     fs::write(d.path("tasks.obi.json"), doc).unwrap();
-    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob bundle tasks.obi.json embeds it\n";
-    d.invoke(&["listTasks"]).exact(3, "", expected);
-    d.invoke(&["listTasks", "--preflight"])
-        .exact(3, "", expected);
-    d.invoke(&["listTasks", "--frames"]).exact(
-        3,
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXTERNAL_SCHEMA\"}}\n",
-        expected,
-    );
+    d.store();
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+    assert_eq!(d.invoke(&["listTasks", "--preflight"]).code, 0);
+    let frames = d.invoke(&["listTasks", "--frames"]);
+    assert_eq!(frames.code, 0);
+    assert!(!frames.out.contains("unvalidated"));
+    assert!(frames.out.ends_with("{\"kind\":\"complete\"}\n"));
 }
 
 /// Every exit 1 of a call that had opened says, in ob's own sentence and
@@ -543,11 +539,16 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
         "{\"kind\":\"complete\",\"binding\":\"b\"}\n",
         "using binding b\n",
     );
-    let bad = call(&["--input", "-", "--frames"], "1 false");
-    assert_eq!(bad.code, 1);
-    assert!(bad.out.ends_with(
-        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n"
-    ));
+    call(&["--input", "-", "--frames"], "1 false null").exact(
+        0,
+        concat!(
+            "{\"kind\":\"output\",\"binding\":\"b\",\"value\":1}\n",
+            "{\"kind\":\"output\",\"value\":false}\n",
+            "{\"kind\":\"output\",\"value\":null}\n",
+            "{\"kind\":\"complete\"}\n"
+        ),
+        "using binding b\n",
+    );
     d.echo(
         "invalid-output",
         "fixture.echo",
@@ -1817,7 +1818,7 @@ fn every_coded_invoke_failure_prints_its_error_frame() {
 }
 
 #[test]
-fn only_reachable_references_block_calls_and_contained_cycles_terminate() {
+fn operation_references_do_not_block_calls_and_contained_cycles_terminate() {
     let d = Dir::new();
     let doc = r##"{
         "openbindings":"0.2.0",
@@ -1836,33 +1837,30 @@ fn only_reachable_references_block_calls_and_contained_cycles_terminate() {
         r#""$ref":"https://absent.example/related#entry""#,
     );
     fs::write(d.path("echo"), missing).unwrap();
-    let r = d.run(&["invoke", "echo", "echo"], "");
-    assert_eq!(r.code, 3);
-    assert!(r.err.contains("https://absent.example/related#entry"));
-    assert!(!r.err.contains("unrelated"));
-    assert!(r.err.contains("ERR_EXTERNAL_SCHEMA"));
+    d.run(
+        &["invoke", "echo", "echo", "--input", r#"{"child":{"id":5}}"#],
+        "",
+    )
+    .exact(0, "{\"child\":{\"id\":5}}\n", "using binding b\n");
 }
 
 #[test]
-fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
+fn a_schema_without_a_verdict_does_not_affect_delivery() {
     let d = Dir::new();
     let args = ["invoke", "echo", "echo"];
     {
         let schema = r#""input":{"type":"string","pattern":"\\p{Foo}"}"#;
         d.echo("echo", "fixture.echo", schema);
         let inline = d.run(&[&args[..], &["--input", r#""b""#]].concat(), "");
-        assert_eq!(inline.code, 3);
-        assert!(inline.err.contains("ERR_SCHEMA_UNRESOLVED"));
+        inline.exact(0, "\"b\"\n", "using binding b\n");
         let streamed = d.run(
             &[&args[..], &["--input", "-", "--frames"]].concat(),
             r#""b""#,
         );
-        assert_eq!(streamed.code, 3);
-        assert!(streamed.out.contains("ERR_SCHEMA_UNRESOLVED"));
-        assert!(streamed.err.contains("input schema"));
+        assert_eq!(streamed.code, 0);
+        assert_eq!(streamed.err, "using binding b\n");
         d.run(&args, "").exact(0, "", "using binding b\n");
     }
-    // A later streamed value gets its verdict, or none, during the call.
     d.echo(
         "echo",
         "fixture.echo",
@@ -1872,13 +1870,9 @@ fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
         &[&args[..], &["--input", "-", "--frames"]].concat(),
         r#"1 "b""#,
     );
-    assert_eq!(later.code, 1, "{}", later.err);
-    assert!(later.out.contains("ERR_SCHEMA_UNRESOLVED"));
-    assert!(
-        later.err.contains("input 2 gets no verdict"),
-        "{}",
-        later.err
-    );
+    assert_eq!(later.code, 0, "{}", later.err);
+    assert_eq!(later.err, "using binding b\n");
+    assert!(later.out.contains(r#"{"kind":"output","value":"b"}"#));
     d.echo("echo", "fixture.echo", "");
     d.run(
         &[&args[..], &["--input", "-1", "--input", "-2.500e+3"]].concat(),
@@ -2598,231 +2592,29 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
         "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\n  <stdin>:1:38: OBI-02: the document's field \"operations\" must be an object (at /operations)\nhint: ob validate '<obi>' lists the findings\n",
     );
 }
-/// AL-047: a value's problems are capped as warnings are, ten in text
-/// and then how many more, with the ob validate command that lists them
-/// all for the value in a file; eleven show whole, as a line counting one
-/// would take its place. A withheld output lists every violation.
 #[test]
-fn a_value_with_many_problems_shows_ten_and_where_the_rest_are() {
-    let d = Dir::new();
-    let strings = |n: usize| {
-        let items: Vec<String> = (0..n).map(|i| format!("\"s{i}\"")).collect();
-        format!("[{}]", items.join(","))
-    };
-    let lines = |n: usize, output: bool| -> String {
-        (0..n)
-            .map(|i| {
-                let value = if output {
-                    format!(r#""s{i}""#)
-                } else {
-                    "the string".to_owned()
-                };
-                format!("  at /{i}: type: {value} is not an integer\n")
-            })
-            .collect()
-    };
-    let integers = r#"{"type":"array","items":{"type":"integer"}}"#;
-    d.echo("echo", "fixture.echo", &format!(r#""input":{integers}"#));
-    let input = |n: usize| d.run(&["invoke", "echo", "echo", "--input", &strings(n)], "");
-    let refused = "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n";
-    let hint =
-        "hint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
-    input(12).exact(
-        3,
-        "",
-        &format!(
-            "{refused}{}  and 2 more; ob validate echo --operation echo --input @FILE lists them all\n{hint}",
-            lines(10, false)
-        ),
-    );
-    input(11).exact(3, "", &format!("{refused}{}{hint}", lines(11, false)));
-    d.echo("echo", "fixture.echo", &format!(r#""output":{integers}"#));
-    input(13).exact(
-        0,
-        &format!("{}\n", strings(13)),
-        &format!(
-            "using binding b\nwarning: output 1 fails the output schema of echo; ob printed it unchanged\n{}  and 3 more; ob validate echo --operation echo --output @FILE lists them all\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
-            lines(10, true)
-        ),
-    );
-}
-#[test]
-fn an_unvalidated_output_warns_with_its_masked_value_and_bounds_the_enum() {
-    let d = Dir::new();
-    let schema = serde_json::json!({"type":"array","items":{"enum":(0..112).collect::<Vec<_>>()}});
-    d.echo("echo", "fixture.echo", &format!(r#""output":{schema}"#));
-    fs::write(d.path("context"), r#"{"credentials":{"key":"TOKEN"}}"#).unwrap();
-    let item = format!("rank-TOKEN-{}", "x".repeat(80));
-    let input = serde_json::json!([item]).to_string();
-    let result = d.run(
-        &[
-            "invoke",
-            "echo",
-            "echo",
-            "--frames",
-            "--input",
-            &input,
-            "--context",
-            "@context",
-        ],
-        "",
-    );
-    assert_eq!(result.code, 0);
-    assert!(result.err.contains(&format!(
-        "at /0: enum: \"rank-<masked>-{}...\" is not one of 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, and 102 more",
-        "x".repeat(53)
-    )), "{}", result.err);
-    assert!(!result.err.contains("TOKEN"));
-    assert_eq!(
-        result.out,
-        format!(
-            "{{\"kind\":\"output\",\"binding\":\"b\",\"value\":{input},\"unvalidated\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n{{\"kind\":\"complete\"}}\n"
-        )
-    );
-    let compound = d.run(
-        &[
-            "invoke",
-            "echo",
-            "echo",
-            "--input",
-            r#"[{"echo":"\u0054OKEN"}]"#,
-            "--context",
-            "@context",
-        ],
-        "",
-    );
-    assert_eq!(compound.code, 0);
-    assert!(
-        compound
-            .err
-            .contains(r#"at /0: enum: {"echo":"<masked>"} is not one of"#),
-        "{}",
-        compound.err
-    );
-    for (schema, expected) in [
-        (r#""output":{"type":"integer"}"#, "is not an integer"),
-        (
-            r#""output":{"const":1}"#,
-            "is not the value the schema requires",
-        ),
-    ] {
-        d.echo("echo", "fixture.echo", schema);
-        let result = d.run(
-            &[
-                "invoke",
-                "echo",
-                "echo",
-                "--input",
-                &serde_json::json!(item).to_string(),
-                "--context",
-                "@context",
-            ],
-            "",
-        );
-        assert_eq!(result.code, 0);
-        assert!(
-            result.err.contains(&format!(
-                r#""rank-<masked>-{}..." {expected}"#,
-                "x".repeat(53)
-            )),
-            "{}",
-            result.err
-        );
-        assert!(!result.err.contains("TOKEN"));
-    }
-}
-
-#[test]
-fn an_unvalidated_output_keeps_the_kinds_own_hint_alongside_the_checks() {
-    let d = Dir::new();
-    d.echo("echo", "fixture.located", r#""output":{"type":"integer"}"#);
-    let result = d.run(&["invoke", "echo", "echo", "--input", "false"], "");
-    assert_eq!((result.code, result.out.as_str()), (0, "false\n"));
-    assert!(
-        result
-            .err
-            .contains("hint: check the fixture's recorded value"),
-        "{}",
-        result.err
-    );
-    assert!(
-        result.err.contains("    ob source pull echo s --check"),
-        "{}",
-        result.err
-    );
-}
-
-#[test]
-fn later_unvalidated_outputs_are_counted() {
-    let d = Dir::new();
-    d.echo("echo", "fixture.echo", r#""output":{"type":"integer"}"#);
-    for (input, out, more) in [
-        ("1 \"a\"", "1\n\"a\"\n", ""),
-        (
-            "\"a\" 1 \"b\"",
-            "\"a\"\n1\n\"b\"\n",
-            "warning: 1 more output did not pass the output schema's check; ob printed it unchanged\n",
-        ),
-        (
-            "\"a\" \"b\" \"c\" 1",
-            "\"a\"\n\"b\"\n\"c\"\n1\n",
-            "warning: 2 more outputs did not pass the output schema's check; ob printed them unchanged\n",
-        ),
-    ] {
-        let result = d.run(&["invoke", "echo", "echo", "--input", "-"], input);
-        assert_eq!((result.code, result.out.as_str()), (0, out));
-        assert_eq!(result.err.matches("fails the output schema").count(), 1);
-        assert_eq!(
-            result.err.matches(" more output").count(),
-            usize::from(!more.is_empty())
-        );
-        assert!(result.err.ends_with(more), "{}", result.err);
-    }
-    // A deadline ends the call without a terminal frame.
-    let mut child = d
-        .command(&["invoke", "echo", "echo", "--input", "-", "--timeout", "2s"])
-        .spawn()
-        .unwrap();
-    let mut held = child.stdin.take().unwrap();
-    std::io::Write::write_all(&mut held, b"\"a\" \"b\" ").unwrap();
-    let timed = Run::from_output(child.wait_with_output().unwrap());
-    drop(held);
-    assert_eq!(timed.out, "\"a\"\n\"b\"\n");
-    assert!(
-        timed.err.contains("warning: 1 more output"),
-        "{}",
-        timed.err
-    );
-}
-
-/// The warning names the deepest failing location of a failed anyOf, in the
-/// alternative that came closest, and the frame carries the code alone.
-#[test]
-fn an_unvalidated_output_is_described_at_its_deepest_failing_location() {
+fn a_schema_mismatch_preserves_every_value_and_the_terminal_outcome() {
     let d = Dir::new();
     d.echo(
         "echo",
         "fixture.echo",
-        r#""output":{"anyOf":[{"type":"object","properties":{"satellites":{"type":"array","items":{"properties":{"orbit":{"properties":{"planet":{"type":"object"}}}}}}}},{"type":"string"}]}"#,
+        r#""input":false,"output":{"type":"array","minItems":2}"#,
     );
-    let galaxy = r#"{"satellites":[{"orbit":{"planet":null}}]}"#;
-    let failed = "using binding b\nwarning: output 1 fails the output schema of echo; ob printed it unchanged\n  at /satellites/0/orbit/planet: type: null is not an object; in anyOf/0 at /, the closest of 2 failing alternatives\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n";
-    d.run(&["invoke", "echo", "echo", "--input", galaxy], "")
-        .exact(0, &format!("{galaxy}\n"), failed);
+    fs::write(d.path("values"), "[1] [2] [3]").unwrap();
     d.run(
-        &["invoke", "echo", "echo", "--input", galaxy, "--frames"],
+        &["invoke", "echo", "echo", "--input", "@values", "-Fjson"],
         "",
     )
-    .exact(
-        0,
-        &format!(
-            "{{\"kind\":\"output\",\"binding\":\"b\",\"value\":{galaxy},\"unvalidated\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n{{\"kind\":\"complete\"}}\n"
-        ),
-        failed,
-    );
+    .exact(0, "[1]\n[2]\n[3]\n", "using binding b\n");
+    d.echo("late-refusal", "fixture.echo", r#""output":false"#);
+    let result = d.run(&["invoke", "echo", "echo", "--frames"], "");
+    assert_eq!(result.code, 3, "{}", result.err);
+    assert!(result.out.contains(r#""kind":"output""#));
+    assert!(!result.out.contains("unvalidated"));
+    assert!(result.out.contains("ERR_REFUSED"));
 }
 #[test]
-fn a_streamed_value_that_fails_says_which_value_and_where() {
+fn a_stream_keeps_nonmatching_values_and_stops_at_malformed_json() {
     let d = Dir::new();
     d.echo(
         "echo",
@@ -2835,28 +2627,14 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         d.run(&args, stdin)
     };
     echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
-        1,
-        "0\n1\n",
-        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+        0,
+        "0\n1\n\"x\"\n3\n",
+        "using binding b\n",
     );
-    let late = echo(&["--input", "0", "--input", "-", "-Fjson"], r#"1 "x" 3"#);
-    let report: serde_json::Value = serde_json::from_str(late.err.lines().last().unwrap()).unwrap();
-    assert_eq!(
-        report["value"],
-        serde_json::json!({"side":"input","position":3})
-    );
-    // newcomer C8: ob wrote the streamed value, so the problem is worded
-    // from it, as for the same value given inline, which is refused first;
-    // later in a stream too, past the values the SDK had already checked.
     echo(&["--input", "-"], "1 2 3 4 5 6 \"x\" 8").exact(
-        1,
-        "1\n2\n3\n4\n5\n6\n",
-        "using binding b\nerror: input 7 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
-    );
-    echo(&["--input", "\"x\""], "").exact(
-        3,
-        "",
-        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n",
+        0,
+        "1\n2\n3\n4\n5\n6\n\"x\"\n8\n",
+        "using binding b\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);
@@ -2881,18 +2659,10 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         "fixture.echo",
         r#""output":{"type":"integer"}"#,
     );
-    echo(&[], "").exact(
-        0,
-        "1\nfalse\n",
-        "using binding b\nwarning: output 2 fails the output schema of echo; ob printed it unchanged\n  at /: type: false is not an integer\nhint: if the service no longer matches its description, compare its current description with the one used for this binding\n",
-    );
+    echo(&[], "").exact(0, "1\nfalse\n", "using binding b\n");
 }
-/// The first value from -, a pipe or a device is read and checked before the
-/// call opens, as an inline value is (choice 75): one that is not JSON is
-/// bad input (exit 2), one that fails or gets no verdict is refused (exit 3),
-/// and nothing was sent. A later value is checked during the call (exit 1).
 #[test]
-fn the_first_streamed_value_is_checked_before_the_call_opens() {
+fn the_first_streamed_value_is_parsed_before_the_call_opens() {
     let d = Dir::new();
     d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
     let echo = |extra: &[&str], stdin: &str| {
@@ -2900,20 +2670,9 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         args.extend(extra);
         d.run(&args, stdin)
     };
-    let fails = |n: usize| {
-        format!(
-            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n"
-        )
-    };
-    echo(&["--input", "-"], "\"x\" 1").exact(3, "", &fails(1));
-    echo(&["--input", "0", "--input", "-"], "\"x\"").exact(3, "", &fails(2));
-    echo(&["--input", "-", "--preflight"], "\"x\"").exact(3, "", &fails(1));
-    echo(&["--input", "-", "--frames"], "\"x\"").exact(
-        3,
-        "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
-        &fails(1),
-    );
-    // What is not JSON sends nothing either and ends with an error frame.
+    echo(&["--input", "-"], "\"x\" 1").exact(0, "\"x\"\n1\n", "using binding b\n");
+    echo(&["--input", "0", "--input", "-"], "\"x\"").exact(0, "0\n\"x\"\n", "using binding b\n");
+    assert_eq!(echo(&["--input", "-", "--preflight"], "\"x\"").code, 0);
     echo(&["--input", "-", "--frames"], " {x").exact(
         2,
         "{\"kind\":\"error\",\"binding\":\"b\",\"error\":{\"code\":\"ERR_INPUT_UNREADABLE\"}}\n",
@@ -2947,7 +2706,6 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     );
     // A value too long for one read is found whole.
     let long = format!("\"{}\"", "x".repeat(30_000));
-    echo(&["--input", "-"], &long).exact(3, "", &fails(1));
     d.echo("echo", "fixture.echo", "");
     echo(&["--input", "-"], &format!("{long} 2")).exact(
         0,
@@ -2966,23 +2724,14 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
         "error: the 1s deadline for the call passed; nothing was sent (ERR_CANCELLED)\n",
     );
     drop(held);
-    // Before the binding is asked what it needs: the value's failure is the
-    // answer, never the challenge.
+    // A mismatch does not preempt a request for context.
     d.echo("challenge", "fixture.echo", r#""input":{"type":"integer"}"#);
-    echo(&["--input", "-"], "\"x\"").exact(3, "", &fails(1));
-    #[cfg(unix)]
-    terminal(
-        &d,
-        &["invoke", "echo", "echo", "--input", "-"],
-        &[("Ctrl-D\r\n", "\"x\"")],
-    )
-    .exact(
-        3,
-        "",
-        &format!(
-            "reading input values from the terminal; end with Ctrl-D\n\"x\"\n{}",
-            fails(1)
-        ),
+    let challenge = echo(&["--input", "-"], "\"x\"");
+    assert_eq!(challenge.code, 3);
+    assert!(
+        challenge.err.contains("CONTEXT_REQUIRED"),
+        "{}",
+        challenge.err
     );
 }
 /// A pipe or a device given as @FILE is read as - is, its first value before
@@ -2990,7 +2739,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
 /// the next one.
 #[cfg(unix)]
 #[test]
-fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
+fn a_pipe_given_as_a_file_has_its_first_value_parsed_before_the_call_opens() {
     let d = Dir::new();
     d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
     assert!(
@@ -3009,31 +2758,24 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
         writer.join().unwrap();
         run
     };
-    let fails = |n: usize| {
-        format!(
-            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n"
-        )
-    };
-    piped(&["--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
-    piped(&["--input", "1", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(2));
+    piped(&["--input", "@pipe"], "\"x\"").exact(0, "\"x\"\n", "using binding b\n");
+    piped(&["--input", "1", "--input", "@pipe"], "\"x\"").exact(
+        0,
+        "1\n\"x\"\n",
+        "using binding b\n",
+    );
     piped(&["--input", "@pipe"], "]").exact(
         2,
         "",
         "error: --input file pipe is not JSON: expected a JSON value at byte 0\nhint: correct the JSON at the reported byte\n",
     );
     piped(&["--input", "@pipe"], "1 2").exact(0, "1\n2\n", "using binding b\n");
-    piped(&["--input", "-", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
-    let later = piped(&["--input", "@pipe"], "1 \"x\"");
-    assert_eq!(
-        (later.code, later.out.as_str()),
-        (1, "1\n"),
-        "{}",
-        later.err
-    );
+    piped(&["--input", "-", "--input", "@pipe"], "\"x\"").exact(0, "\"x\"\n", "using binding b\n");
+    piped(&["--input", "@pipe"], "1 \"x\"").exact(0, "1\n\"x\"\n", "using binding b\n");
     piped(&["--input", "@pipe"], "\n").exact(
         2,
         "",
-        "error: --input file pipe holds no JSON value\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n",
+        "error: --input file pipe holds no JSON value\nhint: supply one, or leave --input out to call with no input\n",
     );
 }
 /// An empty pipe is what a script's earlier step leaves when it failed. It
@@ -3100,13 +2842,9 @@ fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
     }
     call(&[], "").exact(0, "", "using binding b\n");
 
-    // Leaving --input out is no way to call an operation that requires it.
+    // A per-value schema does not require any inputs.
     d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
-    call(&["--input", "@empty"], "").exact(
-        2,
-        "",
-        "error: --input file empty holds no JSON value\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n",
-    );
+    call(&["--input", "@empty"], "").exact(2, "", &refused("--input file empty holds"));
 }
 /// A binding's failure names the binding and relays the kind's message after
 /// a colon (STYLE S4), with or without --frames; a refusal, which promises no
@@ -3199,11 +2937,8 @@ fn a_bare_refusal_says_the_kinds_reason() {
     d.echo("preflight-refused", "fixture.echo", "");
     call(&["--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
 }
-/// Values are numbered one way, "input N" among every value written to the
-/// call, as validate numbers them; an argument ob cannot read is named as
-/// given, and a file ob cannot read stops the call before anything is sent.
 #[test]
-fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
+fn input_values_are_ordered_and_unreadable_files_send_nothing() {
     let d = Dir::new();
     d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
     let echo = |extra: &[&str], stdin: &str| {
@@ -3212,18 +2947,12 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
         d.run(&args, stdin)
     };
     fs::write(d.path("two.json"), "1 2\n").unwrap();
-    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
     echo(&["--input", "@two.json", "--input", r#""x""#], "").exact(
-        3,
-        "",
-        &format!("error: input 3 fails {late}"),
+        0,
+        "1\n2\n\"x\"\n",
+        "using binding b\n",
     );
-    // After standard input the value's place is not known yet.
-    echo(&["--input", "-", "--input", r#""x""#], "1").exact(
-        3,
-        "",
-        &format!("error: --input 2 fails {late}"),
-    );
+    echo(&["--input", "-", "--input", r#""x""#], "1").exact(0, "1\n\"x\"\n", "using binding b\n");
     echo(&["--input", r#"{"x":"#], "").exact(
         2,
         "",
@@ -3250,64 +2979,8 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
         "error: --input file glued.json needs whitespace between its values, at byte 3\nhint: separate the JSON values with whitespace\n",
     );
 }
-/// ob reads a regular file given as @FILE before the call opens, so a value
-/// in it that fails the input schema, or gets no verdict, is refused like an
-/// inline one: nothing was sent, never "may have taken effect".
 #[test]
-fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
-    let d = Dir::new();
-    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
-    let echo = |extra: &[&str], stdin: &str| {
-        let mut args = vec!["invoke", "echo", "echo"];
-        args.extend(extra);
-        d.run(&args, stdin)
-    };
-    fs::write(d.path("bad.json"), "1 \"x\" {").unwrap();
-    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
-    echo(&["--input", "@bad.json"], "").exact(3, "", &format!("error: input 2 {fails}"));
-    echo(&["--input", "0", "--input", "@bad.json"], "").exact(
-        3,
-        "",
-        &format!("error: input 3 {fails}"),
-    );
-    let after_stream = echo(&["--input", "-", "--input", "@bad.json", "-Fjson"], "1 2 3");
-    let report: serde_json::Value =
-        serde_json::from_str(after_stream.err.lines().last().unwrap()).unwrap();
-    assert_eq!(
-        report["value"],
-        serde_json::json!({"side":"input","position":2,"argument":2})
-    );
-    // After standard input, the value is named by its place in the file.
-    echo(&["--input", "-", "--input", "@bad.json"], "1").exact(
-        3,
-        "",
-        &format!("error: value 2 in bad.json {fails}"),
-    );
-    // provider F8, ci F18: an object where the whole input is one scalar
-    // hints the value itself, with a placeholder.
-    echo(&["--input", r#"{"id":"private-t1"}"#], "").exact(
-        3,
-        "",
-        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the object is not an integer\nhint: the input of echo is the integer itself, not an object holding it: --input '<integer>'\n",
-    );
-    d.echo(
-        "echo",
-        "fixture.echo",
-        r#""input":{"type":"string","pattern":"\\p{Foo}"}"#,
-    );
-    fs::write(d.path("unresolved.json"), "\"b\"").unwrap();
-    let r = echo(&["--input", "@unresolved.json"], "");
-    assert_eq!((r.code, r.out.as_str()), (3, ""), "{}", r.err);
-    assert!(r.err.starts_with(
-        "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
-    ));
-}
-/// Choice 76: an input that fails before anything is sent, and a call given
-/// none that its binding refused, point to the operation's input schema, or,
-/// where the operation's input is only a reference to a schema of the
-/// document, to that one; unless another hint already says what to send.
-#[test]
-fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
+fn a_binding_refusal_does_not_imply_a_schema_mismatch() {
     let d = Dir::new();
     let call = |args: &[&str]| d.run(&[&["invoke", "echo"], args].concat(), "");
     let doc = |mode: &str, input: &str| {
@@ -3322,43 +2995,20 @@ fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
         fs::write(d.path("echo"), &text).unwrap();
         text
     };
-    let operation =
-        "hint: ob show echo echo shows its input schema. Supply an input that satisfies it\n";
-    let schema = "hint: ob show echo schemas/Task shows the input schema of echo. Supply an input that satisfies it\n";
-    for (input, hint) in [
-        (r#"{"type":"object","required":["title"]}"#, operation),
-        (r##"{"$ref":"#/schemas/Task"}"##, schema),
-        // Not a reference alone, and not to a schema of the map.
-        (r##"{"$ref":"#/schemas/Task","title":"A task"}"##, operation),
-        (
-            r##"{"$ref":"#/operations/echo/input/$defs/T","$defs":{"T":{"required":["title"],"type":"object"}}}"##,
-            operation,
-        ),
+    for input in [
+        r#"{"type":"object","required":["title"]}"#,
+        r##"{"$ref":"#/schemas/Task"}"##,
     ] {
         doc("echo", input);
         for args in [&["echo"][..], &["acme.echo"]] {
-            call(&[args, &["--input", "{}"]].concat()).exact(
-                3,
-                "",
-                &format!("error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: required: \"title\" is missing\n{hint}"),
-            );
+            call(&[args, &["--input", "{}"]].concat()).exact(0, "{}\n", "using binding b\n");
         }
         // The binding's refusal, when the call gave nothing.
-        let text = doc("refused-before-sending", input);
+        doc("refused-before-sending", input);
         let refused = "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n";
-        call(&["echo"]).exact(3, "", &format!("{refused}{hint}"));
+        call(&["echo"]).exact(3, "", refused);
         call(&["echo", "--input", r#"{"title":"Plan"}"#]).exact(3, "", refused);
-        // A document that cannot be read again is its placeholder (STYLE S6).
-        let r = d.run(&["invoke", "-", "echo"], &text);
-        r.exact(
-            3,
-            "",
-            &format!("{refused}{}", hint.replace("show echo ", "show '<obi>' ")),
-        );
     }
-    // Where the empty object satisfies the schema, gets no verdict, or there
-    // is no schema, the input was not shown to be what the call lacked
-    // (choice 77); and a preflight, which sends no input, is told of none.
     for input in [
         "",
         "{}",
@@ -3373,16 +3023,6 @@ fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
     }
     doc("preflight-refused", r##"{"$ref":"#/schemas/Task"}"##);
     call(&["echo", "--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
-    // The hint that gives the value itself is the next step already.
-    doc("echo", r#"{"type":"string"}"#);
-    let r = call(&["echo", "--input", "{}"]);
-    assert!(
-        r.err.ends_with(
-            "\nhint: the input of echo is the string itself, not an object holding it: --input '\"<text>\"'\n"
-        ) && r.err.matches("hint: ").count() == 1,
-        "{}",
-        r.err
-    );
 }
 /// ERR_BINDING_NOT_FOUND has one status however it arises (STYLE S13): a
 /// name that identifies no binding of the operation, a binding of another

@@ -66,7 +66,7 @@ In report locations that can name a slot, a slash in a key is ~1 and a
 tilde is ~0. operations/a~1input and operations/a/input are distinct.
 
 invoke can keep the proof in process with a built-in provider. Use
---preflight to check selection and input without sending a call. With
+--preflight to check selection and context without dispatch. With
 native hops, choose a built-in binding explicitly if other bindings
 would require delegation. A higher-priority delegate or unknown provider
 selection blocks transfer. Native hops disable stored context and

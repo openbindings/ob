@@ -829,7 +829,7 @@ fn root_help_topic_descriptions_align() {
 
 /// The pages describe what the round-three service and compare seats
 /// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
-/// file's input values, and a stream's first (choice 75), are checked
+/// file's input values, and a stream's first (choice 75), are parsed
 /// before the call opens, an error frame carries its code and data, context set
 /// lists sources, compat's JSON issue carries its pointer, and
 /// validate shares one line among rules.
@@ -841,12 +841,12 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(two.contains("no usable binding"));
     assert!(two.contains("a service the binding could not reach"));
     assert!(!three.contains("no usable binding"));
-    assert!(three.contains("the document or initial input failed a check"));
+    assert!(three.contains("the document failed a check"));
 
     let invoking = topic("invoking").unwrap();
-    assert!(invoking.contains(
-        "Inline values, a file's values and the\nfirst value from -, a pipe or a device are checked before"
-    ));
+    assert!(invoking.contains("Malformed JSON at this point stops"));
+    assert!(invoking.contains("ob invoke does not evaluate operation input or output schemas"));
+    assert!(invoking.contains("ob validate tasks.obi.json --operation createTask --input"));
     assert!(invoking.contains("error frame even if no call opened."));
     assert!(invoking.contains("including a context store failure after completion."));
     assert!(invoking.contains("ob uses the first callable binding and gives the reason for\neach unsupported kind or failed binding check it skips."));

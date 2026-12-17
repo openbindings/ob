@@ -145,7 +145,23 @@ fn identity_escape() {
         j.obi()["operations"]["find"]["input"]["properties"]["code"]["pattern"],
         "^[A-Z_]+$"
     );
-    call(&j, "find", &["--input", r#"{"code":"12"}"#], 3).says(&["/code", "pattern"]);
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "find",
+            "--input",
+            r#"{"code":"12"}"#,
+        ],
+        1,
+    )
+    .says(&["/code", "pattern"]);
+    host.expect(
+        Wire::new("GET", "/find?code=12", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "find", &["--input", r#"{"code":"12"}"#], 0);
     j.finish();
 }
 

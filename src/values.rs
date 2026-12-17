@@ -426,80 +426,24 @@ pub(crate) struct Problem {
     pub(crate) code: String,
     /// The JSON Schema keyword text gives in place of the rule ([keyword]).
     pub(crate) keyword: String,
-    /// A single member forbidden by not: {required: [name]}. Its problem
-    /// points to the containing object.
-    pub(crate) forbidden_member: Option<String>,
-    /// The named schema containing the failed output keyword.
-    pub(crate) output_schema: Option<String>,
-    /// The consuming reference's pointer within that schema.
-    pub(crate) output_reference: Option<String>,
-    /// The schema-relative pointer to a type that rejected an actual null output.
-    pub(crate) null_type_at: Option<String>,
     pub(crate) message: String,
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
     scalar: Option<&'static str>,
-    /// Failed alternatives from the outermost to the innermost keyword.
-    alternatives: Vec<(Pointer, usize)>,
-    pub(crate) secondary: bool,
 }
 
 impl Problem {
-    pub(crate) fn mask_enum_value(&mut self, value: Option<JsonRef<'_>>, credential: bool) {
-        if self.code == "enum"
-            && let Some(value) = value
-            && let Some(rule) = self.message.strip_prefix(&preview_enum(value.text()))
-        {
-            let shown = if credential {
-                "<masked>".into()
-            } else {
-                preview_enum(&crate::kinds::Exchange::mask_credential_text(value.text()))
-            };
-            self.message = format!("{shown}{rule}");
-        }
-    }
-
-    pub(crate) fn withhold_credential(&mut self, slot: &str) {
-        self.pointer = slot.parse().expect("the input location is a JSON pointer");
-        self.place = None;
-        self.forbidden_member = None;
-        self.alternatives.clear();
-        self.scalar = None;
-    }
-
-    pub(crate) fn mask_credentials(&mut self) {
-        if let Cow::Owned(masked) = masked_pointer(&self.pointer) {
-            self.pointer = masked;
-            self.place = None;
-        }
-        self.message = crate::kinds::Exchange::mask_credential_text(&self.message);
-    }
-
     pub(crate) fn report(&self) -> crate::json::Json {
         use crate::json::Json;
         let location = match &self.place {
             Some(place) => crate::validate::location(place),
             None => Json::Line(vec![("pointer", Json::Pointer(self.pointer.clone()))]),
         };
-        let mut members = vec![
+        Json::Object(vec![
             ("location", location),
             ("code", Json::string(&self.code)),
             ("message", Json::string(&self.message)),
-        ];
-        if !self.alternatives.is_empty() {
-            let path = self
-                .alternatives
-                .iter()
-                .map(|(schema, index)| {
-                    Json::Line(vec![
-                        ("schema", Json::Pointer(schema.clone())),
-                        ("index", Json::Number(*index)),
-                    ])
-                })
-                .collect();
-            members.push(("alternatives", Json::Array(path)));
-        }
-        Json::Object(members)
+        ])
     }
 
     /// The problem's line, at a JSON Pointer into the value (J6); for a
@@ -551,18 +495,10 @@ impl Side {
     }
 
     pub(crate) fn check(&self, value: &JsonValue, document: &ConformantDocument) -> Outcome {
-        self.evaluate(value).map_or_else(
-            |outcome| outcome,
-            |result| judged(&result, Some(value), document),
-        )
-    }
-
-    /// Preserve the evaluator's evidence until the caller has selected the report.
-    pub(crate) fn evaluate(&self, value: &JsonValue) -> Result<ValueOutcome, Outcome> {
         match &self.0 {
-            None => Err(Outcome::NoSchema),
-            Some(Err(failure)) => Err(unprepared(failure)),
-            Some(Ok(prepared)) => Ok(prepared.explain(value)),
+            None => Outcome::NoSchema,
+            Some(Err(failure)) => unprepared(failure),
+            Some(Ok(prepared)) => judged(&prepared.explain(value), Some(value), document),
         }
     }
 
@@ -584,42 +520,6 @@ pub(crate) fn judged(
     value: Option<&JsonValue>,
     document: &ConformantDocument,
 ) -> Outcome {
-    judged_with(outcome, value, document, ProblemView::Closest)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProblemView {
-    Closest,
-    InvokeInput,
-    /// Output enum messages already include the masked failing value.
-    InvokeOutput,
-}
-
-pub(crate) fn judged_with(
-    outcome: &ValueOutcome,
-    value: Option<&JsonValue>,
-    document: &ConformantDocument,
-    view: ProblemView,
-) -> Outcome {
-    judged_at(outcome, value, document, view, None)
-}
-
-pub(crate) fn judged_output(
-    outcome: &ValueOutcome,
-    value: Option<&JsonValue>,
-    document: &ConformantDocument,
-    output: Option<&Pointer>,
-) -> Outcome {
-    judged_at(outcome, value, document, ProblemView::InvokeOutput, output)
-}
-
-fn judged_at(
-    outcome: &ValueOutcome,
-    value: Option<&JsonValue>,
-    document: &ConformantDocument,
-    view: ProblemView,
-    output: Option<&Pointer>,
-) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
         ValueOutcome::Fails {
@@ -632,7 +532,6 @@ fn judged_at(
                 document,
                 value,
                 references: Default::default(),
-                view,
             };
             for p in problems {
                 reached(
@@ -646,53 +545,17 @@ fn judged_at(
             let mut problems: Vec<Problem> = leaves
                 .iter()
                 .map(|(p, through)| {
-                    let undecided = through.iter().find(|step| !step.decided);
-                    let target = undecided.map_or(*p, |step| step.applicator);
-                    let schema = if view == ProblemView::InvokeOutput {
-                        output_location(target)
-                    } else {
-                        None
-                    };
-                    let site = schema
-                        .and_then(|(name, _)| name)
-                        .and_then(|_| branches.consuming_reference(output?, target));
-                    let output_schema = site.or(schema);
-                    let mut worded = match value.filter(|_| view != ProblemView::InvokeOutput) {
-                        Some(value) => problem(p, value, document, view),
+                    let mut worded = match value {
+                        Some(value) => problem(p, value, document),
                         None => Problem {
                             pointer: p.instance.clone(),
                             place: None,
                             code: p.code.clone(),
                             keyword: keyword(p).to_owned(),
-                            forbidden_member: None,
-                            output_schema: output_schema
-                                .and_then(|(name, _)| name)
-                                .map(|name| name.replace("~1", "/").replace("~0", "~")),
-                            output_reference: site.map(|(_, at)| at.to_owned()),
-                            null_type_at: schema.and_then(|(_, at)| {
-                                if undecided.is_some()
-                                    || p.code != "type"
-                                    || value?.at_pointer(&p.instance)?.kind() != JsonKind::Null
-                                {
-                                    return None;
-                                }
-                                Some(
-                                    crate::text::pointer_text(at.strip_suffix("/type")?).to_owned(),
-                                )
-                            }),
-                            message: if view == ProblemView::InvokeOutput
-                                && value.is_some()
-                                && matches!(p.code.as_str(), "enum" | "type" | "const")
-                            {
-                                p.message.clone()
-                            } else {
-                                described(p, "the value".to_owned(), schemas(p, document))
-                                    .unwrap_or_else(|| p.message.clone())
-                            },
+                            message: described(p, "the value".to_owned(), schemas(p, document))
+                                .unwrap_or_else(|| p.message.clone()),
                             // The value is not at hand to tell an object.
                             scalar: None,
-                            secondary: false,
-                            alternatives: vec![],
                         },
                     };
                     if matches!(
@@ -708,23 +571,12 @@ fn judged_at(
                     // must be, which the hint after a scalar says.
                     if !through.is_empty() {
                         worded.scalar = None;
-                        if view != ProblemView::Closest {
-                            worded.secondary = through.iter().any(|t| !t.closest);
-                            worded.alternatives = through
-                                .iter()
-                                .map(|t| (t.applicator.schema.pointer.clone(), t.index))
-                                .collect();
-                        }
                     }
                     worded
                 })
                 .collect();
             // Stable, so problems at one place keep the SDK's order.
-            problems.sort_by(|a, b| match (a.secondary, b.secondary) {
-                (false, false) => pointer_order(&a.pointer, &b.pointer),
-                // Keep the remaining alternatives grouped in their ranked order.
-                _ => a.secondary.cmp(&b.secondary),
-            });
+            problems.sort_by(|a, b| pointer_order(&a.pointer, &b.pointer));
             Outcome::Fails {
                 problems,
                 complete: *problems_complete,
@@ -735,25 +587,6 @@ fn judged_at(
     }
 }
 
-/// The schema key (absent for an inline output) and the pointer within it.
-fn output_location(problem: &ValueProblem) -> Option<(Option<&str>, &str)> {
-    if problem.schema.retrieval_uri.is_some() {
-        return None;
-    }
-    output_site(problem.schema.pointer.as_str()?)
-}
-
-fn output_site(pointer: &str) -> Option<(Option<&str>, &str)> {
-    if let Some(entry) = pointer.strip_prefix("/schemas/") {
-        let end = entry.find('/').unwrap_or(entry.len());
-        let (key, at) = entry.split_at(end);
-        return Some((Some(key), at));
-    }
-    let (_, output) = pointer.strip_prefix("/operations/")?.split_once('/')?;
-    let at = output.strip_prefix("output")?;
-    at.starts_with('/').then_some((None, at))
-}
-
 /// An alternative a problem was reached through: the failed `anyOf` or
 /// `oneOf`, the index of the alternative followed, and how many it has.
 #[derive(Clone, Copy)]
@@ -761,133 +594,17 @@ struct Through<'a> {
     applicator: &'a ValueProblem,
     index: usize,
     of: usize,
-    closest: bool,
     decided: bool,
 }
 
 /// Schema and value evidence used only to break a tie between branches.
 struct Branches<'a> {
-    view: ProblemView,
     document: &'a ConformantDocument,
     value: Option<&'a JsonValue>,
     references: std::cell::OnceCell<std::collections::HashMap<Pointer, Pointer>>,
 }
 
 impl Branches<'_> {
-    /// Find the reference that consumed this part of the response. Walk
-    /// the instance path through the output schema to distinguish different
-    /// uses of the same named schema.
-    fn consuming_reference(
-        &self,
-        output: &Pointer,
-        problem: &ValueProblem,
-    ) -> Option<(Option<&str>, &str)> {
-        if self.document.uses_native_references() {
-            return None;
-        }
-        let instance = problem.instance.as_str()?;
-        // A false additionalProperties reports the extra member's pointer,
-        // but it is the containing object's shape that the rule rejects.
-        let instance =
-            if problem.code == "falseSchema" && keyword(problem) == "additionalProperties" {
-                instance
-                    .rsplit_once('/')
-                    .map_or(instance, |(parent, _)| parent)
-            } else {
-                instance
-            };
-        let path: Vec<_> = instance
-            .strip_prefix('/')
-            .into_iter()
-            .flat_map(|path| path.split('/'))
-            .map(|part| part.replace("~1", "/").replace("~0", "~"))
-            .collect();
-        let value = self.value?.view();
-        let failed = problem.schema.pointer.as_str()?;
-        let document = self.document.document().value();
-        let refs = self
-            .references
-            .get_or_init(|| contained_refs(self.document));
-        let mut pending = vec![(document.at_pointer(output)?, value, 0, None::<&str>)];
-        let mut seen = std::collections::HashSet::new();
-        let mut sites = std::collections::BTreeSet::new();
-        while let Some((schema, value, depth, reference)) = pending.pop() {
-            let Some(pointer) = schema
-                .location()
-                .pointer
-                .and_then(|p| p.as_str().map(str::to_owned))
-            else {
-                continue;
-            };
-            if !seen.insert((pointer.clone(), depth, reference)) {
-                continue;
-            }
-            if depth == path.len()
-                && (failed == pointer
-                    || failed
-                        .strip_prefix(&pointer)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .is_some_and(|suffix| {
-                            !suffix.contains('/') && schema.get(suffix).is_some()
-                        }))
-            {
-                sites.insert(reference);
-            }
-            if let Some(site) = schema.get("$ref").and_then(|r| r.location().pointer)
-                && let Some((target, resolved)) = refs.get_key_value(&site)
-                && let Some(next) = document.at_pointer(resolved)
-            {
-                let site = target.as_str().and_then(|s| s.strip_suffix("/$ref"));
-                // A whole-output reference names the operation's contract.
-                // A nested use within it identifies the narrower edit site.
-                let reference = site.filter(|_| depth > 0).or(reference);
-                pending.push((next, value, depth, reference));
-            }
-            for keyword in ["allOf", "anyOf", "oneOf"] {
-                pending.extend(
-                    schema
-                        .get(keyword)
-                        .and_then(JsonRef::elements)
-                        .into_iter()
-                        .flatten()
-                        .map(|branch| (branch, value, depth, reference)),
-                );
-            }
-            let Some(part) = path.get(depth) else {
-                continue;
-            };
-            let child = if let Some(actual) = value.get(part) {
-                schema
-                    .get("properties")
-                    .and_then(|properties| properties.get(part))
-                    .or_else(|| schema.get("additionalProperties"))
-                    .map(|next| (next, actual))
-            } else if let Ok(index) = part.parse::<usize>() {
-                value.element(index).and_then(|actual| {
-                    schema
-                        .get("prefixItems")
-                        .and_then(|items| items.element(index))
-                        .or_else(|| {
-                            schema
-                                .get("items")
-                                .and_then(|items| items.element(index).or(Some(items)))
-                        })
-                        .map(|next| (next, actual))
-                })
-            } else {
-                None
-            };
-            if let Some((next, actual)) = child {
-                // The reference applies to the current value, not its child.
-                pending.push((next, actual, depth + 1, None));
-            }
-        }
-        if sites.len() != 1 {
-            return None;
-        }
-        sites.into_iter().next().flatten().and_then(output_site)
-    }
-
     fn matches_member(&self, problem: &ValueProblem, index: usize) -> bool {
         let Some(value) = self.value.and_then(|v| v.at_pointer(&problem.instance)) else {
             return false;
@@ -1008,15 +725,11 @@ fn reached<'a>(
                 && ranked
                     .get(1)
                     .is_none_or(|next| !compare(&ranked[0], next).is_eq());
-            if branches.view == ProblemView::Closest {
-                ranked.truncate(1);
-            }
-            for (rank, (index, list)) in ranked.into_iter().enumerate() {
+            if let Some((index, list)) = ranked.into_iter().next() {
                 through.push(Through {
                     applicator: problem,
                     index,
                     of: problems.len(),
-                    closest: rank == 0,
                     decided,
                 });
                 for nested in list {
@@ -1089,7 +802,7 @@ fn within(problem: &ValueProblem, through: &[Through<'_>], complete: bool) -> St
             let which = match t.of {
                 of if !complete => format!("one of the {of} reported alternatives"),
                 1 => "its only alternative".to_owned(),
-                of if t.closest && t.decided => format!("the closest of {of} failing alternatives"),
+                of if t.decided => format!("the closest of {of} failing alternatives"),
                 of => format!("one of {of} failing alternatives"),
             };
             format!(
@@ -1159,12 +872,7 @@ pub(crate) fn failing_examples(document: &ConformantDocument) -> usize {
     failing
 }
 
-fn problem(
-    problem: &ValueProblem,
-    value: &JsonValue,
-    document: &ConformantDocument,
-    view: ProblemView,
-) -> Problem {
+fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocument) -> Problem {
     let at = value.at_pointer(&problem.instance);
     let keyword = keyword(problem);
     Problem {
@@ -1173,58 +881,15 @@ fn problem(
             .locate(&problem.instance)
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
-        output_schema: None,
-        output_reference: None,
-        null_type_at: None,
-        forbidden_member: (problem.code == "not")
-            .then(|| {
-                let rule = operand(problem, schemas(problem, document))?;
-                if rule.members()?.count() != 1 {
-                    return None;
-                }
-                let mut required = rule.get("required")?.elements()?;
-                let name = required.next()?.as_str()?;
-                required.next().is_none().then(|| name.to_owned())
-            })
-            .flatten(),
         keyword: keyword.to_owned(),
         message: at
             .and_then(|at| {
                 let schemas = schemas(problem, document);
-                if view == ProblemView::InvokeInput
-                    && let Some(ValueProblemDetails::Enum { choices }) = &problem.details
-                {
-                    let shown = preview_enum(at.text());
-                    let (shown_choices, left) = crate::output::shown_items(choices);
-                    let choices: Vec<_> = shown_choices
-                        .iter()
-                        .map(|choice| preview_enum(choice))
-                        .collect();
-                    let more = if left == 0 {
-                        String::new()
-                    } else {
-                        format!(", and {left} more")
-                    };
-                    return Some(format!(
-                        "{shown} is not one of {}{more}",
-                        choices.join(", ")
-                    ));
-                }
                 explanation(problem, at, schemas)
             })
             .unwrap_or_else(|| problem.message.clone()),
         scalar: at.and_then(|at| scalar_in_place_of(problem, at)),
-        secondary: false,
-        alternatives: vec![],
     }
-}
-
-fn preview_enum(value: &str) -> String {
-    let value = crate::text::compact(value);
-    let end = value.char_indices().nth(64);
-    let shown = end.map_or(value.as_ref(), |(end, _)| &value[..end]);
-    let more = if end.is_some() { "..." } else { "" };
-    format!("{}{more}", crate::text::visible(shown))
 }
 
 /// The one scalar type the evaluator says the whole value must be, when the
@@ -1584,9 +1249,7 @@ mod tests {
         }
     }
 
-    /// The messages for one value checked against an operation's input
-    /// schema, by ob with the value at hand and as the SDK reports it
-    /// during a call.
+    /// Input diagnostics with the original value and with only the evaluator's explanation.
     fn messages(schema: &str, value: &str) -> (Vec<String>, Vec<String>) {
         let text = format!(
             r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{schema}}}}},"schemas":{{"Never":false}}}}"#
@@ -1705,9 +1368,9 @@ mod tests {
                 "no value is allowed here",
             ),
         ] {
-            let (at_hand, during_call) = messages(&schema, value);
+            let (at_hand, without_value) = messages(&schema, value);
             assert_eq!(
-                (at_hand, during_call),
+                (at_hand, without_value),
                 (vec![message.to_owned()], vec![message.to_owned()]),
                 "{schema}"
             );
@@ -1954,9 +1617,7 @@ mod tests {
         );
     }
 
-    /// Each problem's line for one value checked against an operation's
-    /// output schema in a document with `schemas`, by ob with the value at
-    /// hand and as the SDK reports it during a call.
+    /// Output diagnostics with the original value and with only the evaluator's explanation.
     fn lines(output: &str, schemas: &str, value: &str) -> (Vec<String>, Vec<String>) {
         let text = format!(
             r#"{{"openbindings":"0.2.0","operations":{{"o":{{"output":{output}}}}},"schemas":{schemas}}}"#
@@ -1990,14 +1651,14 @@ mod tests {
     fn a_failed_alternative_is_named_at_its_deepest_failing_location() {
         let galaxy = r##"{"anyOf":[{"type":"object","required":["satellites"],"properties":{"satellites":{"type":"array","items":{"$ref":"#/schemas/satellite"}}}},{"type":"string"}]}"##;
         let satellite = r#"{"satellite":{"type":"object","properties":{"orbit":{"type":"object","properties":{"planet":{"type":"object"}}}}}}"#;
-        let (at_hand, during_call) = lines(
+        let (at_hand, without_value) = lines(
             galaxy,
             satellite,
             r#"{"satellites":[{"orbit":{"planet":null}}]}"#,
         );
         let within = "; in anyOf/0 at /, the closest of 2 failing alternatives";
         assert_eq!(
-            (at_hand, during_call),
+            (at_hand, without_value),
             (
                 vec![format!(
                     "at /satellites/0/orbit/planet: type: null is not an object{within}"

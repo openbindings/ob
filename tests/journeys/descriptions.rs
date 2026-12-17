@@ -1480,7 +1480,18 @@ fn embedded_relative_id() {
     );
     let result = call(&j, "tile", &[], 0);
     assert_eq!(result.json(), json!("not a count"));
-    result.says(&["integer"]);
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "tile",
+            "--output",
+            &result.out,
+        ],
+        1,
+    )
+    .says(&["integer"]);
     j.finish();
 }
 
@@ -1516,7 +1527,18 @@ fn locate_relative_schema() {
     );
     let result = call(&j, "tile", &[], 0);
     assert_eq!(result.json(), json!({"grade":"soft"}));
-    result.says(&["/grade", "integer"]);
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "tile",
+            "--output",
+            &result.out,
+        ],
+        1,
+    )
+    .says(&["/grade", "integer"]);
     j.finish();
 }
 
@@ -1539,7 +1561,18 @@ fn nested_reference() {
     host.expect(description_request("/spec.json"), json_reply(&spec));
     j.run(&[&args[..], &["--replace"]].concat(), 0);
     j.run(&["source", "pull", DOC, "--apply"], 0);
-    call(&j, "grade", &["--input", r#"{"payload":"soft"}"#], 3).says(&["/payload", "integer"]);
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "grade",
+            "--input",
+            r#"{"payload":"soft"}"#,
+        ],
+        1,
+    )
+    .says(&["/payload", "integer"]);
     host.expect(
         Wire::new("POST", "/grades", "*/*").body(JSON, "8"),
         Reply::new(204, ""),

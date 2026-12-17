@@ -118,6 +118,55 @@ fn the_job_rule_selects_the_advertised_bridge_byte_for_byte() {
 fn target() -> ConformantDocument {
     openbindings::validate_document(br#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"remote":{"kind":"test.remote@1"}},"bindings":{"echo.remote":{"operation":"echo","source":"remote"}}}"#).unwrap().conformant().unwrap()
 }
+
+#[test]
+fn a_delegated_call_preserves_values_even_when_the_carrier_declares_different_schemas() {
+    // Direct bootstrap exercises routing here. Registration compatibility and
+    // frame decoding are separate checks with their own negative tests.
+    let bridge = install_fake::bridge_document("Bridge", "1", "test.remote@1", &[INVOKE_BINDING]);
+    let mut doc = serde_json::to_value(bridge.document().value()).unwrap();
+    doc["operations"][INVOKE_BINDING]["input"] = false.into();
+    doc["operations"][INVOKE_BINDING]["output"] = false.into();
+    let carrier = openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    let remote = bridge::Delegate::new(
+        "d_test".into(),
+        carrier,
+        Rc::new(install_fake::registry(Local::default())),
+    );
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let request = BindingRequest::new(target(), "echo.remote");
+            let (mut input, mut output) = remote
+                .invoke(request, CancellationToken::new())
+                .unwrap()
+                .split();
+            let send = async move {
+                for value in ["null", "[1]", "[2]"] {
+                    input.send(JsonValue::parse(value).unwrap()).await.unwrap();
+                }
+                input.close();
+            };
+            let receive = async move {
+                let mut seen = Vec::new();
+                while let Some(event) = output.next().await {
+                    match event {
+                        OutputEvent::Output(value) => seen.push(value.text().to_owned()),
+                        OutputEvent::InputClosed => (),
+                        OutputEvent::Complete => return seen,
+                        other => panic!("{other:?}"),
+                    }
+                }
+                panic!("missing terminal")
+            };
+            let (_, seen) = tokio::join!(send, receive);
+            assert_eq!(seen, ["null", "[1]", "[2]"]);
+        });
+}
+
 #[test]
 fn delegate_roles_round_trip_exact_values_and_isolate_context() {
     let local = Local::default();
@@ -574,14 +623,9 @@ fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
                             },
                         )
                         .unwrap();
-                        super::frames::relay(
-                            JsonValue::parse("{}").unwrap(),
-                            caller,
-                            wire,
-                            &unbound(),
-                        )
-                        .await
-                        .map_err(InvocationError::from)
+                        super::frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                            .await
+                            .map_err(InvocationError::from)
                     },
                 )
                 .unwrap();
@@ -630,13 +674,8 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
                         },
                     )
                     .unwrap();
-                    let result = super::frames::relay(
-                        JsonValue::parse("{}").unwrap(),
-                        caller,
-                        wire,
-                        &unbound(),
-                    )
-                    .await;
+                    let result =
+                        super::frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await;
                     let (error, why) = match result {
                         Err(super::frames::Failure::Carrying(bridge::Fault::Answer(unfit))) => {
                             let why = format!("{unfit}\n  {}", unfit.details().join("\n  "));
@@ -949,7 +988,7 @@ fn wire_input_closed_reaches_the_caller_before_the_terminal() {
                             },
                         )
                         .unwrap();
-                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire, &unbound())
+                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
                             .await
                             .map_err(InvocationError::from)
                     },
@@ -1051,10 +1090,9 @@ fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
                     )
                     .unwrap();
                     let observations = wire.control();
-                    let result =
-                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire, &unbound())
-                            .await
-                            .map_err(InvocationError::from);
+                    let result = frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                        .await
+                        .map_err(InvocationError::from);
                     assert_eq!(
                         observations.undelivered_inputs(),
                         Some(1),
@@ -1601,15 +1639,6 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
             );
             assert_eq!(bridge::undescribed_details(&error).len(), 3);
         });
-}
-
-/// A document with nothing in it, for a relay whose frames no output
-/// schema of the delegate's withholds.
-fn unbound() -> openbindings::ConformantDocument {
-    openbindings::validate_document(br#"{"openbindings":"0.2.0","operations":{}}"#)
-        .unwrap()
-        .conformant()
-        .unwrap()
 }
 
 #[test]

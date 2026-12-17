@@ -1,9 +1,8 @@
 use super::*;
-use crate::values::{self, Outcome, Side, Takes};
-use openbindings::{InputError, JsonLimits, JsonValue, Operation};
-use openbindings_invocation::{InvocationInput, InvocationLimits};
+use crate::values::{self, Takes};
+use openbindings::{InputError, JsonLimits, JsonValue};
+use openbindings_invocation::InvocationInput;
 use std::{
-    cell::{Cell, RefCell},
     collections::VecDeque,
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -15,43 +14,20 @@ pub(super) enum Input {
     Inline(JsonValue),
     Stream(Stream),
 }
-/// Each --input, in order. Inline values, a regular file's values and the
-/// first value of a stream, standard input, a pipe or a device, are read and
-/// checked against the input schema before anything is sent, so a value ob
-/// cannot read, or one that fails, never opens the call (R9, choice 75). A
-/// value is "input N", its place among every value written to the call,
-/// counting from 1 (R7), as `ob validate` numbers them; after a stream,
-/// whose count is known only during the call, an inline value is named by
-/// its argument and a file's value by its place in the file. None when there
-/// are arguments and none holds a value.
-pub(super) async fn prepare(
-    args: &[String],
-    operation: &Operation,
-    previous: Vec<Input>,
-    json: bool,
-    diagnose: impl Fn(&mut Outcome, &JsonValue),
-) -> Result<Option<Vec<Input>>> {
+/// Read inline arguments, scan regular files and read the first available
+/// stream value before opening the call. Reject unreadable JSON and distinguish
+/// empty input arguments from a deliberate call with no arguments.
+pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Option<Vec<Input>>> {
     let mut previous = previous.into_iter();
     let mut inputs = vec![];
-    let prepared = std::cell::OnceCell::new();
-    let schema = || prepared.get_or_init(|| Side::input(operation));
-    // How many values the arguments so far hold, beside the streams'.
-    let mut count = 0;
-    // Each stream, by its place among the arguments, and the place its first
-    // value takes when the streams before it hold none.
-    let mut streams: Vec<(usize, usize)> = vec![];
+    let mut holds = args.is_empty();
+    let mut streams = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         let position = values::position(i, args.len());
-        let option = values::label("--input", position, "");
         // How a value that is not JSON names the argument (STYLE S4).
         let label = values::label("--input", position, arg);
-        let position_of = |n| ValuePosition {
-            side: "input",
-            position: if streams.is_empty() { count + n } else { n },
-            argument: (!streams.is_empty()).then_some(i + 1),
-        };
         let input = if arg == "-" {
-            streams.push((i, count + 1));
+            streams.push(i);
             Input::Stream(Stream::new(
                 if prompt::interactive() {
                     Source::Terminal
@@ -71,25 +47,9 @@ pub(super) async fn prepare(
                 .hint("give the path of a readable file"));
             }
             if meta.is_file() {
-                count += scan(path, &label, |n, value| {
-                    let name = if streams.is_empty() {
-                        format!("input {}", count + n)
-                    } else {
-                        format!("value {n} in {}", text::visible(path))
-                    };
-                    check(
-                        schema(),
-                        value,
-                        &name,
-                        position_of(n),
-                        operation,
-                        json,
-                        &diagnose,
-                    )
-                })
-                .await?;
+                holds |= scan(path, &label).await?;
             } else {
-                streams.push((i, count + 1));
+                streams.push(i);
             }
             Input::Stream(Stream::new(Source::Open(Some(path.into())), label))
         } else {
@@ -100,25 +60,10 @@ pub(super) async fn prepare(
                 Takes::Value,
                 JsonLimits::default(),
             )?;
-            let name = if streams.is_empty() {
-                format!("input {}", count + 1)
-            } else {
-                option
-            };
-            check(
-                schema(),
-                &v,
-                &name,
-                position_of(1),
-                operation,
-                json,
-                &diagnose,
-            )?;
-            count += 1;
+            holds = true;
             Input::Inline(v)
         };
-        // A replacement may require checking the inputs against a new
-        // document. A pipe already opened still has the bytes read ahead.
+        // Keep the bytes already read ahead if the document is replaced.
         inputs.push(match (previous.next(), input) {
             (Some(Input::Stream(stream)), Input::Stream(_)) => Input::Stream(stream),
             (_, input) => input,
@@ -127,25 +72,11 @@ pub(super) async fn prepare(
     // Once nothing else is left to refuse, the first value a stream gives:
     // the first stream's, or, when that one ends with none, the next's. Any
     // value after it is read during the call.
-    let mut holds = count > 0 || args.is_empty();
-    for (i, place) in streams {
+    for i in streams {
         let Input::Stream(stream) = &mut inputs[i] else {
             unreachable!("a stream's argument");
         };
-        if let Some(value) = stream.first().await? {
-            check(
-                schema(),
-                &value,
-                &format!("input {place}"),
-                ValuePosition {
-                    side: "input",
-                    position: place,
-                    argument: None,
-                },
-                operation,
-                json,
-                &diagnose,
-            )?;
+        if stream.has_value().await? {
             holds = true;
             break;
         }
@@ -153,7 +84,7 @@ pub(super) async fn prepare(
     Ok(holds.then_some(inputs))
 }
 /// Look for a value in the files named, before ob waits for context.
-/// [prepare] takes what was read, and words what cannot be.
+/// [prepare] reuses the bytes and reports any read errors.
 pub(super) async fn ahead(args: &[String]) -> Option<Vec<Input>> {
     let mut inputs = vec![];
     for arg in args {
@@ -162,27 +93,23 @@ pub(super) async fn ahead(args: &[String]) -> Option<Vec<Input>> {
         };
         let name = values::label("--input", None, arg);
         let mut stream = Stream::new(Source::Open(Some(path.into())), name);
-        let first = stream.first().await;
+        let first = stream.has_value().await;
         inputs.push(Input::Stream(stream));
-        if !matches!(first, Ok(None)) {
+        if !matches!(first, Ok(false)) {
             return Some(inputs);
         }
     }
     args.is_empty().then_some(inputs)
 }
-/// Read a regular file before the call opens, handing `each` every value in
-/// order with its place in the file, counting from 1, and count them; it is
+/// Check the syntax of a regular file before the call opens. The file is
 /// read again, as a stream, during the call. The file is read on a worker,
 /// so Ctrl-C and the deadline still end a read that blocks. `name` is the
 /// argument as a value that is not JSON names it.
-async fn scan(
-    path: &str,
-    name: &str,
-    mut each: impl FnMut(usize, &JsonValue) -> Result<()>,
-) -> Result<usize> {
+async fn scan(path: &str, name: &str) -> Result<bool> {
     let mut chunks = start_reader(Some(path.into()))?;
     let label = text::visible(path).into_owned();
     let mut values = Splitter::default();
+    let mut has_value = false;
     loop {
         let bytes = chunks
             .recv()
@@ -190,164 +117,20 @@ async fn scan(
             .transpose()
             .map_err(|e| Error::usage(format!("cannot read {label}: {}", e.message)))?
             .unwrap_or_default();
-        let earlier = values.count;
         let (complete, problem) = values.read(&bytes, name);
-        // A value is judged before a later one ob cannot read.
-        for (i, value) in complete.iter().enumerate() {
-            each(earlier + i + 1, value)?;
-        }
+        has_value |= !complete.is_empty();
         // Worded as ob validate words the same file (STYLE S4): nothing
         // has been sent, as for an inline value that is not JSON.
         if let Some(problem) = problem {
             return Err(problem.into());
         }
         if bytes.is_empty() {
-            return Ok(values.count);
+            return Ok(has_value);
         }
     }
 }
-fn check(
-    schema: &Side,
-    value: &JsonValue,
-    name: &str,
-    position: ValuePosition,
-    operation: &Operation,
-    json: bool,
-    diagnose: &impl Fn(&mut Outcome, &JsonValue),
-) -> Result<()> {
-    let op = text::visible(operation.key());
-    let mut outcome = schema.evaluate(value).map_or_else(
-        |outcome| outcome,
-        |result| {
-            values::judged_with(
-                &result,
-                Some(value),
-                operation.document(),
-                values::ProblemView::InvokeInput,
-            )
-        },
-    );
-    let (code, problem) = match outcome {
-        Outcome::Satisfies | Outcome::NoSchema => return Ok(()),
-        Outcome::Fails { .. } => ("ERR_OPERATION_VALIDATION_FAILED", "fails"),
-        _ => ("ERR_SCHEMA_UNRESOLVED", "gives no verdict against"),
-    };
-    let mut err = Error::new(
-        3,
-        code,
-        format!("{name} {problem} the input schema of {op}; nothing was sent"),
-    );
-    err.report.value = Some(position);
-    diagnose(&mut outcome, value);
-    err.hints
-        .extend(values::scalar_hint(&outcome, "input", operation.key()));
-    if err.hints.is_empty() && !matches!(outcome, Outcome::Fails { .. }) {
-        err.hints.push(format!("correct the reported input schema of {op} and check the input with ob validate before invoking"));
-    }
-    err.details = details(outcome, &mut err.report, json);
-    Err(err)
-}
-/// The lines under a value's error: each problem at its place in the value,
-/// or why no verdict was given.
-pub(super) fn details(
-    outcome: Outcome,
-    report: &mut ReportFacts,
-    enum_in_problems: bool,
-) -> Vec<String> {
-    match outcome {
-        Outcome::Fails { problems, complete } => {
-            report.problems_complete = (!complete).then_some(false);
-            report.problems = problems.iter().map(values::Problem::report).collect();
-            problems
-                .iter()
-                .filter(|p| !p.secondary && !(enum_in_problems && p.code == "enum"))
-                .map(|p| {
-                    format!(
-                        "at {}: {}: {}",
-                        text::at(&p.pointer),
-                        text::visible(&p.keyword),
-                        text::visible(&p.message)
-                    )
-                })
-                .collect()
-        }
-        Outcome::Undefined(detail) => {
-            use crate::json::Json;
-            let mut problem = vec![
-                ("outcome", Json::string("undefined")),
-                ("code", Json::string(&detail.code)),
-                ("message", Json::string(&detail.message)),
-            ];
-            if let Some(origin) = &detail.location {
-                let mut location = vec![("pointer", Json::Pointer(origin.pointer.clone()))];
-                if let Some(uri) = &origin.retrieval_uri {
-                    location.push(("retrievalUri", Json::string(crate::text::resource_url(uri))));
-                }
-                problem.push(("schemaLocation", Json::Line(location)));
-            }
-            report.problems.push(Json::Object(problem));
-            vec![format!(
-                "{}: {}",
-                text::visible(&detail.code),
-                text::visible(&values::undefined_message(&detail))
-            )]
-        }
-        Outcome::NoVerdict { code, message, .. } => {
-            vec![format!(
-                "{}: {}",
-                text::visible(&code),
-                text::visible(&message)
-            )]
-        }
-        Outcome::Satisfies | Outcome::NoSchema => vec![],
-    }
-}
-
-/// The input values one attempt of the call accepted: how many, and the
-/// latest of them, which the SDK may not have checked yet. The SDK checks a
-/// value as it delivers it, and holds at most its input capacity plus the
-/// one it is checking, under the default limits ob's invoker keeps; so the
-/// value a failed check names is among the last of them, kept until the
-/// later values show it delivered and so checked. A failure is then worded
-/// from the value itself, as one ob checked before the call is.
-pub(super) struct Sent {
-    count: Cell<usize>,
-    unchecked: RefCell<VecDeque<JsonValue>>,
-}
-impl Sent {
-    pub fn new() -> Self {
-        Self {
-            count: Cell::new(0),
-            unchecked: RefCell::new(VecDeque::new()),
-        }
-    }
-    /// How many values the call accepted.
-    pub fn count(&self) -> usize {
-        self.count.get()
-    }
-    /// The `n`th value the call accepted, counting from 1, while it may be
-    /// unchecked.
-    pub fn value(&self, n: usize) -> Option<JsonValue> {
-        let unchecked = self.unchecked.borrow();
-        let first = self.count() + 1 - unchecked.len();
-        unchecked.get(n.checked_sub(first)?).cloned()
-    }
-    fn accepted(&self, value: JsonValue) {
-        crate::kinds::Exchange::accepted_key_input(&value);
-        let mut unchecked = self.unchecked.borrow_mut();
-        if unchecked.len() == InvocationLimits::default().input_capacity + 1 {
-            unchecked.pop_front();
-        }
-        unchecked.push_back(value);
-        self.count.set(self.count() + 1);
-    }
-}
-/// Write every input value, in order, keeping each one the call accepted.
-pub(super) async fn feed(
-    inputs: &mut [Input],
-    mut sink: InvocationInput,
-    sent: &Sent,
-) -> Result<()> {
+/// Write every input value in order.
+pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Result<()> {
     for input in inputs {
         if sink.is_closed() {
             break;
@@ -357,9 +140,9 @@ pub(super) async fn feed(
                 if sink.send(value.clone()).await.is_err() {
                     break;
                 }
-                sent.accepted(value.clone());
+                crate::kinds::Exchange::accepted_key_input(value);
             }
-            Input::Stream(stream) => stream.send(&mut sink, sent).await?,
+            Input::Stream(stream) => stream.send(&mut sink).await?,
         }
     }
     sink.close();
@@ -406,9 +189,8 @@ impl Stream {
             name,
         }
     }
-    /// The first value, read before the call opens, or none when the stream
-    /// ends before one begins. What was read stays the call's to send.
-    async fn first(&mut self) -> Result<Option<JsonValue>> {
+    /// Read ahead through the first JSON value, preserving its bytes for dispatch.
+    async fn has_value(&mut self) -> Result<bool> {
         let mut values = Splitter {
             offset: self.skipped,
             ..Splitter::default()
@@ -426,15 +208,15 @@ impl Stream {
             } else {
                 self.ahead.push_back(bytes);
             }
-            if let Some(value) = complete.into_iter().next() {
-                return Ok(Some(value));
+            if !complete.is_empty() {
+                return Ok(true);
             }
             // Worded as a file's (STYLE S4): nothing has been sent.
             if let Some(problem) = problem {
                 return Err(problem.into());
             }
             if ended {
-                return Ok(None);
+                return Ok(false);
             }
         }
     }
@@ -477,7 +259,7 @@ impl Stream {
     // file. On a guaranteed no-effect challenge, replay that prefix then
     // resume the same file or live stdin, so the next attempt gets exactly
     // the values this one read.
-    async fn send(&mut self, sink: &mut InvocationInput, sent: &Sent) -> Result<()> {
+    async fn send(&mut self, sink: &mut InvocationInput) -> Result<()> {
         let mut cached = if let Some(file) = &mut self.cache {
             let end = file.metadata()?.len();
             file.seek(SeekFrom::Start(0))?;
@@ -517,7 +299,7 @@ impl Stream {
                 if sink.send(value.clone()).await.is_err() {
                     return Ok(());
                 }
-                sent.accepted(value);
+                crate::kinds::Exchange::accepted_key_input(&value);
             }
             if let Some(problem) = problem {
                 return Err(problem.into());
@@ -529,16 +311,13 @@ impl Stream {
     }
 }
 /// Splits a stream of bytes into its whitespace-separated JSON values,
-/// counting them and the bytes read, so a problem names the byte, from the
-/// start of the stream, where it is.
+/// tracking the byte offset of each value for syntax diagnostics.
 #[derive(Default)]
 struct Splitter {
     frame: Frame,
     /// The bytes read, and where the value being read began.
     offset: usize,
     start: usize,
-    /// The values completed.
-    count: usize,
 }
 impl Splitter {
     /// The values the next bytes complete, or, with no bytes, the stream's
@@ -571,7 +350,6 @@ impl Splitter {
                     Ok(value) => complete.push(value),
                     Err(e) => return (complete, Some(values::not_json(label, &e, self.start))),
                 }
-                self.count += 1;
                 self.frame.separator = !space(b);
             }
         }
@@ -583,10 +361,7 @@ impl Splitter {
             return (vec![], None);
         }
         match self.frame.finish() {
-            Ok(value) => {
-                self.count += 1;
-                (vec![value], None)
-            }
+            Ok(value) => (vec![value], None),
             Err(e) => (vec![], Some(values::not_json(label, &e, self.start))),
         }
     }

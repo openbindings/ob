@@ -4,7 +4,6 @@ pub(crate) mod context;
 mod credentials;
 mod declaration;
 mod entry;
-mod evaluator;
 pub(crate) use entry::proposal_digest;
 mod fetch;
 mod input;
@@ -17,7 +16,6 @@ pub(crate) use invoke::{
 mod oauth;
 use oauth::Renewal;
 pub(crate) mod prompt;
-mod references;
 pub(crate) mod store;
 #[cfg(windows)]
 mod windows;
@@ -121,26 +119,14 @@ struct ReportFacts {
     code: Option<&'static str>,
     binding: Option<String>,
     source: Option<String>,
-    value: Option<ValuePosition>,
     may_have_taken_effect: Option<bool>,
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
     context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,
     problems: Vec<crate::json::Json>,
-    problems_complete: Option<bool>,
     candidates: Vec<String>,
     suggestion: Option<String>,
     pub(crate) unread: Option<Box<obi::ReadFailure>>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ValuePosition {
-    side: &'static str,
-    position: usize,
-    /// When an earlier stream has an unknown length, position counts within this argument.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    argument: Option<usize>,
 }
 
 #[derive(serde::Serialize)]
@@ -153,8 +139,6 @@ struct InvokeErrorReport<'a> {
     binding: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<&'a ValuePosition>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     details: &'a [String],
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
@@ -165,8 +149,6 @@ struct InvokeErrorReport<'a> {
     challenge: Option<Box<serde_json::value::RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     problems: Option<Box<serde_json::value::RawValue>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    problems_complete: Option<bool>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     candidates: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -288,7 +270,6 @@ impl Error {
                     .map(|ch| raw(ch.text()))
                     .transpose()?,
                 problems,
-                problems_complete: self.report.problems_complete,
                 candidates: &self.report.candidates,
                 suggestion: self.report.suggestion.as_deref(),
                 format_version: 1,
@@ -302,7 +283,6 @@ impl Error {
                 },
                 binding: self.report.binding.as_deref(),
                 source: self.report.source.as_deref(),
-                value: self.report.value.as_ref(),
                 may_have_taken_effect: self.report.may_have_taken_effect.unwrap_or(false),
                 diagnostic: self.report.diagnostic.as_ref(),
                 unread: self.report.unread.as_deref(),

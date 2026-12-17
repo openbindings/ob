@@ -1041,20 +1041,23 @@ fn a_false_property_schema_has_one_keyword_in_both_formats() {
     doc["operations"]["read"]["input"] =
         json!({"properties":{"range":{"properties":{"rejected":false}}}});
     j.file(DOC, doc.to_string());
-    let flags = ["--input", r#"{"range":{"rejected":42}}"#];
-    let report = call(&j, "read", &flags, 3);
-    report.says(&[r#"at /range/rejected: properties: member "rejected" is not allowed"#]);
-    let report = call(&j, "read", &[&flags[..], &["-Fjson"]].concat(), 3);
-    assert_eq!(diagnostic(&report)["problems"][0]["code"], "properties");
-    assert_eq!(
-        diagnostic(&report)["problems"][0]["message"],
-        r#"member "rejected" is not allowed"#
-    );
+    let flags = [
+        "validate",
+        DOC,
+        "--operation",
+        "read",
+        "--input",
+        r#"{"range":{"rejected":42}}"#,
+    ];
+    j.run(&flags, 1)
+        .says(&[r#"at /range/rejected: properties: member "rejected" is not allowed"#]);
+    j.run(&[&flags[..], &["-Fjson"]].concat(), 1)
+        .says(&["properties", "/range/rejected"]);
     j.finish();
 }
 
 #[test]
-#[ignore = "requires loopback to withhold a nested output value"]
+#[ignore = "requires loopback for a nested output"]
 fn a_nullable_reference_repair_keeps_the_schema_at_its_use() {
     let j = Journey::new("repair a null only at the satellite's planet reference", 1);
     let host = &j.servers[0];
@@ -1089,11 +1092,20 @@ fn a_nullable_reference_repair_keeps_the_schema_at_its_use() {
     let wire = || Wire::new("GET", "/planet", JSON);
     host.expect(wire(), json_reply(&value));
     let report = call(&j, "read", &[], 0);
-    report.says(&[
-        "allow null at /properties/orbit/properties/planet in schema Satellite",
-        r#"add "null" to the type at /properties/diam in schema Satellite"#,
-        "--keep=schemas/Satellite",
-    ]);
+    assert_eq!(report.json(), value);
+    assert!(!report.err.contains("warning:"));
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "read",
+            "--output",
+            &value.to_string(),
+        ],
+        1,
+    )
+    .says(&["/satellites/0/orbit/planet", "/satellites/0/diam"]);
     let mut doc = j.obi();
     doc["schemas"]["Satellite"]["properties"]["diam"]["type"] = json!(["number", "null"]);
     doc["schemas"]["Satellite"]["properties"]["orbit"]["properties"]["planet"] = json!({
@@ -1215,14 +1227,21 @@ fn a_reference_to_a_container_does_not_explain_its_members() {
         let wire = || Wire::new("GET", format!("/{op}"), JSON);
         host.expect(wire(), json_reply(&value));
         let report = call(&j, op, &[], 0);
-        let edit = if wrong_type {
-            format!("edit schema {schema}")
-        } else {
-            format!(r#"add "null" to the type at /properties/{member} in schema {schema}"#)
-        };
+        assert_eq!(report.json(), value);
+        assert!(!report.err.contains("warning:"));
         let keep = format!("--keep=schemas/{schema}");
-        report.says(&[&edit, &keep]);
-        report.says(&[&format!("  at {pointer}: ")]);
+        j.run(
+            &[
+                "validate",
+                DOC,
+                "--operation",
+                op,
+                "--output",
+                &value.to_string(),
+            ],
+            1,
+        )
+        .says(&[&format!("  at {pointer}: ")]);
         let mut repaired = original.clone();
         let admitted = if wrong_type { "integer" } else { "null" };
         repaired["schemas"][schema]["properties"][member]["type"] = json!(["string", admitted]);
@@ -1232,6 +1251,17 @@ fn a_reference_to_a_container_does_not_explain_its_members() {
         let after = call(&j, op, &[], 0);
         assert_eq!(after.json(), value);
         assert!(!after.err.contains("warning:"));
+        j.run(
+            &[
+                "validate",
+                DOC,
+                "--operation",
+                op,
+                "--output",
+                &value.to_string(),
+            ],
+            0,
+        );
     }
     j.finish();
 }

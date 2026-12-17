@@ -3,7 +3,6 @@ mod coverage;
 mod description;
 mod explanation;
 mod findings;
-mod input;
 pub(super) mod keys;
 use crate::{kinds::exchange::MessageMask, negotiation, text};
 mod response;
@@ -372,31 +371,6 @@ fn observe_pull(
     }
 }
 
-pub fn reported_schemas(
-    binding: &openbindings::Binding,
-    context: Option<openbindings_context::Context>,
-) -> BTreeSet<String> {
-    use openbindings_source_pull::ExistingTarget;
-    observe_pull(
-        &adapter(),
-        binding.document(),
-        &binding.source(),
-        context,
-        &CancellationToken::new(),
-    )
-    .and_then(|report| {
-        report.existing().map(|entries| {
-            entries
-                .filter_map(|entry| match entry.target() {
-                    ExistingTarget::Schema(key) => key.as_str().map(str::to_owned),
-                    _ => None,
-                })
-                .collect()
-        })
-    })
-    .unwrap_or_default()
-}
-
 fn has_input_proposal(
     binding: &openbindings::Binding,
     context: Option<openbindings_context::Context>,
@@ -542,7 +516,6 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
     let base_url = options().caller_base_url;
     for (_, kind) in EDITIONS {
         let explain = api.clone();
-        let project = api.clone();
         let preflight = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
         let provider = Provider::new(kind, "built-in", api.clone())
@@ -565,9 +538,6 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
             .with_binding_diagnostic(explanation::binding_diagnostic)
-            .with_input_omissions(Rc::new(move |binding, names, control| {
-                input::omissions(&project, binding, names, control)
-            }))
             .with_stored_challenge(
                 Rc::new(move |binding, challenge, stored, control| {
                     explanation::stored_challenge(&preflight, binding, challenge, stored, control)

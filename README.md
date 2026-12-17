@@ -6,9 +6,21 @@ ob does what needs OpenBindings, and you edit the file: ob has no command that a
 
 The three OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/78d4172b019a07ca2547d48166efb80e0b99d2d7/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/78d4172b019a07ca2547d48166efb80e0b99d2d7/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/78d4172b019a07ca2547d48166efb80e0b99d2d7/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/c3ed874683bb85b45e8670d5f7f03c7db27a7b36/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/c3ed874683bb85b45e8670d5f7f03c7db27a7b36/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/c3ed874683bb85b45e8670d5f7f03c7db27a7b36/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
+
+`ob invoke` routes the supplied JSON values and prints each output as it arrives. It does not check the values against the operation's schemas. A binding can still refuse an input it cannot map or send. A completed call does not establish that a value meets the declared contract.
+
+To require a passing check, validate the exact values you plan to use. For example, given a file containing one request and a binding that returns at least one value, a shell script can check the input, invoke, and check the output in sequence.
+
+```sh
+ob validate tasks.obi.json --operation createTask --input @request.json &&
+  ob invoke tasks.obi.json createTask --input @request.json > response.json &&
+  ob validate tasks.obi.json --operation createTask --output @response.json
+```
+
+Keep the OBI and request file unchanged between steps. Inspect the validation report for a missing schema or an inconclusive result. A failed output check cannot undo a request. A failed call may already have produced some outputs.
 
 Ordinary validation and `--native-draft` use the same
 [0.2 rules](https://github.com/openbindings/spec/tree/7f9d9b6980325d4ad90e7696ff857af7a2d15cf2).

@@ -144,7 +144,11 @@ fn trello_input_and_saved_login_send_the_same_call() {
     });
     let (operation, added) = pull(&j, description, &["idBoard", "key", "token"]);
     added.says(&["parameter-credential", "api_key", "api_token"]);
-    call(&j, &operation, &["--input", "{}"], 3).says(&["required", "idBoard", "is missing"]);
+    j.run(
+        &["validate", DOC, "--operation", &operation, "--input", "{}"],
+        1,
+    )
+    .says(&["required", "idBoard", "is missing"]);
     let target = format!("/1/boards/board7?key={KEY}&token={TOKEN}");
     let input = json!({"idBoard":"board7","key":KEY,"token":TOKEN}).to_string();
     service.expect(
@@ -273,13 +277,17 @@ fn openapi_32_json_query_preserves_numbers_null_and_absence() {
         service.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
         call(&j, &operation, &["--input", input], 0);
     }
-    call(
-        &j,
-        &operation,
-        &["--input", r#"{"filters":{"id":"bad"}}"#],
-        3,
+    let input = r#"{"filters":{"id":"bad"}}"#;
+    j.run(
+        &["validate", DOC, "--operation", &operation, "--input", input],
+        1,
     )
     .says(&["/filters/id", "integer"]);
+    service.expect(
+        Wire::new("GET", "/read?%7B%22id%22%3A%22bad%22%7D", "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, &operation, &["--input", input], 0);
     j.finish();
 }
 
@@ -450,18 +458,15 @@ fn ordinary_api_keys_stay_masked_in_diagnostics() {
             prompted.err
         );
     }
-    let input = json!({"key":{(KEY):"wrong type"}}).to_string();
-    let bad = call(&j, "fromHeader", &["--input", &input, "-Fjson"], 3);
-    bad.says(&["ERR_OPERATION_VALIDATION_FAILED", "is not a string", "/key"]);
     j.finish();
 }
 
 #[test]
-#[ignore = "requires loopback to check the warning about a result that repeats an API key"]
-fn a_warning_about_a_result_masks_the_key_it_repeats() {
+#[ignore = "requires loopback for a response that repeats an API key"]
+fn a_response_that_repeats_a_key_does_not_leak_it_in_diagnostics() {
     // A pointer writes / and ~ as escapes.
     const KEY: &str = "test/key~value";
-    let j = journey("warn about a result that repeats the caller's key", 19958);
+    let j = journey("preserve a result that repeats the caller's key", 19958);
     let service = &j.servers[0];
     let values = json!({"type":"object","properties":{"in":{"additionalProperties":{
         "anyOf":[{"properties":{"n":{"type":"integer"}}},{"type":"null"}]
@@ -483,11 +488,7 @@ fn a_warning_about_a_result_masks_the_key_it_repeats() {
         );
         let report = call(&j, &operation, args, 0);
         assert_eq!(report.json(), result);
-        report.says(&[
-            "  at /in/<masked>/n: ",
-            "in anyOf/0 at /in/<masked>",
-            r#"member "<masked>" is not allowed"#,
-        ]);
+        assert!(!report.err.contains("warning:"));
         for form in [KEY, "test~1key~0value"] {
             assert!(!report.err.contains(form), "{}", report.err);
         }

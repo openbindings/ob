@@ -2,13 +2,12 @@
 //! Only built-ins bootstrap these calls. A registration never selects its own
 //! transport, and caller/stored context is never copied into a delegate request.
 use crate::kinds::{Carrier, Cause, Explained, Explanation, Provider, ProviderError, Registry};
-use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
+use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, ContextChallenge,
     DefaultOperationInvoker, INVOKE_BINDING, InvocationError, OperationRequest, OutputEvent,
-    PREFLIGHT_BINDING, ProviderIo, ValidationEvidence, ValidationFailure,
+    PREFLIGHT_BINDING, ProviderIo,
 };
-use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{
     CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, DESCRIBE_KIND,
     DescribeKindRequest, KindDescription, KindDescriptor, KindDescriptorExt, KindError,
@@ -25,7 +24,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 pub(crate) type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 type Described = Result<KindDescription, Fault>;
 type Call<T> = Result<T, InvocationError>;
-type Invoker = DefaultOperationInvoker<Host, DefaultEvaluator>;
+type Invoker = DefaultOperationInvoker<Host>;
 
 #[derive(Clone)]
 pub(crate) struct Delegate {
@@ -222,24 +221,6 @@ pub(super) fn unread(op: &'static str, answer: &JsonValue, error: impl std::fmt:
     } else {
         Unfit::fails(op, &problems)
     })
-}
-
-/// An answer that does not pass the delegate's own output schema for `op`,
-/// which ob does not use, named by where it fails it.
-pub(super) fn answered(
-    op: &'static str,
-    failure: &ValidationFailure,
-    document: &ConformantDocument,
-) -> Fault {
-    if let ValidationEvidence::Evaluation(outcome) = failure.evidence()
-        && let crate::values::Outcome::Fails { problems, .. } =
-            crate::values::judged(outcome, None, document)
-    {
-        return Fault::Answer(Unfit::fails(op, &problems));
-    }
-    InvocationError::new(failure.code(), None)
-        .unwrap_or_else(|_| InvocationError::execution_failed())
-        .into()
 }
 
 /// How a call to a delegate's own operation failed: as the binding
@@ -632,15 +613,7 @@ impl BindingInvoker for Host {
 impl Delegate {
     pub(crate) fn new(id: String, interface: ConformantDocument, builtins: Rc<Registry>) -> Self {
         let host = Host(builtins);
-        // Explained, so an answer that fails the delegate's own output
-        // schema is named by where it fails it.
-        let invoker = DefaultOperationInvoker::new(
-            host.clone(),
-            DefaultEvaluator::new(),
-            ExternalSchemas::default(),
-        )
-        .with_preparation_limits(crate::document_limits::preparation())
-        .with_validation_detail(Detail::Explain);
+        let invoker = DefaultOperationInvoker::new(host.clone());
         Self {
             id: id.into(),
             label: super::store::label(&interface).into(),
@@ -884,10 +857,6 @@ impl Delegate {
                         "is more than one value",
                     )));
                 }
-                OutputEvent::Unvalidated { failure, .. } => {
-                    let fault = answered(key, &failure, &self.interface);
-                    return Err(self.explained(key, fault, &checks));
-                }
                 OutputEvent::InputClosed => (),
                 OutputEvent::Complete => {
                     return result.ok_or_else(|| {
@@ -1090,7 +1059,7 @@ impl BindingInvoker for Delegate {
                 .invoker
                 .invoke(self.request(INVOKE_BINDING), control)
                 .map_err(|_| self.carrying(INVOKE_BINDING, InvocationError::refused()))?;
-            match super::frames::relay(opening, io, wire, &self.interface).await {
+            match super::frames::relay(opening, io, wire).await {
                 Ok(()) => Ok(()),
                 Err(super::frames::Failure::Answered(error)) => Err(error),
                 Err(super::frames::Failure::Carrying(fault)) => {
