@@ -548,7 +548,15 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         }
     }
     if let Some(graph) = reach.as_ref() {
-        proposal::contests(&mut rows, &plan.doc, check.then_some(graph), &mut remaining)?;
+        proposal::contests(&mut rows, &plan.doc, graph, check, &mut remaining)?;
+        proposal::guard_combinations(
+            &mut rows,
+            &plan.doc,
+            &original,
+            graph,
+            many(m, "apply"),
+            &mut remaining,
+        )?;
     }
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
@@ -2117,10 +2125,6 @@ fn apply(
             if !proposal.selected(&flags, &p.kept) {
                 continue;
             }
-            if let Some(full) = &p.selective_snapshot {
-                p.additions.for_proposal(full.document(), proposal)?;
-                p.additions.apply(plan)?;
-            }
             if proposal.label.starts_with("sources/")
                 && proposal.writes.iter().any(|(path, value)| {
                     !context::same(
@@ -2131,8 +2135,13 @@ fn apply(
             {
                 result.forgotten.push(row.key.clone());
             }
-            let (writes, dropped) = proposal.carry(original)?;
-            plan.batch(writes)?;
+            let dropped = proposal.stage(
+                plan,
+                original,
+                p.selective_snapshot
+                    .as_ref()
+                    .map(|full| (full, &mut p.additions)),
+            )?;
             p.dropped.extend(dropped);
             if let Some(key) = proposal.label.strip_prefix("bindings/") {
                 result.applied_bindings.insert(key.to_owned());

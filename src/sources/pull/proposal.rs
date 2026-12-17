@@ -15,6 +15,15 @@ pub(super) fn target(entry: &ExistingEntry) -> (&'static str, String) {
     }
 }
 
+pub(super) enum JointHold {
+    /// At least one provider classed this output change as breaking.
+    Breaking(String),
+    /// An eligible change reaches an output in the resulting graph.
+    Output(String, profile::Verdict),
+    /// The hypothetical write could not be assessed. Leave the original report intact.
+    PreviewUnavailable,
+}
+
 pub(super) struct ProposalEdit {
     pub label: String,
     pub retargeted: Vec<String>,
@@ -35,6 +44,11 @@ pub(super) struct ProposalEdit {
     /// changes, as ob compat would: the operation after the proposal
     /// against the operation before it.
     pub compatibility: Vec<Judged>,
+    /// A jointly affected output that requires named review, preferring a proven conflict.
+    pub joint: Option<JointHold>,
+    /// Indices of writes another source also proposes and calls breaking.
+    /// A later edit can make one of them reachable from an output.
+    breaking_peers: Vec<usize>,
 }
 pub(super) struct Judged {
     pub operation: String,
@@ -54,6 +68,10 @@ pub(super) struct Affected {
     pub slots: Vec<String>,
     /// Those of `slots` the document holds and the proposal removes.
     pub removed: Vec<String>,
+    // Keep the output comparison separate. A mixed proposal can be
+    // incompatible solely because of the input.
+    output_verdict: profile::Verdict,
+    pub drops_unique_items: bool,
 }
 impl Affected {
     fn new(operation: impl Into<String>, slots: Vec<String>) -> Self {
@@ -66,6 +84,8 @@ impl Affected {
             unbound: None,
             slots,
             removed: vec![],
+            output_verdict: profile::Verdict::Compatible,
+            drops_unique_items: false,
         }
     }
     /// Each reason the operation counts as shared.
@@ -176,7 +196,7 @@ impl Reliance<'_> {
         format!("which {}; check that {check}", edit::series(&clauses))
     }
 }
-/// Why a plain --apply leaves a proposal on an operation others rely on
+/// Why a plain --apply leaves a proposal for explicit selection
 /// (choice 59, revised in choices 74, 75 and 77).
 pub(super) enum Risk {
     /// The kind judges it breaking, or dangerous, the Source Puller's class
@@ -186,13 +206,20 @@ pub(super) enum Risk {
     /// The comparison profile finds the operation as proposed incompatible
     /// with the operation as it is, whatever the kind judges.
     Incompatible,
+    /// Output substitutability could not be established.
+    UnverifiedOutput,
+    Combined(profile::Verdict),
+    PreviewUnavailable,
     /// It removes the operation's input or output, which the profile, with
     /// nothing to compare, gives no verdict on.
     Removes(Vec<String>),
     /// It replaces or removes a source's data, which every binding of the
     /// source is read against and the next pull reads, so it waits for its
     /// own --apply=sources/<key>, whatever its class (choice 79).
-    Source { key: String, removes: bool },
+    Source {
+        key: String,
+        removes: bool,
+    },
 }
 impl Risk {
     /// What applying the proposal does, as a hint's command does it.
@@ -211,6 +238,17 @@ impl Risk {
         let operations = operations.join(", ");
         match self {
             Self::Class(class) => format!("this {class} change to {operations}"),
+            Self::PreviewUnavailable => {
+                "this proposal after individual review. The resulting change could not be assessed"
+                    .into()
+            }
+            Self::Combined(verdict) => format!(
+                "this change after review. Resulting output compatibility for {operations} is {}",
+                super::report::verdict_name(*verdict)
+            ),
+            Self::UnverifiedOutput => {
+                format!("this change to {operations} after you review the output contract")
+            }
             Self::Incompatible => format!("this incompatible change to {operations}"),
             Self::Removes(slots) => {
                 format!("this removal of {operations}'s {}", slots.join(" and "))
@@ -242,6 +280,8 @@ impl ProposalEdit {
             outside_conflict: false,
             carries: String::new(),
             compatibility: vec![],
+            joint: None,
+            breaking_peers: Vec::new(),
         };
         match proposal {
             Proposal::Schema(s) => {
@@ -515,65 +555,89 @@ impl ProposalEdit {
         let edits: Vec<_> = self
             .writes
             .iter()
+            // Removing a slot already absent is a no-op. The editor would
+            // reject that removal and hide real comparisons in the same edit.
+            .filter(|(path, value)| value.is_some() || pulled.value().at(path).is_some())
             .map(|(path, value)| match value {
                 Some(v) => Edit::set_at(path.as_str(), v.clone()),
                 None => Edit::remove_at(path.as_str()),
             })
             .collect();
         let Ok(after) = pulled.edit(&edits) else {
+            for a in &mut self.affected {
+                if a.slots.iter().any(|slot| slot == "output") {
+                    a.output_verdict = profile::Verdict::Indeterminate;
+                }
+            }
             return;
         };
         let contexts = (
             profile::ComparisonContext::new(doc.value().clone()),
             profile::ComparisonContext::new(after.value().clone()),
         );
-        for a in &self.affected {
-            let realized = !names(doc, "bindings", "operation", &a.operation).is_empty();
-            let consumed = !names(doc, "dependencies", "operation", &a.operation).is_empty();
-            let roles = match (realized, consumed) {
-                (true, false) => vec![profile::OperationRole::Realized],
-                (false, true) => vec![profile::OperationRole::Consumed],
-                _ => vec![
-                    profile::OperationRole::Realized,
-                    profile::OperationRole::Consumed,
-                ],
+        for a in &mut self.affected {
+            self.compatibility
+                .push(Self::assess(a, doc, &after, &contexts));
+        }
+    }
+    fn assess(
+        a: &mut Affected,
+        doc: &Document,
+        after: &Document,
+        contexts: &(profile::ComparisonContext, profile::ComparisonContext),
+    ) -> Judged {
+        let realized = !names(doc, "bindings", "operation", &a.operation).is_empty();
+        let consumed = !names(doc, "dependencies", "operation", &a.operation).is_empty();
+        let roles = match (realized, consumed) {
+            (true, false) => vec![profile::OperationRole::Realized],
+            (false, true) => vec![profile::OperationRole::Consumed],
+            _ => vec![
+                profile::OperationRole::Realized,
+                profile::OperationRole::Consumed,
+            ],
+        };
+        let mut verdict = profile::Verdict::Compatible;
+        for slot in &a.slots {
+            let path = format!("/operations/{}/{slot}", segment(&a.operation));
+            let (Some(old), Some(new)) = (doc.value().at(&path), after.value().at(&path)) else {
+                continue;
             };
-            let mut verdict = profile::Verdict::Compatible;
-            for slot in &a.slots {
-                let path = format!("/operations/{}/{slot}", segment(&a.operation));
-                let (Some(old), Some(new)) = (doc.value().at(&path), after.value().at(&path))
-                else {
-                    continue;
-                };
-                let direction = if slot == "input" {
-                    profile::Direction::Input
-                } else {
-                    profile::Direction::Output
-                };
-                let target = contexts.0.schema(old.to_owned());
-                let candidate = contexts.1.schema(new.to_owned());
-                for role in &roles {
-                    let (t, c) = if *role == profile::OperationRole::Consumed {
-                        (&candidate, &target)
-                    } else {
-                        (&target, &candidate)
-                    };
-                    let v = profile::compare(direction, t, c, &crate::compare::limits())
-                        .map_or(profile::Verdict::Indeterminate, |c| c.verdict());
-                    verdict = profile::Verdict::collapse([verdict, v]);
-                }
+            let direction = if slot == "input" {
+                profile::Direction::Input
+            } else {
+                profile::Direction::Output
+            };
+            if slot == "output" {
+                a.drops_unique_items = old.get("uniqueItems").and_then(|v| v.as_bool())
+                    == Some(true)
+                    && new.get("uniqueItems").and_then(|v| v.as_bool()) != Some(true);
             }
-            self.compatibility.push(Judged {
-                operation: a.operation.clone(),
-                checked_as: roles
-                    .iter()
-                    .map(|r| match r {
-                        profile::OperationRole::Consumed => "consumed",
-                        _ => "realized",
-                    })
-                    .collect(),
-                verdict,
-            });
+            let target = contexts.0.schema(old.to_owned());
+            let candidate = contexts.1.schema(new.to_owned());
+            for role in &roles {
+                let (t, c) = if *role == profile::OperationRole::Consumed {
+                    (&candidate, &target)
+                } else {
+                    (&target, &candidate)
+                };
+                let v = profile::compare(direction, t, c, &crate::compare::limits())
+                    .map_or(profile::Verdict::Indeterminate, |c| c.verdict());
+                if slot == "output" {
+                    a.output_verdict = a.output_verdict.max(v);
+                }
+                verdict = profile::Verdict::collapse([verdict, v]);
+            }
+        }
+        Judged {
+            operation: a.operation.clone(),
+            checked_as: roles
+                .iter()
+                .map(|r| match r {
+                    profile::OperationRole::Consumed => "consumed",
+                    _ => "realized",
+                })
+                .collect(),
+            verdict,
         }
     }
     /// The operations the profile finds incompatible after the proposal.
@@ -584,18 +648,58 @@ impl ProposalEdit {
             .map(|j| j.operation.as_str())
             .collect()
     }
-    /// Why a plain --apply leaves the proposal, with the operations others
-    /// rely on that it leaves it for. Only --apply=<entry> applies such a
-    /// proposal.
+    /// Report the uncertain output even when an input finding dominates
+    /// the operation verdict or another policy also holds this proposal.
+    pub fn unverified_outputs(&self) -> impl Iterator<Item = &Affected> {
+        self.affected
+            .iter()
+            .filter(|a| a.output_verdict == profile::Verdict::Indeterminate)
+    }
+    /// A caller may rely on the output without appearing in this document.
+    /// Keep the kind's classification on the whole atomic proposal, including
+    /// schema proposals reached indirectly from an operation's output.
+    fn hold_reason(&self, a: &Affected) -> Option<Risk> {
+        if !a.reliance().is_empty()
+            && let Some(risk) = self.risk(a)
+        {
+            return Some(risk);
+        }
+        if !a.slots.iter().any(|slot| slot == "output") {
+            return None;
+        }
+        if let Some(Change::Breaking) = self.change {
+            Some(Risk::Class(Change::Breaking.as_str()))
+        } else if a.output_verdict == profile::Verdict::Incompatible {
+            Some(Risk::Incompatible)
+        } else if a.removed.iter().any(|slot| slot == "output") {
+            Some(Risk::Removes(a.removed.clone()))
+        } else if a.output_verdict == profile::Verdict::Indeterminate {
+            Some(Risk::UnverifiedOutput)
+        } else {
+            None
+        }
+    }
+    /// Why a plain --apply leaves the proposal for --apply=<entry> and
+    /// which operations require that decision.
     pub fn held(&self) -> Option<(Risk, Vec<String>)> {
         if let Some(key) = self.label.strip_prefix("sources/") {
             let removes = self.writes.iter().all(|(_, value)| value.is_none());
             let key = key.to_owned();
             return Some((Risk::Source { key, removes }, vec![]));
         }
+        if let Some(reason) = &self.joint {
+            return Some(match reason {
+                JointHold::Breaking(op) => {
+                    (Risk::Class(Change::Breaking.as_str()), vec![op.clone()])
+                }
+                JointHold::Output(op, v) => (Risk::Combined(*v), vec![op.clone()]),
+                JointHold::PreviewUnavailable => (Risk::PreviewUnavailable, vec![]),
+            });
+        }
         let mut held = self
-            .shared()
-            .filter_map(|(a, _)| Some((self.risk(a)?, a.operation.clone())));
+            .affected
+            .iter()
+            .filter_map(|a| Some((self.hold_reason(a)?, a.operation.clone())));
         let (risk, first) = held.next()?;
         let mut operations = vec![first];
         operations.extend(held.map(|(_, operation)| operation));
@@ -606,6 +710,22 @@ impl ProposalEdit {
             && self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
                 || flags.contains(&"") && !kept.contains_key(&self.label) && self.held().is_none())
+    }
+    /// Use the same selective additions, annotations and application order
+    /// in the combined check and in the planned write.
+    pub fn stage(
+        &self,
+        plan: &mut Plan,
+        original: &ConformantDocument,
+        selective: Option<(&ConformantDocument, &mut Additions)>,
+    ) -> Result<Vec<Dropped>> {
+        if let Some((full, additions)) = selective {
+            additions.for_proposal(full.document(), self)?;
+            additions.apply(plan)?;
+        }
+        let (writes, dropped) = self.carry(original)?;
+        plan.batch(writes)?;
+        Ok(dropped)
     }
     /// The writes with the author's annotations carried into each proposed
     /// schema, and those it has no place for. Annotations are what the
@@ -920,6 +1040,8 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
 /// SDK's resolved references, by the entry its target lies in.
 #[derive(Default)]
 pub(super) struct Reach {
+    /// An edit can supply a local $id for a reference with no prior edge.
+    unresolved: bool,
     /// Resolved schema reference sites by operation slot or named schema.
     schema_sites: HashMap<String, Vec<String>>,
     /// By the entry the target lies in (`/schemas/<key>`, `/operations/<key>`):
@@ -960,8 +1082,12 @@ pub(super) fn overlaps(a: &str, b: &str) -> bool {
 }
 impl Reach {
     pub fn of(doc: &Document) -> Result<Self> {
-        let mut reach = Self::default();
-        for (site, target) in additions::references(doc)? {
+        let references = additions::references(doc)?;
+        let mut reach = Self {
+            unresolved: references.unresolved,
+            ..Self::default()
+        };
+        for (site, target) in references.located {
             let mut from = site.split('/').skip(1).map(decode);
             let referrer = match (from.next().as_deref(), from.next(), from.next()) {
                 (Some("schemas"), Some(key), _) => Referrer::Schema(key),
@@ -1008,6 +1134,26 @@ impl Reach {
             .into_iter()
             .map(|(operation, slots)| (operation, slots.into_iter().collect()))
             .collect()
+    }
+
+    fn outputs(&self, paths: &[&str]) -> BTreeSet<String> {
+        let mut outputs = BTreeSet::new();
+        // Direct writes to operation outputs and references to writes
+        // through schemas or other operations in the new graph.
+        for path in paths {
+            if let Some(op) = path
+                .strip_prefix("/operations/")
+                .and_then(|v| v.strip_suffix("/output"))
+            {
+                outputs.insert(decode(op));
+            }
+        }
+        for (op, slots) in self.operations(paths) {
+            if slots.iter().any(|s| s == "output") {
+                outputs.insert(op);
+            }
+        }
+        outputs
     }
 
     /// Does an existing binding reach this entry, through its operation or
@@ -1130,6 +1276,174 @@ fn vouched(pull: &Pulled, doc: &Document, source: &str, check: Option<&Reach>) -
     v
 }
 
+/// A proposal can add a path to another proposal's writes. Check the
+/// outputs jointly touched by the selected edits in the resulting graph.
+/// Keep these findings separate from verdicts about individual proposals.
+pub(super) fn guard_combinations(
+    rows: &mut [Row],
+    doc: &Document,
+    original: &ConformantDocument,
+    before: &Reach,
+    mut flags: Vec<&str>,
+    remaining: &mut usize,
+) -> Result<()> {
+    if flags.is_empty() {
+        // A hypothetical write must not replace a valid check or keep
+        // with a refusal. Never advertise unverified changes for bulk use.
+        flags.push("");
+        // Keep the charges for any findings retained before a preview stops.
+        if assess_selection(rows, doc, original, before, flags, remaining, true).is_err() {
+            for pull in rows.iter_mut().filter_map(|row| row.pulled.as_mut()) {
+                for proposal in &mut pull.proposals {
+                    if proposal.selected(&[""], &pull.kept) {
+                        proposal.joint = Some(JointHold::PreviewUnavailable);
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+    assess_selection(rows, doc, original, before, flags, remaining, false)
+}
+
+fn assess_selection(
+    rows: &mut [Row],
+    doc: &Document,
+    original: &ConformantDocument,
+    before: &Reach,
+    flags: Vec<&str>,
+    remaining: &mut usize,
+    preview: bool,
+) -> Result<()> {
+    if !flags.contains(&"") {
+        return Ok(());
+    }
+    let mut rechecking = false;
+    // Removing one atomic proposal may change the safety of the remaining
+    // set. Each repeat excludes at least one more bulk proposal.
+    loop {
+        let mut selected = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let Some(p) = &row.pulled else { continue };
+            for (j, q) in p.proposals.iter().enumerate() {
+                if q.selected(&flags, &p.kept) {
+                    selected.push((i, j));
+                }
+            }
+        }
+        // Even one edit can make an unresolved output reference local.
+        // A single mixed proposal may retarget its output to an input
+        // whose identical write another provider classified as breaking.
+        if selected.is_empty() {
+            return Ok(());
+        }
+        if let [(i, j)] = selected.as_slice()
+            && !before.unresolved
+            && rows[*i].pulled.as_ref().unwrap().proposals[*j]
+                .breaking_peers
+                .is_empty()
+        {
+            return Ok(());
+        }
+        if rechecking {
+            reserve(remaining, doc.as_bytes().len())?;
+        }
+        rechecking = true;
+        let mut candidate = Plan::new(doc);
+        for source in selected.chunk_by(|a, b| a.0 == b.0) {
+            let p = rows[source[0].0].pulled.as_ref().unwrap();
+            if preview {
+                candidate.doc = p.additions.read_into(&candidate.doc);
+            }
+            // All proposal writes name complete schema slots, named schemas,
+            // or binding/source data. Distinct paths cannot contain one another.
+            // Prepare the comparison document in one edit for disjoint writes.
+            // Preserve ordering if a proposal requires a selective addition or
+            // if several proposals address the same slot.
+            let mut seen = HashSet::new();
+            let separate = p.selective_snapshot.is_some()
+                || source
+                    .iter()
+                    .any(|&(_, j)| p.proposals[j].writes.iter().any(|(at, _)| !seen.insert(at)));
+            if separate {
+                let mut additions = p.additions.clone();
+                for &(_, j) in source {
+                    p.proposals[j].stage(
+                        &mut candidate,
+                        original,
+                        p.selective_snapshot
+                            .as_ref()
+                            .map(|full| (full, &mut additions)),
+                    )?;
+                }
+            } else {
+                let mut writes = Vec::new();
+                for &(_, j) in source {
+                    writes.extend(p.proposals[j].carry(original)?.0);
+                }
+                candidate.batch(writes)?;
+            }
+        }
+        let after = candidate.doc;
+        let reach = Reach::of(&after)?;
+        let mut by_output = BTreeMap::<String, Vec<(usize, usize, bool)>>::new();
+        for (i, j) in selected {
+            let q = &rows[i].pulled.as_ref().unwrap().proposals[j];
+            let paths: Vec<_> = q.writes.iter().map(|(path, _)| path.as_str()).collect();
+            // Trace an agreed breaking write once, even when many outputs reach it.
+            let peer_paths: Vec<_> = q.breaking_peers.iter().map(|&index| paths[index]).collect();
+            let peers = reach.outputs(&peer_paths);
+            for op in reach.outputs(&paths) {
+                reserve(remaining, size_of::<(usize, usize, bool)>() + op.len())?;
+                let breaking_peer = peers.contains(&op);
+                by_output.entry(op).or_default().push((i, j, breaking_peer));
+            }
+        }
+        let contexts = (
+            profile::ComparisonContext::new(doc.value().clone()),
+            profile::ComparisonContext::new(after.value().clone()),
+        );
+        let mut held = false;
+        for (op, contributors) in by_output {
+            // Only skip singly touched outputs assessed against the old graph.
+            if let [(i, j, false)] = contributors.as_slice() {
+                let q = &rows[*i].pulled.as_ref().unwrap().proposals[*j];
+                if q.affected
+                    .iter()
+                    .any(|a| a.operation == op && a.slots.iter().any(|s| s == "output"))
+                {
+                    continue;
+                }
+            }
+            let mut a = Affected::new(op, vec!["output".into()]);
+            ProposalEdit::assess(&mut a, doc, &after, &contexts);
+            for (i, j, breaking_peer) in contributors {
+                let q = &mut rows[i].pulled.as_mut().unwrap().proposals[j];
+                // A breaking proposal can become output-relevant only in
+                // the combined graph. The kind's classification still holds.
+                if !flags.contains(&q.label.as_str())
+                    && (a.output_verdict != profile::Verdict::Compatible
+                        || q.change == Some(Change::Breaking)
+                        || breaking_peer)
+                {
+                    if !matches!(&q.joint, Some(JointHold::Output(_,prior)) if *prior >= a.output_verdict)
+                    {
+                        q.joint = Some(if a.output_verdict == profile::Verdict::Compatible {
+                            JointHold::Breaking(a.operation.clone())
+                        } else {
+                            JointHold::Output(a.operation.clone(), a.output_verdict)
+                        });
+                    }
+                    held = true;
+                }
+            }
+        }
+        if !held {
+            return Ok(());
+        }
+    }
+}
+
 /// A proposal is contested when another source pulled in the same run
 /// proposes a different value for one of its writes, or stands behind what
 /// it changes: reports the entry current, adds it, or realizes an operation
@@ -1138,9 +1452,11 @@ fn vouched(pull: &Pulled, doc: &Document, source: &str, check: Option<&Reach>) -
 pub(super) fn contests(
     rows: &mut [Row],
     doc: &Document,
-    check: Option<&Reach>,
+    graph: &Reach,
+    checking: bool,
     remaining: &mut usize,
 ) -> Result<()> {
+    let check = checking.then_some(graph);
     let mut owners: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         if let Some(p) = &row.pulled {
@@ -1174,17 +1490,16 @@ pub(super) fn contests(
                 rest.iter().any(|(_, _, v)| !context::same(first.2, *v))
             })
         };
-        if !differ(&writes) {
-            continue;
+        if differ(&writes) {
+            writes.retain(|&(i, j, _)| {
+                let p = rows[i].pulled.as_ref().unwrap();
+                if p.outside(&p.proposals[j].label) {
+                    outside.push((i, j));
+                    return false;
+                }
+                true
+            });
         }
-        writes.retain(|&(i, j, _)| {
-            let p = rows[i].pulled.as_ref().unwrap();
-            if p.outside(&p.proposals[j].label) {
-                outside.push((i, j));
-                return false;
-            }
-            true
-        });
         if differ(&writes) {
             let sources: BTreeSet<_> = writes
                 .iter()
@@ -1195,6 +1510,29 @@ pub(super) fn contests(
                     .into_iter()
                     .map(|(i, j, _)| ((i, j), sources.clone())),
             );
+        } else if writes.len() > 1
+            && writes.iter().any(|(i, j, _)| {
+                rows[*i].pulled.as_ref().unwrap().proposals[*j].change == Some(Change::Breaking)
+            })
+        {
+            // Agreement on the value is distinct from agreement on safety.
+            let output = graph.outputs(&[&path]).into_iter().next();
+            let owners: Vec<_> = writes.into_iter().map(|(i, j, _)| (i, j)).collect();
+            for (i, j) in owners {
+                let q = &mut rows[i].pulled.as_mut().unwrap().proposals[j];
+                if q.change == Some(Change::Breaking) {
+                    continue;
+                }
+                if let Some(op) = &output {
+                    if q.held().is_none() {
+                        reserve(remaining, op.len())?;
+                        q.joint = Some(JointHold::Breaking(op.clone()));
+                    }
+                } else if let Some(index) = q.writes.iter().position(|(at, _)| *at == path) {
+                    reserve(remaining, size_of::<usize>())?;
+                    q.breaking_peers.push(index);
+                }
+            }
         }
     }
     let stands: Vec<_> = rows
@@ -1261,6 +1599,8 @@ mod tests {
             outside_conflict: false,
             carries: String::new(),
             compatibility: vec![],
+            joint: None,
+            breaking_peers: Vec::new(),
         };
         let mut budget = size_of::<String>() + 1;
         let reach = Reach::default();

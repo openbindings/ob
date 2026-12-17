@@ -953,6 +953,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
     let mut affected = Vec::new();
     let mut contested = Vec::new();
     let mut compatibility = Vec::new();
+    let mut review = Vec::new();
     for item in &p.proposals {
         for a in &item.affected {
             let mut fields = vec![
@@ -974,6 +975,25 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
                 ("entry", Json::string(&item.label)),
                 ("sources", strings(&item.contested)),
             ]));
+        }
+        // Preserve the individual verdicts. A finding about the proposed
+        // document can differ even when each edit alone was compatible.
+        if let Some(hold) = &item.joint {
+            let mut row = vec![("entry", Json::string(&item.label))];
+            match hold {
+                proposal::JointHold::Breaking(op) => {
+                    row.push(("operation", Json::string(op)));
+                    row.push(("reason", Json::string("breaking")));
+                }
+                proposal::JointHold::Output(op, verdict) => {
+                    row.push(("operation", Json::string(op)));
+                    row.push(("reason", Json::string(verdict_name(*verdict))));
+                }
+                proposal::JointHold::PreviewUnavailable => {
+                    row.push(("reason", Json::string("preview-unavailable")));
+                }
+            }
+            review.push(Json::Object(row));
         }
         for j in &item.compatibility {
             compatibility.push(Json::Object(vec![
@@ -1022,6 +1042,9 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    if !review.is_empty() {
+        fields.push(("jointReview", Json::Array(review)));
+    }
     if mode == Mode::Check {
         let passed: Vec<_> = p
             .report
@@ -1114,7 +1137,7 @@ fn kept_proposals(p: &Pulled) -> impl Iterator<Item = (&String, &Comparison)> {
         .iter()
         .filter(|(label, _)| !p.applied.contains(label))
 }
-fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static str {
+pub(super) fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static str {
     use openbindings_schema_comparison::Verdict;
     match verdict {
         Verdict::Compatible => "compatible",
@@ -1646,6 +1669,38 @@ fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String
             series(&incompatible)
         ));
     }
+    if let Some(proposal) = proposal {
+        match &proposal.joint {
+            Some(proposal::JointHold::Breaking(op)) => judged.push_str(&format!(
+                "; a source classifies this change affecting {}'s output as breaking",
+                text::visible(op)
+            )),
+            Some(proposal::JointHold::Output(op, verdict)) => judged.push_str(&format!(
+                "; resulting output compatibility for {} is {}",
+                text::visible(op),
+                verdict_name(*verdict)
+            )),
+            Some(proposal::JointHold::PreviewUnavailable) => {
+                judged.push_str("; resulting output compatibility could not be assessed")
+            }
+            None => {}
+        }
+        let uncertain: Vec<_> = proposal
+            .unverified_outputs()
+            .map(|a| a.operation.clone())
+            .collect();
+        if !uncertain.is_empty() {
+            judged.push_str(&format!(
+                "; output compatibility is indeterminate for {}",
+                series(&uncertain)
+            ));
+            if proposal.unverified_outputs().any(|a| a.drops_unique_items) {
+                judged.push_str(". The proposal drops the uniqueness rule. Check whether callers could receive duplicate items");
+            } else {
+                judged.push_str(". The comparison could not establish that the new output satisfies the current contract");
+            }
+        }
+    }
     if e.message().is_some()
         && let Some((Risk::Removes(slots), operations)) = proposal.and_then(ProposalEdit::held)
     {
@@ -1972,6 +2027,10 @@ struct Steps {
     contested: Contested,
     /// Whether a plain --apply would leave a kept proposal or one named in a dry run.
     held_back: bool,
+    /// A bulk command must preserve the set of sources that made an
+    /// output hold necessary, even when one has no eligible changes.
+    joint_review: bool,
+    reviewed: Vec<usize>,
     proposals: Vec<String>,
     prune: Vec<String>,
     prune_count: usize,
@@ -2205,12 +2264,16 @@ impl Steps {
         // A plain --apply leaves a proposal it holds back (choices 59, 74,
         // 75 and 77); each gets its own --apply=<entry>, and the hint for
         // --apply then speaks of the other proposals.
+        if !p.proposals.is_empty() {
+            self.reviewed.push(self.read.len());
+        }
         let mut left = false;
         for item in &p.proposals {
             if !item.contested.is_empty() {
                 continue;
             }
-            if p.outside(&item.label) {
+            self.joint_review |= item.joint.is_some();
+            if p.outside(&item.label) && item.joint.is_none() {
                 self.held_back |= p.kept.contains_key(&item.label) || item.held().is_some();
                 continue;
             }
@@ -2334,7 +2397,16 @@ impl Steps {
     /// would apply, and each that contests a proposal of one of them, so the
     /// command leaves what this run left and takes no side (the pull page).
     fn apply_to(&self) -> Vec<String> {
+        // Preserve providers of held proposals and any contesting sources.
+        // Do not widen a proposal hint to unrelated additions-only sources.
         let mut named: BTreeSet<&str> = self.proposals.iter().map(String::as_str).collect();
+        if self.joint_review {
+            named.extend(
+                self.reviewed
+                    .iter()
+                    .map(|&index| self.read[index].0.as_str()),
+            );
+        }
         let mut pending: Vec<&str> = named.iter().copied().collect();
         while let Some(key) = pending.pop() {
             let contesting = self.read.iter().filter(|(read, _)| read == key);
@@ -2415,12 +2487,16 @@ impl Steps {
             || self.named.iter().any(|step| step.held.is_some())
             || self.read.iter().any(|(_, sources)| !sources.is_empty());
         if !self.proposals.is_empty() {
-            let command = command(&self.apply_to(), "--apply");
-            let proposals = if leaves {
-                "the other proposals"
-            } else {
-                "every proposal"
-            };
+            let keys = self.apply_to();
+            let command = command(&keys, "--apply");
+            let proposals =
+                if self.joint_review && self.additions.iter().any(|key| keys.contains(key)) {
+                    "eligible proposals and additions from these sources"
+                } else if leaves {
+                    "the other proposals"
+                } else {
+                    "every proposal"
+                };
             let step = if replacement_preview {
                 format!(
                     "write the replacement first, then run {command} to apply {proposals}, or use --apply=<entry> for the named ones"

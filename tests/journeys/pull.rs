@@ -1521,9 +1521,6 @@ fn apply_the_proposal_for_a_shared_page_and_its_schemas() {
         };
         j.file(DOC, before.to_string());
         let check = j.run(&["source", "pull", DOC, "--check"], 1);
-        check.says(&[&format!(
-            "ob source pull {DOC} desk --apply applies every proposal"
-        )]);
         assert!(!check.err.contains("contested"), "{}", check.err);
         let report = j
             .run(&[&pull[..], &["--check", "-Fjson"]].concat(), 1)
@@ -1554,6 +1551,9 @@ fn apply_the_proposal_for_a_shared_page_and_its_schemas() {
             .iter()
             .map(|entry| format!("--apply={entry}"))
             .collect();
+        for flag in &named_flags {
+            check.says(&[&format!("ob source pull {DOC} desk {flag}")]);
+        }
         let named_args: Vec<_> = pull
             .into_iter()
             .chain(named_flags.iter().map(String::as_str))
@@ -1564,6 +1564,12 @@ fn apply_the_proposal_for_a_shared_page_and_its_schemas() {
         assert_eq!(preview["sources"][0]["appliedProposals"], json!(named));
         assert_eq!(j.obi(), before);
         j.run(&[&pull[..], &["--apply"]].concat(), 0);
+        assert_eq!(j.obi()["operations"], before["operations"]);
+        assert_eq!(
+            j.obi()["schemas"]["desk.Page"],
+            before["schemas"]["desk.Page"]
+        );
+        j.run(&named_args, 0);
         j.run(&["source", "pull", DOC, "--check"], 0);
         validate(&j);
         let mut expected = before;
@@ -1610,10 +1616,11 @@ fn apply_schema_repairs_together_or_one_binding_at_a_time() {
     doc["sources"]["desk"]["x-ob-pull"] = json!({"prefix":"desk."});
     j.file(DOC, doc.to_string());
     let pull = ["source", "pull", DOC, "desk"];
-    j.run(&["source", "pull", DOC, "--check"], 1).says(&[
-        &format!("ob source pull {DOC} desk --apply applies every proposal"),
-        "--apply=<entry> the named ones",
-    ]);
+    let check = j.run(&["source", "pull", DOC, "--check"], 1);
+    let flags = ["A", "B", "C", "D"].map(|name| format!("--apply=bindings/desk.read{name}.desk"));
+    for flag in &flags {
+        check.says(&[&format!("ob source pull {DOC} desk {flag}")]);
+    }
     let report = j
         .run(&[&pull[..], &["--check", "-Fjson"]].concat(), 1)
         .json();
@@ -1637,6 +1644,12 @@ fn apply_schema_repairs_together_or_one_binding_at_a_time() {
         ]);
     assert_eq!(j.obi(), doc);
     j.run(&[&pull[..], &["--apply"]].concat(), 0);
+    assert_eq!(j.obi()["operations"], doc["operations"]);
+    let together: Vec<_> = pull
+        .into_iter()
+        .chain(flags.iter().map(String::as_str))
+        .collect();
+    j.run(&together, 0);
     j.run(&["source", "pull", DOC, "--check"], 0);
     let mut expected = doc.clone();
     expected["schemas"]["desk.A"] = json!({"type":"object","properties":{

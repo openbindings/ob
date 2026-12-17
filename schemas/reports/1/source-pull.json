@@ -196,6 +196,28 @@
                       ]
                     }
                   },
+                  "jointReview": {
+                    "description": "One reason per proposal held for review by the bulk selection check. Individual compatibility verdicts remain separate.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {"type": "string"},
+                        "operation": {"type": "string"},
+                        "reason": {
+                          "enum": [
+                            "breaking",
+                            "incompatible",
+                            "indeterminate",
+                            "preview-unavailable"
+                          ]
+                        }
+                      },
+                      "required": ["entry", "reason"],
+                      "if": {"properties": {"reason": {"const": "preview-unavailable"}}},
+                      "else": {"required": ["operation"]}
+                    }
+                  },
                   "droppedAnnotations": {
                     "type": "array",
                     "items": {
