@@ -1635,6 +1635,130 @@ fn partial_selection_brings_proposal_dependencies() {
         json!({"source":"s","operation":"old","idempotent":true,"data":null})
     );
 }
+/// Additions whose keys a JSON Pointer escapes: a reference spells `K/Def`
+/// as `K~1Def`, the literal key `K~1Def` as `K~01Def`, and `T~Chain` as
+/// `T~0Chain`. `K/Def` reaches `Leaf` through `T~Chain`; nothing needs
+/// `Spare`. The binding `<op>.s` adds `op`, whose output refers to `target`,
+/// and `o` adds `other`, which refers to nothing.
+fn escaped_doc(op: &str, target: &str) -> Value {
+    let binding = format!("{op}.s");
+    let mut additions = json!({
+        "operations":{"other":{}},
+        "schemas":{"K/Def":{"$ref":"#/schemas/T~0Chain"},"T~Chain":{"items":{"$ref":"#/schemas/Leaf"}},"Leaf":{"type":"string"},"K~1Def":{"type":"integer"},"Spare":{"type":"boolean"}},
+        "bindings":{"o":{"operation":"other","source":"s"}}});
+    additions["operations"][op] = json!({"output":{"$ref":target}});
+    additions["bindings"][binding.as_str()] = json!({"operation":op,"source":"s"});
+    let report = json!({"added":[{"binding":binding,"operation":op},{"binding":"o","operation":"other"}],"exhaustive":true});
+    json!({"openbindings":"0.2.0","operations":{"old":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}})
+}
+const ESCAPED_OFFERS: [&str; 5] = ["K/Def", "K~1Def", "Leaf", "Spare", "T~Chain"];
+/// The keys of one of `doc`'s maps, sorted.
+fn keys(doc: &Value, map: &str) -> Vec<String> {
+    let mut keys: Vec<_> = doc[map]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect();
+    keys.sort();
+    keys
+}
+/// A schema reference is a JSON Pointer, which spells `/` in a key as `~1`
+/// and `~` as `~0`. The pull writes the schema a reference resolves to and
+/// what that refers to in turn, from an operation under an escaped key too,
+/// and leaves every other offer as unneeded, the key a pointer read without
+/// unescaping would name among them: whether --add names the binding or the
+/// pull adds every binding.
+#[test]
+fn escaped_references_bring_the_schemas_they_resolve_to() {
+    let s = Session::new();
+    for (op, target, expected) in [
+        ("new", "#/schemas/Leaf", &["Leaf"][..]),
+        ("a/b", "#/schemas/Leaf", &["Leaf"][..]),
+        ("new", "#/schemas/T~0Chain", &["Leaf", "T~Chain"][..]),
+        ("new", "#/schemas/K~1Def", &["K/Def", "Leaf", "T~Chain"][..]),
+        ("a/b", "#/schemas/K~1Def", &["K/Def", "Leaf", "T~Chain"][..]),
+        ("new", "#/schemas/K~01Def", &["K~1Def"][..]),
+    ] {
+        let binding = format!("{op}.s");
+        for named in [false, true] {
+            s.put("doc", &escaped_doc(op, target).to_string());
+            let mut args = vec!["pull", "doc", "s"];
+            if named {
+                args.extend(["--add", binding.as_str()]);
+            }
+            let r = s.cmd(&args);
+            let case = format!(
+                "{op} refers to {target}, named: {named}\n{}{}",
+                r.stdout, r.stderr
+            );
+            assert_eq!(r.code, 0, "{case}");
+            let d = s.doc();
+            assert_eq!(keys(&d, "schemas"), expected, "{case}");
+            assert_eq!(
+                d["operations"][op]["output"],
+                json!({"$ref": target}),
+                "{case}"
+            );
+            let mut operations = vec!["old", op];
+            let mut bindings = vec![binding.as_str()];
+            if !named {
+                operations.push("other");
+                bindings.push("o");
+            }
+            operations.sort();
+            bindings.sort();
+            assert_eq!(keys(&d, "operations"), operations, "{case}");
+            assert_eq!(keys(&d, "bindings"), bindings, "{case}");
+            let mut warned: Vec<_> = r
+                .stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("warning: s returned "))
+                .filter_map(|line| {
+                    line.strip_suffix(
+                        ", which no added binding or proposal needs; it was not written",
+                    )
+                })
+                .collect();
+            warned.sort();
+            let unneeded: Vec<_> = ESCAPED_OFFERS
+                .into_iter()
+                .filter(|key| !expected.contains(key))
+                .map(|key| format!("schemas/{key}"))
+                .collect();
+            assert_eq!(warned, unneeded, "{case}");
+        }
+    }
+}
+/// A proposal --apply names brings the escaped schema its reference
+/// resolves to, with what that refers to, and no other offer.
+#[test]
+fn an_applied_proposal_brings_the_escaped_schema_it_refers_to() {
+    let s = Session::new();
+    for (target, expected) in [
+        ("#/schemas/Leaf", &["Leaf"][..]),
+        ("#/schemas/T~0Chain", &["Leaf", "T~Chain"][..]),
+        ("#/schemas/K~1Def", &["K/Def", "Leaf", "T~Chain"][..]),
+        ("#/schemas/K~01Def", &["K~1Def"][..]),
+    ] {
+        let mut doc = escaped_doc("new", "#/schemas/Spare");
+        doc["bindings"] = json!({"existing":{"source":"s","operation":"old"}});
+        doc["sources"]["s"]["data"]["result"]["report"]["existing"] = json!([{"binding":"existing","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":target}}}]);
+        s.put("doc", &doc.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/existing"]);
+        let case = format!("proposal refers to {target}\n{}{}", r.stdout, r.stderr);
+        assert_eq!(r.code, 0, "{case}");
+        let d = s.doc();
+        assert_eq!(
+            d["operations"]["old"]["output"],
+            json!({"$ref": target}),
+            "{case}"
+        );
+        assert_eq!(keys(&d, "schemas"), expected, "{case}");
+        assert_eq!(keys(&d, "operations"), ["old"], "{case}");
+        assert_eq!(keys(&d, "bindings"), ["existing"], "{case}");
+    }
+}
 #[test]
 fn shared_breaking_proposal_and_source_data_removal() {
     let s = Session::new();
