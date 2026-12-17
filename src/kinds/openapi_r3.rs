@@ -18,16 +18,37 @@ use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
 };
 use openbindings_openapi::{
-    DirectLoopback, Error, KIND_30, KIND_31, KIND_32, OpenApi, Options, Transport,
+    DirectLoopback, Error, KIND_30, KIND_31, KIND_32, KIND_32_R4, OpenApi, Options, Transport,
 };
 use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
+/// The kind each edition selects: what a description added or refreshed
+/// without --kind gets.
 pub const EDITIONS: [(Edition, &str); 3] = [
     (Edition::OpenApi32, KIND_32),
     (Edition::OpenApi31, KIND_31),
     (Edition::OpenApi30, KIND_30),
 ];
+
+/// Kinds a source has only by its exact name. No description selects one,
+/// and ob never moves a stored source to or from one: a refresh, pull or
+/// apply keeps the kind the source names.
+pub const EXACT_ONLY: [(Edition, &str); 1] = [(Edition::OpenApi32, KIND_32_R4)];
+
+/// Every kind ob supports, and the edition each reads, in `ob kind`'s order.
+fn kinds() -> impl Iterator<Item = (Edition, &'static str)> {
+    EDITIONS.into_iter().chain(EXACT_ONLY)
+}
+
+/// The supported kind spelled `kind`, and the edition it reads.
+pub(super) fn known(kind: &str) -> Option<(Edition, &'static str)> {
+    kinds().find(|(_, supported)| *supported == kind)
+}
+
+pub(super) fn exact_only(kind: &str) -> bool {
+    EXACT_ONLY.iter().any(|(_, exact)| *exact == kind)
+}
 
 pub fn edition_names(conjunction: &str) -> String {
     let editions: Vec<_> = EDITIONS
@@ -42,7 +63,7 @@ pub fn edition_names(conjunction: &str) -> String {
 }
 
 pub(super) fn supports(kind: &str) -> bool {
-    EDITIONS.iter().any(|(_, supported)| *supported == kind)
+    known(kind).is_some()
 }
 
 /// The limits ob gives the OpenAPI kinds for documents and pull results (OA31-112).
@@ -514,18 +535,25 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
     let coverage = coverage::rule();
     let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
-    for (_, kind) in EDITIONS {
+    for (edition, kind) in kinds() {
         let explain = api.clone();
         let preflight = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
+        let querystring = edition == Edition::OpenApi32;
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
             .with_invoker(Rc::new(Observed(api.clone())), 0)
             .with_finding_explanation(findings::explain)
             .with_description_reader(reader.clone())
-            .marked_preview()
-            .marked_one_value()
+            .marked_preview();
+        // An exact-only kind can answer one input with an output per record.
+        let provider = if exact_only(kind) {
+            provider.marked_one_input()
+        } else {
+            provider.marked_one_value()
+        };
+        let provider = provider
             // OA31-128 binds credentials to their origin. The adapter's preflight
             // examines the description without entering its transport.
             .marked_bound_credentials()
@@ -549,7 +577,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_target_input(Rc::new(move |_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],
-                    what: if kind == KIND_32 {
+                    what: if querystring {
                         "the native HTTP request: path, query, querystring, header, cookie and body"
                             .into()
                     } else {

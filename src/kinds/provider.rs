@@ -383,6 +383,7 @@ pub struct Provider {
     protect_input: Option<ProtectInput>,
     preview: bool,
     one_value: bool,
+    one_input: bool,
     credentials_bound: bool,
     local_preflight: bool,
     own_errors: bool,
@@ -519,6 +520,7 @@ impl Provider {
             protect_input: None,
             preview: false,
             one_value: false,
+            one_input: false,
             credentials_bound: false,
             local_preflight: false,
             own_errors: false,
@@ -544,6 +546,15 @@ impl Provider {
     #[must_use]
     pub(super) fn marked_one_value(mut self) -> Self {
         self.one_value = true;
+        self.one_input = true;
+        self
+    }
+
+    /// Mark built-in support whose calls take one input value and may
+    /// answer it with any number of output values.
+    #[must_use]
+    pub(super) fn marked_one_input(mut self) -> Self {
+        self.one_input = true;
         self
     }
 
@@ -552,6 +563,13 @@ impl Provider {
     /// for a delegate's kind ob cannot judge it.
     pub fn one_value_per_call(&self) -> bool {
         self.one_value
+    }
+
+    /// Whether ob knows a call under this kind takes one input value,
+    /// whatever it answers with. As for [Provider::one_value_per_call],
+    /// only built-in support can say so.
+    pub fn one_input_per_call(&self) -> bool {
+        self.one_input
     }
 
     #[must_use]

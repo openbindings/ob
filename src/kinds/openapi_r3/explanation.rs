@@ -737,6 +737,9 @@ impl Hop {
                 Some("response-body-incomplete")
             }
             Some("response body delivery failed") => Some("response-body-delivery"),
+            // Only a response observed with a prefix ends with these.
+            Some("invalid or incomplete gzip response") => Some("response-body-coding"),
+            Some("response observation stopped") => Some("response-observation-stopped"),
             _ => None,
         }
     }
@@ -763,6 +766,10 @@ fn transport_hint(
         )),
         Some("response body delivery failed") => Some(format!(
             "the status arrived and reading the content failed. {}",
+            Exchange::response_facts().repeat_hint
+        )),
+        Some("invalid or incomplete gzip response") => Some(format!(
+            "the status arrived, but its gzip content was invalid or incomplete; any output shown came before that point. {}",
             Exchange::response_facts().repeat_hint
         )),
         Some("connection refused")

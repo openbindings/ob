@@ -1270,6 +1270,66 @@ fn write_call(
 
 const INVOKE: &[&str] = &["invoke", "call.obi.json", "read", "--timeout", "8s"];
 
+/// ob invoke prints the first record's value, one line, before the body
+/// ends: the server holds back the second record, and the end, until the
+/// test has read that line. An ob that waited for the end would print
+/// nothing before the server gave up and cut the body short.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn invoke_prints_each_record_of_the_record_kind_before_the_body_ends() {
+    use std::io::{BufRead, BufReader, Read};
+    let work = Work::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        Request::read(&stream);
+        let chunk = |stream: &mut std::net::TcpStream, part: &[u8]| {
+            write!(stream, "{:x}\r\n", part.len()).unwrap();
+            stream.write_all(part).unwrap();
+            stream.write_all(b"\r\n").unwrap();
+            stream.flush().unwrap();
+        };
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/jsonl\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        chunk(&mut stream, b"{\"n\":2}\n");
+        // Without the test's word, end the connection with the body cut short.
+        if gate.recv_timeout(Duration::from_secs(10)).is_ok() {
+            chunk(&mut stream, b"{\"n\":5}\n");
+            stream.write_all(b"0\r\n\r\n").unwrap();
+        }
+    });
+    let records = json!({"application/jsonl":{"itemSchema":{
+        "type":"object","properties":{"n":{"type":"integer"}}}}});
+    let operation = json!({"operationId":"read",
+        "responses":{"200":{"description":"Records","content":records}}});
+    let doc = document(
+        openbindings_openapi::KIND_32_R4,
+        json!({"document":api("3.2.0", &origin, json!({"/read":{"get":operation}}))}),
+        json!({"path":"/read","method":"get","output":"$sum(n)"}),
+    );
+    work.file("call.obi.json", doc.to_string());
+    let mut child = work
+        .ob(INVOKE)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    assert_eq!(first, "2\n");
+    release.send(()).unwrap();
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    let output = child.wait_with_output().unwrap();
+    expect(&output, 0);
+    assert_eq!(rest, "5\n");
+    server.join().unwrap();
+}
+
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
@@ -3239,6 +3299,75 @@ fn replacement_preview_summarises_server_and_kind_changes() {
             format!("kind changed from {KIND_31} to {KIND_30}"),
             format!("server changed from {old} to {new}")
         ])
+    );
+}
+
+/// local.openapi-3.2.r4 is chosen only by its exact name. A 3.2
+/// description added without --kind gets local.openapi-3.2.r3, and --kind
+/// selects r4. A refresh, with or without a pull, and a pull keep the kind
+/// each source names. A refresh to another edition is refused for an r4
+/// source, writing nothing, until --kind names a kind deliberately.
+#[test]
+fn the_record_kind_is_chosen_only_by_its_exact_name() {
+    use openbindings_openapi::{KIND_32, KIND_32_R4};
+    let work = Work::new();
+    let server = Some("https://api.example.test/v1");
+    work.file("v32.json", tasks_value("3.2.0", server).to_string());
+    work.file("v31.json", tasks_value("3.1.0", server).to_string());
+    let kind = |doc: &str| written(&work, doc)["sources"]["api"]["kind"].clone();
+    for (doc, named, expected) in [
+        ("plain.obi.json", None, KIND_32),
+        ("records.obi.json", Some(KIND_32_R4), KIND_32_R4),
+    ] {
+        work.run(&["init", doc], 0);
+        let mut add = add_from(doc, "api", "v32.json");
+        add.extend(
+            named
+                .into_iter()
+                .flat_map(|named| ["--kind".to_owned(), named.to_owned()]),
+        );
+        run_owned(&work, &add, 0);
+        assert_eq!(kind(doc), expected);
+        let mut edited = tasks_value("3.2.0", server);
+        edited["info"]["description"] = json!("A change apart from the kind");
+        work.file("v32.json", edited.to_string());
+        for pull in [&[][..], &["--pull"][..]] {
+            let mut refresh = add_from(doc, "api", "v32.json");
+            refresh.push("--replace".into());
+            refresh.extend(pull.iter().map(|option| option.to_string()));
+            let output = run_owned(&work, &refresh, 0);
+            assert!(
+                !notes(&output).contains("kind changed"),
+                "{}",
+                notes(&output)
+            );
+            assert_eq!(kind(doc), expected);
+        }
+        work.run(&["source", "pull", doc, "api"], 0);
+        assert_eq!(kind(doc), expected);
+        work.file("v32.json", tasks_value("3.2.0", server).to_string());
+    }
+    let doc = "records.obi.json";
+    let before = work.read(doc);
+    let mut refresh = add_from(doc, "api", "v31.json");
+    refresh.push("--replace".into());
+    let refused = run_owned(&work, &refresh, 3);
+    assert!(
+        notes(&refused).contains(&format!(
+            "which {KIND_32_R4} does not read, and source api keeps its kind unless --kind names another"
+        )) && notes(&refused).contains(&format!(
+            "hint: review every binding on source api, then give --kind {KIND_31} to change its kind deliberately"
+        )),
+        "{}",
+        notes(&refused)
+    );
+    assert_eq!(work.read(doc), before);
+    refresh.extend(["--kind".into(), KIND_31.into()]);
+    let changed = run_owned(&work, &refresh, 0);
+    assert!(
+        notes(&changed).contains(&format!("kind changed from {KIND_32_R4} to {KIND_31}")),
+        "{}",
+        notes(&changed)
     );
 }
 

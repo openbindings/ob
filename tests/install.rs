@@ -3169,9 +3169,9 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
         "error: mini.text@1 could not read source t through delegate d_0001: its \
          openbindings.source-puller.pullSource answer fails the operation's output schema\n  \
          at /report: required: \"added\" is missing; in oneOf/0 at /, the closest of 2 failing alternatives\n  \
-         at /report/exhaustive: const: the value is not the value the schema requires; in oneOf/0 at /, the closest of 2 failing alternatives; in \
+         at /report/exhaustive: const: the string is not the value the schema requires; in oneOf/0 at /, the closest of 2 failing alternatives; in \
          oneOf/0 at /report, the closest of 2 failing alternatives\n  \
-         at /report/exhaustive: type: the value is not a boolean; in oneOf/0 at /, the closest of 2 failing alternatives\n\
+         at /report/exhaustive: type: the string is not a boolean; in oneOf/0 at /, the closest of 2 failing alternatives\n\
          hint: ask the owner of d_0001 to correct the operation's answer\n"
     );
 }
@@ -3286,6 +3286,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
          local.openapi-3.2.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-3.1.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-3.0.r3   check, pull, invoke    built in (preview)\n\
+         local.openapi-3.2.r4   check, pull, invoke    built in (preview)\n\
          mini.none@1            -                      delegate d_0001\n"
     );
     let kind = s.call(&["kind", "mini.none@1"], 0);
@@ -3299,7 +3300,9 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    assert_eq!(s.json(&["kind"])["kinds"][3]["supports"], json!([]));
+    let delegate = &s.json(&["kind"])["kinds"][4];
+    assert_eq!(delegate["kind"], "mini.none@1");
+    assert_eq!(delegate["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
 }
 /// A delegate ranked below the provider chosen cannot be chosen, so it is

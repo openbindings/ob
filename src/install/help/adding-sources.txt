@@ -20,23 +20,23 @@ terminal, ob prompts from the schema, where a JSON value may be given as
 description the kind's check derives, if any. Write a description of
 your own in your editor.
 
---from reads a description from a URL, a file or standard input and adds
-it under the built-in kind that recognises it. For example, the built-in
-OpenAPI kinds read JSON or YAML and select the kind by its openapi version.
-A --kind must agree. Swagger 2.0 is refused. ob reads a URL with no
-credentials. It takes only a complete 200 response. For a description that
-requires sign-in, use a tool that can sign in and pass its result to --from -.
-The data is the description's JSON value and its location. --location sets that
-location for any --from input. For a URL, the default is the URL that
-served the description after redirects. ob warns of a location with a
-query, which the document stores; of an operation whose
-servers are all relative in a source with no location, where calls ask
-for a base URL; and of files its Path Items come from, whose operations
-cannot be called. A pull can also report schemas it could not carry over
-because they refer to files the description does not hold. To supply the
-files, give a bundle or name each reviewed file with --resource URI=FILE.
-The URI is absolute or relative to --location, without query, fragment,
-@ or =. FILE names a regular local file from your working directory.
+--from reads a description from a URL, a file or standard input and adds it
+under the built-in kind that recognises it. For example, the built-in OpenAPI
+kinds read JSON or YAML and select the kind by its openapi version. A --kind
+must read that version: local.openapi-3.2.r4 is selected only so, and a refresh
+keeps it. Swagger 2.0 is refused. ob reads a URL with no credentials. It takes
+only a complete 200 response. For a description that requires sign-in, use a
+tool that can sign in and pass its result to --from -. The data is the
+description's JSON value and its location. --location sets that location for any
+--from input. For a URL, the default is the URL that served the description
+after redirects. ob warns of a location with a query, which the document stores;
+of an operation whose servers are all relative in a source with no location,
+where calls ask for a base URL; and of files its Path Items come from, whose
+operations cannot be called. A pull can also report schemas it could not carry
+over because they refer to files the description does not hold. To supply the
+files, give a bundle or name each reviewed file with --resource URI=FILE. The
+URI is absolute or relative to --location, without query, fragment, @ or =.
+FILE names a regular local file from your working directory.
 
   ob source add api.obi.json s --from root.yaml \
     --location https://api.example/spec/root.yaml --resource item.json=part.json

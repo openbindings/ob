@@ -7,8 +7,9 @@ from the kind description's source-data schema and calls the delegate's
 checkSource when it provides that operation.
 
 ob reaches a delegate by calling the operations its OBI declares, through
-bindings of a kind ob invokes built in. The built-in OpenAPI kinds carry
-one value each way per call, so an HTTP API they describe can serve
+bindings of a kind ob invokes built in. The built-in OpenAPI kinds take
+one input value per call (local.openapi-3.2.r4 can give several values for
+a successful 2xx sequence response), so an HTTP API they describe can serve
 every operation of the pull job, and the Kind Descriptor and
 preflightBinding operations of the invoke job, but not invokeBinding,
 which exchanges a stream of frames. ob delegate add refuses a registration

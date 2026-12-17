@@ -21,7 +21,8 @@ not fetch or require external schemas for those checks. A binding can
 still refuse values it cannot map or send. For example, an OpenAPI
 binding may require a path parameter or refuse a supplied member
 that has no slot in a member map. A successful call says nothing
-about whether the values satisfy the operation's schemas.
+about whether the values satisfy the operation's schemas. Success means the
+invocation completed. HTTP 202 can end an invocation with work still pending.
 
 To check a value explicitly, use the same document and operation:
 
@@ -59,10 +60,10 @@ context: give --context. A binding that lacks something answers
 CONTEXT_REQUIRED, with a message and the schema of what to supply. A
 binding can ask for new context after the call starts. At a terminal
 ob asks for it, offers to store the answer once used, and tries again.
-ob stores it on the first output or when the attempt ends without a new
-challenge. If the binding asks again, ob leaves that answer out of the store.
-Otherwise, or with --no-input, it stops (exit 3) and gives the
-ob context set command or --context for one call.
+ob stores a used answer on the first output or when the attempt ends
+without a new challenge. If the binding asks again, ob leaves that answer
+out of the store. Otherwise, or with --no-input, it stops (exit 3) and
+gives the ob context set command or --context for one call.
 Ending input at a context question gives CONTEXT_REQUIRED and the challenge.
 Since set replaces what is stored, the hint names the members the stored
 object lacks and those it holds that the challenge does not ask for.

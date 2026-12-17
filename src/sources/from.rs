@@ -268,6 +268,7 @@ pub(super) fn ingest(
             redirected: bytes.redirected.as_deref(),
             key: one(m, "key"),
             named,
+            kept: prior.and_then(|source| source.get("kind")?.as_str()),
             dry_run: preview(m),
             hints: &hints,
         };
@@ -521,6 +522,7 @@ mod tests {
             redirected: Some(&moved),
             key: "ledger",
             named: None,
+            kept: None,
             dry_run: preview(m),
             hints: &Hints(m),
         };
@@ -537,6 +539,80 @@ mod tests {
             .next()
             .unwrap()
             .into()
+    }
+
+    /// A kind only its exact name selects is never a default: a new source
+    /// gets its edition's kind, and --kind selects the exact kind for a
+    /// description of its edition alone. A refresh without --kind keeps
+    /// the stored kind, so neither kind of an edition moves to the other,
+    /// and one that would leave an exact kind's edition is refused rather
+    /// than moved to the new edition's kind. A --kind given is deliberate.
+    #[test]
+    fn an_exact_only_kind_is_selected_and_kept_only_by_name() {
+        use openbindings_openapi::{KIND_31, KIND_32, KIND_32_R4};
+        let m = add(&["doc", "api", "--from", "api.json"]);
+        let reader = crate::installed_kinds::builtins()
+            .description_readers(None)
+            .pop()
+            .unwrap();
+        let ingest = |version: &str, named, kept| {
+            let bytes = format!(
+                r#"{{"openapi":"{version}","info":{{"title":"Ledger","version":"1"}},"servers":[{{"url":"https://ledger.example"}}],"paths":{{}}}}"#
+            );
+            let input = DescriptionInput {
+                from: "api.json",
+                resources: &[],
+                shown: "api.json",
+                bytes: bytes.as_bytes(),
+                size: None,
+                location: None,
+                served: None,
+                moved: None,
+                redirected: None,
+                key: "api",
+                named,
+                kept,
+                dry_run: false,
+                hints: &Hints(&m),
+            };
+            reader
+                .ingest(&input)
+                .map(|ingested| ingested.expect("an OpenAPI description").kind)
+        };
+        for (version, named, kept, kind) in [
+            ("3.2.0", None, None, KIND_32),
+            ("3.2.0", Some(KIND_32_R4), None, KIND_32_R4),
+            ("3.2.0", None, Some(KIND_32_R4), KIND_32_R4),
+            ("3.2.0", None, Some(KIND_32), KIND_32),
+            ("3.2.0", Some(KIND_32), Some(KIND_32_R4), KIND_32),
+            ("3.2.0", Some(KIND_32_R4), Some(KIND_32), KIND_32_R4),
+            ("3.1.0", Some(KIND_31), Some(KIND_32_R4), KIND_31),
+            ("3.1.0", None, Some(KIND_32), KIND_31),
+        ] {
+            assert_eq!(
+                ingest(version, named, kept).unwrap(),
+                kind,
+                "{version} {named:?} {kept:?}"
+            );
+        }
+        let named = ingest("3.1.0", Some(KIND_32_R4), None).unwrap_err();
+        assert!(!named.refused);
+        assert_eq!(
+            named.message,
+            "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.1.r3 reads, not local.openapi-3.2.r4"
+        );
+        let kept = ingest("3.1.0", None, Some(KIND_32_R4)).unwrap_err();
+        assert!(kept.refused);
+        assert_eq!(
+            kept.message,
+            "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.2.r4 does not read, and source api keeps its kind unless --kind names another; nothing was written"
+        );
+        assert_eq!(
+            kept.hints,
+            [
+                "review every binding on source api, then give --kind local.openapi-3.1.r3 to change its kind deliberately"
+            ]
+        );
     }
 
     #[test]
