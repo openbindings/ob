@@ -276,6 +276,8 @@ pub fn observe_attempt<F: Future>(
         record.credentials = Rc::clone(&previous.credentials);
         record.api_keys = Rc::clone(&previous.api_keys);
         record.sent = Rc::clone(&previous.sent);
+        record.last_sent = Rc::clone(&previous.last_sent);
+        record.exchange.get_mut().earlier_sent = previous.last_sent.get();
     });
     CURRENT.scope(record, call)
 }
@@ -306,6 +308,10 @@ struct Record {
     /// parameter, which a response can echo as it echoes a credential.
     /// Never part of the [Exchange] ob reads.
     sent: Rc<RefCell<Vec<String>>>,
+    /// None until a request of the call was sent, then the status its last
+    /// sent request was answered with, if any. Shared across attempts,
+    /// never across calls; nothing of the request itself.
+    last_sent: Rc<Cell<Option<Option<u16>>>>,
 }
 
 pub(super) struct UnconfiguredSource {
@@ -328,6 +334,7 @@ impl Record {
             credential_location: Cell::default(),
             credentials: Rc::default(),
             sent: Rc::default(),
+            last_sent: Rc::default(),
         }
     }
 
@@ -665,6 +672,10 @@ pub struct Exchange {
     pub request: Option<MaskedRequest>,
     /// Dispatched requests of this attempt, including those before a redirect.
     pub sent_requests: Vec<SentRequest>,
+    /// Some when an earlier attempt of the call sent a request, with the
+    /// status the last one was answered with, if any, so a retry that sent
+    /// nothing is not said to be all the call sent.
+    pub earlier_sent: Option<Option<u16>>,
     /// The diagnostics of the response the call ended on, when its kind
     /// gave them: for the OpenAPI kinds, a status the binding does not map
     /// or a response that cannot become a value (OA31-134).
@@ -1038,6 +1049,7 @@ impl Exchange {
             let mut exchange = record.exchange.borrow_mut();
             exchange.request = (hop.dispatched || hop.status.is_some()).then_some(request);
             if let Some(request) = exchange.request.clone() {
+                record.last_sent.set(Some(hop.status));
                 exchange.sent_requests.push(SentRequest {
                     origin,
                     request,
@@ -1223,9 +1235,24 @@ impl Exchange {
             (None, None) => said,
         };
         Some(self.status_line(match last.status {
-            _ if self.unsent().is_some() => {
-                with_failure(format!("nothing was sent to {origin}{through}"))
-            }
+            _ if self.unsent().is_some() => match self.earlier_sent {
+                // Only this retry sent nothing: an earlier attempt's request may have.
+                Some(status) => {
+                    let earlier = match status {
+                        Some(status) => {
+                            format!("an earlier request was answered with status {status}")
+                        }
+                        None => "an earlier request may have been sent".into(),
+                    };
+                    let retry = if last.unconnected() {
+                        "could not connect to"
+                    } else {
+                        "sent nothing to"
+                    };
+                    with_failure(format!("{earlier}. The retry {retry} {origin}{through}"))
+                }
+                None => with_failure(format!("nothing was sent to {origin}{through}")),
+            },
             Some(status) => {
                 let mut answer = format!(
                     "{origin} answered with status {status}{}",
@@ -1447,6 +1474,81 @@ mod tests {
             (none.unsent(), none.said(), none.answered()),
             (None, None, false)
         );
+    }
+
+    /// A retry that sent nothing after an earlier attempt's request was
+    /// answered says the status that request got, when it got one, and
+    /// scopes the failure to the retry, never that nothing was sent. A lone
+    /// attempt, or another call, keeps its words.
+    #[tokio::test]
+    async fn an_unsent_retry_names_what_the_earlier_attempt_sent() {
+        async fn attempt(hop: Hop) -> Exchange {
+            observe_attempt(false, None, async {
+                let request = MaskedRequest {
+                    full: "POST /probe".into(),
+                    preview: None,
+                    without_query: None,
+                };
+                Exchange::record_request(hop, request);
+                Exchange::current().unwrap()
+            })
+            .await
+        }
+        let origin = "http://127.0.0.1:9";
+        let failed = |failure: &str| Hop {
+            failure: Some(failure.into()),
+            ..hop(origin, None, false)
+        };
+        let alone = format!("nothing was sent to {origin}: connection refused");
+        Exchange::observe(false, async {
+            let first = attempt(hop(origin, Some(401), true)).await;
+            assert_eq!(first.earlier_sent, None);
+            for (failure, retry) in [
+                ("connection refused", "could not connect to"),
+                ("proxy settings were rejected", "sent nothing to"),
+            ] {
+                let retried = attempt(failed(failure)).await;
+                assert_eq!(retried.earlier_sent, Some(Some(401)));
+                assert!(retried.unsent().is_some());
+                let said = retried.said().unwrap();
+                assert_eq!(
+                    said,
+                    format!(
+                        "an earlier request was answered with status 401. The retry {retry} {origin}: {failure}"
+                    )
+                );
+                assert!(!said.contains("nothing was sent"), "{said}");
+                let explained = retried.explanation(
+                    Some(&openbindings_invocation::InvocationError::execution_failed()),
+                    false,
+                    None,
+                );
+                assert!(explained.unreached);
+                assert_eq!(explained.words, Some(said));
+            }
+            // A call nested in this one keeps its own record.
+            let nested = observe_call(false, None, attempt(failed("connection refused"))).await;
+            assert_eq!(nested.said(), Some(alone.clone()));
+        })
+        .await;
+        // A status is said only when one was observed.
+        Exchange::observe(false, async {
+            attempt(hop(origin, None, true)).await;
+            let retried = attempt(failed("connection refused")).await;
+            assert_eq!(
+                retried.said(),
+                Some(format!(
+                    "an earlier request may have been sent. The retry could not connect to {origin}: connection refused"
+                ))
+            );
+        })
+        .await;
+        Exchange::observe(false, async {
+            let lone = attempt(failed("connection refused")).await;
+            assert_eq!(lone.earlier_sent, None);
+            assert_eq!(lone.said(), Some(alone.clone()));
+        })
+        .await;
     }
 
     /// A limit of ob's that ended the last request is named in place of the

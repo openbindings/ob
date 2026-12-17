@@ -4001,7 +4001,9 @@ fn terminal(
     let (status, sentence) = match e.code() {
         _ if let Some(answered) = &answered => (1, text::visible(answered).into_owned()),
         _ if explanation.is_some_and(|e| e.unreached) => {
-            (2, format!("{b} could not reach its service"))
+            // This attempt sent nothing, so any request counted is an earlier attempt's.
+            let retried = carrier.is_none() && call.deadline.dispatches.any();
+            (2, format!("{b} {}", unreached(retried)))
         }
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
@@ -4119,6 +4121,15 @@ fn invocation_disclosure(
         )
         .hint("choose another binding or ask the provider to disclose invocation")
     })
+}
+
+/// What ob says of a binding whose attempt sent nothing. After an earlier
+/// attempt of the call sent a request, only the retry is unsent.
+fn unreached(retried: bool) -> &'static str {
+    match retried {
+        true => "could not send the retry",
+        false => "could not reach its service",
+    }
 }
 
 fn provider_cancelled(binding: &str, preflight: bool, dispatched: bool) -> (u8, String) {
@@ -4283,6 +4294,29 @@ mod tests {
         assert!(!discard(&why));
         why.rejected.as_mut().unwrap().held.push("/a".into());
         assert!(discard(&why));
+    }
+
+    /// After an earlier attempt sent a request, an unsent attempt is the
+    /// retry's failure, never the whole call's: the call's dispatch count
+    /// keeps the earlier request and drops the one that never left.
+    #[test]
+    fn an_unsent_retry_is_scoped_to_the_retry() {
+        let request = kinds::MaskedRequest {
+            full: "POST /probe".into(),
+            preview: None,
+            without_query: None,
+        };
+        let attempt =
+            |sent: bool| kinds::dispatch_started("fixture", &request, false, None, || true)(sent);
+        let lone = kinds::Dispatches::default();
+        let retried = kinds::Dispatches::default();
+        runtime().ok().unwrap().block_on(async {
+            lone.observe(async { attempt(false) }).await;
+            retried.observe(async { attempt(true) }).await;
+            retried.observe(async { attempt(false) }).await;
+        });
+        assert_eq!(unreached(lone.any()), "could not reach its service");
+        assert_eq!(unreached(retried.any()), "could not send the retry");
     }
 
     #[test]
