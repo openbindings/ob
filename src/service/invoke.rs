@@ -394,15 +394,15 @@ async fn call(
     loop {
         let op = identify(opts, &proof, control)?;
         let bindings = ordered_bindings(&op);
-        let mut wanted: Vec<_> = bindings
-            .iter()
-            .map(|b| b.source().kind().to_owned())
-            .collect();
-        wanted.sort();
-        wanted.dedup();
         let registry = Rc::new(if proof.uses_native_references() {
-            local_registry(&op, &bindings, opts)?
+            crate::installed_kinds::builtins()
         } else {
+            let mut wanted: Vec<_> = bindings
+                .iter()
+                .map(|b| b.source().kind().to_owned())
+                .collect();
+            wanted.sort();
+            wanted.dedup();
             kinds(wanted).await?
         });
         let invoker = DefaultOperationInvoker::new(registry.as_ref());
@@ -484,9 +484,11 @@ async fn call(
 
 // Never ask delegates to advertise, encode an opening, or look up stored
 // context for a proof whose owners the voluntary protocol cannot carry.
-fn local_registry(op: &Operation, bindings: &[Binding], opts: &Options<'_>) -> Result<Registry> {
-    let registry = crate::installed_kinds::builtins();
-    let named = named_bindings(&registry, op, bindings, opts)?;
+fn check_local_providers(
+    registry: &Registry,
+    bindings: &[Binding],
+    named: &[String],
+) -> Result<()> {
     for b in bindings
         .iter()
         .filter(|b| named.is_empty() || named.iter().any(|key| key == b.key()))
@@ -507,7 +509,7 @@ fn local_registry(op: &Operation, bindings: &[Binding], opts: &Options<'_>) -> R
                        references, nothing sent";
         return Err(crate::native::unsupported(message.into()).into());
     }
-    Ok(registry)
+    Ok(())
 }
 
 fn identify(
@@ -1195,6 +1197,9 @@ async fn select<'a, 'ctx: 'a>(
     let opts = context.opts;
     let deadline = context.deadline;
     let named = named_bindings(registry, op, &bindings, opts)?;
+    if op.document().uses_native_references() {
+        check_local_providers(registry, &bindings, &named)?;
+    }
     if named.is_empty()
         && let [binding] = bindings.as_slice()
         && let Some(provider) = registry.for_invoke(binding.source().kind())
@@ -1214,13 +1219,7 @@ async fn select<'a, 'ctx: 'a>(
     }
     let mut passed_over = String::new();
     let binding = if !named.is_empty() {
-        let selected = select_named(registry, op, context, &named, &mut passed_over).await?;
-        invoker
-            .select(
-                op.document(),
-                &OperationAddress::Binding(selected.key().into()),
-            )
-            .map_err(|e| selection_error(registry, op, opts, &named, e.code()))?
+        select_named(registry, op, context, &named, &mut passed_over).await?
     } else if bindings.len() > 1
         && bindings
             .iter()
@@ -1570,11 +1569,14 @@ fn named_bindings(
 ) -> Result<Vec<String>> {
     let mut named = Vec::with_capacity(opts.bindings.len());
     for name in &opts.bindings {
+        if all.iter().any(|b| b.key() == name) {
+            named.push(name.clone());
+            continue;
+        }
         let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
-        let binding = all.iter().any(|b| b.key() == name);
         match through[..] {
-            [one] if !binding => named.push(one.key().to_owned()),
-            [_, _, ..] if !binding => {
+            [one] => named.push(one.key().to_owned()),
+            [_, _, ..] => {
                 let candidates = Candidates::of(registry, through.into_iter().cloned());
                 return Err(candidates.selection(registry, op, opts, Some(name)));
             }
