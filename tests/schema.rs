@@ -1454,14 +1454,11 @@ fn schemas_past_a_limit_say_so_in_obs_words() {
         run(&["show", "wide.obi.json", "schemas/T", "-F", "json"], 0),
         ("{\"type\":\"string\"}\n".to_owned(), String::new())
     );
-    assert_eq!(
-        run(&["invoke", "wide.obi.json", "get"], 3),
-        (
-            String::new(),
-            format!(
-                "error: {reached} (schema-nodes), so ob cannot inspect the schema references of get, and nothing was sent; {after} (ERR_SCHEMA_UNRESOLVED)\nhint: reduce the schema references the document contains before invoking again\n"
-            )
-        )
+    // Invocation needs a binding, regardless of the operation reference inventory.
+    assert!(
+        run(&["invoke", "wide.obi.json", "get"], 2)
+            .1
+            .contains("ERR_BINDING_NOT_FOUND")
     );
     // The document that reached the limit is the one merged from, or the one
     // the merge would write.

@@ -25,9 +25,10 @@ ones registered for pull, and commands that need a kind's descriptor
 or describeKind question has 5 seconds: a delegate that has not answered
 by then is skipped as could not be asked, with a warning naming the
 cause, and ob goes on without it. A check or a pull is not a question:
-it has its kind's limits. An answer that is not what its operation
-returns is named by where it fails that operation's output schema, each
-problem on a line, as ob validate lists a failing value's.
+it has its kind's limits. If ob cannot read a delegate's answer as the
+expected message, it checks the answer against its own copy of that
+operation's output schema to explain the failure. When the check finds
+no mismatch, ob reports the reading error.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
 per-user config directory. ob refuses a registration, or the directory

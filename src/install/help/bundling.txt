@@ -1,9 +1,9 @@
 Fetching and embedding external schemas
 
 ob bundle is the one command that fetches external schemas, and it embeds
-what it fetches. Checks never fetch one, so bundling is what lets them read
-one, and lets ob invoke call an operation whose input or output schema
-references one. A new $id can leave ob compat with no verdict because its
+what it fetches. Bundle resources needed for explicit checks because
+ob validate never fetches them. ob invoke does not evaluate operation
+schemas. A new $id can leave ob compat with no verdict because its
 profile does not decide differences at $id. ob validate names each
 external schema a conformant document references.
 

@@ -309,8 +309,8 @@ fn piped_context_list_keeps_members_on_the_record_line() {
 }
 
 #[test]
-fn input_refusals_report_the_keyword_and_keep_alternative_details_bounded() {
-    let j = Journey::new("inspect rejected inputs before dispatch", 0);
+fn input_checks_are_explicit_even_when_the_schema_rejects_a_member() {
+    let j = Journey::new("check a value separately from preflight", 0);
     add(
         &j,
         &api(
@@ -320,33 +320,30 @@ fn input_refusals_report_the_keyword_and_keep_alternative_details_bounded() {
         ),
     );
     let mut doc = j.obi();
-    let schema_hint = format!("ob show {DOC} read shows its input schema");
 
     doc["operations"]["read"]["input"] = json!({"type":"object","additionalProperties":false});
     j.file(DOC, doc.to_string());
-    let args = ["--input", r#"{"unknown":"extra"}"#];
-    let failure = call(&j, "read", &args, 3);
-    failure.says(&["at /unknown: additionalProperties:", &schema_hint]);
-    let failure = call(&j, "read", &[&args[..], &["-Fjson"]].concat(), 3);
-    let json: Value = serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
-    assert_eq!(json["problems"][0]["code"], "additionalProperties");
-    assert_eq!(json["problems"][0]["location"]["pointer"], "/unknown");
-
-    doc["operations"]["read"]["input"] = json!({"anyOf":[{"type":"integer"},{"type":"string"}]});
-    j.file(DOC, doc.to_string());
-    let failure = call(&j, "read", &["--input", "true"], 3);
-    failure.says(&["one of 2 failing alternatives", &schema_hint]);
-    assert!(!failure.err.contains("the closest of"));
-
-    let choices: Vec<_> = (0..30).map(|n| format!("choice-{n:02}")).collect();
-    doc["operations"]["read"]["input"] = json!({"enum":choices});
-    j.file(DOC, doc.to_string());
-    for format in ["text", "json"] {
-        let failure = call(&j, "read", &["--input", r#""rejected""#, "-F", format], 3);
-        failure.says(&["rejected", "choice-09", "and 20 more", &schema_hint]);
-        assert_eq!(failure.err.matches("choice-00").count(), 1);
-        assert!(!failure.err.contains("choice-10"));
-    }
+    let input = r#"{"unknown":"extra"}"#;
+    let failure = j.run(
+        &["validate", DOC, "--operation", "read", "--input", input],
+        1,
+    );
+    failure.says(&["at /unknown: additionalProperties:"]);
+    let json = j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "read",
+            "--input",
+            input,
+            "-Fjson",
+        ],
+        1,
+    );
+    json.says(&["additionalProperties", "/unknown"]);
+    let preflight = call(&j, "read", &["--input", input, "--preflight"], 0);
+    assert!(!preflight.err.contains("additionalProperties"));
     j.finish();
 }
 

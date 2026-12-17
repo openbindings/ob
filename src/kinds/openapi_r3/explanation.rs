@@ -199,29 +199,6 @@ pub(super) fn explain<T: Transport>(
             }
             explanation
         }
-        CallEnd::UnvalidatedOutput { readd, note } => {
-            let exchange = Exchange::current().unwrap_or_default();
-            let mut explanation = Explanation {
-                notes: exchange.redirected_content().into_iter().collect(),
-                ..Default::default()
-            };
-            let binding = hints.and_then(CallHints::binding);
-            explanation.output_adapted = binding.and_then(|b| b.data()).is_some_and(|data| {
-                data.get("output").is_some()
-                    || data
-                        .get("failure")
-                        .is_some_and(|failure| failure.as_str().is_some())
-            });
-            let data = binding.and_then(|b| b.source().data());
-            let location = data.as_ref().and_then(|d| d.get("location")?.as_str());
-            explanation.compare_source = super::findings::readd(
-                location,
-                super::findings::Readd::UnvalidatedOutput,
-                readd,
-                note,
-            );
-            explanation
-        }
         CallEnd::Challenge(challenge) => {
             let mut explanation = Explanation::default();
             let reason = challenge_reason(

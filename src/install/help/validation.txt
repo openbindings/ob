@@ -105,6 +105,12 @@ undefined and no-schema are results of their own, never no-verdict, but a
 value for a side with no schema leaves the run with no verdict.
 --operation takes one document (exit 2 otherwise).
 
+These checks are independent of ob invoke. To gate a request on its
+input, run ob validate with --operation and --input first and proceed
+only on exit 0. Use the same document and unchanged input. To inspect
+a response, use --output with the output values, without --frames.
+Any earlier effects of the call remain even if a value fails.
+
 -q prints no report, warning or hint and answers through the exit status;
 an error that stops a check still prints its error: line. -F json prints
 one report whose documents array holds one entry per document, or with
@@ -120,4 +126,10 @@ per example value. A no-verdict result carries reason, the SDK's category
 as no verdict), and code, the SDK's detail code, such as
 pattern-search-work-limit.
 
-For failing schema alternatives, see 'ob help invoking'.
+When no alternative of an anyOf or oneOf accepts a value, ob uses the
+detail the schema evaluator gives to report failures from the alternative
+that reached deepest into the value. ob says when that detail is
+incomplete. At equal depth, ob favors a branch whose const or single-value
+enum matches a member of the value. With complete evidence, fewer problems
+break the next tie. Declaration order breaks any remaining tie. When more
+than one oneOf alternative matches, ob reports that as well.

@@ -73,9 +73,7 @@ pub(crate) fn registry(local: Local) -> Registry {
             .with_invoker(local, 0)
             .with_explanation(Rc::new(move |end, _| match end {
                 CallEnd::Invocation { .. } => record.borrow().clone(),
-                CallEnd::UnvalidatedOutput { .. }
-                | CallEnd::Preflight(..)
-                | CallEnd::Challenge(_) => Explanation::default(),
+                CallEnd::Preflight(..) | CallEnd::Challenge(_) => Explanation::default(),
             })),
     );
     registry

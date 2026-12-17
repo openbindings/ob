@@ -436,9 +436,7 @@ impl ExternalSchema {
 /// resource and ob never fetches for a check (choice 33). A JSON Schema
 /// meta-schema the evaluator carries resolves, so a reference to one is not
 /// external. This is ob's one reading of an external reference: ob validate
-/// warns of each (choice 66), ob bundle embeds each and no other (choice 72),
-/// and ob invoke refuses an operation whose schemas reach one
-/// (ERR_EXTERNAL_SCHEMA).
+/// warns of each (choice 66) and ob bundle embeds each and no other (choice 72).
 pub(crate) struct External<'a> {
     /// The resource, which ob bundle embeds under its `$id`.
     pub(crate) resource: &'a str,

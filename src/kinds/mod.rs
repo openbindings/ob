@@ -59,7 +59,6 @@ pub use input::{InputMismatch, Takes};
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;
 pub use openapi_r3::keys::protect_prepared;
 pub use openapi_r3::operation_lookup as openapi_operation_lookup;
-pub use openapi_r3::reported_schemas as openapi_reported_schemas;
 pub use openapi_r3::runtime_media_repair as openapi_runtime_media_repair;
 pub use openapi_r3::sending_notice as openapi_sending_notice;
 pub use openapi_r3::{EDITIONS as OPENAPI_EDITIONS, edition_names};

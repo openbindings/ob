@@ -479,8 +479,24 @@ fn required_inside_a_body() {
         curated["operations"]["create"]
     );
     j.run(&["source", "pull", DOC, "--apply=bindings/create.kiln"], 0);
-    let invalid = call(&j, "create", &["--input", r#"{"payload":{"kiln":{}}}"#], 3);
-    invalid.says(&["/payload/kiln", "name", "nothing was sent"]);
+    let old_input = r#"{"payload":{"kiln":{}}}"#;
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "create",
+            "--input",
+            old_input,
+        ],
+        1,
+    )
+    .says(&["/payload/kiln", "name"]);
+    host.expect(
+        Wire::new("POST", "/orders", "*/*").body(JSON, r#"{"kiln":{}}"#),
+        Reply::new(204, ""),
+    );
+    call(&j, "create", &["--input", old_input], 0);
     host.expect(
         Wire::new("POST", "/orders", "*/*").body(JSON, r#"{"kiln":{"name":"a"}}"#),
         Reply::new(204, ""),

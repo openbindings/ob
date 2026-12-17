@@ -39,10 +39,11 @@ and is not kept.
   failure. Kind validation and preflight check syntax. Some expressions
   can still be declined or reach a limit when evaluated.
 
-- Invoke prints a reply that fails the operation's output schema, or whose check
-  gives no verdict, unchanged with a warning, and the call goes on. `--frames`
-  marks the value `unvalidated` with the check's code. Invoke used to withhold
-  such a reply and fail.
+- `ob invoke` no longer checks operation inputs or outputs against schemas.
+  It sends inputs in order, prints outputs without validation warnings or
+  frame annotations and does not require resources for an unused schema.
+  Use `ob validate --operation` with `--input` or `--output` to assess values
+  explicitly. A binding can still reject a request during adaptation.
 - Invoke sends a header parameter named `Cookie`. Messages mask its value whole.
 - Invoke compresses a text, JSON or form body when you set a declared
   `Content-Encoding` parameter to `gzip`.
@@ -50,8 +51,6 @@ and is not kept.
   their values as text.
 - API-key parameters take their value from input or saved context. In `invoke`,
   ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
-- Invoke names supplied members with no place in the binding and explains
-  when OpenAPI ignores a declared header parameter.
 - Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
   whose input map has no place for a declared input member.
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r3`.
@@ -107,8 +106,6 @@ and is not kept.
 
 - For a single binding that needs a choice, a writing pull now prints the source-wide context command followed by the per-operation example. Previously it printed only the command with --operation.
 
-- When every reported problem the hint covers in an output schema is a type rejecting null, invoke gives each type's location and the edit that admits null. When the schema also needs another edit, the hint names the schema to edit.
-
 - Invoke offers other callable bindings when the connection closed before a response, no output was emitted and the call could not have taken effect.
 
 - Invoke keeps the limit identifier in diagnostic.limit and drops its separate detail line. For the response value bound it suggests asking for a smaller response.
@@ -158,8 +155,6 @@ and is not kept.
 
 - OpenAPI pull explains when it reads a wildcard success response as JSON. On `--check`, one heading per source counts the affected bindings and lists them under the adapter's messages. JSON includes the notice on each binding.
 
-- Invoke JSON value problems include the retained evidence for every failing alternative, with the closest first.
-
 - Document admission refusals point to the limits. When reading a source description, ob also explains how to reduce it.
 
 - OpenAPI context challenges report why context is needed in diagnostic.reason.
@@ -170,7 +165,7 @@ and is not kept.
 
 - The sending notice for an unsafe OpenAPI call names the other document when exactly one still holds the source entry and has context stored for it.
 
-- Invoke failures in JSON name the selected binding's source. Value checks identify the input or output and its one-based position.
+- Invoke failures in JSON name the selected binding's source.
 
 - Stopped OpenAPI redirects name the next step for a credential-origin stop or a Location the service needs to correct.
 
@@ -188,7 +183,7 @@ and is not kept.
   and its empty response is unexpected for that status.
 
 - Invoke's JSON error report carries the challenge, whether supplied context
-  was rejected, located value-check problems, candidate bindings and a
+  was rejected, candidate bindings and a
   suggested name when available. The OpenAPI diagnostic identifies the request
   deadline, the content's media type and the schemes of rejected credentials.
 
@@ -309,7 +304,7 @@ and is not kept.
   choose. Pull's notices tell a person to change something only where a declared
   part needs it. A call through a binding whose path is gone exits 2 for an
   additional method, as it does for other methods.
-- `ob invoke` refuses `--input` arguments that hold no JSON value, such as an empty pipe for `-` or an empty `@file`, with exit 2 before any request, prompt or sign-in, and before it reads `--context -`. An operation that requires input gets the command that shows its schema. Leave `--input` out to call with no input.
+- `ob invoke` refuses `--input` arguments that hold no JSON value, such as an empty pipe for `-` or an empty `@file`, with exit 2 before any request, prompt or sign-in, and before it reads `--context -`. Leave `--input` out to call with no input.
 
 - ob admits documents, schemas and checked OpenAPI source entries up to 72 MiB and 3,000,000 JSON values. This fits the stable Microsoft Graph description and its pulled OBI. Schema inspection accepts up to 140,000 schemas and subschemas.
 
@@ -417,8 +412,8 @@ and is not kept.
   `partMedia` where the description lists several, and pull writes the first
   concrete one with a notice naming the others. An optional `Accept-Encoding`
   or `Content-Length` header parameter no longer excludes
-  its operation: pull leaves it out of the input and a value given for it is
-  refused before sending. Pull notices also name the declared parameters an
+  its operation. Pull leaves it out of the input. Pull notices also name
+  the declared parameters an
   authored member map leaves out and say why a `Set-Cookie` response header
   never reaches the output.
 - The built-in OpenAPI kinds take the round 5 adapter and client fixes
@@ -630,8 +625,6 @@ and is not kept.
 - Browser sign-in and renewal refuse unsupported OAuth token types. Bearer
   works in any letter case. An omitted type still means Bearer.
 
-- What invoke says about a value that fails its schema masks every credential of the call, stored and `--context` ones included, in the problem's place and its message. Only a key given as input was masked there, so a service that repeated another key as a member name had it printed.
-
 - When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.
 
 - What a person chooses at ob's menu after a rejection governs the rest of the call. When the service rejects those credentials too, ob asks for them again or returns the challenge. It no longer sends the credentials of another alternative.
@@ -677,8 +670,6 @@ and is not kept.
 
 - A redirected 401 identifies the hop that dropped a credential and gives a direct address without its query. An explicitly anonymous request refused after a redirect names the credentialed alternatives available for the final origin.
 
-- Output repair hints use a reference site only when the failing value is the value it references. Failures within a referenced object identify the member's schema.
-
 - Binding selection keeps each failing candidate in order, gives each location once, and locates an absent method at the method member. Browser sign-in includes the metadata URL when discovered OAuth endpoints cannot be used.
 
 - An explicit anonymous election answered with 401 names the service refusal and any credentialed alternatives supplied in context.
@@ -721,9 +712,7 @@ and is not kept.
 
 - Invocation masks credentials echoed in URL and form encodings. Ordinary sent values are masked in the first request's value spans and throughout redirect targets.
 
-- Withheld adapted output points to the binding’s output mapping and the service’s response shape. An unresolved output schema gets a schema repair hint. Output help explains how to distinguish rejected context from a preparation refusal.
-
-- Invocation reports tied or incomplete schema alternatives accurately and gives one bounded input enum list. Invocation and validation use the same name for an extra member in text and JSON.
+- Output help explains how to distinguish rejected context from a preparation refusal.
 
 - An unknown operation name can suggest a unique suffix of an operation key.
 
@@ -786,8 +775,6 @@ and is not kept.
 
 - Invoke lists at most three undeclared credential scheme names once, bounds long names, and formats the response JSON value limit consistently.
 
-- Invoke shows a bounded preview of input rejected by an enum.
-
 - Invoke with --frames ends failures with an error frame, including malformed input and invalid arguments.
 
 - Invoke reports ERR_BINDING_NOT_FOUND (exit 2) when the operation's single binding fails the kind's check. The error gives the reason and the source comparison command.
@@ -800,19 +787,11 @@ and is not kept.
 
 - On Unix, invoke catches SIGHUP, SIGINT and SIGTERM when they have their default action. A caught SIGHUP reports ERR_CANCELLED and exits 129. An invocation started under nohup keeps ignoring SIGHUP. The invoke, invoking and exit-codes help pages list the status.
 
-- The withheld-output hint gives pull's fresh comparison, including how to re-add a local copy, preserve its recorded location and keep stored context.
-
-- A withheld output with tied or incomplete branch evidence points to the schema containing the union. A uniquely closest branch with complete evidence still names its own schema.
-
 - A matching const or single-value enum breaks an anyOf branch tie, as it already does for oneOf.
 
 - When a browser sign-in token exchange fails, ob names the token URL and cause, including an unsuccessful HTTP status, and asks for a token without echo.
 
-- When input validation quotes a style disclosure for a nested member, it names the member to leave out and the object that can still be sent.
-
 - Invalid gzip responses now name the cause in the invocation error message and JSON details alongside the reported content coding.
-
-- An input member left out by pull under OA31-023 now gets the same explanation when its parameter is reached through a local reference outside components.
 
 - When a stored security choice is unavailable and the operation lacks a credential, invoke and preflight report the missing context. Replacement hints identify the stored credentials outside the challenge by name and origin and count entries beyond the display limit.
 
@@ -854,13 +833,7 @@ and is not kept.
 
 - The sending notice for an unsafe OpenAPI call names the old document path when a moved source entry has one stored record there.
 
-- When an OpenAPI output fails in a named schema, invoke identifies the schema to edit and keep.
-
-- Withheld output shows the masked, bounded value that failed a type or const check, as it does for enum.
-
 - OpenAPI kind validation identifies the unusable input member map slot and gives the adapter's remedy.
-
-- OpenAPI input refusals match member disclosures by their full input pointer, including members inside a parameter or form body.
 
 - Source replacement warns when a kept OpenAPI server matched the old description and the replacement no longer offers it. The warning shows the declared URL or template.
 
@@ -972,9 +945,6 @@ and is not kept.
 - Invoke reports the masked request and origin when its deadline passes
   during an OpenAPI exchange. An answered safe request does not indicate
   that the call may have taken effect.
-- Invoke names the OpenAPI rule that left a declared parameter out of the
-  input when the caller supplies that member.
-- Withheld outputs report incomplete problem lists.
 - OpenAPI response diagnostics show masked `WWW-Authenticate` fields on every
   reported response and preserve public security choices such as Basic and Bearer.
 - Invoke reports no possible effect for safe HTTP methods that lose a response
@@ -982,9 +952,8 @@ and is not kept.
 - Invoke caps long masked HTTP queries in text and counts the omitted pairs.
   The JSON diagnostic keeps the full masked request.
 - OpenAPI invoke and preflight refusals of class `unusable` point to the source
-  check. Input errors explain when the binding supplies a parameter as a constant.
-- The withheld-output comparison command keeps existing source context.
-- Invoke and validate use problem counts to rank union alternatives only when
+  check.
+- Validate uses problem counts to rank union alternatives only when
   the evaluator's problem list is complete.
 - Context listings put the member names last, without padding short rows
   to fit long ones. Storing OpenAPI context warns about non-canonical
@@ -1005,10 +974,9 @@ and is not kept.
   SIGTERM keep 130 and 143.
 - Invoke uses the same error headline in JSON and text. The built-in OpenAPI
   kinds explain a redirect that stops before resending a body and a connection
-  that drops before a response. Output checks and rejected credentials include
+  that drops before a response. Rejected credentials include
   the masked request, origin, status and cross-origin redirect when available.
-- A withheld output suggests comparing the live description with the recorded
-  location passed to both `--from` and `--location`. An unusable OpenAPI
+- An unusable OpenAPI
   member map suggests checking the binding, and an unreachable destination
   suggests setting context for the source.
 - On a tie between failing `oneOf` alternatives, ob prefers a matching
@@ -1064,8 +1032,7 @@ and is not kept.
   prompts echo the user name and hide the password. Browser sign-in can use
   a loopback HTTP authorization URL from the description. Split-description
   summaries count missing files named in losses and omissions.
-- Invocation errors give the adapter's reason after an HTTP status and list
-  every violation the validator reports for withheld output. For a missing
+- Invocation errors give the adapter's reason after an HTTP status. For a missing
   operation they suggest close names, including names with a stored prefix.
   When none is close and the document has sources, they suggest checking
   what the sources leave out.

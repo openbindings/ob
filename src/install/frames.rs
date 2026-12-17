@@ -1,6 +1,6 @@
 //! Full duplex translation of Binding Invoker 0.1 frames into SDK events.
 use super::bridge::Fault;
-use openbindings::{ConformantDocument, JsonValue};
+use openbindings::JsonValue;
 use openbindings_invocation::{
     INVOKE_BINDING, Invocation, InvocationError, InvocationInput, InvocationOutput, OutputEvent,
     ProviderInput, ProviderIo, ProviderOutput, WriteError,
@@ -119,7 +119,6 @@ async fn receive<F: Future<Output = Outcome>>(
     mut caller: ProviderOutput,
     mut wire: InvocationOutput<F>,
     stop: oneshot::Sender<()>,
-    interface: &ConformantDocument,
 ) -> Result<(), Failure> {
     let carrying = |error: InvocationError| Err(Failure::Carrying(error.into()));
     let mut stop = Some(stop);
@@ -139,13 +138,6 @@ async fn receive<F: Future<Output = Outcome>>(
                     )));
                 }
             },
-            OutputEvent::Unvalidated { failure, .. } => {
-                return Err(Failure::Carrying(super::bridge::answered(
-                    INVOKE_BINDING,
-                    &failure,
-                    interface,
-                )));
-            }
             OutputEvent::Error(error) => return carrying(error),
             OutputEvent::Complete => {
                 return terminal.unwrap_or_else(|| carrying(InvocationError::frame_protocol()));
@@ -176,12 +168,11 @@ pub(super) async fn relay<F: Future<Output = Outcome>>(
     open: JsonValue,
     caller: ProviderIo,
     wire: Invocation<F>,
-    interface: &ConformantDocument,
 ) -> Result<(), Failure> {
     let (input, output) = wire.split();
     let (from_caller, to_caller) = caller.split();
     let (stop, stopped) = oneshot::channel();
-    let receive = receive(to_caller, output, stop, interface);
+    let receive = receive(to_caller, output, stop);
     tokio::pin!(receive);
     // Submit the opening to the fresh wire queue before driving the transport.
     // Afterwards either half can make progress, including a terminal while the

@@ -1,6 +1,6 @@
 //! Where the effective OpenAPI parameters supply an API key (OA31-098).
 use super::Exchange;
-use super::{description, input::member_pointer};
+use super::description;
 use dynamic_openapi_client::{ParameterLocation, inspect::Parameter};
 use openbindings::{Binding, JsonMember, JsonRef, JsonValue};
 
@@ -29,28 +29,6 @@ fn member<'a>(value: Option<JsonRef<'a>>, location: &str, name: &str) -> Option<
             .as_str()
             .is_some_and(|n| same_name(location, name, n))
     })
-}
-
-/// Pointers which may expose caller-supplied credentials during input validation.
-pub(crate) fn input_paths(
-    parameters: &[Parameter],
-    map: Option<JsonRef<'_>>,
-    input: Option<JsonRef<'_>>,
-) -> Vec<String> {
-    fields(parameters)
-        .filter_map(|(location, name)| match map {
-            None => {
-                let name = member(input, location, name)
-                    .and_then(|item| item.name.as_str())
-                    .unwrap_or(name);
-                Some(format!("/{location}{}", member_pointer(name)))
-            }
-            Some(map) => member(Some(map), location, name)?
-                .value
-                .as_str()
-                .map(member_pointer),
-        })
-        .collect()
 }
 
 pub(crate) fn parameters(binding: &Binding) -> Option<Vec<Parameter>> {
@@ -150,16 +128,10 @@ fn supplied(parameters: &[Parameter], binding: &Binding, value: Option<&JsonValu
     values
 }
 
-pub(super) fn protect(binding: &Binding, value: Option<&JsonValue>) -> Vec<String> {
-    let Some(parameters) = parameters(binding) else {
-        return Vec::new();
-    };
-    Exchange::withhold_input_keys(supplied(&parameters, binding, value));
-    input_paths(
-        &parameters,
-        binding.value().at("/data/input"),
-        value.map(JsonValue::view),
-    )
+pub(super) fn protect(binding: &Binding, value: Option<&JsonValue>) {
+    if let Some(parameters) = parameters(binding) {
+        Exchange::withhold_input_keys(supplied(&parameters, binding, value));
+    }
 }
 
 pub fn protect_prepared(

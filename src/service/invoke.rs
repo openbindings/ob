@@ -1,17 +1,15 @@
-use super::{evaluator, *};
+use super::*;
 use crate::{
-    kinds::{self, CallHints, InvocationBindingCheck, Provider, Registry, Rejected},
+    kinds::{self, InvocationBindingCheck, Provider, Registry, Rejected},
     output::{Warning, display},
     validate,
 };
-use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
+use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
     BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Invocation,
-    InvocationError, OperationAddress, OperationRequest, OutputEvent, ValidationEvidence,
-    ValidationFailure,
+    InvocationError, OperationAddress, OperationRequest, OutputEvent,
 };
-use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     cell::{Cell, RefCell},
@@ -389,13 +387,12 @@ async fn call(
     deadline.reading.set(false);
     opts.native_hops.set(proof.uses_native_references());
     // A source replacement can win between reading the document and
-    // looking up its context. Reselect and check the inputs against the
-    // document read with the kept record before opening the call.
+    // looking up its context. Reselect using the document read with the
+    // kept record before opening the call.
     let mut announced: Option<String> = None;
     let mut context = StartingContext::new(opts, deadline, control);
     loop {
         let op = identify(opts, &proof, control)?;
-        references::check(&op, opts.doc)?;
         let bindings = ordered_bindings(&op);
         let mut wanted: Vec<_> = bindings
             .iter()
@@ -408,13 +405,7 @@ async fn call(
         } else {
             kinds(wanted).await?
         });
-        let invoker = DefaultOperationInvoker::new(
-            registry.as_ref(),
-            DefaultEvaluator::new(),
-            ExternalSchemas::default(),
-        )
-        .with_preparation_limits(crate::document_limits::preparation())
-        .with_validation_detail(Detail::Explain);
+        let invoker = DefaultOperationInvoker::new(registry.as_ref());
         let mut call =
             match select(&op, bindings, &registry, &invoker, &mut context, warnings).await {
                 Ok(call) => call,
@@ -425,28 +416,14 @@ async fn call(
                 }
             };
         let read = std::mem::take(&mut context.inputs);
-        let prepared = input::prepare(&opts.inputs, &op, read, opts.json, |outcome, value| {
-            call.explain_input_problems(outcome, Some(value), control);
-        })
-        .await
-        .map_err(|mut e| {
+        let prepared = input::prepare(&opts.inputs, read).await.map_err(|mut e| {
             if e.code.is_empty() {
                 e.report.code = Some("ERR_INPUT_UNREADABLE");
-            }
-            // A hint that says how to write the value is the next step already.
-            if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
-                e.hints.extend(input_hint(opts, &op));
-            }
-            if matches!(
-                e.code.as_str(),
-                "ERR_OPERATION_VALIDATION_FAILED" | "ERR_SCHEMA_UNRESOLVED"
-            ) {
-                e.details = listed(opts, &op, "input", &e.details).into_owned();
             }
             e
         })?;
         let Some(inputs) = prepared else {
-            return Err(empty_input(opts, &op).await);
+            return Err(empty_input(opts).await);
         };
         context.inputs = inputs;
         if !opts.preflight {
@@ -497,7 +474,7 @@ async fn call(
         };
         let initial = call.context(stored, &mut context).await?;
         let inputs = context.inputs;
-        let result = execute(&call, &op, &registry, &invoker, inputs, initial, control).await;
+        let result = execute(&call, &registry, &invoker, inputs, initial, control).await;
         if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
             call.warn_on_copy();
         }
@@ -1054,7 +1031,7 @@ impl Drop for Hold<'_> {
         }
     }
 }
-type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
+type Invoker<'a> = DefaultOperationInvoker<&'a Registry>;
 
 type SelectionResult<T> = std::result::Result<T, SelectionError>;
 
@@ -1177,7 +1154,7 @@ impl<'a> StartingContext<'a> {
                 let supplied = if let Some(arg) = self.opts.context {
                     if arg == "-" && self.supplied.is_none() {
                         let Some(read) = input::ahead(&self.opts.inputs).await else {
-                            return Err(empty_input(self.opts, &binding.operation()).await.into());
+                            return Err(empty_input(self.opts).await.into());
                         };
                         self.inputs = read;
                     }
@@ -1339,7 +1316,6 @@ async fn select<'a, 'ctx: 'a>(
 
 async fn execute(
     call: &Call<'_>,
-    op: &Operation,
     registry: &Rc<Registry>,
     invoker: &Invoker<'_>,
     mut inputs: Vec<input::Input>,
@@ -1380,7 +1356,6 @@ async fn execute(
             context.as_ref(),
         )
         .map_err(|e| Error::usage(e.to_string()))?;
-        let sent = input::Sent::new();
         let observed = invocation.control();
         let (outcome, mut explanation) = kinds::observe_attempt(
             opts.may_ask(),
@@ -1405,8 +1380,6 @@ async fn execute(
                         invocation,
                         &mut inputs,
                         &advice,
-                        op,
-                        &sent,
                         &mut held.pending,
                     )),
                 )
@@ -1544,18 +1517,6 @@ async fn execute(
                         carrier.as_ref(),
                         Some(&explanation),
                     );
-                    // The binding's own refusal of a call that gave it
-                    // nothing, where the operation needs something, not
-                    // that of a delegate's binding, which carries another
-                    // operation's input.
-                    if error.code() == "ERR_REFUSED"
-                        && opts.inputs.is_empty()
-                        && err.hints.is_empty()
-                        && carrier.is_none()
-                        && needs_input(op)
-                    {
-                        err.hints.extend(input_hint(opts, op));
-                    }
                     if explanation.unreached
                         || (explanation.attempt_timed_out
                             || explanation.connection_lost_before_response)
@@ -1579,59 +1540,20 @@ fn changes(place: &str) -> String {
         text::visible(place)
     )
 }
-/// Whether the operation's input schema establishes that a call must give
-/// more than the empty object, which is what ob itself can tell of one that
-/// gave nothing (choice 77).
-fn needs_input(op: &Operation) -> bool {
-    JsonValue::parse("{}").is_ok_and(|empty| crate::values::Side::input(op).fails(&empty))
-}
 /// The refusal of --input arguments that hold no JSON value. An empty file or
 /// pipe, as an earlier step that failed leaves, must not become a call with no
 /// input.
-async fn empty_input(opts: &Options<'_>, op: &Operation) -> Error {
+async fn empty_input(opts: &Options<'_>) -> Error {
     // Ctrl-C ends the writer of a pipe too: the signal is the answer.
     tokio::task::yield_now().await;
     let said = match opts.inputs.as_slice() {
         [arg] => format!("{} holds", crate::values::label("--input", None, arg)),
         _ => "the --input arguments hold".into(),
     };
-    let hint = input_hint(opts, op).filter(|_| needs_input(op));
-    let hint = hint.unwrap_or("supply one, or leave --input out to call with no input".into());
+    let hint = "supply one, or leave --input out to call with no input";
     let mut error = Error::usage(format!("{said} no JSON value")).hint(hint);
     error.report.code = Some("ERR_INPUT_UNREADABLE");
     error
-}
-/// The command that shows what the operation takes, when it states an input
-/// schema: the operation's view, or, where the input is only a reference to
-/// a schema of the document, that schema's.
-fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
-    if op.document().uses_native_references() {
-        let schema = op.input()?;
-        return Some(format!(
-            "check the input against {}#{} using ob validate --native-draft and the same registrations",
-            text::visible(schema.native_uri().unwrap_or("<consumer>")),
-            text::at(&schema.location().pointer)
-        ));
-    }
-    let input = op.input()?.json();
-    let mut members = input.view().members().into_iter().flatten();
-    let named = members
-        .next()
-        .filter(|m| members.next().is_none() && m.name.as_str() == Some("$ref"))
-        .and_then(|m| m.value.as_str()?.strip_prefix("#/schemas/"))
-        .filter(|key| op.document().schema(key).is_some());
-    let (part, what) = match named {
-        Some(key) => (
-            format!("schemas/{key}"),
-            format!("the input schema of {}", text::visible(op.key())),
-        ),
-        None => (op.key().to_owned(), "its input schema".to_owned()),
-    };
-    Some(format!(
-        "ob show {} {} shows {what}. Supply an input that satisfies it",
-        copyable(opts.doc),
-        text::shell(&part)
-    ))
 }
 /// The bindings --binding names, in order: each name is the key of one of
 /// the operation's bindings, or the key of a source through which the
@@ -2573,73 +2495,6 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
 }
 
 impl Call<'_> {
-    fn explain_input_problems(
-        &self,
-        outcome: &mut crate::values::Outcome,
-        value: Option<&JsonValue>,
-        control: &CancellationToken,
-    ) {
-        let crate::values::Outcome::Fails { problems, .. } = outcome else {
-            return;
-        };
-        let slots = self
-            .provider
-            .input_credentials()
-            .map_or_else(Vec::new, |protect| protect(&self.binding, value));
-        for problem in &mut *problems {
-            let Some(pointer) = problem.pointer.as_str() else {
-                continue;
-            };
-            let member = problem
-                .forbidden_member
-                .as_ref()
-                .map(|name| format!("{pointer}/{}", challenge::token(name)));
-            let at = member.as_deref().unwrap_or(pointer);
-            let within = |child: &str, parent: &str| {
-                child == parent
-                    || child
-                        .strip_prefix(parent)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-            };
-            let slot = slots.iter().find(|slot| within(at, slot));
-            let value = value.and_then(|v| v.at(pointer));
-            problem.mask_enum_value(value, slot.is_some());
-            if let Some(slot) = slot {
-                problem.withhold_credential(slot);
-            }
-        }
-        let extras: Vec<_> = problems
-            .iter_mut()
-            .filter_map(|problem| {
-                let pointer = problem.pointer.as_str()?;
-                let at = if let Some(name) = &problem.forbidden_member {
-                    format!("{pointer}/{}", challenge::token(name))
-                } else if matches!(problem.code.as_str(), "additionalProperties" | "properties") {
-                    pointer.to_owned()
-                } else {
-                    return None;
-                };
-                Some((at, &mut problem.message))
-            })
-            .collect();
-        let names = extras.iter().map(|(name, _)| name.as_str()).collect();
-        let omitted = if extras.is_empty() {
-            Default::default()
-        } else {
-            self.provider
-                .input_omissions(&self.binding, &names, control)
-        };
-        for (name, message) in extras {
-            if let Some(explanation) = omitted.get(&name) {
-                message.clone_from(explanation);
-            }
-        }
-        if self.provider.input_credentials().is_some() {
-            for problem in problems {
-                problem.mask_credentials();
-            }
-        }
-    }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
         if self.provider.destination_given(context) {
@@ -3870,17 +3725,6 @@ struct Advice<'a> {
     keep_context: bool,
 }
 
-/// The primary problems grouped by the schema that consumes the output.
-type OutputSchemaEdits =
-    std::collections::BTreeMap<Option<String>, std::collections::BTreeSet<OutputEdit>>;
-
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-enum OutputEdit {
-    Schema,
-    NullType(String),
-    Reference { at: String, admits_null: bool },
-}
-
 impl Advice<'_> {
     fn pull_command(&self) -> String {
         let doc = self.call.opts.doc;
@@ -3893,156 +3737,6 @@ impl Advice<'_> {
             "ob source pull {doc} {}",
             text::shell(self.call.binding.source_key())
         )
-    }
-
-    fn keep_option(
-        &self,
-        schema: Option<&str>,
-        reported: &std::collections::BTreeSet<String>,
-    ) -> String {
-        let schema = schema.filter(|key| reported.contains(*key));
-        let entry = match schema {
-            Some(key) => format!("schemas/{key}"),
-            None => format!("bindings/{}", self.call.binding.key()),
-        };
-        text::shell(&format!("--keep={entry}")).into_owned()
-    }
-
-    fn reported_schemas(&self) -> std::collections::BTreeSet<String> {
-        kinds::openapi_reported_schemas(&self.call.binding, self.call.stored.get().cloned())
-    }
-
-    fn readd_source(&self, options: &str, keep: bool) -> String {
-        let add = self.add_source().unwrap_or_else(|| {
-            format!(
-                "ob source add '<file>' {}",
-                text::shell(self.call.binding.source_key())
-            )
-        });
-        crate::sources::readd_command(&add, options, keep)
-    }
-
-    fn unvalidated_output(
-        &self,
-        schemas: &OutputSchemaEdits,
-        keep_context: bool,
-        unresolved: Option<&ValidationEvidence>,
-    ) -> kinds::Explanation {
-        let mut why = self.call.provider.explain(
-            kinds::CallEnd::UnvalidatedOutput {
-                readd: &|options| self.readd_source(options, keep_context),
-                note: crate::sources::readd_note(keep_context),
-            },
-            Some(self),
-        );
-        if let Some(evidence) = unresolved {
-            let origin = match evidence {
-                ValidationEvidence::Preparation(failure) => failure.origin.as_ref(),
-                ValidationEvidence::Evaluation(openbindings::ValueOutcome::Undefined {
-                    detail,
-                }) => detail.location.as_ref(),
-                ValidationEvidence::Evaluation(openbindings::ValueOutcome::NoVerdict {
-                    detail,
-                }) => detail.location.as_ref(),
-                _ => None,
-            };
-            let pointer = origin
-                .filter(|origin| origin.retrieval_uri.is_none())
-                .map(|origin| &origin.pointer);
-            let at =
-                pointer.map_or_else(String::new, |pointer| format!(" at {}", text::at(pointer)));
-            let mut hint = format!("Correct the output schema{at} so it can give a verdict");
-            if why.compare_source.take().is_some() {
-                let schema = pointer
-                    .and_then(|pointer| pointer.as_str()?.strip_prefix("/schemas/"))
-                    .and_then(|path| path.split('/').next())
-                    .map(|key| key.replace("~1", "/").replace("~0", "~"));
-                hint.push_str(&format!(
-                    " and keep the change:\n    {} {}",
-                    self.pull_command(),
-                    self.keep_option(schema.as_deref(), &self.reported_schemas())
-                ));
-            }
-            why.hints.insert(0, hint);
-        } else if let Some(compare) = why.compare_source.take() {
-            let pull = self.pull_command();
-            let reported = if schemas.keys().any(Option::is_some) {
-                self.reported_schemas()
-            } else {
-                Default::default()
-            };
-            let options: std::collections::BTreeSet<_> = schemas
-                .keys()
-                .map(|s| self.keep_option(s.as_deref(), &reported))
-                .collect();
-            let mut targets = Vec::new();
-            let mut edits = Vec::new();
-            let mut sites = Vec::new();
-            for (key, paths) in schemas {
-                let target = key.as_ref().map_or_else(
-                    || "the operation's output".into(),
-                    |k| format!("schema {}", text::visible(k)),
-                );
-                let generic = paths.contains(&OutputEdit::Schema);
-                if generic {
-                    targets.push(target.clone());
-                }
-                for path in paths {
-                    match path {
-                        OutputEdit::NullType(at) if !generic => edits.push(format!(
-                            "add \"null\" to the type at {} in {target}", text::visible(at)
-                        )),
-                        OutputEdit::Reference { at, admits_null: false } => {
-                            sites.push(format!("the reference at {} in {target}", text::visible(at)));
-                            if !targets.contains(&target) {
-                                targets.push(target.clone());
-                            }
-                        }
-                        OutputEdit::Reference { at, admits_null: true } => edits.push(format!(
-                            "allow null at {} in {target} by wrapping its reference in an anyOf with a null schema",
-                            text::visible(at)
-                        )),
-                        OutputEdit::Schema | OutputEdit::NullType(_) => {}
-                    }
-                }
-            }
-            let end = if edits.is_empty() { "." } else { ":" };
-            if !targets.is_empty() {
-                edits.push(format!("edit {}", text::series(&targets, "and")));
-            }
-            let edit = text::series(&edits, "and");
-            let sites = if sites.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " Check the response shape against {}.",
-                    text::series(&sites, "and")
-                )
-            };
-            let (first, change) = if why.output_adapted {
-                (
-                    "Check the binding's output mapping against the service's response shape. Compare the operation with the embedded description.",
-                    "If you intend to change the operation's output contract,",
-                )
-            } else {
-                (
-                    "First compare the operation with the embedded description.",
-                    "If neither changed, the publisher's description may be wrong, so",
-                )
-            };
-            why.hints.push(format!(
-                "{first}{sites}\n    {pull} --check\n  {compare}\n  {change} {edit} and keep the change{end}\n    {pull} {}",
-                options.into_iter().collect::<Vec<_>>().join(" ")
-            ));
-        }
-        if why.hints.is_empty() {
-            why.hints.push(if why.output_adapted {
-                "check the binding's output mapping against the service's response shape, and compare the current description with the one used for this binding".into()
-            } else {
-                "if the service no longer matches its description, compare its current description with the one used for this binding".into()
-            });
-        }
-        why
     }
 
     async fn stored_for_readd(&self) -> bool {
@@ -4309,13 +4003,6 @@ fn terminal(
         "ERR_CANCELLED" => provider_cancelled(&b, preflight, call.deadline.dispatches.any()),
         "CONTEXT_REQUIRED" => (3, format!("{b} requires context")),
         _ if preflight => (4, format!("{b} could not answer preflight")),
-        "ERR_OPERATION_VALIDATION_FAILED" => {
-            (1, "a streamed value fails the operation's schema".into())
-        }
-        "ERR_SCHEMA_UNRESOLVED" => (
-            1,
-            "a streamed value gets no verdict against the operation's schema".into(),
-        ),
         _ => (1, format!("{b} did not complete")),
     };
     // A call that could not reach a delegate, for want of context ob never
@@ -4451,32 +4138,10 @@ fn closed_call(binding: &str, effect: &str) -> Error {
     .hint("check the service for the result before retrying")
 }
 
-/// One warning describes the first output that did not pass; however the call
-/// ends, a deadline included, another counts the rest.
-struct Unvalidated<'a> {
-    count: usize,
-    warnings: &'a Warnings,
-}
-
-impl Drop for Unvalidated<'_> {
-    fn drop(&mut self) {
-        if self.count > 1 {
-            let n = self.count - 1;
-            let outputs = if n == 1 { "output" } else { "outputs" };
-            self.warnings.warn(format!(
-                "{n} more {outputs} did not pass the output schema's check; ob printed {} unchanged",
-                if n == 1 { "it" } else { "them" }
-            ));
-        }
-    }
-}
-
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
     advice: &Advice<'_>,
-    op: &Operation,
-    sent: &input::Sent,
     pending: &mut Option<SaveContext>,
 ) -> Result<(Option<InvocationError>, usize)> {
     let opts = advice.call.opts;
@@ -4486,13 +4151,9 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     if advice.call.provider.input_credentials().is_some() {
         kinds::Exchange::capture_key_input(&advice.call.binding);
     }
-    let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
+    let mut sending = std::pin::pin!(input::feed(inputs, input));
     let mut done = false;
     let mut outputs = 0;
-    let mut unvalidated = Unvalidated {
-        count: 0,
-        warnings: advice.call.warnings,
-    };
     let mut out = crate::output::stdout();
     let protect_key_input = || {
         if let Some((binding, value)) = kinds::Exchange::take_key_input()
@@ -4534,49 +4195,21 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             event.map_or((None, None), |frame| (frame.binding, Some(frame.event)));
         let binding = || binding_member(opts.first_binding.take().and(binding.clone()).as_deref());
         match event {
-            Some(event @ (OutputEvent::Output(_) | OutputEvent::Unvalidated { .. })) => {
-                let (v, failure) = match event {
-                    OutputEvent::Unvalidated { value, failure } => (value, Some(failure)),
-                    OutputEvent::Output(value) => (value, None),
-                    _ => unreachable!("matched above"),
-                };
+            Some(OutputEvent::Output(v)) => {
                 let value = text::compact(v.text());
                 advice.call.deadline.checkpoint().await;
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
                 let line = if frames {
-                    let why = failure.as_ref().map_or_else(String::new, |failure| {
-                        format!(",\"unvalidated\":\"{}\"", failure.code())
-                    });
-                    format!(
-                        "{{\"kind\":\"output\"{},\"value\":{value}{why}}}\n",
-                        binding()
-                    )
+                    format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
                 } else {
                     value + "\n"
                 };
-                let mut written = display(&mut out, line, advice.call.warnings);
+                let written = display(&mut out, line, advice.call.warnings);
                 let saved = match pending.take() {
                     Some(answer) if answer.was_used() => answer.save(advice.call),
                     _ => Ok(()),
                 };
-                if let Some(failure) = failure {
-                    unvalidated.count += 1;
-                    if unvalidated.count == 1 {
-                        written = written.and_then(|()| out.flush());
-                        if written.is_ok() {
-                            protect_key_input();
-                            let keep_context = advice.stored_for_readd().await;
-                            advice.call.warnings.warn(unvalidated_output(
-                                &failure,
-                                (outputs, &v),
-                                op,
-                                advice,
-                                keep_context,
-                            ));
-                        }
-                    }
-                }
                 saved?;
                 written.map_err(Error::undelivered)?;
             }
@@ -4598,20 +4231,6 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             }
             Some(OutputEvent::Error(e)) => {
                 protect_key_input();
-                if let Some(failure) = control.validation_failure() {
-                    // The SDK withholds a failing input: it was accepted but
-                    // never delivered.
-                    let count = sent.count();
-                    let n = count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
-                    return Err(invalid_input(
-                        &e,
-                        &failure,
-                        n,
-                        sent.value(n).as_ref(),
-                        op,
-                        advice,
-                    ));
-                }
                 return Ok((Some(e), outputs));
             }
             _ => {
@@ -4628,165 +4247,6 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         out.flush().map_err(Error::undelivered)?;
     }
 }
-/// The `n`th input, which the SDK checked after the call opened, and the value
-/// itself when ob holds it.
-fn invalid_input(
-    e: &InvocationError,
-    failure: &ValidationFailure,
-    n: usize,
-    value: Option<&JsonValue>,
-    op: &Operation,
-    advice: &Advice<'_>,
-) -> Error {
-    let opts = advice.call.opts;
-    // The call had opened, and what the binding did on opening is its kind's
-    // (help: Checks).
-    let dispatches = &advice.call.deadline.dispatches;
-    let consequence = if dispatches.any() && !dispatches.may_have_taken_effect() {
-        ""
-    } else {
-        "; the call had opened, so it may have taken effect"
-    };
-    let mut error = Error::new(
-        1,
-        e.code(),
-        format!(
-            "input {n} {} the input schema of {} and was not sent{consequence}",
-            problem(failure),
-            text::visible(op.key())
-        ),
-    );
-    error.report.value = Some(ValuePosition {
-        side: "input",
-        position: n,
-        argument: None,
-    });
-    let mut outcome = match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) => crate::values::judged_with(
-            outcome,
-            value,
-            op.document(),
-            crate::values::ProblemView::InvokeInput,
-        ),
-        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
-    };
-    advice
-        .call
-        .explain_input_problems(&mut outcome, value, &CancellationToken::new());
-    let details = input::details(outcome, &mut error.report, opts.json);
-    error.details = listed(opts, op, "input", &details).into_owned();
-    error
-}
-
-fn problem(failure: &ValidationFailure) -> &'static str {
-    match failure.code() {
-        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
-        _ => "gets no verdict against",
-    }
-}
-
-/// The warning for the `n`th output, which ob printed though it does not
-/// satisfy the operation's output schema.
-fn unvalidated_output(
-    failure: &ValidationFailure,
-    (n, value): (usize, &JsonValue),
-    op: &Operation,
-    advice: &Advice<'_>,
-    keep_context: bool,
-) -> Warning {
-    let mut outcome = match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) => evaluator::judged(outcome, value, op),
-        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
-    };
-    let mut schemas = OutputSchemaEdits::new();
-    if let crate::values::Outcome::Fails { problems, .. } = &mut outcome {
-        for problem in problems {
-            if !problem.secondary {
-                schemas
-                    .entry(problem.output_schema.clone())
-                    .or_default()
-                    .insert(match (&problem.output_reference, &problem.null_type_at) {
-                        (Some(at), null_type) => OutputEdit::Reference {
-                            at: at.clone(),
-                            admits_null: null_type.is_some(),
-                        },
-                        (None, Some(at)) => OutputEdit::NullType(at.clone()),
-                        (None, None) => OutputEdit::Schema,
-                    });
-            }
-            problem.mask_credentials();
-        }
-    }
-    if schemas.is_empty() {
-        schemas.entry(None).or_default().insert(OutputEdit::Schema);
-    }
-    let mut facts = ReportFacts::default();
-    let mut warning = Warning::new(format!(
-        "output {n} {} the output schema of {}; ob printed it unchanged",
-        problem(failure),
-        text::visible(op.key())
-    ));
-    let problems = input::details(outcome, &mut facts, false);
-    for line in &*listed(advice.call.opts, op, "output", &problems) {
-        warning.detail(line);
-    }
-    if facts.problems_complete == Some(false)
-        && let ValidationEvidence::Evaluation(openbindings::ValueOutcome::Fails {
-            problems, ..
-        }) = failure.evidence()
-    {
-        // The SDK reports incomplete evidence for other reasons too.
-        warning.detail(
-            if explanation_size(problems) >= SDK_EXPLANATION_PROBLEM_LIMIT {
-                format!(
-                    "the problem list stopped at the evaluator's limit of {SDK_EXPLANATION_PROBLEM_LIMIT} problems"
-                )
-            } else {
-                "the evaluator could not list every problem".into()
-            },
-        );
-    }
-    let unresolved = (failure.code() == "ERR_SCHEMA_UNRESOLVED").then_some(failure.evidence());
-    let why = advice.unvalidated_output(&schemas, keep_context, unresolved);
-    for note in why.notes {
-        warning.detail(note);
-    }
-    warning.hints(why.hints)
-}
-
-// The SDK's evaluator caps the total across the root and all alternatives.
-const SDK_EXPLANATION_PROBLEM_LIMIT: usize = 100;
-
-fn explanation_size(problems: &[openbindings::ValueProblem]) -> usize {
-    problems.len()
-        + problems
-            .iter()
-            .map(|problem| match &problem.details {
-                Some(openbindings::ValueProblemDetails::Alternatives { problems }) => {
-                    problems.iter().map(|branch| explanation_size(branch)).sum()
-                }
-                _ => 0,
-            })
-            .sum::<usize>()
-}
-/// The lines under a value's error or warning, at most ten in text, as
-/// warnings are capped (STYLE S5), then how many more and the ob validate
-/// command that lists every one for the value given it in a file.
-fn listed<'a>(
-    opts: &Options<'_>,
-    op: &Operation,
-    side: &str,
-    details: &'a [String],
-) -> std::borrow::Cow<'a, [String]> {
-    crate::output::capped(details, |n| {
-        format!(
-            "and {n} more; ob validate {} --operation {} --{side} @FILE lists them all",
-            copyable(opts.doc),
-            text::shell(op.key())
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

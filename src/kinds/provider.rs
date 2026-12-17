@@ -11,14 +11,7 @@ use openbindings_kind_description::{
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
 use openbindings_source_pull::{PullFailure, PullOutcome, PullRequest, SourcePuller};
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    io,
-    pin::Pin,
-    rc::Rc,
-};
+use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
 // objects. Erase only the callables internally. The public boundary uses the
@@ -56,10 +49,6 @@ pub enum CallEnd<'a> {
         completed_without_output: bool,
         error: Option<&'a InvocationError>,
         control: &'a openbindings_invocation::InvocationControl,
-    },
-    UnvalidatedOutput {
-        readd: &'a dyn Fn(&str) -> String,
-        note: &'a str,
     },
     Challenge(&'a ContextChallenge),
     Preflight(&'a BindingRequest, &'a CancellationToken),
@@ -124,10 +113,7 @@ type ProtectChoice =
     fn(&ContextChallenge, &JsonValue, Option<&Rejected>) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
-type ProtectInput = fn(&Binding, Option<&JsonValue>) -> Vec<String>;
-type InputOmissions = Rc<
-    dyn Fn(&openbindings::Binding, &BTreeSet<&str>, &CancellationToken) -> BTreeMap<String, String>,
->;
+type ProtectInput = fn(&Binding, Option<&JsonValue>);
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
 
@@ -189,10 +175,6 @@ pub struct Explanation {
     /// A text detail the host prints only once across context questions.
     pub context_note: Option<String>,
     pub hints: Vec<String>,
-    /// How to read a fresh description for the unvalidated-output comparison.
-    pub compare_source: Option<String>,
-    /// The binding adapts the service's response before the output check.
-    pub output_adapted: bool,
     pub unreached: bool,
     /// The binding attempt reached its own time limit.
     pub attempt_timed_out: bool,
@@ -399,7 +381,6 @@ pub struct Provider {
     context_warnings: Option<ContextWarnings>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
-    input_omissions: Option<InputOmissions>,
     preview: bool,
     one_value: bool,
     credentials_bound: bool,
@@ -536,7 +517,6 @@ impl Provider {
             context_warnings: None,
             context_summary_group: None,
             protect_input: None,
-            input_omissions: None,
             preview: false,
             one_value: false,
             credentials_bound: false,
@@ -1145,24 +1125,6 @@ impl Provider {
     pub(super) fn with_input_credentials(mut self, protect: ProtectInput) -> Self {
         self.protect_input = Some(protect);
         self
-    }
-
-    pub(super) fn with_input_omissions(mut self, omissions: InputOmissions) -> Self {
-        self.input_omissions = Some(omissions);
-        self
-    }
-
-    pub fn input_omissions(
-        &self,
-        binding: &openbindings::Binding,
-        names: &BTreeSet<&str>,
-        control: &CancellationToken,
-    ) -> BTreeMap<String, String> {
-        self.input_omissions
-            .as_ref()
-            .map_or_else(BTreeMap::new, |omissions| {
-                omissions(binding, names, control)
-            })
     }
 
     pub fn descriptor(

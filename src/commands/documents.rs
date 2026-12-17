@@ -445,7 +445,7 @@ Given <uri> arguments, it bundles only those, and what they reference in
 turn.
 
 ob never fetches external schemas during checks or calls. Bundle the ones
-they need first. Use --dry-run to see the proposed edit.
+your checks need first. Use --dry-run to see the proposed edit.
 
 To bundle a published document into a local file:
 

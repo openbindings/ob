@@ -28,9 +28,8 @@ OB-2020-12 0.1.
   frames     A call of an operation, by key or alias, through one of its
              bindings: the Operation Invoker, whose frames ob invoke
              --frames prints and whose codes are ERR_OPERATION_NOT_FOUND,
-             ERR_BINDING_NOT_FOUND, ERR_BINDING_SELECTION_REQUIRED,
-             ERR_OPERATION_VALIDATION_FAILED, ERR_SCHEMA_UNRESOLVED and
-             ERR_CANCELLED
+             ERR_BINDING_NOT_FOUND, ERR_BINDING_SELECTION_REQUIRED
+             and ERR_CANCELLED
   context    What a call needs beyond its input: the context document
              published with the interfaces, which defines a challenge,
              acquiring an answer and providing it (ob context)
@@ -44,7 +43,7 @@ OB-2020-12 0.1.
 
 ob's own codes, for failures no interface defines, are
 ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
-ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA for refusals;
+and ERR_UNSUPPORTED_VERSION for refusals;
 ERR_DOCUMENT_UNREADABLE for a document ob could not read;
 ERR_CONTEXT_LOCKED for a deadline waiting to read stored context;
 ERR_DOCUMENT_CHANGED for a file that changed after ob read it;

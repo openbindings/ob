@@ -42,7 +42,7 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
 }
 
 #[test]
-fn input_enum_failure_shows_a_bounded_value() {
+fn input_enum_mismatch_can_be_checked_separately_from_preflight() {
     let j = Journey::new("show what failed an enum", 0);
     let mut op = empty("read");
     op["parameters"] =
@@ -59,11 +59,18 @@ fn input_enum_failure_shows_a_bounded_value() {
     let value = format!("{}{distinct_tail}", "é".repeat(70));
     for flags in [&[][..], &["-Fjson"][..]] {
         let input = json!({"mode":value}).to_string();
-        let report = call(&j, "read", &[&["--input", &input], flags].concat(), 3);
-        report.says(&[&format!(
-            "{}... is not one of",
-            format_args!("\"{}", "é".repeat(63))
-        )]);
+        let args = &[
+            &["validate", DOC, "--operation", "read", "--input", &input][..],
+            flags,
+        ]
+        .concat();
+        j.run(args, 1).says(&["enum"]);
+        let report = call(
+            &j,
+            "read",
+            &[&["--preflight", "--input", &input], flags].concat(),
+            0,
+        );
         assert!(!report.err.contains(distinct_tail));
     }
     j.finish();
@@ -1382,7 +1389,19 @@ fn respond_to_a_call() {
     }
     service.expect(get(), json_reply(&json!({"level":"undisclosed-value"})));
     let unforeseen = call(&j, "read", &[], 0);
-    unforeseen.says(&["/level"]);
+    assert!(!unforeseen.err.contains("warning:"));
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "read",
+            "--output",
+            &unforeseen.out,
+        ],
+        1,
+    )
+    .says(&["/level"]);
     assert_eq!(unforeseen.json(), json!({"level":"undisclosed-value"}));
     service.expect(Wire::new("HEAD", "/silent", "*/*"), Reply::new(204, ""));
     assert!(call(&j, "head", &[], 0).out.is_empty());
@@ -1622,11 +1641,6 @@ fn repeat_advice_follows_the_request_method() {
 #[test]
 fn a_matching_fixed_member_outranks_problem_count_in_either_union() {
     let j = Journey::new("compare tagged union alternatives before dispatch", 0);
-    j.run(&["help", "invoking"], 0).says(&[
-        "At equal depth",
-        "single-value",
-        "With complete evidence, fewer problems",
-    ]);
 
     let mut read = empty("read");
     read["parameters"] = json!([{"name":"kind","in":"query","schema":{"type":"string"}},{"name":"n","in":"query","schema":{"type":"integer"}},{"name":"label","in":"query","schema":{"type":"string"}}]);
@@ -1650,25 +1664,25 @@ fn a_matching_fixed_member_outranks_problem_count_in_either_union() {
             {"properties":{"kind":fixed, "n":{"type":"integer"}}, "required":["label"]}
         ]});
         j.file(DOC, doc.to_string());
-        let report = call(
-            &j,
-            "read",
-            &["--input", r#"{"kind":"b","n":"wrong"}"#, "-Fjson"],
-            3,
-        );
-        let err: serde_json::Value =
-            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-        assert_eq!(
-            err["problems"][0]["alternatives"][0]["index"], 1,
-            "{keyword}"
-        );
+        j.run(
+            &[
+                "validate",
+                DOC,
+                "--operation",
+                "read",
+                "--input",
+                r#"{"kind":"b","n":"wrong"}"#,
+            ],
+            1,
+        )
+        .says(&[&format!("{keyword}/1")]);
     }
     j.finish();
 }
 
 #[test]
-#[ignore = "requires a loopback socket for withheld union outputs"]
-fn the_keep_target_follows_only_a_decided_branch() {
+#[ignore = "requires loopback for union outputs"]
+fn neither_an_ambiguous_nor_an_incomplete_union_changes_a_response() {
     let j = Journey::new(
         "keep the schema identified by the retained branch evidence",
         1,
@@ -1684,11 +1698,7 @@ fn the_keep_target_follows_only_a_decided_branch() {
     );
     let mut doc = j.obi();
     doc["operations"]["values"]["output"] = json!({"$ref":"#/schemas/Event"});
-    for (count, value, expected) in [
-        (2, "unknown", "Event"),
-        (2, "1", "Event1"),
-        (125, "1", "Event"),
-    ] {
+    for (count, value) in [(2, "unknown"), (2, "1"), (125, "1")] {
         let mut alternatives = Vec::new();
         for i in 0..count {
             let key = format!("Event{i}");
@@ -1703,178 +1713,66 @@ fn the_keep_target_follows_only_a_decided_branch() {
             json_reply(&json!({"kind":value, "n":"wrong"})),
         );
         let result = call(&j, "values", &[], 0);
-        result.says(&[
-            &format!("edit schema {expected} and keep"),
-            "--keep=bindings/values.kiln\n",
-        ]);
+        assert_eq!(result.json(), json!({"kind":value, "n":"wrong"}));
+        assert!(!result.err.contains("warning:"));
     }
     j.finish();
 }
 
 #[test]
-#[ignore = "requires a loopback socket for the withheld output"]
-fn an_unvalidated_output_discloses_the_explanation_cap() {
+#[ignore = "requires loopback for a mismatched request and response"]
+fn explicit_validation_and_unchecked_dispatch_are_independent() {
     let j = Journey::new(
-        "report incomplete output problems and retain alternatives",
+        "dispatch after a mismatch and assess each result separately",
         1,
     );
     let host = &j.servers[0];
-    add(
-        &j,
-        &api(
-            "3.1.1",
-            &host.url,
-            json!({"/values":{"get":output("values", JSON, json!({"type":"array"}))}}),
-        ),
+    let mut op = output(
+        "send",
+        JSON,
+        json!({"type":"array","items":{"type":"integer"}}),
     );
+    body(&mut op, JSON, json!({"type":"object"}));
+    add(&j, &api("3.1.2", &host.url, json!({"/values":{"post":op}})));
     let mut doc = j.obi();
-    let strings = json!({"items":{"type":"string"}});
-    // Two nested failing choices on input. The text remains on the one
-    // closest path, while a program can distinguish every retained leaf.
-    doc["operations"]["values"]["input"] =
-        json!({"oneOf":[{"anyOf":[{"type":"string"},{"type":"boolean"}]},{"type":"null"}]});
+    doc["operations"]["send"]["input"] =
+        json!({"type":"object","properties":{"payload":{"type":"object","required":["age"]}}});
+    doc["operations"]["send"]["output"] = json!({"type":"array","minItems":2});
     j.file(DOC, doc.to_string());
-    let invalid_input = call(&j, "values", &["--input", "17", "-Fjson"], 3);
-    let error: serde_json::Value =
-        serde_json::from_str(invalid_input.err.lines().last().unwrap()).unwrap();
-    let problems = error["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 3);
-    assert_eq!(
-        problems[0]["alternatives"],
-        json!([
-            {"schema":"/operations/values/input/oneOf","index":0},
-            {"schema":"/operations/values/input/oneOf/0/anyOf","index":0}
-        ])
-    );
-    assert_eq!(problems[1]["alternatives"][1]["index"], 1);
-    assert_eq!(problems[2]["alternatives"][0]["index"], 1);
-    doc["operations"]["values"]["input"] = strings.clone();
-    j.file(DOC, doc.to_string());
-    for (count, complete) in [(100, true), (101, false)] {
-        let input = json!(vec![1; count]).to_string();
-        let result = call(&j, "values", &["--input", &input, "-Fjson"], 3);
-        let error: serde_json::Value =
-            serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
-        assert_eq!(error["value"]["side"], "input");
-        assert_eq!(
-            error.get("problemsComplete").and_then(|v| v.as_bool()),
-            (!complete).then_some(false)
-        );
-    }
-    doc["operations"]["values"]
-        .as_object_mut()
-        .unwrap()
-        .remove("input");
-    let counts = [
-        (strings.clone(), 100, false),
-        (strings.clone(), 101, true),
-        (
-            json!({"oneOf":[strings, {"items":{"type":"boolean"}}]}),
-            60,
-            true,
-        ),
-    ];
-    for (schema, count, incomplete) in counts {
-        let alternatives = schema.get("oneOf").is_some();
-        doc["operations"]["values"]["output"] = schema;
-        j.file(DOC, doc.to_string());
-        host.expect(
-            Wire::new("GET", "/values", JSON),
-            json_reply(&json!(vec![1; count])),
-        );
-        let result = call(&j, "values", &[], 0);
-        assert_eq!(result.json(), json!(vec![1; count]));
-        let stopped = "the problem list stopped at the evaluator's limit of 100 problems";
-        assert_eq!(result.err.contains(stopped), incomplete);
-        let lines: Vec<_> = result
-            .err
-            .lines()
-            .filter(|line| line.starts_with("  at /"))
-            .collect();
-        assert_eq!(lines.len(), 10);
-        assert!(lines[0].starts_with("  at /0: "));
-        assert!(
-            lines
-                .iter()
-                .all(|line| line.contains("oneOf/0") == alternatives)
-        );
-        let left = if alternatives { 40 } else { 90 };
-        // Text lists the closest alternative's problems alone.
-        result.says(&[&format!(
-            "and {left} more; ob validate {DOC} --operation values --output @FILE lists them all"
-        )]);
-        assert!(
-            !result
-                .err
-                .contains("the evaluator gave no detail of its alternatives")
-        );
-    }
-    j.finish();
-}
-
-#[test]
-#[ignore = "requires the local OpenAPI journey environment"]
-fn an_omitted_parameter_names_the_rule_that_left_it_out() {
-    let j = Journey::new(
-        "explain excluded parameters before contacting the service",
+    let value = json!({"name":"Chris"});
+    let input = json!({"payload": value}).to_string();
+    j.run(
+        &["validate", DOC, "--operation", "send", "--input", &input],
         1,
+    )
+    .says(&["age"]);
+    host.expect(
+        Wire::new("POST", "/values", JSON).body(JSON, value.to_string()),
+        json_reply(&json!([1])),
     );
-    let host = &j.servers[0];
-    let mut upload = empty("upload");
-    upload["parameters"] = json!([
-        {"in":"header","name":"Accept-Encoding","schema":{"type":"string"}},
-        {"in":"header","name":"X-Tag","schema":{"type":"string"}}
-    ]);
-    body(&mut upload, JSON, json!({"type":"object"}));
-    let mut read = empty("read");
-    read["parameters"] = json!([
-        {"in":"path","name":"id","required":true,"schema":{"type":"string"}}
-    ]);
-    let mut spec = api(
-        "3.1.2",
-        &host.url,
-        json!({
-            "/items":{"post":upload},
-            "/items/{id}":{"parameters":[{"$ref":"#/components/parameters/ids"}],"get":read}
-        }),
-    );
-    let mut legacy = empty("legacy");
-    legacy["parameters"] = json!([{"$ref":"#/parameters/legacy"}]);
-    spec["paths"]["/legacy"] = json!({"get":legacy});
-    spec["parameters"]["legacy"] = json!({"in":"query","name":"legacy"});
-    spec["components"]["parameters"]["ids"] = json!({
-        "in":"cookie","name":"ids kept","schema":{"type":"string"}
-    });
-    add(&j, &spec);
-    for (op, input, location, rule) in [
-        (
-            "upload",
-            r#"{"Accept-Encoding":"gzip","payload":{}}"#,
-            "header parameter",
-            "OA31-104",
-        ),
-        (
-            "read",
-            r#"{"id":"one","ids kept":"one"}"#,
-            "cookie parameter",
-            "OA31-072",
-        ),
-        ("legacy", r#"{"legacy":"x"}"#, "query parameter", "OA31-023"),
-    ] {
-        let report = call(&j, op, &["--input", input, "-Fjson"], 3);
-        let error: serde_json::Value =
-            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-        assert_eq!(error["value"], json!({"side":"input","position":1}));
-        assert_eq!(error["source"], "kiln");
-        report.says(&[
-            "nothing was sent",
-            location,
-            rule,
-            "input leaves out the optional",
-        ]);
-        assert!(!report.err.contains("did you mean id?"));
-    }
-    call(&j, "read", &["--input", r#"{"id":"one","idd":"two"}"#], 3).says(&["did you mean id?"]);
+    let result = call(&j, "send", &["--input", &input, "--frames"], 0);
+    let frames: Vec<serde_json::Value> = result
+        .out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let frame = frames.iter().find(|f| f["kind"] == "output").unwrap();
+    assert_eq!(frame["value"], json!([1]));
+    assert!(frame.get("unvalidated").is_none());
+    assert_eq!(frames.last().unwrap()["kind"], "complete");
+    assert!(!result.err.contains("warning:"));
+    j.run(
+        &[
+            "validate",
+            DOC,
+            "--operation",
+            "send",
+            "--output",
+            &frame["value"].to_string(),
+        ],
+        1,
+    )
+    .says(&["minItems"]);
     j.finish();
 }
 
@@ -1965,7 +1863,7 @@ fn exchange_failures() {
 
 #[test]
 #[ignore = "requires two loopback origins for a redirected output"]
-fn an_unvalidated_output_gives_the_checks_and_the_live_comparison() {
+fn a_redirected_output_is_delivered_without_a_schema_warning() {
     let mut j = Journey::new("compare a redirected response with its description", 2);
     let label = "private-query";
     j.protect(&[label]);
@@ -2003,152 +1901,13 @@ fn an_unvalidated_output_gives_the_checks_and_the_live_comparison() {
         json_reply(&json!(false)),
     );
     let report = call(&j, "read", &[], 0);
-    report.says(&[
-        &format!("ob source pull {DOC} kiln --check"),
-        &format!(
-            "ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
-        ),
-        &format!("ob source pull {DOC} kiln --keep=bindings/read.kiln"),
-    ]);
-    report.says(&["If you added a local copy, the location may hold a different description. Re-add the file instead:"]);
-    assert!(!report.err.contains("--keep-context"));
-    let original = j.obi();
-    let mut doc = original.clone();
-    doc["schemas"] = json!({"Reading":{"type":"object","properties":{"count":{"type":"integer"}}}});
-    doc["operations"]["read"]["output"] = json!({"$ref":"#/schemas/Reading"});
-    j.file(DOC, doc.to_string());
-    start.expect(
-        Wire::new("GET", "/read", JSON),
-        json_reply(&json!({"count":"bad"})),
-    );
-    let named = call(&j, "read", &[], 0);
-    named.says(&[
-        "at /count",
-        "edit schema Reading",
-        "--keep=bindings/read.kiln",
-    ]);
-    assert!(!named.err.contains("--keep=schemas/"));
-    start.expect(
-        Wire::new("GET", "/read", JSON),
-        json_reply(&json!({"count":null})),
-    );
-    let nullable = call(&j, "read", &[], 0);
-    nullable.says(&[
-        r#"add "null" to the type at /properties/count in schema Reading and keep the change:"#,
-        "--keep=bindings/read.kiln",
-    ]);
-    doc["schemas"]["Reading"]["required"] = json!(["title"]);
-    j.file(DOC, doc.to_string());
-    start.expect(
-        Wire::new("GET", "/read", JSON),
-        json_reply(&json!({"count":null})),
-    );
-    let mixed = call(&j, "read", &[], 0);
-    mixed.says(&[
-        r#"required: "title" is missing"#,
-        "at /count",
-        "edit schema Reading and keep the change.",
-        "--keep=bindings/read.kiln",
-    ]);
-    doc["schemas"]["Unit"] = json!({"type":"string"});
-    doc["schemas"]["Reading"]["properties"]["unit"] = json!({"$ref":"#/schemas/Unit"});
-    j.file(DOC, doc.to_string());
-    start.expect(
-        Wire::new("GET", "/read", JSON),
-        json_reply(&json!({"count":null,"unit":null})),
-    );
-    call(&j, "read", &[], 0).says(&[
-        "allow null at /properties/unit in schema Reading by wrapping its reference in an anyOf with a null schema and edit schema Reading",
-        "--keep=bindings/read.kiln",
-    ]);
-    doc["operations"]["read"]["output"] = json!({"type":"integer"});
-    j.file(DOC, doc.to_string());
-    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(null)));
-    call(&j, "read", &[], 0).says(&[
-        r#"add "null" to the type at / in the operation's output and keep the change:"#,
-        "--keep=bindings/read.kiln",
-    ]);
-    j.file(DOC, original.to_string());
-    let offline = report
-        .err
-        .find("First compare the operation with the embedded description.")
-        .unwrap();
-    let live = report
-        .err
-        .find("Then compare a newer copy of the description with --dry-run.")
-        .unwrap();
-    let publisher = report
-        .err
-        .find("If neither changed, the publisher's description may be wrong")
-        .unwrap();
-    assert!(!report.err.contains("Check the binding's output mapping"));
-    assert!(offline < live && live < publisher);
-    assert_eq!(
-        report
-            .err
-            .lines()
-            .filter(|line| line.starts_with("hint:"))
-            .count(),
-        1
-    );
-    assert_eq!(
-        report
-            .err
-            .lines()
-            .filter(|line| line.starts_with("    ob source "))
-            .collect::<Vec<_>>(),
-        [
-            format!("    ob source pull {DOC} kiln --check"),
-            format!(
-                "    ob source add {DOC} kiln --from {location} --location {location} --replace --dry-run"
-            ),
-            format!(
-                "    ob source add {DOC} kiln --from '<file>' --location {location} --replace --dry-run"
-            ),
-            format!("    ob source pull {DOC} kiln --keep=bindings/read.kiln"),
-        ]
-    );
     assert_eq!(report.json(), json!(false));
-
-    let mut doc = j.obi();
-    doc["sources"]["kiln"]["data"]
-        .as_object_mut()
-        .unwrap()
-        .remove("location");
-    j.file(DOC, doc.to_string());
-    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-    call(&j, "read", &[], 0).says(&[
-        "Then compare a newer copy of the description from its file with --dry-run.",
-        &format!("ob source add {DOC} kiln --from '<file>' --replace --dry-run"),
-    ]);
-    doc["sources"]["kiln"]["data"]["location"] =
-        json!(format!("{location}?secret=fixture-location-query"));
-    j.file(DOC, doc.to_string());
-    start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-    let hidden = call(&j, "read", &[], 0);
-    let (from, base) = if cfg!(windows) {
-        (r#""$env:DESCRIPTION_URL""#, r#""$env:LOCATION""#)
-    } else {
-        (r#""$DESCRIPTION_URL""#, r#""$LOCATION""#)
-    };
-    let compare = format!("--from {from} --location {base} --replace --dry-run");
-    hidden.says(&["Then set DESCRIPTION_URL", &compare]);
-    assert!(!hidden.err.contains("fixture-location-query"));
-    let stored = json!({"credentials":{(&start.url):{"key":"fixture-stored-key"}}}).to_string();
-    j.input(&["context", "set", DOC, "kiln", "-"], Some(&stored), 0);
-    j.file("explicit.json", "{}");
-    for options in [&[][..], &["--context", "@explicit.json"][..]] {
-        start.expect(Wire::new("GET", "/read", JSON), json_reply(&json!(false)));
-        call(&j, "read", options, 0).says(&[
-            &format!("{compare} --keep-context"),
-            "--keep-context carries the stored context",
-        ]);
-    }
+    assert!(!report.err.contains("warning:"));
     j.finish();
 }
 
 #[test]
-#[ignore = "requires a loopback origin for an unvalidated output"]
+#[ignore = "requires a loopback origin for a union output"]
 fn a_oneof_tie_follows_a_matching_fixed_member() {
     let j = Journey::new("locate a problem in the matching alert variant", 1);
     let host = &j.servers[0];
@@ -2177,17 +1936,33 @@ fn a_oneof_tie_follows_a_matching_fixed_member() {
         doc["schemas"]["Anomaly"]["properties"]["kind"] = fixed;
         j.file(DOC, doc.to_string());
         let input = json!({"payload":value}).to_string();
-        call(&j, "alert", &["--input", &input], 3).says(&["oneOf/1", r#""sigma" is missing"#]);
+        j.run(
+            &["validate", DOC, "--operation", "alert", "--input", &input],
+            1,
+        )
+        .says(&["oneOf/1", r#""sigma" is missing"#]);
         let good = json!({"kind":"anomaly","sigma":3});
         host.expect(
             Wire::new("POST", "/alerts", JSON).body(JSON, good.to_string()),
             json_reply(&value),
         );
-        call(
+        let report = call(
             &j,
             "alert",
             &["--input", &json!({"payload":good}).to_string()],
             0,
+        );
+        assert_eq!(report.json(), value);
+        j.run(
+            &[
+                "validate",
+                DOC,
+                "--operation",
+                "alert",
+                "--output",
+                &value.to_string(),
+            ],
+            1,
         )
         .says(&["oneOf/1", r#""sigma" is missing"#]);
     }
@@ -2394,7 +2169,7 @@ fn invoke_preserves_an_inherited_ignored_hangup() {
 
 #[test]
 #[ignore = "requires loopback for the call that uses the binding's constant"]
-fn an_extra_input_member_names_the_constant_header() {
+fn extra_input_members_do_not_override_constant_parameters() {
     let j = Journey::new("explain why the binding owns a required header", 1);
     let host = &j.servers[0];
     let mut read = empty("read");
@@ -2408,24 +2183,18 @@ fn an_extra_input_member_names_the_constant_header() {
         j.obi()["bindings"]["read.kiln"]["data"]["input"]["header"]["X-Api-Version"]["const"],
         "2"
     );
-    let explanation = r#"The binding sends the header parameter "X-Api-Version" as a constant. The operation's input leaves it out."#;
-    for name in ["X-Api-Version", "x-api-version", "X-API-VERSION"] {
-        let input = json!({(name):"2", "stamp":"typo"}).to_string();
-        let report = call(&j, "read", &["--input", &input, "-Fjson"], 3);
-        report.says(&["nothing was sent"]);
-        let error: serde_json::Value =
-            serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-        let problems = error["problems"].as_array().unwrap();
-        let message = |member: &str| {
-            problems
-                .iter()
-                .find(|p| p["location"]["pointer"] == format!("/{member}"))
-                .unwrap()["message"]
-                .as_str()
-                .unwrap()
-        };
-        assert_eq!(message(name), explanation);
-        assert!(!message("stamp").contains("as a constant"));
+    // Invocation passes the value to the kind. Its member map still owns
+    // both constants and has no place to put the caller's overrides.
+    for (input, pointer) in [
+        (r#"{"x-api-version":"9"}"#, "/x-api-version"),
+        (r#"{"Stamp":"typo"}"#, "/Stamp"),
+    ] {
+        call(&j, "read", &["--input", input], 3).says(&[
+            "input-member-unplaced",
+            "OA31-044",
+            pointer,
+            "ERR_REFUSED",
+        ]);
     }
     host.expect(
         Wire::new("GET", "/items?Stamp=v1", "*/*").field("x-api-version", "2"),
@@ -2520,9 +2289,23 @@ fn incomplete_union_branches_do_not_win_by_showing_fewer_problems() {
                 json_reply(&json!({"a":-1, "b":-1})),
             );
             let text = call(&j, "read", &[], 0);
-            assert!(!text.err.contains(&format!("{keyword}/{}", 1 - nearest)));
-            text.says(&[&format!("{keyword}/{nearest}")]);
-            assert_eq!(text.err.contains("the problem list stopped"), !complete);
+            assert_eq!(text.json(), json!({"a":-1, "b":-1}));
+            let validation = j.run(
+                &[
+                    "validate",
+                    DOC,
+                    "--operation",
+                    "read",
+                    "--output",
+                    &text.out,
+                ],
+                1,
+            );
+            validation.says(&[&format!("{keyword}/{nearest}")]);
+            assert_eq!(
+                validation.out.contains("another alternative may be closer"),
+                !complete
+            );
         }
     }
     j.finish();
@@ -2820,7 +2603,7 @@ fn gzip_descriptions_are_bounded() {
 }
 
 #[test]
-#[ignore = "replays input validation against a pulled OpenAPI source"]
+#[ignore = "requires a loopback socket for a pulled OpenAPI source"]
 fn nested_query_and_form_fields_use_the_choices_from_pull() {
     let j = Journey::new("explain nested query and form members", 1);
     let object = json!({"type":"object","properties":{
