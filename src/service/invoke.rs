@@ -251,7 +251,7 @@ pub(super) fn run(
                     let effect = if deadline.dispatches.may_have_taken_effect() {
                         TAKEN_EFFECT
                     } else if deadline.dispatches.any() {
-                        "; nothing took effect"
+                        NO_CHANGE
                     } else {
                         deadline.nothing_sent()
                     };
@@ -727,7 +727,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     } else if deadline.dispatches.may_have_taken_effect() {
         (1, TAKEN_EFFECT)
     } else {
-        (1, "; nothing took effect")
+        (1, NO_CHANGE)
     };
     let mut error = Error::new(
         status,
@@ -753,7 +753,7 @@ fn context_locked(deadline: &Deadline, given: &str) -> Error {
     } else if deadline.dispatches.may_have_taken_effect() {
         (1, TAKEN_EFFECT)
     } else {
-        (1, "; nothing took effect")
+        (1, NO_CHANGE)
     };
     let hint = if unsent {
         "the context store is busy. Run again when it is free, or give --timeout a longer deadline"
@@ -773,6 +773,9 @@ fn context_locked(deadline: &Deadline, given: &str) -> Error {
 /// ends with, before any words it relays (choice 79): only ERR_REFUSED
 /// asserts that a call had no effect.
 const TAKEN_EFFECT: &str = "; the call may have taken effect";
+/// Its end when attempts were made but none may have taken effect. It says
+/// only what ob knows, not whether any attempt was sent or recorded.
+const NO_CHANGE: &str = "; each attempt asked for no change or was rejected";
 tokio::task_local! {
     static INVOKE_DEADLINE: Rc<Deadline>;
 }
@@ -4179,7 +4182,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                         let effect = if advice.call.deadline.dispatches.may_have_taken_effect() {
                             ", which may have taken effect"
                         } else {
-                            "; nothing took effect"
+                            NO_CHANGE
                         };
                         error.message.push_str(&format!("; ob cancelled the call{effect}"));
                     } else {

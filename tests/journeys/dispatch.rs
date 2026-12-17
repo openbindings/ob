@@ -106,7 +106,7 @@ fn a_stalled_redirect_keeps_the_first_hops_evidence() {
         (
             "GET",
             303,
-            "nothing took effect",
+            "; each attempt asked for no change or was rejected",
             "The request asked for no change and can be sent again.",
         ),
         (
