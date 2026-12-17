@@ -3585,10 +3585,15 @@ fn from_reads_a_description_by_url_as_the_kinds_retrieve_one() {
     let (output, request) = add("private", "/private.json", 2);
     assert_eq!(request.field("authorization"), None);
     let private = url("/private.json");
+    let (curl, token) = if cfg!(windows) {
+        ("curl.exe", "$env:TOKEN")
+    } else {
+        ("curl", "$TOKEN")
+    };
     assert!(
         notes(&output).contains("asks for sign-in (401), which ob does not supply")
             && notes(&output).contains(&format!(
-                "curl -fsSL -H \"Authorization: Bearer $TOKEN\" {private} |\n      ob source add doc.obi.json private --from - --location {private}"
+                "{curl} -fsSL -H \"Authorization: Bearer {token}\" {private} |\n      ob source add doc.obi.json private --from - --location {private}"
             )),
         "{}",
         notes(&output)
