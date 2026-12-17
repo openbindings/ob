@@ -271,7 +271,7 @@ fn the_destination_words_name_the_base_url_member_ob_accepts() {
     let value: serde_json::Value = serde_json::from_str(example).unwrap();
     assert!(words.contains("the context member server.baseUrl"));
     assert!(value["server"]["baseUrl"].is_string());
-    for (_, kind) in kinds() {
+    for (_, kind) in EDITIONS {
         let described = adapter()
             .handle_describe_kind(
                 DescribeKindRequest::new(kind).unwrap(),

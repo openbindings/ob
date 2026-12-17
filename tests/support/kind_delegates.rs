@@ -100,10 +100,9 @@ fn add(
     reg.register(p);
 }
 const HEADER: &str = "KIND                   SUPPORTS               PROVIDER\n";
-const BUILTIN: &str = "local.openapi-3.2.r3   check, pull, invoke    built in (preview)
+const BUILTIN: &str = "local.openapi-3.2.r4   check, pull, invoke    built in (preview)
 local.openapi-3.1.r3   check, pull, invoke    built in (preview)
 local.openapi-3.0.r3   check, pull, invoke    built in (preview)
-local.openapi-3.2.r4   check, pull, invoke    built in (preview)
 ";
 const QUEUE: &str = "fixture.queue@1        invoke                 delegate d_0001\n";
 const BRIDGE: &str = "fixture.bridge@1       pull, invoke           delegate d_0002\n";
@@ -170,7 +169,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["kinds"].as_array().unwrap().len(), 4);
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 3);
     let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable";
     assert_eq!(
         v["unasked"],

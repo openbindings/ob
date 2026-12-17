@@ -22,9 +22,11 @@ your own in your editor.
 
 --from reads a description from a URL, a file or standard input and adds it
 under the built-in kind that recognises it. For example, the built-in OpenAPI
-kinds read JSON or YAML and select the kind by its openapi version. A --kind
-must read that version: local.openapi-3.2.r4 is selected only so, and a refresh
-keeps it. Swagger 2.0 is refused. ob reads a URL with no credentials. It takes
+kinds read JSON or YAML and select the kind by its openapi version, so a 3.2
+description gets local.openapi-3.2.r4. A --kind must read that version. A
+refresh refuses to move a 3.2 source to another edition until --kind names
+one. The retired local.openapi-3.2.r3 is unsupported (ob help openapi).
+Swagger 2.0 is refused. ob reads a URL with no credentials. It takes
 only a complete 200 response. For a description that requires sign-in, use a
 tool that can sign in and pass its result to --from -. The data is the
 description's JSON value and its location. --location sets that location for any
@@ -77,27 +79,25 @@ from its bound destination, ob asks at a terminal whether to keep the
 record. --keep-context says yes in a script.
 For example, the built-in OpenAPI kinds bind each credential to its origin.
 
-When a refresh changes source or binding data, the report names bindings
-whose preflight newly asks for context and gives the ob context set command.
-This includes a dry run. ob compares what each entry would receive, including
-stored choices for its operations. ob compares preflights only when the
-kind guarantees they send nothing, as the built-in OpenAPI kinds do.
-It asks no questions. It skips sources whose calls a delegate carries,
-since the delegate acquires its own context. When ob cannot compare a
-built-in invoker's answers locally, it reports unknown.
-In JSON, contextChanges lists the source, operation, binding and status, plus
-the command when context is newly required.
+When a refresh changes source or binding data, the report names bindings whose
+preflight newly asks for context and gives the ob context set command. This
+includes a dry run. ob compares what each entry would receive, including stored
+choices for its operations. ob compares preflights only when the kind guarantees
+they send nothing, as the built-in OpenAPI kinds do. It asks no questions. It
+skips sources whose calls a delegate carries, since the delegate acquires its
+own context. When ob cannot compare a built-in invoker's answers locally, it
+reports unknown. In JSON, contextChanges lists the source, operation, binding
+and status, plus the command when context is newly required.
 
-The form of the data decides what ob source pull --check compares the
-bindings with. The built-in OpenAPI kinds hold the description in the
-source, with a location when ob knows it, so
---check compares with that copy, and a job that checks such a source
-against the API uses --replace --check to exit 1 if the source would
-change (ob source add --help). If you added a local bundle, the
+The form of the data decides what ob source pull --check compares the bindings
+with. The built-in OpenAPI kinds hold the description in the source, with a
+location when ob knows it, so --check compares with that copy, and a job that
+checks such a source against the API uses --replace --check to exit 1 if the
+source would change (ob source add --help). If you added a local bundle, the
 location may still serve the split description. In CI, bundle the location
 afresh and check it with --from <bundle> --replace --check, using the same
---location. Use that bundle to refresh the source. ob kind <kind> lists
-the kind's forms.
+--location. Use that bundle to refresh the source. ob kind <kind> lists the
+kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to

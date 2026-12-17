@@ -1169,19 +1169,22 @@ mod tests {
         }
     }
 
-    /// An OBI whose binding `b` lists records from `origin` through a
-    /// source of `kind`, mapping each value it gets with `$sum(n)`.
-    fn records(kind: &str, origin: &str) -> openbindings::ConformantDocument {
+    /// An OBI whose binding `b` lists records from `origin` through a 3.2
+    /// source, as a JSON array or JSON Lines, mapping each value it gets
+    /// with `$sum(n)`.
+    fn records(origin: &str) -> openbindings::ConformantDocument {
+        let record = serde_json::json!({"type":"object","properties":{"n":{"type":"integer"}}});
         let document = serde_json::json!({
             "openbindings":"0.2.0", "operations":{"list":{}},
             "bindings":{"b":{"operation":"list","source":"s",
                 "data":{"method":"get","path":"/items","output":"$sum(n)"}}},
-            "sources":{"s":{"kind":kind,"data":{"document":{
+            "sources":{"s":{"kind":openbindings_openapi::KIND_32,"data":{"document":{
                 "openapi":"3.2.0","info":{"title":"Records","version":"1"},
                 "servers":[{"url":origin}],
                 "paths":{"/items":{"get":{"responses":{"200":{"description":"records",
-                    "content":{"application/jsonl":{"itemSchema":{
-                        "type":"object","properties":{"n":{"type":"integer"}}}}}}}}}}
+                    "content":{
+                        "application/json":{"schema":{"type":"array","items":record}},
+                        "application/jsonl":{"itemSchema":record}}}}}}}
             }}}}
         });
         openbindings::validate_document(document.to_string())
@@ -1232,14 +1235,14 @@ mod tests {
     /// transport, compact as ob invoke prints it. `first` hears of the
     /// first value as it arrives. The call must complete.
     async fn outputs(
-        kind: &str,
         origin: &str,
         mut first: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Vec<String> {
         use openbindings_invocation::{
             BindingInvokerExt, BindingRequest, CancellationToken, OutputEvent,
         };
-        let document = records(kind, origin);
+        let kind = openbindings_openapi::KIND_32;
+        let document = records(origin);
         Exchange::observe(false, async move {
             let registry = crate::kinds::registry_with_openapi(Native::default());
             let provider = registry.for_invoke(kind).unwrap();
@@ -1269,18 +1272,16 @@ mod tests {
         .await
     }
 
-    /// Serve `parts` as the records of one call through `kind`.
-    async fn served(kind: &str, fields: &str, parts: Vec<Vec<u8>>) -> Vec<String> {
+    /// Serve `parts` as the body of one call through [records].
+    async fn served(fields: &str, parts: Vec<Vec<u8>>) -> Vec<String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let parts = parts.into_iter().map(|part| (None, part)).collect();
-        let (_, values) = tokio::join!(
-            answer(listener, fields, parts),
-            outputs(kind, &origin, None)
-        );
+        let (_, values) = tokio::join!(answer(listener, fields, parts), outputs(&origin, None));
         values
     }
 
+    const JSON: &str = "Content-Type: application/json\r\n";
     const JSONL: &str = "Content-Type: application/jsonl\r\n";
 
     /// The first record's output reaches ob before the body ends: the
@@ -1288,7 +1289,7 @@ mod tests {
     /// first value. A transport that waited for the end would never get it.
     #[tokio::test]
     #[ignore = "requires a loopback listener"]
-    async fn a_record_kind_delivers_its_first_output_before_the_body_ends() {
+    async fn a_record_sequence_delivers_its_first_output_before_the_body_ends() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (first, gate) = tokio::sync::oneshot::channel();
@@ -1299,7 +1300,7 @@ mod tests {
         let call = async {
             tokio::join!(
                 answer(listener, JSONL, parts),
-                outputs(openbindings_openapi::KIND_32_R4, &origin, Some(first)),
+                outputs(&origin, Some(first)),
             )
         };
         let (_, values) = tokio::time::timeout(Duration::from_secs(10), call)
@@ -1308,48 +1309,47 @@ mod tests {
         assert_eq!(values, ["2", "5"]);
     }
 
-    /// $sum(n) maps each record under the record kind, 2 and then 5, where
-    /// the 3.2 r3 kind maps the whole sequence once, to 7. An empty body
-    /// answers no value under either: no record under the record kind, and
-    /// an undefined sum of no records under r3. Records split across chunks
-    /// and a gzip coding, removed as the body arrives, change none of it.
+    /// $sum(n) maps each record of a JSON Lines body, 2 and then 5, where a
+    /// JSON array of the same records is one whole value, mapped once to 7.
+    /// An empty JSON Lines body has no record and answers no value. Records
+    /// split across chunks and a gzip coding, removed as the body arrives,
+    /// change none of it.
     #[tokio::test]
     #[ignore = "requires a loopback listener"]
-    async fn the_record_kind_maps_each_record_and_r3_the_whole_sequence() {
-        use openbindings_openapi::{KIND_32, KIND_32_R4};
+    async fn a_record_sequence_maps_each_record_and_a_whole_body_once() {
         use std::io::Write;
-        let body = b"{\"n\":2}\n{\"n\":5}\n";
-        let split = vec![
-            body[..3].to_vec(),
-            body[3..11].to_vec(),
-            body[11..].to_vec(),
-        ];
-        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gzip.write_all(body).unwrap();
-        let gzip = gzip.finish().unwrap();
-        let gzipped = vec![
-            gzip[..gzip.len() / 2].to_vec(),
-            gzip[gzip.len() / 2..].to_vec(),
-        ];
-        let coded = &format!("{JSONL}Content-Encoding: gzip\r\n");
-        for (kind, expected) in [(KIND_32_R4, &["2", "5"][..]), (KIND_32, &["7"][..])] {
+        for (media, fields, body, expected) in [
+            (
+                "jsonl",
+                JSONL,
+                &b"{\"n\":2}\n{\"n\":5}\n"[..],
+                &["2", "5"][..],
+            ),
+            ("json", JSON, &b"[{\"n\":2},{\"n\":5}]"[..], &["7"][..]),
+        ] {
+            let split = vec![
+                body[..3].to_vec(),
+                body[3..11].to_vec(),
+                body[11..].to_vec(),
+            ];
+            let mut gzip =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gzip.write_all(body).unwrap();
+            let gzip = gzip.finish().unwrap();
+            let gzipped = vec![
+                gzip[..gzip.len() / 2].to_vec(),
+                gzip[gzip.len() / 2..].to_vec(),
+            ];
+            let coded = &format!("{fields}Content-Encoding: gzip\r\n");
             assert_eq!(
-                served(kind, JSONL, vec![body.to_vec()]).await,
+                served(fields, vec![body.to_vec()]).await,
                 expected,
-                "{kind}"
+                "{media}"
             );
-            assert_eq!(
-                served(kind, JSONL, split.clone()).await,
-                expected,
-                "{kind}: split"
-            );
-            assert_eq!(
-                served(kind, coded, gzipped.clone()).await,
-                expected,
-                "{kind}: gzip"
-            );
-            let none: &[&str] = &[];
-            assert_eq!(served(kind, JSONL, vec![]).await, none, "{kind}: empty");
+            assert_eq!(served(fields, split).await, expected, "{media}: split");
+            assert_eq!(served(coded, gzipped).await, expected, "{media}: gzip");
         }
+        let none: &[&str] = &[];
+        assert_eq!(served(JSONL, vec![]).await, none, "jsonl: empty");
     }
 }

@@ -3,18 +3,18 @@ The built-in OpenAPI kinds
 These kinds call HTTP APIs described in OpenAPI {editions}. The client
 reads descriptions nested at most 128 levels deep.
 
-local.openapi-3.2.r4 reads OpenAPI 3.2 descriptions as local.openapi-3.2.r3
-does, except that it answers a successful 2xx NDJSON, JSON Lines or JSON text
-sequence response (+json-seq included) with one value per record as it arrives.
-Each record's body value is a one-element array holding it. Unmapped output
-and an identity mapping give that shape, even when the record is an array. An
-output mapping can suppress a record. A malformed record or mapping error
-after a value ends the call unsuccessfully, and earlier values remain. An empty
-sequence gives none. A complete application/json array is unchanged. The failure
-member, map or JSONata, still sees a non-2xx response's complete representation.
-ob never chooses r4. A source has it only when --kind names it or you edit its
-kind. Refresh, pull and apply keep the kind a source names. Review every binding
-on a source before you move it to or from r4.
+A 3.2 description gets local.openapi-3.2.r4. It answers a successful 2xx NDJSON,
+JSON Lines or JSON text sequence response (+json-seq included) with one value
+per record as it arrives. Each record's body value is a one-element array
+holding it. Unmapped output and an identity mapping give that shape, even when
+the record is an array. An output mapping runs per record and can suppress one.
+A malformed record or mapping error after a value ends the call unsuccessfully,
+and earlier values remain. An empty sequence gives none. A complete
+application/json array is one value. The failure member, map or JSONata, sees
+a non-2xx response's complete representation. Combine values yourself for one
+result. A refresh refuses to move a 3.2 source to another edition until --kind
+names one. The retired local.openapi-3.2.r3 is unsupported, with no way back.
+Review its sources' bindings, then give --kind local.openapi-3.2.r4 --replace.
 
 Credentials
 ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key

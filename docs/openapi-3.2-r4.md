@@ -1,39 +1,68 @@
-# Moving a source to `local.openapi-3.2.r4`
+# OpenAPI 3.2 with `local.openapi-3.2.r4`
 
-`local.openapi-3.2.r4` is a private preview kind for OpenAPI 3.2 descriptions. It sits beside `local.openapi-3.2.r3`, which is unchanged and stays the kind a 3.2 description selects.
+`local.openapi-3.2.r4` is the built-in preview kind for OpenAPI 3.2 descriptions. ob chooses it automatically, so adding a 3.2 description needs no `--kind`.
 
-## What differs
+```sh
+ob source add tasks.obi.json records --from api.json
+```
 
-r4 changes only successful 2xx responses in a sequence media type, which means NDJSON, JSON Lines and JSON text sequences, `+json-seq` types included. Where r3 reads such a sequence as one value, r4 gives one output value per record, as each arrives.
+`ob kind` lists the three built-in kinds in this order.
+
+1. `local.openapi-3.2.r4` for OpenAPI 3.2
+2. `local.openapi-3.1.r3` for OpenAPI 3.1
+3. `local.openapi-3.0.r3` for OpenAPI 3.0
+
+## One value per record
+
+For a successful 2xx response in a sequence media type, r4 gives one output value per record, as each record arrives. Sequence media types are NDJSON, JSON Lines and JSON text sequences, `+json-seq` types included.
 
 - Each record's body value is a one-element array holding that record. Unmapped output and an identity mapping give that same shape, even when the record is itself an array.
-- A binding's `output` mapping runs once per record. For records `{"n":2}` and `{"n":5}`, `"output": "$sum(n)"` gives `7` under r3, and `2` then `5` under r4.
+- A binding's `output` mapping runs once per record. For records `{"n":2}` and `{"n":5}`, `"output": "$sum(n)"` gives `2` then `5`.
 - An `output` mapping can suppress a record by giving no value for it.
 - An empty sequence gives no value.
 
-Everything else reads as under r3. A complete `application/json` array is still one value. The `failure` mapping, in either form (map or JSONata), still sees the complete representation of a non-2xx response.
+A complete `application/json` array is one value. The `failure` mapping, in either form (map or JSONata), sees the complete representation of a non-2xx response.
 
 `ob invoke` prints each value on its own line as it arrives, and `--frames` prints one output frame per value. A malformed record, or an `output` mapping error, after some values were given ends the call unsuccessfully. The values already printed remain. The exit status and the final error describe the whole call, as for any call that ends with an error. A printed value shows what the service sent, not that the service finished its work.
 
-## What ob never does
+## Combining records yourself
 
-ob never picks r4 for you or moves a source to it, and it has no invocation switch or option to aggregate records. A source has r4 only when you name it exactly.
+ob has no switch or option that combines records into one value. If you want one result for the whole response, combine the printed values yourself. With the records above and a binding with no `output` mapping, each printed value is a one-element array, and this prints `7`.
 
 ```sh
-ob source add tasks.obi.json records --from api.json --kind local.openapi-3.2.r4
+ob invoke tasks.obi.json listRecords > records.jsonl &&
+  jq -s 'map(.[0].n) | add' records.jsonl
 ```
 
-`ob source add --replace`, `--pull`, `ob source pull` and `--apply` keep the kind a source names, r3 or r4. If you refresh an r4 source with a description of another edition, ob refuses and writes nothing until `--kind` names a kind.
+The `&&` runs `jq` only after a successful call. A call that ends with an error can leave some values in the file.
 
-## Moving a source
+## Shared sources
 
-1. Review every binding on the affected source, not just the one you want to change. Each `output` mapping, and every script that reads `ob invoke`'s output for a sequence operation, now handles one record at a time. `failure` mappings need no change.
+A source's kind applies to every binding on it. When several bindings share a source, they all read sequences one record at a time. No binding can keep the retired format. A binding whose callers need a whole response as one value gets it by combining records as above.
+
+An old development file may hold two sources with the same description, one for each format. Point the bindings of the old source at the r4 source in your editor and remove the old source, or migrate it as below.
+
+## The retired `local.openapi-3.2.r3`
+
+Development builds before r4 used `local.openapi-3.2.r3` for OpenAPI 3.2. It was never released and is now retired. ob has no runtime for it, no alias and no way to move a source back to it. A source that still names it is a kind this ob does not support.
+
+ob never switches such a source to r4 on its own. Refreshing it with `ob source add --replace` and a 3.2 description writes nothing until `--kind local.openapi-3.2.r4` names the new kind.
+
+## Migrating an old development file
+
+1. Review every binding on the source, not just the one you care about. Each `output` mapping, and every script that reads `ob invoke`'s output for a sequence operation, now handles one record at a time. `failure` mappings need no change.
 2. Do not weaken constraints to make a binding pass. Keep each operation's output schema describing what one value is. Do not loosen a schema, widen a type to accept both an array and a record, or drop a check.
-3. If only some bindings want records, split the shared source. Add a second source with the same description under r4 (as above), then point those bindings' `source` at it in your editor.
-4. Otherwise change the exact source deliberately. Either edit its `kind` in your editor, or refresh it with `ob source add tasks.obi.json records --from api.json --kind local.openapi-3.2.r4 --replace`. Then run `ob validate tasks.obi.json --kinds`.
+3. Change the kind deliberately. Either refresh the source with the command below, or edit its `kind` in your editor. Then check the result.
 
-Context is stored per source entry, which is its key, kind and data. A source added by a split has none. A refresh that changes the kind removes the stored context, and `--keep-context` does not apply. Editing the kind in your editor deletes nothing, but the old record no longer matches the entry, so no call uses it. `ob context list tasks.obi.json` marks it stale and gives the `ob context remove` command. Either way, store context for the new entry with `ob context set tasks.obi.json records @FILE`.
+```sh
+ob source add tasks.obi.json records --from api.json --kind local.openapi-3.2.r4 --replace
+ob validate tasks.obi.json --kinds
+```
 
-To move back, name `local.openapi-3.2.r3` the same way.
+Context is stored per source entry, which is its key, kind and data. A refresh that changes the kind removes the stored context, and `--keep-context` does not apply. Editing the kind in your editor deletes nothing, but the old record no longer matches the entry, so no call uses it. `ob context list tasks.obi.json` marks it stale and gives the `ob context remove` command. Either way, store context for the new entry with `ob context set tasks.obi.json records @FILE`.
+
+## Other editions
+
+A refresh keeps a 3.2 source's kind. Given a description of another edition, it refuses and writes nothing until `--kind` names a kind. `local.openapi-3.1.r3` and `local.openapi-3.0.r3` work as before.
 
 Nothing here changes the OpenBindings core, its document format or the SDK. The kind is private to this adapter and ob.

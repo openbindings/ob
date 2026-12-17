@@ -541,15 +541,16 @@ mod tests {
             .into()
     }
 
-    /// A kind only its exact name selects is never a default: a new source
-    /// gets its edition's kind, and --kind selects the exact kind for a
-    /// description of its edition alone. A refresh without --kind keeps
-    /// the stored kind, so neither kind of an edition moves to the other,
-    /// and one that would leave an exact kind's edition is refused rather
-    /// than moved to the new edition's kind. A --kind given is deliberate.
+    /// A description gets its edition's kind, and --kind names a kind for a
+    /// description of its edition alone. A refresh without --kind moves a
+    /// 3.0 or 3.1 source to the new edition's kind, but refuses to move a
+    /// 3.2 source to another edition's, or a source of the retired 3.2
+    /// kind to any. A --kind given is deliberate.
     #[test]
-    fn an_exact_only_kind_is_selected_and_kept_only_by_name() {
-        use openbindings_openapi::{KIND_31, KIND_32, KIND_32_R4};
+    fn a_refresh_moves_a_3_2_or_retired_source_only_by_name() {
+        use openbindings_openapi::{KIND_30, KIND_31, KIND_32};
+        const RETIRED: &str = "local.openapi-3.2.r3";
+        assert_eq!(KIND_32, "local.openapi-3.2.r4");
         let m = add(&["doc", "api", "--from", "api.json"]);
         let reader = crate::installed_kinds::builtins()
             .description_readers(None)
@@ -581,13 +582,14 @@ mod tests {
         };
         for (version, named, kept, kind) in [
             ("3.2.0", None, None, KIND_32),
-            ("3.2.0", Some(KIND_32_R4), None, KIND_32_R4),
-            ("3.2.0", None, Some(KIND_32_R4), KIND_32_R4),
+            ("3.2.0", Some(KIND_32), None, KIND_32),
             ("3.2.0", None, Some(KIND_32), KIND_32),
-            ("3.2.0", Some(KIND_32), Some(KIND_32_R4), KIND_32),
-            ("3.2.0", Some(KIND_32_R4), Some(KIND_32), KIND_32_R4),
-            ("3.1.0", Some(KIND_31), Some(KIND_32_R4), KIND_31),
-            ("3.1.0", None, Some(KIND_32), KIND_31),
+            ("3.2.0", None, Some(KIND_31), KIND_32),
+            ("3.2.0", Some(KIND_32), Some(RETIRED), KIND_32),
+            ("3.1.0", Some(KIND_31), Some(KIND_32), KIND_31),
+            ("3.1.0", Some(KIND_31), Some(RETIRED), KIND_31),
+            ("3.1.0", None, Some(KIND_30), KIND_31),
+            ("3.0.3", None, Some(KIND_31), KIND_30),
         ] {
             assert_eq!(
                 ingest(version, named, kept).unwrap(),
@@ -595,13 +597,19 @@ mod tests {
                 "{version} {named:?} {kept:?}"
             );
         }
-        let named = ingest("3.1.0", Some(KIND_32_R4), None).unwrap_err();
+        let named = ingest("3.1.0", Some(KIND_32), None).unwrap_err();
         assert!(!named.refused);
         assert_eq!(
             named.message,
             "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.1.r3 reads, not local.openapi-3.2.r4"
         );
-        let kept = ingest("3.1.0", None, Some(KIND_32_R4)).unwrap_err();
+        let old = ingest("3.2.0", Some(RETIRED), None).unwrap_err();
+        assert!(!old.refused);
+        assert_eq!(
+            old.message,
+            "api.json is an OpenAPI 3.2.0 description, which local.openapi-3.2.r4 reads, not local.openapi-3.2.r3"
+        );
+        let kept = ingest("3.1.0", None, Some(KIND_32)).unwrap_err();
         assert!(kept.refused);
         assert_eq!(
             kept.message,
@@ -613,6 +621,20 @@ mod tests {
                 "review every binding on source api, then give --kind local.openapi-3.1.r3 to change its kind deliberately"
             ]
         );
+        for (version, kind) in [("3.2.0", KIND_32), ("3.1.0", KIND_31)] {
+            let retired = ingest(version, None, Some(RETIRED)).unwrap_err();
+            assert!(retired.refused);
+            assert_eq!(
+                retired.message,
+                "source api has kind local.openapi-3.2.r3, which this ob does not support, and keeps it unless --kind names another; nothing was written"
+            );
+            assert_eq!(
+                retired.hints,
+                [format!(
+                    "review every binding on source api, then give --kind {kind} --replace to change its kind deliberately"
+                )]
+            );
+        }
     }
 
     #[test]

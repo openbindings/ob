@@ -18,36 +18,28 @@ use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
 };
 use openbindings_openapi::{
-    DirectLoopback, Error, KIND_30, KIND_31, KIND_32, KIND_32_R4, OpenApi, Options, Transport,
+    DirectLoopback, Error, KIND_30, KIND_31, KIND_32, OpenApi, Options, Transport,
 };
 use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
-/// The kind each edition selects: what a description added or refreshed
-/// without --kind gets.
+/// Every kind ob supports, in `ob kind`'s order, and the edition each reads:
+/// what a description added or refreshed without --kind gets.
 pub const EDITIONS: [(Edition, &str); 3] = [
     (Edition::OpenApi32, KIND_32),
     (Edition::OpenApi31, KIND_31),
     (Edition::OpenApi30, KIND_30),
 ];
 
-/// Kinds a source has only by its exact name. No description selects one,
-/// and ob never moves a stored source to or from one: a refresh, pull or
-/// apply keeps the kind the source names.
-pub const EXACT_ONLY: [(Edition, &str); 1] = [(Edition::OpenApi32, KIND_32_R4)];
-
-/// Every kind ob supports, and the edition each reads, in `ob kind`'s order.
-fn kinds() -> impl Iterator<Item = (Edition, &'static str)> {
-    EDITIONS.into_iter().chain(EXACT_ONLY)
-}
+/// The 3.2 kind an earlier, unreleased ob offered, which this ob does not
+/// support. A source stored with it moves to KIND_32 only by --kind.
+pub(super) const RETIRED_32: &str = "local.openapi-3.2.r3";
 
 /// The supported kind spelled `kind`, and the edition it reads.
 pub(super) fn known(kind: &str) -> Option<(Edition, &'static str)> {
-    kinds().find(|(_, supported)| *supported == kind)
-}
-
-pub(super) fn exact_only(kind: &str) -> bool {
-    EXACT_ONLY.iter().any(|(_, exact)| *exact == kind)
+    EDITIONS
+        .into_iter()
+        .find(|(_, supported)| *supported == kind)
 }
 
 pub fn edition_names(conjunction: &str) -> String {
@@ -55,8 +47,8 @@ pub fn edition_names(conjunction: &str) -> String {
         .iter()
         .rev()
         .map(|(_, kind)| {
-            kind.trim_start_matches("local.openapi-")
-                .trim_end_matches(".r3")
+            let kind = kind.trim_start_matches("local.openapi-");
+            kind.split_once(".r").map_or(kind, |(edition, _)| edition)
         })
         .collect();
     crate::text::series(&editions, conjunction)
@@ -535,7 +527,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
     let coverage = coverage::rule();
     let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
-    for (edition, kind) in kinds() {
+    for (edition, kind) in EDITIONS {
         let explain = api.clone();
         let preflight = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
@@ -547,8 +539,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_finding_explanation(findings::explain)
             .with_description_reader(reader.clone())
             .marked_preview();
-        // An exact-only kind can answer one input with an output per record.
-        let provider = if exact_only(kind) {
+        // The 3.2 kind can answer one input with an output per record.
+        let provider = if edition == Edition::OpenApi32 {
             provider.marked_one_input()
         } else {
             provider.marked_one_value()

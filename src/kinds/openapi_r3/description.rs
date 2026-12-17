@@ -227,6 +227,7 @@ impl DescriptionReader for Reader {
         };
         let version = description.version().unwrap_or_default();
         let version = text::visible(&version);
+        let key = text::visible(input.key);
         let kind = match (input.named, input.kept) {
             (Some(named), _) => reading(named).ok_or_else(|| {
                 Error::usage(format!(
@@ -235,17 +236,26 @@ impl DescriptionReader for Reader {
                 ))
                 .hint("omit --kind: --from takes the kind from the description")
             })?,
-            // Only an exact --kind moves a source to or from such a kind.
-            (None, Some(kept)) if super::exact_only(kept) => reading(kept).ok_or_else(|| {
-                let key = text::visible(input.key);
-                Error::refuse(format!(
-                    "{what} is an OpenAPI {version} description, which {} does not read, and source {key} keeps its kind unless --kind names another; nothing was written",
-                    text::visible(kept)
+            // Only --kind moves a source from the retired 3.2 kind.
+            (None, Some(kept)) if kept == super::RETIRED_32 => {
+                return Err(Error::refuse(format!(
+                    "source {key} has kind {kept}, which this ob does not support, and keeps it unless --kind names another; nothing was written"
                 ))
                 .hint(format!(
-                    "review every binding on source {key}, then give --kind {selected} to change its kind deliberately"
-                ))
-            })?,
+                    "review every binding on source {key}, then give --kind {selected} --replace to change its kind deliberately"
+                )));
+            }
+            // Only --kind moves a 3.2 source to another edition's kind.
+            (None, Some(kept)) if kept == openbindings_openapi::KIND_32 => {
+                reading(kept).ok_or_else(|| {
+                    Error::refuse(format!(
+                        "{what} is an OpenAPI {version} description, which {kept} does not read, and source {key} keeps its kind unless --kind names another; nothing was written"
+                    ))
+                    .hint(format!(
+                        "review every binding on source {key}, then give --kind {selected} to change its kind deliberately"
+                    ))
+                })?
+            }
             _ => selected,
         };
         let description = if input.resources.is_empty() {
