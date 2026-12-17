@@ -85,6 +85,8 @@ and exits 1. A deadline awaiting a preflight answer exits 4.
 Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
 SIGHUP (exit 129) and SIGTERM (exit 143) do the same. A signal ignored when
 ob started stays ignored. ob says whether the call may have taken effect.
+If not, it says that nothing was sent or that each attempt asked for no
+change or was rejected.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit. The call's deadline can shorten
@@ -113,6 +115,10 @@ It gives the call's code, or ob's own code for an error such as malformed
 input. challenge gives the binding's message and schema. contextRejected is true
 when the binding asks for context again after the call supplied it.
 mayHaveTakenEffect stays true while any attempt could have made a change.
+It concerns only the change the call requested. False means the binding
+refused the call, nothing was sent, or each attempt asked for no change
+or was rejected. A server may still have received, logged or counted a
+request, as against a quota.
 A selected binding is named with its source. Problems describe binding
 selection failures.
 candidates lists the binding keys ob suggests, and suggestion gives a close

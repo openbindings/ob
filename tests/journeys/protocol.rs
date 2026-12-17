@@ -854,7 +854,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
         assert_eq!(
             report["message"],
-            "cancelled by SIGINT; nothing took effect"
+            "cancelled by SIGINT; each attempt asked for no change or was rejected"
         );
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert_eq!(report["diagnostic"]["status"], 401);
@@ -1492,7 +1492,7 @@ fn respond_to_a_call() {
         "input is not a JSONata expression (OA31-024)",
     ]);
     timed.says(&[
-        "nothing took effect",
+        "; each attempt asked for no change or was rejected",
         "a longer --timeout",
         "The request asked for no change and can be sent again.",
     ]);
@@ -2161,7 +2161,10 @@ fn invoke_preserves_an_inherited_ignored_hangup() {
         if ignored {
             assert_eq!(result.json(), json!({"done":true}));
         } else {
-            result.says(&["ERR_CANCELLED", "nothing took effect"]);
+            result.says(&[
+                "ERR_CANCELLED",
+                "; each attempt asked for no change or was rejected",
+            ]);
         }
         j.finish();
     }
