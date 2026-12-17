@@ -924,7 +924,7 @@ fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
         _ => None,
     }
 }
-fn decode(token: &str) -> String {
+pub(super) fn decode(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
 fn format_fits(old: Option<JsonRef<'_>>, new: JsonRef<'_>) -> bool {

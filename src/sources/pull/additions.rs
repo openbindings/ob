@@ -524,9 +524,13 @@ pub(super) fn added_names(m: &ArgMatches) -> Vec<&str> {
         .map(|k| k.strip_prefix("bindings/").unwrap_or(k))
         .collect()
 }
+/// The label of the entry a JSON Pointer lies in, `<map>/<key>`, with the
+/// key unescaped as the additions, the report and --add spell it. The map
+/// stays a raw token, which holds no `/`, so no two entries share a label.
 fn part(pointer: &str) -> Option<String> {
     let mut parts = pointer.strip_prefix('/')?.split('/');
-    Some(format!("{}/{}", parts.next()?, parts.next()?))
+    let map = parts.next()?;
+    Some(format!("{map}/{}", proposal::decode(parts.next()?)))
 }
 #[derive(Default)]
 pub(super) struct References {
