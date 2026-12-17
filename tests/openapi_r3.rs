@@ -562,6 +562,130 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     );
 }
 
+fn incomplete_security(origin: &str) -> Value {
+    let mut description = api("3.2.0", origin, json!({"/read":{"get":get()}}));
+    description["security"] = json!([
+        {"auth.json#/components/securitySchemes/external":[]},
+        {"local":[]}, {"other":[]}, {}
+    ]);
+    description["components"] = json!({"securitySchemes":{
+        "local":{"type":"http","scheme":"bearer"},
+        "other":{"type":"apiKey","in":"header","name":"X-Other"}
+    }});
+    document(
+        openbindings_openapi::KIND_32,
+        json!({"location":"https://docs.example/entry.json","document":description}),
+        json!({"path":"/read","method":"get"}),
+    )
+}
+
+#[test]
+fn incomplete_security_requires_a_choice_without_selecting_another_binding() {
+    let work = Work::new();
+    let origin = "https://api.example";
+    let mut doc = incomplete_security(origin);
+    let creds = json!({"credentials":{(origin):{"local":"test-token"}}});
+    work.file("held.json", creds.to_string());
+    let mut selected = creds;
+    selected["security"] = json!(["local"]);
+    work.file("selected.json", selected.to_string());
+    work.file("doc", doc.to_string());
+    let args = ["invoke", "doc", "read", "--no-input", "--preflight"];
+    let call = |file, code| work.run(&[&args[..], &["--context", file]].concat(), code);
+    assert!(notes(&call("@held.json", 3)).contains("security-selection-required"));
+    call("@selected.json", 0);
+    doc["sources"]["api"]["data"]["document"]["paths"]["/backup"] =
+        json!({"get":{"security":[],"responses":{"204":{"description":"Done"}}}});
+    doc["bindings"]["fallback"] = json!({
+        "operation":"read","source":"api","data":{"method":"get","path":"/backup"}
+    });
+    work.file("doc", doc.to_string());
+    // Context configures this binding. It cannot select a different binding.
+    for file in ["@held.json", "@selected.json"] {
+        assert!(notes(&call(file, 3)).contains("ERR_BINDING_SELECTION_REQUIRED"));
+    }
+    doc["sources"]["api"]["data"]["document"]["paths"]["/read"]["get"]["servers"] =
+        json!([{"url":"http://"}]);
+    work.file("doc", doc.to_string());
+    selected["server"] = json!({"baseUrl":origin});
+    work.file("selected.json", selected.to_string());
+    assert!(notes(&call("@selected.json", 3)).contains("ERR_BINDING_SELECTION_REQUIRED"));
+    work.run(&["context", "set", "doc", "api", "@selected.json"], 0);
+    let ordered = [
+        &args[..],
+        &["--binding", "read.http", "--binding", "fallback"],
+    ]
+    .concat();
+    let answer: Value = serde_json::from_slice(&work.run(&ordered, 0).stdout).unwrap();
+    assert_eq!(answer["binding"], "read.http");
+    assert!(answer["challenge"].is_null());
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn incomplete_security_keeps_the_stored_choice_on_rejection() {
+    let work = Work::new();
+    let server = Server::start(|_| (401, None));
+    let doc = incomplete_security(&server.origin);
+    work.file("doc", doc.to_string());
+    let held = json!({"security":["local"],"credentials":{
+        (server.origin.clone()):{"local":"first-token","other":"second-token"}
+    }});
+    work.file("held.json", held.to_string());
+    work.run(&["context", "set", "doc", "api", "@held.json"], 0);
+    let output = work
+        .ob(&["invoke", "doc", "read", "--no-input"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let request = server.request();
+    assert_eq!(request.line, "GET /read HTTP/1.1");
+    assert_eq!(request.field("authorization"), Some("Bearer first-token"));
+    assert_eq!(request.field("x-other"), None);
+    server.empty();
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn incomplete_security_reports_only_the_elected_scopes() {
+    let work = Work::new();
+    let server = Server::serve(|_| {
+        Reply::new(403, Vec::new())
+            .field("WWW-Authenticate", r#"Bearer error="insufficient_scope""#)
+    });
+    let mut doc = incomplete_security(&server.origin);
+    let description = &mut doc["sources"]["api"]["data"]["document"];
+    for (index, name, scope) in [(1, "local", "items:read"), (2, "other", "admin")] {
+        description["security"][index] = json!({(name):[scope]});
+        description["components"]["securitySchemes"][name] =
+            json!({"type":"openIdConnect","openIdConnectUrl":"https://issuer.test/openid"});
+    }
+    work.file("doc", doc.to_string());
+    let context = json!({"security":["local"],"credentials":{
+        (server.origin.clone()):{"local":"first-token","other":"second-token"}
+    }});
+    work.file("held.json", context.to_string());
+    let output = work.run(
+        &[
+            "invoke",
+            "doc",
+            "read",
+            "--no-input",
+            "--context",
+            "@held.json",
+            "-Fjson",
+        ],
+        1,
+    );
+    let report: Value = serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["scopes"], json!(["items:read"]));
+    assert_eq!(
+        server.request().field("authorization"),
+        Some("Bearer first-token")
+    );
+    server.empty();
+}
+
 #[test]
 fn invocation_selects_an_unusable_server_only_with_a_caller_base() {
     let work = Work::new();

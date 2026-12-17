@@ -758,6 +758,23 @@ impl Exchange {
         });
     }
 
+    /// Check a choice without handing the context or its credentials to diagnostics.
+    pub(super) fn held_choice_matches(
+        name: &str,
+        matches: impl FnOnce(JsonRef<'_>) -> bool,
+    ) -> bool {
+        CURRENT
+            .try_with(|record| {
+                record
+                    .held
+                    .borrow()
+                    .as_ref()
+                    .and_then(|context| context.get(name))
+                    .is_some_and(matches)
+            })
+            .unwrap_or(false)
+    }
+
     pub fn capture_key_input(binding: &Binding) {
         let _ = CURRENT.try_with(|record| record.key_input.replace(Some((binding.clone(), None))));
     }

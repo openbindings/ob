@@ -268,18 +268,45 @@ fn empty_note(request: &PreparedRequest, outcome: &Outcome) -> Option<EmptyNote>
 }
 
 fn declared_scopes(request: &PreparedRequest) -> Vec<String> {
-    use dynamic_openapi_client::inspect::SecurityScheme;
-    let Ok(description) = request.operation().describe() else {
+    use dynamic_openapi_client::{Cancellation, diagnostics::Code, inspect::SecurityScheme};
+    let operation = request.operation();
+    let carried: std::collections::BTreeSet<_> = request
+        .credential_schemes()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if carried.is_empty() {
         return vec![];
+    }
+    let security = match operation.describe() {
+        Ok(description) => description.security,
+        // Only 3.2 can dispatch with an unavailable scheme. A redirect may
+        // drop credentials, so never infer another election from a subset.
+        Err(error)
+            if error.code() == Code::ResourceUnavailable
+                && Exchange::held_choice_matches("security", |choice| {
+                    choice.elements().is_some_and(|mut names| {
+                        names.len() == carried.len()
+                            && names.all(|name| name.as_str().is_some_and(|s| carried.contains(s)))
+                    })
+                }) =>
+        {
+            let Ok((description, Some(_))) =
+                operation.describe_for_security_selection(&Cancellation::default())
+            else {
+                return vec![];
+            };
+            description.security
+        }
+        Err(_) => return vec![],
     };
-    let carried = request.credential_schemes();
     // OA31-097 takes the first alternative with this set of scheme names.
-    let elected = description.security.into_iter().find(|a| {
+    let elected = security.into_iter().find(|a| {
         a.undefined_schemes.is_empty()
             && a.requirements.len() == carried.len()
             && a.requirements
                 .iter()
-                .all(|r| carried.binary_search(&r.name).is_ok())
+                .all(|r| carried.contains(r.name.as_str()))
     });
     elected
         .into_iter()
