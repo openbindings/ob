@@ -3525,8 +3525,9 @@ impl Call<'_> {
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
         let answer = async {
+            let aliases = self.provider.credential_aliases();
             let mut answer =
-                prompt::acquire(question, &from, self.binding.document(), reused).await?;
+                prompt::acquire(question, &from, self.binding.document(), reused, aliases).await?;
             // What ob holds settles the answer, but only a person changes
             // the choice in force.
             if let (Some(was), Some(now), false) = (&held.choice, &protected, answer.acquired) {

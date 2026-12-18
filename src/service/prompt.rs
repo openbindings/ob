@@ -389,15 +389,18 @@ fn empty(shown: &str, again: &mut bool) -> Result<()> {
 /// answer that fails the schema the challenge gives it, or that is not the
 /// JSON its type needs, is never used or stored: ob says why, without the
 /// value, and asks for it again. What the schema says of a value is
-/// `from`'s ([speaker]).
+/// `from`'s ([speaker]). `aliases`: the kind names one value by several
+/// members as [challenge::aliases] reads them, so it is asked for once
+/// ([Provider::credential_aliases]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
     document: &ConformantDocument,
     held: Option<&Context>,
+    aliases: bool,
 ) -> Result<Answer> {
     let schema = challenge.schema();
-    let walk = Walk::new(&schema, held, document, from);
+    let walk = Walk::new(&schema, held, document, from).with_aliases(aliases);
     let asked = walk.root().await?;
     Ok(Answer {
         value: context::parse(asked.text.as_bytes())?,
@@ -462,6 +465,8 @@ struct Walk<'a> {
     /// give way to another's ([held]): where the schema fixes another value
     /// than the one held there, the alternative is not complete.
     selecting: &'a [&'a str],
+    /// Whether members [challenge::aliases] groups name one value.
+    aliases: bool,
 }
 type Walked<'w> = Pin<Box<dyn Future<Output = Result<Option<Asked>>> + 'w>>;
 /// The most complete answers [Walk::found] tells apart: more than one is
@@ -485,12 +490,27 @@ impl<'a> Walk<'a> {
             held: held.map(|c| c.value().value().view()),
             from,
             selecting: &[],
+            aliases: false,
         }
     }
     /// The walk, with the values ob holds in `members` selecting ([Walk]).
     fn selecting(mut self, members: &'a [&'a str]) -> Self {
         self.selecting = members;
         self
+    }
+    /// The walk, with members [challenge::aliases] groups naming one value
+    /// when `aliases`.
+    fn with_aliases(mut self, aliases: bool) -> Self {
+        self.aliases = aliases;
+        self
+    }
+    /// The groups of members of `level` that name one value, if any do.
+    fn alias_groups(&self, level: &Level<'a>) -> Vec<Vec<&'a str>> {
+        if self.aliases {
+            challenge::aliases(self.root, level)
+        } else {
+            Vec::new()
+        }
     }
     /// Whether `at`, a place in the context, is within a member whose held
     /// value selects ([Walk::selecting]).
@@ -713,8 +733,12 @@ impl<'a> Walk<'a> {
             let secret = secret || level.secret;
             let mut json = String::from("{");
             let mut open = Vec::new();
+            let aliases = self.alias_groups(&level);
             for (member, places) in &level.members {
                 let required = level.required.contains(member);
+                let Some(required) = alias_member(&aliases, member, held, required) else {
+                    continue;
+                };
                 let within = format!("{at}/{}", challenge::token(member));
                 let value = held.and_then(|h| h.get(member));
                 let settled = match &self.found_member(places, &within, value)[..] {
@@ -898,6 +922,26 @@ fn distinct(found: &mut Vec<Asked>, asked: Asked) {
     };
     if !found.iter().any(same) {
         found.push(asked);
+    }
+}
+/// Whether the object requires `member`, where `aliases` groups the members
+/// that name one value ([challenge::aliases]) and ob holds `held`: None when
+/// it is left out, since ob holds the value under another of its names, or
+/// asks for it under the first. That one is then required, since the object
+/// requires one of them. A value is never copied from one name to another,
+/// and each name ob holds a value under is walked as before.
+fn alias_member(
+    aliases: &[Vec<&str>],
+    member: &str,
+    held: Option<JsonRef<'_>>,
+    required: bool,
+) -> Option<bool> {
+    let holds = |name: &str| held.and_then(|h| h.get(name)).is_some();
+    match aliases.iter().find(|group| group.contains(&member)) {
+        None => Some(required),
+        Some(_) if holds(member) => Some(required),
+        Some(group) if group[0] != member || group.iter().any(|name| holds(name)) => None,
+        Some(_) => Some(true),
     }
 }
 /// The number of the item a person picks from a menu of `items`, which
@@ -1326,6 +1370,38 @@ async fn a_closed_terminal_reader_offers_private_file_input() {
             .iter()
             .any(|hint| hint.contains("--context @FILE"))
     );
+}
+
+/// One value named by aliases is asked for once, under the first name,
+/// unless ob holds it under any; what it holds stays under its own name,
+/// and every other member is walked as the object makes it.
+#[cfg(test)]
+#[test]
+fn a_value_aliases_name_is_asked_for_once_unless_held_under_any() {
+    let aliases = [vec!["zebra", "login"]];
+    let parse = |text: &str| JsonValue::parse(text).unwrap();
+    let (none, login, zebra) = (
+        parse("{}"),
+        parse(r#"{"login":"t"}"#),
+        parse(r#"{"zebra":"t"}"#),
+    );
+    let both = parse(r#"{"zebra":"a","login":"b"}"#);
+    let of = |held: &JsonValue, member: &str, required: bool| {
+        alias_member(&aliases, member, Some(held.view()), required)
+    };
+    let pair = |held: &JsonValue| [of(held, "zebra", false), of(held, "login", false)];
+    assert_eq!(pair(&none), [Some(true), None]);
+    assert_eq!(alias_member(&aliases, "login", None, false), None);
+    assert_eq!(pair(&login), [None, Some(false)]);
+    assert_eq!(pair(&zebra), [Some(false), None]);
+    assert_eq!(pair(&both), [Some(false), Some(false)]);
+    // Unrelated members, optional ones too, and any where the kind names
+    // no aliases.
+    assert_eq!(
+        [of(&none, "region", false), of(&login, "key", true)],
+        [Some(false), Some(true)]
+    );
+    assert_eq!(alias_member(&[], "zebra", None, false), Some(false));
 }
 
 #[cfg(test)]

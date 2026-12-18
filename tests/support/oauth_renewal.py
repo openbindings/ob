@@ -232,6 +232,23 @@ def exercise(binary, stack, scenario):
     source("--pull")
     warning = "could not renew the stored credential for api. Its renewal token was removed. Sign in again or replace the credential with ob context set"
 
+    if scenario == "combined_scopes_without_sign_in":
+        # A second scheme in the same requirement redeems codes elsewhere, so no
+        # single sign-in covers both. Only the credential prompt remains.
+        schemes = spec["components"]["securitySchemes"]
+        schemes["login"]["flows"]["authorizationCode"]["scopes"] = {"read": "Read", "write": "Write"}
+        schemes["zebra"] = json.loads(json.dumps(schemes["login"]))
+        schemes["zebra"]["flows"]["authorizationCode"]["tokenUrl"] = issuer + "/other"
+        spec["security"] = [{"login": ["read"], "zebra": ["write"]}]
+        source("--replace")
+        _, err = ob(*invoke, steps=[("not echoed):", "access-one"), ("once used? [Y/n] ", "n")])
+        assert err.count("not echoed):") == 1
+        assert "[y/N]" not in err and "Sign in through your browser" not in err
+        assert ("No single sign-in is established for these permissions. Use a credential that "
+                "covers them all or contact the service administrator.") in " ".join(err.split())
+        state.saw("Bearer access-one")
+        return
+
     @contextmanager
     def delayed_rejection(*, warns=False):
         arrived, release = threading.Event(), threading.Event()

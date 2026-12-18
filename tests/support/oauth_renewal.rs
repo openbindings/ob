@@ -108,3 +108,8 @@ fn oversized_rotation() {
 fn renewal_without_local_preflight() {
     scenario("renewal_without_local_preflight");
 }
+
+#[test]
+fn combined_scopes_without_sign_in() {
+    scenario("combined_scopes_without_sign_in");
+}
