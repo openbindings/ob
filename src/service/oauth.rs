@@ -35,15 +35,16 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
     })
 }
 /// Whether `annotation` gives what ob's browser sign-in needs: an
-/// authorization endpoint ob would use, or, in its place, the server
-/// metadata that names one. The annotation states facts, not a grant
-/// (context README), so one with only a token endpoint or scopes, as a
-/// client-credentials server gives, offers no browser sign-in.
+/// authorization and a token endpoint ob would use, or, in place of either,
+/// the server metadata that names it. The annotation states facts, not a
+/// grant (context README), so one with only a token endpoint or scopes, as a
+/// client-credentials server gives, offers no browser sign-in, and nor does
+/// one with no token endpoint to redeem the code at. A member is given as
+/// [Server::resolve] takes it: present at all, whatever its value.
 pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
-    let given = |key| annotation.get(key).and_then(Value::as_str);
-    let auth = given("authorizationUrl");
-    let token = given("tokenUrl");
-    let metadata = given("metadataUrl").filter(|_| auth.is_none() || token.is_none());
+    let auth = annotation.get("authorizationUrl");
+    let token = annotation.get("tokenUrl");
+    let metadata = metadata_url(annotation);
     if auth.is_none() && metadata.is_none() {
         return Err("the scheme gives no authorization or metadata endpoint".into());
     }
@@ -52,9 +53,11 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
         ("metadataUrl", metadata),
         ("tokenUrl", token),
     ] {
-        let Some(value) = value else { continue };
-        if endpoint(Some(value)).is_err() {
-            if Url::parse(value).is_ok_and(|u| {
+        let Some(value) = value.map(Value::as_str) else {
+            continue;
+        };
+        if endpoint(value).is_err() {
+            if value.and_then(|v| Url::parse(v).ok()).is_some_and(|u| {
                 matches!(u.scheme(), "https" | "http")
                     && (u.scheme() == "https" || crate::network::proxy::loopback(&u))
             }) {
@@ -62,6 +65,9 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
             }
             return Err(format!("{member} is neither HTTPS nor loopback HTTP"));
         }
+    }
+    if token.is_none() && metadata.is_none() {
+        return Err("the scheme gives no token or metadata endpoint".into());
     }
     Ok(())
 }
@@ -985,10 +991,42 @@ mod tests {
             "authorizationUrl": "https://auth.example.com/authorize",
             "metadataUrl": "http://login.example.com/meta"
         })));
+        assert!(offers(serde_json::json!({
+            "authorizationUrl": "https://auth.example.com/authorize",
+            "metadataUrl": "https://login.example.com/meta"
+        })));
         for host in ["localhost", "127.3.2.1", "[::1]"] {
-            assert!(offers(
-                serde_json::json!({"authorizationUrl": format!("http://{host}/authorize")})
-            ));
+            assert!(offers(serde_json::json!({
+                "authorizationUrl": format!("http://{host}/authorize"),
+                "tokenUrl": format!("http://{host}/token")
+            })));
+        }
+        // Server::resolve could not redeem a code with no token endpoint
+        // given and no metadata to name one.
+        for annotation in [
+            serde_json::json!({"authorizationUrl": "https://auth.example.com/authorize"}),
+            serde_json::json!({"authorizationUrl": "http://127.0.0.1/authorize"}),
+            serde_json::json!({
+                "authorizationUrl": "https://auth.example.com/authorize",
+                "scopes": {"balance:read": ""}
+            }),
+        ] {
+            assert_eq!(
+                super::sign_in(&annotation),
+                Err("the scheme gives no token or metadata endpoint".into())
+            );
+        }
+        // A member present but not a URL is given, as Server::resolve takes
+        // it, so metadata does not stand in for it.
+        for token in [Value::Null, serde_json::json!(5)] {
+            assert_eq!(
+                super::sign_in(&serde_json::json!({
+                    "authorizationUrl": "https://auth.example.com/authorize",
+                    "tokenUrl": token,
+                    "metadataUrl": "https://login.example.com/meta"
+                })),
+                Err("tokenUrl is neither HTTPS nor loopback HTTP".into())
+            );
         }
         // A client-credentials server gives a token endpoint and scopes only.
         assert!(!offers(serde_json::json!({

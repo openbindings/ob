@@ -852,6 +852,12 @@ fn secret(name: &str) -> &'static str {
         "remoteHttp" => {
             r#"{"type":"string","writeOnly":true,"oauth2":{"authorizationUrl":"http://auth.test/authorize"}}"#
         }
+        "authorizeOnly" => {
+            r#"{"type":"string","writeOnly":true,"oauth2":{"authorizationUrl":"https://auth.test/authorize"}}"#
+        }
+        "authorizeMetadata" => {
+            r#"{"type":"string","writeOnly":true,"oauth2":{"authorizationUrl":"https://auth.test/authorize","metadataUrl":"https://auth.test/.well-known/oauth-authorization-server"}}"#
+        }
         "oauth" => {
             r#"{"type":"string","writeOnly":true,"description":"A bearer token, sent in the Authorization header.","oauth2":{"authorizationUrl":"https://auth.test/authorize","tokenUrl":"https://auth.test/token","scopes":{}}}"#
         }
