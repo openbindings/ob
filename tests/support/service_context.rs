@@ -756,6 +756,8 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
         ("ask", "secured:tokenOnly"),
         ("remote", "secured:remoteHttp"),
         ("local", "secured:loopbackOauth"),
+        ("untokened", "secured:authorizeOnly"),
+        ("discovered", "secured:authorizeMetadata"),
     ]);
     let local = terminal(
         &d,
@@ -767,6 +769,30 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
         ],
     );
     assert_eq!(local.code, 0, "{}", local.err);
+    // Metadata can still name the token endpoint the annotation leaves out.
+    let discovered = terminal(
+        &d,
+        &["invoke", "api", "discovered", "--preflight"],
+        &[
+            ("browser at auth.test for authorizeMetadata? [y/N] ", "n"),
+            ("not echoed):", "good-private"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(discovered.code, 0, "{}", discovered.err);
+    assert!(
+        discovered
+            .err
+            .contains("Sign in through your browser at auth.test for authorizeMetadata? [y/N] n\n"),
+        "{}",
+        discovered.err
+    );
+    assert!(
+        !discovered.err.contains("browser sign-in is unavailable"),
+        "{}",
+        discovered.err
+    );
+    assert!(!discovered.err.contains("reading OAuth server metadata"));
     for (op, provider, reason) in [
         (
             "ask",
@@ -777,6 +803,11 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
             "remote",
             "the service's authorization provider",
             "authorizationUrl is neither HTTPS nor loopback HTTP",
+        ),
+        (
+            "untokened",
+            "the service's authorization provider",
+            "the scheme gives no token or metadata endpoint",
         ),
     ] {
         let report = terminal(
@@ -792,7 +823,12 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
             "{}",
             report.err
         );
-        assert!(!report.err.contains("private-query") && !report.err.contains("open a browser"));
+        assert!(
+            !report.err.contains("private-query")
+                && !report.err.contains("Sign in through your browser"),
+            "{}",
+            report.err
+        );
     }
 }
 
