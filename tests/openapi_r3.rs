@@ -1330,6 +1330,199 @@ fn invoke_prints_each_record_of_a_3_2_sequence_before_the_body_ends() {
     server.join().unwrap();
 }
 
+/// A 3.2 sequence that fails after its first record, with a malformed record
+/// and a valid one behind it, or with the body cut short. ob has printed the
+/// first record's value before the failure arrives, prints nothing after it,
+/// never reports completion, sends the request once and exits 1 naming the
+/// failure with a step to take. The frames run comes first: the text run's
+/// error line must end with the code its error frame and report carried.
+/// Its input_closed frame precedes the record and, being first, alone names
+/// the binding.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_3_2_sequence_failing_after_a_record_keeps_it_and_does_not_complete() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    // Stop ob rather than wait on it for good, saying what it had said.
+    fn stop(mut child: std::process::Child, why: String) -> ! {
+        let _ = child.kill();
+        let output = child.wait_with_output().unwrap();
+        panic!("{why}\nstderr: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let work = Work::new();
+    let records = json!({"application/jsonl":{"itemSchema":{
+        "type":"object","properties":{"n":{"type":"integer"}}}}});
+    let operation = json!({"operationId":"read",
+        "responses":{"200":{"description":"Records","content":records}}});
+    for (case, tail) in [
+        ("malformed", Some(&b"{\"n\":}\n{\"n\":5}\n"[..])),
+        ("cut short", None),
+    ] {
+        let mut code = String::new();
+        for frames in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            listener.set_nonblocking(true).unwrap();
+            // The server runs until release is dropped, as it is when the
+            // test fails, and counts every request, refusing all but the first.
+            let (release, gate) = mpsc::channel::<()>();
+            let server = thread::spawn(move || {
+                let mut requests = 0;
+                loop {
+                    let mut stream = match listener.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            if let Err(mpsc::TryRecvError::Disconnected) = gate.try_recv() {
+                                return requests;
+                            }
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        Err(err) => panic!("{err}"),
+                    };
+                    requests += 1;
+                    if requests > 1 {
+                        continue;
+                    }
+                    stream.set_nonblocking(false).unwrap();
+                    Request::read(&stream);
+                    let chunk = |stream: &mut std::net::TcpStream, part: &[u8]| {
+                        write!(stream, "{:x}\r\n", part.len())?;
+                        stream.write_all(part)?;
+                        stream.write_all(b"\r\n")?;
+                        stream.flush()
+                    };
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/jsonl\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                    chunk(&mut stream, b"{\"n\":2}\n").unwrap();
+                    // The tail waits for the test's word that the first record
+                    // is out; a release by timeout would let the test pass
+                    // without the ordering it checks.
+                    match gate.recv_timeout(Duration::from_secs(10)) {
+                        Ok(()) => (),
+                        // The test failed and dropped release.
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return requests,
+                        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+                            "{case} (frames {frames}): the first record was not acknowledged within 10s"
+                        ),
+                    }
+                    // ob may stop reading at the malformed record and close
+                    // first. Cut short, the connection closes without the
+                    // last chunk.
+                    if let Some(tail) = tail
+                        && chunk(&mut stream, tail).is_ok()
+                    {
+                        let _ = stream.write_all(b"0\r\n\r\n");
+                    }
+                }
+            });
+            let doc = document(
+                openbindings_openapi::KIND_32,
+                json!({"document":api("3.2.0", &origin, json!({"/read":{"get":operation.clone()}}))}),
+                json!({"path":"/read","method":"get","output":"$sum(n)"}),
+            );
+            work.file("call.obi.json", doc.to_string());
+            let mut args = INVOKE.to_vec();
+            if frames {
+                args.extend(["--frames", "-Fjson"]);
+            }
+            let mut child = work
+                .ob(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdout = BufReader::new(child.stdout.take().unwrap());
+            let (send, line) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                for next in stdout.lines() {
+                    let _ = send.send(next.unwrap());
+                }
+            });
+            // Release the failure only once the first record is out, behind
+            // input_closed in the frames run.
+            let leading = if frames { 2 } else { 1 };
+            let mut lines = Vec::new();
+            while lines.len() < leading {
+                match line.recv_timeout(Duration::from_secs(10)) {
+                    Ok(next) => lines.push(next),
+                    Err(err) => stop(
+                        child,
+                        format!("{case}: no first record after {lines:?}: {err}"),
+                    ),
+                }
+            }
+            let _ = release.send(());
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while child.try_wait().unwrap().is_none() {
+                if std::time::Instant::now() > deadline {
+                    stop(child, format!("{case}: ob did not end"));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let output = child.wait_with_output().unwrap();
+            reader.join().unwrap();
+            lines.extend(line.try_iter());
+            drop(release);
+            // The child has exited, so a retry has already reached the server.
+            assert_eq!(
+                server.join().unwrap(),
+                1,
+                "{case}: ob sent the request again"
+            );
+            expect(&output, 1);
+            let said = notes(&output);
+            if frames {
+                let sent: Vec<Value> = lines
+                    .iter()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                // Nothing replayed: one input_closed, one record, then the error.
+                assert_eq!(sent.len(), 3, "{case}: {sent:?}");
+                assert_eq!(
+                    sent[..2],
+                    [
+                        json!({"kind":"input_closed","binding":"read.http"}),
+                        json!({"kind":"output","value":2}),
+                    ],
+                    "{case}"
+                );
+                assert_eq!(sent[2]["kind"], "error", "{case}: {sent:?}");
+                let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+                code = report["code"].as_str().unwrap_or_default().to_owned();
+                assert!(!code.is_empty(), "{case}: {said}");
+                assert_eq!(sent[2]["error"]["code"], code.as_str(), "{case}: {said}");
+                if tail.is_some() {
+                    assert_eq!(code, "openbindings.openapi.response", "{case}: {said}");
+                }
+                assert_eq!(report["binding"], "read.http", "{case}: {said}");
+                assert_eq!(report["diagnostic"]["kind"], openbindings_openapi::KIND_32);
+                assert_eq!(report["diagnostic"]["method"], "GET", "{case}: {said}");
+                // GET is a safe method: a failed read changed nothing.
+                assert_eq!(report["mayHaveTakenEffect"], false, "{case}: {said}");
+                assert!(
+                    report["hints"]
+                        .as_array()
+                        .is_some_and(|hints| !hints.is_empty()),
+                    "{case}: {said}"
+                );
+            } else {
+                assert_eq!(lines, ["2"], "{case}");
+                let error = said.lines().find(|line| line.starts_with("error: "));
+                assert!(
+                    error.is_some_and(|line| line.ends_with(&format!(" ({code})"))),
+                    "{case}: expected the code {code}: {said}"
+                );
+                assert!(
+                    said.lines().any(|line| line.starts_with("hint: ")),
+                    "{case}: {said}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
