@@ -2579,3 +2579,104 @@ fn a_borrowed_server_says_how_to_choose_it_for_the_whole_source() {
     assert!(!call(&j, "read", &[], 0).err.contains("warning"));
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a loopback socket for HTTP Basic credentials"]
+fn basic_credentials_decode_escaped_names_and_handle_colons() {
+    const COLON_PASS: &str = "journey:pass";
+    // user:journey:pass
+    const COLON_ENCODED: &str = "dXNlcjpqb3VybmV5OnBhc3M=";
+    const COLON_USER: &str = "journey:user";
+    // journey:user:journey-pass, which no request may carry.
+    const UNSENT: &str = "am91cm5leTp1c2VyOmpvdXJuZXktcGFzcw==";
+    let mut j = Journey::new("send HTTP Basic from escaped names and with colons", 1);
+    j.protect(&[
+        BASIC,
+        ENCODED,
+        COLON_PASS,
+        COLON_ENCODED,
+        COLON_USER,
+        UNSENT,
+    ]);
+    let host = &j.servers[0];
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/account":{"get":empty("account")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"basic":{"type":"http","scheme":"basic"}}});
+    spec["security"] = json!([{"basic":[]}]);
+    add(&j, &spec);
+    let basic = |encoded: &str| {
+        Wire::new("GET", "/account", "*/*").field("authorization", format!("Basic {encoded}"))
+    };
+    let context = |username: &str, password: &str| {
+        json!({"credentials":{(&host.url):{"basic":{"username":username,"password":password}}}})
+            .to_string()
+    };
+    // Both member names are JSON escapes that decode to username and password.
+    // The backslash is built from its code point so the escapes stay literal.
+    let backslash = char::from(92u8);
+    let username = format!("{backslash}u0075sername");
+    let password = format!("{backslash}u0070assword");
+    let escaped = format!(
+        r#"{{"credentials":{{"{}":{{"basic":{{"{username}":"user","{password}":"{BASIC}"}}}}}}}}"#,
+        host.url
+    );
+    assert!(!escaped.contains("username"));
+    assert!(!escaped.contains("password"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&escaped).unwrap(),
+        serde_json::from_str::<Value>(&context("user", BASIC)).unwrap()
+    );
+    j.file("escaped.json", &escaped);
+    host.expect(basic(ENCODED), Reply::new(204, ""));
+    call(&j, "account", &["--context", "@escaped.json"], 0);
+
+    // Only the username ends at the first colon. The password is sent whole.
+    j.file("colon-password.json", context("user", COLON_PASS));
+    host.expect(basic(COLON_ENCODED), Reply::new(204, ""));
+    call(&j, "account", &["--context", "@colon-password.json"], 0);
+
+    // A colon in the username would change the split, so nothing is sent.
+    // The recorder expects no request and fails the journey on any.
+    j.file("colon-username.json", context(COLON_USER, BASIC));
+    // The refusal names the Basic credential, not a context that failed to parse.
+    let target = format!("/credentials/{}/basic", host.url.replace('/', "~1"));
+    for flags in [&[][..], &["-Fjson"][..]] {
+        let args = [&["--context", "@colon-username.json"][..], flags].concat();
+        let refused = call(&j, "account", &args, 3);
+        assert!(!refused.err.contains(COLON_USER), "{}", refused.err);
+        assert!(!refused.out.contains(COLON_USER), "{}", refused.out);
+        assert!(!refused.err.contains("CONTEXT_REQUIRED"), "{}", refused.err);
+        if flags.is_empty() {
+            refused.says(&[
+                "account.kiln refused the call: credential-unsendable:",
+                &target,
+                "(ERR_REFUSED)",
+            ]);
+        } else {
+            let report: serde_json::Value =
+                serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ERR_REFUSED", "{report}");
+            assert_eq!(
+                report["diagnostic"]["reason"],
+                "openbindings.openapi.credential-unsendable"
+            );
+            assert_eq!(
+                report["diagnostic"]["remedy"],
+                json!({"kind":"context","target":target})
+            );
+            assert_eq!(report["diagnostic"]["method"], "GET");
+            assert!(report["diagnostic"].get("request").is_none());
+            assert!(report["diagnostic"].get("status").is_none());
+            assert_ne!(report["mayHaveTakenEffect"], true);
+        }
+    }
+
+    // Stored context with the escaped names is read the same way.
+    j.input(&["context", "set", DOC, "kiln", "-"], Some(&escaped), 0);
+    host.expect(basic(ENCODED), Reply::new(204, ""));
+    call(&j, "account", &[], 0);
+    j.finish();
+}
