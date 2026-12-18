@@ -391,16 +391,20 @@ fn empty(shown: &str, again: &mut bool) -> Result<()> {
 /// value, and asks for it again. What the schema says of a value is
 /// `from`'s ([speaker]). `aliases`: the kind names one value by several
 /// members as [challenge::aliases] reads them, so it is asked for once
-/// ([Provider::credential_aliases]).
+/// ([Provider::credential_aliases]). `withheld`: the places the call set
+/// aside of what it held, as JSON Pointers ([Walk::alias_groups]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
     document: &ConformantDocument,
     held: Option<&Context>,
     aliases: bool,
+    withheld: &[String],
 ) -> Result<Answer> {
     let schema = challenge.schema();
-    let walk = Walk::new(&schema, held, document, from).with_aliases(aliases);
+    let walk = Walk::new(&schema, held, document, from)
+        .with_aliases(aliases)
+        .replacing(withheld);
     let asked = walk.root().await?;
     Ok(Answer {
         value: context::parse(asked.text.as_bytes())?,
@@ -467,6 +471,8 @@ struct Walk<'a> {
     selecting: &'a [&'a str],
     /// Whether members [challenge::aliases] groups name one value.
     aliases: bool,
+    /// The places in the context the call set aside of what it held.
+    withheld: &'a [String],
 }
 type Walked<'w> = Pin<Box<dyn Future<Output = Result<Option<Asked>>> + 'w>>;
 /// The most complete answers [Walk::found] tells apart: more than one is
@@ -491,6 +497,7 @@ impl<'a> Walk<'a> {
             from,
             selecting: &[],
             aliases: false,
+            withheld: &[],
         }
     }
     /// The walk, with the values ob holds in `members` selecting ([Walk]).
@@ -504,13 +511,32 @@ impl<'a> Walk<'a> {
         self.aliases = aliases;
         self
     }
-    /// The groups of members of `level` that name one value, if any do.
-    fn alias_groups(&self, level: &Level<'a>) -> Vec<Vec<&'a str>> {
-        if self.aliases {
-            challenge::aliases(self.root, level)
-        } else {
-            Vec::new()
+    /// The walk, where the call set aside the values at `places`.
+    fn replacing(mut self, places: &'a [String]) -> Self {
+        self.withheld = places;
+        self
+    }
+    /// The groups of members of `level`, at `at` in the context, that name
+    /// one value, if any do. Where the call set aside the value under one
+    /// name of a group alone, that name comes first, so the value is asked
+    /// for under it and its answer replaces the one stored there.
+    fn alias_groups(&self, level: &Level<'a>, at: &str) -> Vec<Vec<&'a str>> {
+        if !self.aliases {
+            return Vec::new();
         }
+        let mut groups = challenge::aliases(self.root, level);
+        for group in &mut groups {
+            let aside: Vec<usize> = (0..group.len())
+                .filter(|&i| {
+                    let place = format!("{at}/{}", challenge::token(group[i]));
+                    self.withheld.contains(&place)
+                })
+                .collect();
+            if let [i] = aside[..] {
+                group[..=i].rotate_right(1);
+            }
+        }
+        groups
     }
     /// Whether `at`, a place in the context, is within a member whose held
     /// value selects ([Walk::selecting]).
@@ -733,7 +759,7 @@ impl<'a> Walk<'a> {
             let secret = secret || level.secret;
             let mut json = String::from("{");
             let mut open = Vec::new();
-            let aliases = self.alias_groups(&level);
+            let aliases = self.alias_groups(&level, at);
             for (member, places) in &level.members {
                 let required = level.required.contains(member);
                 let Some(required) = alias_member(&aliases, member, held, required) else {
