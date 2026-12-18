@@ -75,7 +75,7 @@ pub(super) fn finish(
         if path == "-" {
             output::display(&mut out, change.doc.as_bytes(), warnings)?;
         } else if changed {
-            crate::storage::replace(path, &loaded.text, change.doc.as_bytes())?;
+            crate::storage::replace(path, &loaded.text, &change.doc.as_bytes())?;
         }
     }
     for warning in found {
@@ -103,7 +103,8 @@ pub(super) fn finish(
     if dry_run && changed && !as_json {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::trouble("cannot read original document text"))?;
-        let new = std::str::from_utf8(change.doc.as_bytes())
+        let bytes = change.doc.as_bytes();
+        let new = std::str::from_utf8(&bytes)
             .map_err(|_| Error::trouble("cannot read edited document text"))?;
         let shown = text::visible(&loaded.name);
         crate::storage::diff_to(&mut out, &shown, old, new, warnings)?;

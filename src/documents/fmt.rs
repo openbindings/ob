@@ -198,7 +198,8 @@ fn one(
         ),
         error => error,
     })?;
-    let before = std::str::from_utf8(doc.as_bytes()).expect("admitted JSON is UTF-8");
+    let bytes = doc.as_bytes();
+    let before = std::str::from_utf8(&bytes).expect("admitted JSON is UTF-8");
     let changes = Changes::of(doc, before, &after)?;
     let changed = changes.any();
     let dry = m.get_flag("dry-run");

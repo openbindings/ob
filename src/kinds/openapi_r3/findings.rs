@@ -6,14 +6,15 @@ use crate::kinds::{FindingExplanation, SourceFinding, SourceHints, SourceNote};
 use crate::text;
 use openbindings::{JsonRef, JsonValue};
 use openbindings_source_pull::PullReport;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option<String> {
     let remedy = remedy?;
     let target = remedy.get("target")?.as_str()?;
     let show = hints.show_source();
-    let shown = text::visible(target);
-    Some(match remedy.get("kind")?.as_str()? {
+    let shown = text::visible(&target);
+    Some(match remedy.get("kind")?.as_str().as_deref()? {
         "description" => super::explanation::description_remedy(&shown, show.as_deref()),
         "sourceData" => {
             super::explanation::source_data_remedy(Some(hints.source()), &shown, show.as_deref())
@@ -30,7 +31,7 @@ fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option
         "context" => format!("supply context member {shown} with {}", hints.set_context()),
         "resource" => format!(
             "ask the publisher to supply {} or provide a bundled description with --from",
-            text::resource_url(target)
+            text::resource_url(&target)
         ),
         "implementationLimit" => {
             format!("reduce the description to stay within ob's fixed OpenAPI limit {shown}")
@@ -47,17 +48,19 @@ pub(super) fn explain(
     hints: &dyn SourceHints,
 ) -> FindingExplanation {
     let mut explained = FindingExplanation::default();
-    let location = data.and_then(|d| d.get("location")?.as_str());
+    let stored_location = data.and_then(|d| d.get("location")?.as_str());
+    let location = stored_location.as_deref();
     let url = location.filter(|url| text::is_url(url));
     match finding {
         SourceFinding::KeptObservation(entry) => {
-            if entry.reason_code().and_then(|code| code.as_str())
+            if entry
+                .reason_code()
+                .and_then(|code| code.as_str())
+                .as_deref()
                 == Some("openbindings.openapi.output-adapted")
-                && let Some(cause) = entry.message().and_then(|message| {
-                    message
-                        .as_str()?
-                        .strip_suffix(" Review them and record a keep for this binding.")
-                })
+                && let Some(message) = entry.message().and_then(|message| message.as_str())
+                && let Some(cause) =
+                    message.strip_suffix(" Review them and record a keep for this binding.")
             {
                 explained.sentence = Some(format!(
                     "{cause} The keep records the pull's observation for later checks."
@@ -125,11 +128,13 @@ pub(super) fn explain(
         }
         SourceFinding::Loss { .. } => {}
         SourceFinding::BindingNotice(notice) => {
-            if notice.code().as_str() == Some("openbindings.openapi.response-media-unmatched") {
-                explained.unusable_binding = notice.message().as_str().map(str::to_owned);
+            if notice.code().as_str().as_deref()
+                == Some("openbindings.openapi.response-media-unmatched")
+            {
+                explained.unusable_binding = notice.message().as_str().map(Cow::into_owned);
             }
         }
-        SourceFinding::Omission(loss) => match loss.reason_code().as_str() {
+        SourceFinding::Omission(loss) => match loss.reason_code().as_str().as_deref() {
             Some("openbindings.openapi.operation-description-unavailable") => {
                 explained.omission_at = loss.details().and_then(|d| {
                     let pointer = d.get("declaration")?.as_str()?;
@@ -141,14 +146,14 @@ pub(super) fn explain(
                         let doc = data.get("document")?;
                         if doc.as_str().is_some() {
                             let parsed = embedded(data)?;
-                            resource(parsed.root().pointer(pointer).ok()?.as_str()?)
+                            resource(parsed.root().pointer(&pointer).ok()?.as_str()?)
                         } else {
-                            resource(doc.at(pointer)?.as_str()?)
+                            resource(&doc.at(&pointer)?.as_str()?)
                         }
                     });
                     Some(match file {
                         Some(file) => format!("{pointer} (refers to {file})"),
-                        None => pointer.to_owned(),
+                        None => pointer.into_owned(),
                     })
                 });
             }
@@ -160,7 +165,11 @@ pub(super) fn explain(
             }
             Some("openbindings.openapi.form-content-type-unusable")
                 if loss.details().is_some_and(|details| {
-                    details.at("/remedy/kind").and_then(JsonRef::as_str) == Some("bindingData")
+                    details
+                        .at("/remedy/kind")
+                        .and_then(JsonRef::as_str)
+                        .as_deref()
+                        == Some("bindingData")
                 }) =>
             {
                 let check = hints.pull(" --check");
@@ -171,10 +180,8 @@ pub(super) fn explain(
             }
             Some("openbindings.openapi.binding-key-occupied") => {
                 let details = loss.details();
-                let binding = details
-                    .as_ref()
-                    .and_then(|d| d.get("binding")?.as_str())
-                    .map(text::visible);
+                let stored = details.as_ref().and_then(|d| d.get("binding")?.as_str());
+                let binding = stored.as_deref().map(text::visible);
                 let binding = binding.as_deref().unwrap_or("the existing binding");
                 let command = hints.pull(" --prefix '<prefix>'");
                 explained.hints.push(format!(
@@ -225,7 +232,7 @@ pub(super) fn explain(
                     else {
                         return None;
                     };
-                    key.as_str().map(str::to_owned)
+                    key.as_str().map(Cow::into_owned)
                 })
                 .collect();
             let prior = bundle(location, |opts| hints.add(opts), |opts| hints.pull(opts));
@@ -245,7 +252,7 @@ pub(super) fn explain(
                 // response or other required declaration could not be read.
                 if report.exhaustive()
                     && report.omitted().into_iter().flatten().any(|loss| {
-                        loss.reason_code().as_str()
+                        loss.reason_code().as_str().as_deref()
                             == Some("openbindings.openapi.operation-description-unavailable")
                     })
                 {
@@ -288,9 +295,13 @@ pub(super) fn explain(
     if let SourceFinding::Omission(loss) = finding
         && let Some(details) = loss.details()
     {
-        match details.at("/remedy/kind").and_then(JsonRef::as_str) {
+        match details
+            .at("/remedy/kind")
+            .and_then(JsonRef::as_str)
+            .as_deref()
+        {
             Some("resource") => {
-                if let Some(message) = loss.message().as_str() {
+                if let Some(message) = loss.message().as_str().as_deref() {
                     let (cause, _) = message
                         .rsplit_once(" Supply the resource at ")
                         .unwrap_or((message, ""));
@@ -301,6 +312,7 @@ pub(super) fn explain(
                 if let Some((cause, _)) = loss
                     .message()
                     .as_str()
+                    .as_deref()
                     .and_then(|message| message.rsplit_once(". Correct the description at "))
                 {
                     explained.omission_group = Some(format!("{cause}."));
@@ -317,9 +329,10 @@ fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<St
         return Vec::new();
     };
     let parsed = std::cell::LazyCell::new(|| embedded(data));
-    let base = data
-        .get("location")
-        .and_then(|v| fluent_uri::Uri::parse(v.as_str()?).ok());
+    let location = data.get("location").and_then(JsonRef::as_str);
+    let base = location
+        .as_deref()
+        .and_then(|v| fluent_uri::Uri::parse(v).ok());
     let other_file = |raw: &str| {
         let reference = fluent_uri::UriRef::parse(raw).ok()?;
         let file = reference.strip_fragment();
@@ -347,10 +360,10 @@ fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<St
                 return None;
             }
             if document.as_str().is_some() {
-                let operation = parsed.as_ref()?.root().pointer(target).ok()?;
+                let operation = parsed.as_ref()?.root().pointer(&target).ok()?;
                 other_file(operation.get("$ref")?.as_str()?)
             } else {
-                other_file(document.at(target)?.get("$ref")?.as_str()?)
+                other_file(&document.at(&target)?.get("$ref")?.as_str()?)
             }
         })
         .collect()
@@ -426,13 +439,15 @@ fn unread(report: &PullReport) -> BTreeSet<String> {
             .and_then(|i| i.get("requiredResources"))
             .and_then(|r| r.elements());
         for uri in resources.into_iter().flatten().filter_map(|v| v.as_str()) {
-            files.insert(uri.split('#').next().unwrap_or(uri).into());
+            files.insert(uri.split('#').next().unwrap_or(&uri).into());
         }
     };
     collect(
         report
             .limitation()
-            .filter(|l| l.code().as_str() == Some("openbindings.openapi.inventory-incomplete"))
+            .filter(|l| {
+                l.code().as_str().as_deref() == Some("openbindings.openapi.inventory-incomplete")
+            })
             .and_then(|l| l.details()),
     );
     for entry in report.added() {

@@ -31,7 +31,7 @@ impl BindingInvoker for Registry {
                 .binding(&request.binding)
                 .ok_or_else(InvocationError::binding_not_found)?;
             let invoker = self
-                .for_invoke(b.source().kind())
+                .for_invoke(&b.source().kind())
                 .and_then(Provider::invoker)
                 .ok_or_else(InvocationError::binding_not_found)?;
             invoker.handle_invoke(request, io, control).await
@@ -48,7 +48,7 @@ impl BindingInvoker for Registry {
                 .binding(&request.binding)
                 .ok_or_else(InvocationError::binding_not_found)?;
             let invoker = self
-                .for_invoke(b.source().kind())
+                .for_invoke(&b.source().kind())
                 .and_then(Provider::invoker)
                 .ok_or_else(InvocationError::binding_not_found)?;
             invoker.handle_preflight(request, control).await

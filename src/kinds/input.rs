@@ -4,6 +4,7 @@
 //! caught when it is added or validated rather than at its first call.
 
 use openbindings::JsonRef;
+use std::borrow::Cow;
 
 /// What a binding's target takes as the operation's input value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,16 +88,16 @@ fn declared(
     let depth = depth.checked_sub(1)?;
     if let Some(ty) = schema.get("type") {
         return match ty.as_str() {
-            Some(t) => Some(vec![t.to_owned()]),
+            Some(t) => Some(vec![t.into_owned()]),
             None => ty
                 .elements()?
-                .map(|t| t.as_str().map(str::to_owned))
+                .map(|t| t.as_str().map(Cow::into_owned))
                 .collect::<Option<Vec<_>>>()
                 .filter(|types| !types.is_empty()),
         };
     }
     if let Some(target) = schema.get("$ref").and_then(|r| r.as_str()) {
-        let target = root.at_pointer(&pointer(target)?.parse().ok()?)?;
+        let target = root.at_pointer(&pointer(&target)?.parse().ok()?)?;
         return declared(target, root, pointer, depth);
     }
     schema

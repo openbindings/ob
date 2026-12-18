@@ -327,7 +327,7 @@ impl ProposalEdit {
                         format!("{pointer}/data")
                     } else {
                         slots.push(field.to_string());
-                        let path = format!("/operations/{}/{field}", segment(operation));
+                        let path = format!("/operations/{}/{field}", segment(&operation));
                         let old = doc.value().at(&path);
                         if value.is_none() && old.is_some() {
                             removed.push(field.to_string());
@@ -386,7 +386,7 @@ impl ProposalEdit {
                 continue;
             };
             for site in sites {
-                let held_name = |s: &&str| {
+                let held_name = |s: &Cow<'_, str>| {
                     s.starts_with("#/schemas/") && original.value().at(&s[1..]).is_some()
                 };
                 if let Some(old) = doc
@@ -404,8 +404,8 @@ impl ProposalEdit {
                     let detail = format!(
                         "{} from {} to {}",
                         text::visible(site),
-                        text::visible(old),
-                        text::visible(new)
+                        text::visible(&old),
+                        text::visible(&new)
                     );
                     reserve(remaining, size_of::<String>() + detail.len())?;
                     self.retargeted.push(detail);
@@ -441,20 +441,20 @@ impl ProposalEdit {
                 list.push(name.to_owned());
                 Ok(())
             };
-            let reached = own_operation != Some(a.operation.as_str());
+            let reached = own_operation.as_deref() != Some(a.operation.as_str());
             let mut bound = false;
             for key in names(doc, "bindings", "operation", &a.operation) {
                 let named_source = doc
                     .value()
                     .at(&format!("{}/source", label("bindings", key)))
                     .and_then(JsonRef::as_str);
-                let through = named_source == Some(source);
+                let through = named_source.as_deref() == Some(source);
                 bound |= through;
                 if Some(key) != own && !(reached && through) {
                     named(&mut a.bindings, key)?;
                     if let Some(other) = named_source.filter(|s| !a.through.iter().any(|t| t == s))
                     {
-                        named(&mut a.through, other)?;
+                        named(&mut a.through, &other)?;
                     }
                 }
             }
@@ -468,8 +468,9 @@ impl ProposalEdit {
             // Count only additional identifiers, preserving first-seen order.
             let mut seen = HashSet::new();
             for alias in aliases.into_iter().flatten().filter_map(JsonRef::as_str) {
-                if alias != a.operation && seen.insert(alias) {
-                    named(&mut a.aliases, alias)?;
+                if alias != a.operation && !seen.contains(&alias) {
+                    named(&mut a.aliases, &alias)?;
+                    seen.insert(alias);
                 }
             }
             if !bound {
@@ -780,7 +781,7 @@ impl ProposalEdit {
             }
             let value = match value {
                 Some(v) if !edits.is_empty() => Some(
-                    crate::document_limits::document(v.text())
+                    crate::document_limits::document(v.text().as_bytes())
                         .map_err(openbindings::EditError::from)
                         .and_then(|doc| doc.edit(&edits))
                         .map_err(|e| annotation_failure(path, &e))?
@@ -844,7 +845,7 @@ pub(super) fn settle(
     if edits.is_empty() {
         return Ok(result);
     }
-    let document = crate::document_limits::document(result.value().value().text())
+    let document = crate::document_limits::document(result.value().value().text().as_bytes())
         .map_err(|e| e.to_string())?;
     let settled = document.edit(&edits).map_err(|e| e.to_string())?;
     PullResult::from_json(settled.value().clone()).map_err(|e| e.to_string())
@@ -883,11 +884,9 @@ fn moved(proposed: JsonRef<'_>, at: &str, keyword: &str, annotation: &JsonValue)
     };
     match tokens[gone - 1].as_str() {
         "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
-            container
-                .members()
-                .into_iter()
-                .flatten()
-                .any(|m| m.name.as_str() != Some(tokens[gone].as_str()) && carries(m.value))
+            container.members().into_iter().flatten().any(|m| {
+                m.name.as_str().as_deref() != Some(tokens[gone].as_str()) && carries(m.value)
+            })
         }
         "prefixItems" | "allOf" | "anyOf" | "oneOf" => {
             container.elements().into_iter().flatten().any(carries)
@@ -928,7 +927,7 @@ pub(super) fn decode(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
 fn format_fits(old: Option<JsonRef<'_>>, new: JsonRef<'_>) -> bool {
-    fn types(value: JsonRef<'_>) -> Option<std::collections::BTreeSet<&str>> {
+    fn types(value: JsonRef<'_>) -> Option<std::collections::BTreeSet<Cow<'_, str>>> {
         let ty = value.get("type")?;
         Some(
             ty.elements()
@@ -937,7 +936,13 @@ fn format_fits(old: Option<JsonRef<'_>>, new: JsonRef<'_>) -> bool {
                 .chain([ty])
                 .filter_map(JsonRef::as_str)
                 .filter(|name| *name != "null")
-                .map(|name| if name == "integer" { "number" } else { name })
+                .map(|name| {
+                    if name == "integer" {
+                        Cow::Borrowed("number")
+                    } else {
+                        name
+                    }
+                })
                 .collect(),
         )
     }
@@ -1017,12 +1022,12 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
             if let Some(place) = place {
                 found.extend(
                     here.into_iter()
-                        .map(|(k, v)| (at.clone(), k.to_owned(), v.to_owned(), place)),
+                        .map(|(k, v)| (at.clone(), k.into_owned(), v.to_owned(), place)),
                 );
             }
             for m in node.members().into_iter().flatten() {
                 if let Some(name) = m.name.as_str() {
-                    pending.push((format!("{at}/{}", segment(name)), m.value));
+                    pending.push((format!("{at}/{}", segment(&name)), m.value));
                 }
             }
         } else if let Some(items) = node.elements() {
@@ -1161,7 +1166,7 @@ impl Reach {
     pub fn bound(
         &self,
         at: &str,
-        operations: &HashSet<&str>,
+        operations: &HashSet<Cow<'_, str>>,
         references: &HashSet<String>,
     ) -> bool {
         references.contains(at)
@@ -1254,7 +1259,7 @@ fn vouched(pull: &Pulled, doc: &Document, source: &str, check: Option<&Reach>) -
                     .at(&format!("{}/operation", label("bindings", &key)))
                     .and_then(JsonRef::as_str)
                 {
-                    v.operations.insert(op.to_owned());
+                    v.operations.insert(op.into_owned());
                 }
             }
             _ => {}

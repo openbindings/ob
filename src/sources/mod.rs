@@ -510,10 +510,9 @@ impl Output {
                     before,
                     after,
                 } if shown.is_ok() => {
-                    let before =
-                        std::str::from_utf8(before.as_bytes()).expect("admitted JSON is UTF-8");
-                    let after =
-                        std::str::from_utf8(after.as_bytes()).expect("admitted JSON is UTF-8");
+                    let (old, new) = (before.as_bytes(), after.as_bytes());
+                    let before = std::str::from_utf8(&old).expect("admitted JSON is UTF-8");
+                    let after = std::str::from_utf8(&new).expect("admitted JSON is UTF-8");
                     shown = crate::storage::diff_to(out, &name, before, after, warnings)
                         .and_then(|()| out.flush());
                 }
@@ -824,11 +823,15 @@ fn entries<'a>(root: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, J
         .and_then(JsonRef::members)
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+        .filter_map(|m| match m.name.as_str()? {
+            std::borrow::Cow::Borrowed(name) => Some((name, m.value)),
+            // A member name has no byte backing, so its text is borrowed.
+            std::borrow::Cow::Owned(_) => unreachable!("a member name is never byte-backed"),
+        })
 }
 fn names<'a>(doc: &'a Document, map: &str, field: &str, value: &str) -> Vec<&'a str> {
     entries(doc.value().view(), map)
-        .filter(|(_, v)| v.get(field).and_then(JsonRef::as_str) == Some(value))
+        .filter(|(_, v)| v.get(field).and_then(JsonRef::as_str).as_deref() == Some(value))
         .map(|(k, _)| k)
         .collect()
 }
@@ -1012,8 +1015,9 @@ fn rejected_data(
         text::visible(entry),
         if dry { "would write" } else { "wrote" },
     ));
+    let bytes = written.as_bytes();
     for (value, message) in rejected {
-        let place = findings::Place::new(written.as_bytes(), &value.location());
+        let place = findings::Place::new(&bytes, &value.location());
         let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         // A preview only has pointers into the proposed document.
         let within = if dry {

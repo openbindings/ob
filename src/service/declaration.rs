@@ -12,9 +12,9 @@ pub(super) fn from_document(validation: &DocumentValidation, bytes: &[u8]) -> Op
             .value()
             .view()
             .members()?
-            .filter(|m| m.name.as_str() == Some("openbindings"));
+            .filter(|m| m.name.as_str().as_deref() == Some("openbindings"));
         let version = members.next()?.value.as_str()?;
-        return members.next().is_none().then(|| version.to_owned());
+        return members.next().is_none().then(|| version.into_owned());
     }
     if validation.report().conclusion != Conformance::Undetermined
         || bytes.len() > crate::document_limits::BYTES
@@ -42,7 +42,7 @@ impl<'de> Visitor<'de> for VersionMember {
             // with serde_json's iterative, grammar-checking IgnoredAny visitor.
             let key =
                 crate::document_limits::value(name.get()).map_err(serde::de::Error::custom)?;
-            if key.view().as_str() != Some("openbindings") {
+            if key.view().as_str().as_deref() != Some("openbindings") {
                 map.next_value::<IgnoredAny>()?;
                 continue;
             }
@@ -55,7 +55,7 @@ impl<'de> Visitor<'de> for VersionMember {
                 .starts_with('"')
                 .then(|| crate::document_limits::value(value.get()).ok())
                 .flatten()
-                .and_then(|v| v.view().as_str().map(str::to_owned));
+                .and_then(|v| v.view().as_str().map(std::borrow::Cow::into_owned));
             if declared.is_none() {
                 return Err(serde::de::Error::custom("invalid version string"));
             }

@@ -287,7 +287,8 @@ fn declared_scopes(request: &PreparedRequest) -> Vec<String> {
                 && Exchange::held_choice_matches("security", |choice| {
                     choice.elements().is_some_and(|mut names| {
                         names.len() == carried.len()
-                            && names.all(|name| name.as_str().is_some_and(|s| carried.contains(s)))
+                            && names
+                                .all(|name| name.as_str().is_some_and(|s| carried.contains(&*s)))
                     })
                 }) =>
         {

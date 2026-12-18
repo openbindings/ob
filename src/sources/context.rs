@@ -28,7 +28,7 @@ pub(super) fn same(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
         _ => false,
     }
 }
-fn kind<'a>(source: JsonRef<'a>, id: &str) -> Result<&'a str> {
+fn kind<'a>(source: JsonRef<'a>, id: &str) -> Result<std::borrow::Cow<'a, str>> {
     source.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
         Error::refuse(format!("source {} has no exact kind", text::visible(id)))
             .hint("set its kind to the original kind name")
@@ -39,7 +39,7 @@ fn key(path: &str, id: &str, source: JsonRef<'_>) -> Result<crate::service::stor
     Ok(crate::service::store::Key::new(
         path,
         id,
-        kind(source, id)?,
+        &kind(source, id)?,
         source.get("data"),
     )?)
 }
@@ -51,7 +51,7 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
     Ok(crate::service::store::Store::configured()?.get(
         path,
         id,
-        kind(source, id)?,
+        &kind(source, id)?,
         source.get("data"),
     )?)
 }
@@ -63,7 +63,7 @@ pub(super) fn record(
     Ok(crate::service::store::Store::configured()?.get_record(
         path,
         id,
-        kind(source, id)?,
+        &kind(source, id)?,
         source.get("data"),
     )?)
 }
@@ -156,8 +156,9 @@ pub(super) fn replacement_note(context: JsonRef<'_>) -> String {
         .into_iter()
         .flatten()
         .map(|m| {
-            let name = m.name.as_str().unwrap_or(m.name.text());
-            text::member_without_userinfo(name).unwrap_or_else(|| text::visible(name).into_owned())
+            let name = m.name.as_str().unwrap_or_else(|| m.name.text());
+            text::member_without_userinfo(&name)
+                .unwrap_or_else(|| text::visible(&name).into_owned())
         })
         .collect();
     if members.is_empty() {

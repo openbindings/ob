@@ -96,7 +96,7 @@ impl Carrier {
     fn select(&self, pointer: &str) -> Result<Loaded, Problem> {
         let pointer: Pointer = pointer.parse().expect("--at is checked as a JSON Pointer");
         let value = self.find(&pointer)?;
-        let within = Within::new(pointer, self.value.original_source(), &value.location());
+        let within = Within::new(pointer, &self.value.original_source(), &value.location());
         let text: Arc<[u8]> = value.text().as_bytes().into();
         let validation = crate::document_limits::validate(&text)
             .map_err(|refusal| obi::unsupported(&within.shown(&self.name), &refusal))?;

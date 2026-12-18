@@ -243,7 +243,7 @@ pub(super) fn bundle(
         .map_err(invalid)?
         .edit(&additions)
         .map_err(invalid)?;
-    parse(document.as_bytes(), Some(entry), options).map_err(invalid)
+    parse(&document.as_bytes(), Some(entry), options).map_err(invalid)
 }
 
 impl Bundle<'_> {

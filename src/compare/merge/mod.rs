@@ -12,7 +12,10 @@ use crate::{
     output::{self, Tense},
 };
 use openbindings::{Binding, JsonRef, JsonValue, Source};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 /// Why a kept operation brings no binding: a slot only <obi> states, so the
 /// comparison established nothing for it (choice 76).
@@ -88,7 +91,7 @@ impl Edits {
             (Some(members), "operations" | "sources" | "bindings") => members
                 .filter_map(|m| m.name.as_str())
                 .filter(|name| v.view().get(name).is_none())
-                .map(str::to_owned)
+                .map(Cow::into_owned)
                 .collect(),
             _ => Vec::new(),
         };
@@ -393,7 +396,7 @@ fn differing_members(old: JsonRef<'_>, new: JsonRef<'_>) -> Vec<String> {
             (Some(a), Some(b)) => a.to_owned().semantic_eq(&b.to_owned()) != Some(true),
             _ => true,
         })
-        .map(str::to_owned)
+        .map(Cow::into_owned)
         .collect()
 }
 /// What an entry of `map` is called.
@@ -699,7 +702,7 @@ impl Merge<'_> {
                 continue;
             }
             let key = binding.operation_key();
-            let slots = self.changed_slots(&after, checked, key);
+            let slots = self.changed_slots(&after, checked, &key);
             if slots.is_empty() {
                 continue;
             }
@@ -769,14 +772,14 @@ impl Merge<'_> {
         let document = validate::operand(&self.ours.argument, "<obi>");
         for dependency in self.ours.doc.dependencies().into_iter().flatten() {
             let key = dependency.operation_key();
-            let slots = self.changed_slots(&after, checked, key);
+            let slots = self.changed_slots(&after, checked, &key);
             if slots.is_empty() {
                 continue;
             }
             e.warnings.push(Warning::new(format!(
                 "dependency {} consumes {}, whose {} --theirs changed; ob compat '<candidate>' {document} --dependency {} checks a candidate",
                 text::visible(dependency.key()),
-                text::visible(key),
+                text::visible(&key),
                 slots.join(" and "),
                 text::visible(&text::shell(dependency.key()))
             )));
@@ -1131,7 +1134,7 @@ impl Merge<'_> {
             .aliases()
             .into_iter()
             .flatten()
-            .map(str::to_owned)
+            .map(Cow::into_owned)
             .collect();
         let initial = aliases.len();
         for name in gained(incoming, local) {
@@ -1390,13 +1393,18 @@ fn descriptions_differ(incoming: &Operation, local: &Operation) -> bool {
 /// neither as its key nor among its aliases: those --theirs adds to it
 /// (choices 38, 77).
 fn gained(incoming: &Operation, local: &Operation) -> Vec<String> {
-    let mut known: HashSet<&str> = local.aliases().into_iter().flatten().collect();
-    known.insert(local.key());
-    std::iter::once(incoming.key())
+    let mut known: HashSet<Cow<'_, str>> = local.aliases().into_iter().flatten().collect();
+    known.insert(Cow::Borrowed(local.key()));
+    let mut added: Vec<String> = Vec::new();
+    for name in std::iter::once(Cow::Borrowed(incoming.key()))
         .chain(incoming.aliases().into_iter().flatten())
-        .filter(|name| known.insert(*name))
-        .map(str::to_owned)
-        .collect()
+    {
+        // Each once, at its first place, without copying what is known.
+        if !known.contains(&*name) && !added.iter().any(|a| *a == *name) {
+            added.push(name.into_owned());
+        }
+    }
+    added
 }
 /// A binding of <from>, written to name <obi>'s operation `key`.
 fn attached(binding: &Binding, key: &str) -> Result<JsonValue> {
@@ -1490,7 +1498,8 @@ fn finish(
     let dry = args.get_flag("dry-run");
     let json = arg(args, "format") == "json";
     let original = merge.ours.doc.document();
-    let changed = original.as_bytes() != result.as_bytes();
+    let (old, new) = (original.as_bytes(), result.as_bytes());
+    let changed = old != new;
     // Finish building the report before touching the file.
     let report = if json {
         Some(edit_report(e, merge, result, changed, !dry && changed)?)
@@ -1500,9 +1509,9 @@ fn finish(
     let mut err = output::stderr();
     if !dry {
         if path == "-" {
-            output::result(result.as_bytes(), warnings)?;
+            output::result(&new, warnings)?;
         } else if changed {
-            crate::storage::replace(path, original.as_bytes(), result.as_bytes())?;
+            crate::storage::replace(path, &old, &new)?;
         }
     }
     for warning in &e.warnings {
@@ -1521,10 +1530,8 @@ fn finish(
     )?;
     if dry && changed && !json {
         err.flush()?;
-        let before = std::str::from_utf8(original.as_bytes())
-            .map_err(|_| trouble("document is not UTF-8"))?;
-        let after =
-            std::str::from_utf8(result.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
+        let before = std::str::from_utf8(&old).map_err(|_| trouble("document is not UTF-8"))?;
+        let after = std::str::from_utf8(&new).map_err(|_| trouble("document is not UTF-8"))?;
         crate::storage::diff(&text::visible(&merge.ours.name), before, after, warnings)?;
     }
     // Summary lines, then warnings, then hints (STYLE S2).
@@ -1716,6 +1723,7 @@ fn reached_by(e: &Edits, path: &str) -> String {
     )
 }
 fn locations<'a>(doc: &Document, pointers: impl IntoIterator<Item = &'a String>) -> Result<Json> {
+    let bytes = doc.as_bytes();
     let mut values = Vec::new();
     for p in pointers {
         let pointer = p
@@ -1725,7 +1733,7 @@ fn locations<'a>(doc: &Document, pointers: impl IntoIterator<Item = &'a String>)
             .value()
             .locate(&pointer)
             .ok_or_else(|| refused("cannot locate a merge entry"))?;
-        values.push(report::location(p, &at, doc.as_bytes()));
+        values.push(report::location(p, &at, &bytes));
     }
     Ok(Json::Array(values))
 }

@@ -94,7 +94,11 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>, setting
         .and_then(JsonRef::members)
         .into_iter()
         .flatten()
-        .filter_map(|m| m.name.as_str())
+        // A source key is a member name, never byte-backed, so it borrows.
+        .filter_map(|m| match m.name.as_str()? {
+            Cow::Borrowed(name) => Some(name),
+            Cow::Owned(_) => None,
+        })
         .collect();
     let mut err = Error::usage(format!(
         "no source named {} in {}",
@@ -277,7 +281,7 @@ pub(super) fn beside(
     for (name, token, value) in entries(choice.value().value().view()) {
         let named = |object: &openbindings::JsonValue| {
             name.and_then(|n| n.as_str())
-                .and_then(|n| object.get(n))
+                .and_then(|n| object.get(&n))
                 .map(|v| v.to_owned())
         };
         let same =
@@ -301,7 +305,7 @@ pub(super) fn split(answer: &Context, choices: &[&str]) -> Result<(Context, Opti
     let (mut rest, mut chosen) = (vec![], vec![]);
     for (name, token, value) in entries(answer.value().value().view()) {
         let part = format!("{token}:{}", value.text());
-        match name.and_then(|n| n.as_str()) {
+        match name.and_then(|n| n.as_str()).as_deref() {
             Some(name) if choices.contains(&name) => chosen.push(part),
             _ => rest.push(part),
         }
@@ -313,7 +317,7 @@ pub(super) fn split(answer: &Context, choices: &[&str]) -> Result<(Context, Opti
 /// Each member's decoded name, its name as spelled, and its value.
 type Entry<'a> = (
     Option<openbindings::JsonStringRef<'a>>,
-    &'a str,
+    Cow<'a, str>,
     JsonRef<'a>,
 );
 fn entries(object: JsonRef<'_>) -> Vec<Entry<'_>> {
@@ -351,8 +355,8 @@ pub(super) fn renewed(context: &Context, place: &str, access: &str) -> Option<Co
     let root = context.value().value();
     let old = root.at(place).filter(|v| v.as_str().is_some())?;
     let offset = old.location().byte_offset - root.location().byte_offset;
-    let mut text = root.text().to_owned();
-    text.replace_range(offset..offset + old.text().len(), &quoted(access));
+    let mut text = root.text().into_owned();
+    text.replace_range(offset..offset + old.encoded_len(), &quoted(access));
     parse(text.as_bytes()).ok()
 }
 /// The object at `at` in a context without the values at `places`.
@@ -361,7 +365,7 @@ fn pruned(object: JsonRef<'_>, at: &str, places: &[String]) -> String {
     for (name, token, value) in entries(object) {
         let place = name
             .and_then(|n| n.as_str())
-            .map(|n| format!("{at}/{}", super::challenge::token(n)));
+            .map(|n| format!("{at}/{}", super::challenge::token(&n)));
         let value = match place {
             Some(place) if places.contains(&place) => continue,
             Some(place)
@@ -370,7 +374,7 @@ fn pruned(object: JsonRef<'_>, at: &str, places: &[String]) -> String {
             {
                 pruned(value, &place, places)
             }
-            _ => value.text().to_owned(),
+            _ => value.text().into_owned(),
         };
         parts.push(format!("{token}:{value}"));
     }
@@ -383,17 +387,17 @@ fn joined(base: JsonRef<'_>, acquired: JsonRef<'_>, at: &str, open: &[String]) -
     let mut parts = vec![];
     for (name, token, value) in &old {
         let value = match new.iter().find(|(n, ..)| n == name) {
-            None => value.text().to_owned(),
+            None => value.text().into_owned(),
             Some((_, _, given)) => {
                 let place = name
                     .and_then(|n| n.as_str())
-                    .map(|n| format!("{at}/{}", super::challenge::token(n)))
+                    .map(|n| format!("{at}/{}", super::challenge::token(&n)))
                     .filter(|place| open.contains(place));
                 match place {
                     Some(place) if value.members().is_some() && given.members().is_some() => {
                         joined(*value, *given, &place, open)
                     }
-                    _ => given.text().to_owned(),
+                    _ => given.text().into_owned(),
                 }
             }
         };
@@ -448,15 +452,15 @@ pub(super) fn run(
                 .hint("set its kind to a name listed by ob kind")
             })?;
             let data = entry.get("data");
-            let key = Key::new(doc, source, kind, data)?;
-            let provider = registry.get(kind);
+            let key = Key::new(doc, source, &kind, data)?;
+            let provider = registry.get(&kind);
             let chosen = if let Some(name) = operation_arg() {
                 let operation = operation(doc, &loaded, name, source)?;
                 let choices = provider.map(Provider::choices).unwrap_or_default();
                 if choices.is_empty() {
                     return Err(Error::usage(format!(
                         "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
-                        text::visible(kind),
+                        text::visible(&kind),
                         text::visible(source)
                     )).hint("omit --operation to set source context"));
                 }
@@ -594,14 +598,18 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
         .and_then(JsonRef::members)
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+        // An operation key is a member name, never byte-backed, so it borrows.
+        .filter_map(|m| match m.name.as_str()? {
+            Cow::Borrowed(key) => Some((key, m.value)),
+            Cow::Owned(_) => None,
+        })
         .collect();
     let aliases = |entry: JsonRef<'_>| -> Vec<String> {
         (entry.get("aliases"))
             .and_then(|a| a.elements())
             .into_iter()
             .flatten()
-            .filter_map(|a| a.as_str().map(str::to_owned))
+            .filter_map(|a| a.as_str().map(Cow::into_owned))
             .collect()
     };
     let named: Vec<&str> = (operations.iter())
@@ -643,8 +651,8 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
         .into_iter()
         .flatten()
         .any(|b| {
-            b.value.get("operation").and_then(|o| o.as_str()) == Some(key)
-                && b.value.get("source").and_then(|s| s.as_str()) == Some(source)
+            b.value.get("operation").and_then(|o| o.as_str()).as_deref() == Some(key)
+                && b.value.get("source").and_then(|s| s.as_str()).as_deref() == Some(source)
         });
     if !bound {
         return Err(Error::usage(format!(
@@ -663,7 +671,7 @@ fn operation(doc: &str, loaded: &Loaded, name: &str, source: &str) -> Result<Str
 pub(crate) fn stored_text(doc: &str, source: &str) -> Option<String> {
     let store = Store::configured().ok()?;
     let document = document_name(doc).ok()?;
-    let text = |_, context: &Context, _: &_, _| context.value().value().text().to_owned();
+    let text = |_, context: &Context, _: &_, _| context.value().value().text().into_owned();
     let (found, _) = store.list(Some((&document, source)), text).ok()?;
     found.into_iter().next()
 }
@@ -679,8 +687,7 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
             let name = m
                 .name
                 .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| m.name.text().into());
+                .map_or_else(|| m.name.text().into_owned(), Cow::into_owned);
             (name, m.value)
         })
         .collect();
@@ -691,13 +698,10 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
 /// identify every member even when several URL names share one origin.
 fn listed_members(object: JsonRef<'_>) -> impl Iterator<Item = (JsonMember<'_>, Option<String>)> {
     let members: Vec<_> = object.members().into_iter().flatten().collect();
-    let mut used: HashSet<Cow<'_, str>> = members
-        .iter()
-        .filter_map(|m| m.name.as_str().map(Cow::Borrowed))
-        .collect();
+    let mut used: HashSet<Cow<'_, str>> = members.iter().filter_map(|m| m.name.as_str()).collect();
     let mut suffix = 2;
     members.into_iter().map(move |member| {
-        let decoded = member.name.as_str().map(Cow::Borrowed).unwrap_or_else(|| {
+        let decoded = member.name.as_str().unwrap_or_else(|| {
             let units: Vec<_> = member
                 .name
                 .as_string()
@@ -725,15 +729,15 @@ fn redact_choice(choice: JsonValue, removed_userinfo: &mut bool) -> Option<JsonV
     let mut pending = vec![choice.view()];
     let mut edits = Vec::new();
     let source = choice.text();
+    let base = choice.view().location().byte_offset;
     while let Some(value) = pending.pop() {
         pending.extend(value.elements().into_iter().flatten());
         for (member, name) in listed_members(value) {
             pending.push(member.value);
             if let Some(name) = name {
-                let token = member.name.text();
                 edits.push((
-                    text::offset(source.as_bytes(), token),
-                    token.len(),
+                    member.name.location().byte_offset - base,
+                    member.name.encoded_len(),
                     quoted(&name),
                 ));
             }
@@ -768,17 +772,18 @@ fn listed_context(
         *removed_userinfo |= redacted.is_some();
         let token = redacted
             .as_deref()
-            .map_or_else(|| member.name.text().to_owned(), quoted);
+            .map_or_else(|| member.name.text().into_owned(), quoted);
         let name = redacted
             .as_deref()
+            .map(Cow::Borrowed)
             .or_else(|| member.name.as_str())
             .unwrap_or_else(|| member.name.text());
-        let shown = text::visible(name);
+        let shown = text::visible(&name);
         let choice = provider
-            .and_then(|p| p.public_choice(member.name.as_str()?, member.value))
+            .and_then(|p| p.public_choice(&member.name.as_str()?, member.value))
             .and_then(|choice| redact_choice(choice, removed_userinfo));
         let (description, value) = if let Some(choice) = choice {
-            let public = text::compact(choice.text());
+            let public = text::compact(&choice.text());
             (
                 format!("{shown} {}", text::visible(&public)),
                 Json::Laid(choice),
@@ -797,7 +802,7 @@ fn listed_context(
                 Json::Line(vec![("masked", Json::Bool(true))]),
             )
         };
-        names.push((name.to_owned(), description));
+        names.push((name.to_string(), description));
         entries.push((token, value));
     }
     names.sort_by(|a, b| a.0.cmp(&b.0));
@@ -811,7 +816,7 @@ fn listed_context(
 pub(super) enum Freshness<'a> {
     Current {
         document: &'a openbindings::Document,
-        kind: &'a str,
+        kind: Cow<'a, str>,
     },
     /// No call uses it: the document is gone, or no longer has the source,
     /// or the source has another kind or data.
@@ -861,7 +866,7 @@ pub(super) fn freshness<'a>(
     let Some((entry, kind)) = entry.and_then(|e| Some((e, e.get("kind")?.as_str()?))) else {
         return Freshness::Stale;
     };
-    match Key::new(&record.document, &record.source, kind, entry.get("data")) {
+    match Key::new(&record.document, &record.source, &kind, entry.get("data")) {
         Ok(current) if current.same_entry(record) => Freshness::Current {
             document: root,
             kind,
@@ -978,7 +983,7 @@ fn list(
         let freshness = freshness(&record, &mut documents);
         let mut gone = Vec::new();
         let mut provider = None;
-        if let Freshness::Current { document, kind } = freshness {
+        if let Freshness::Current { document, kind } = &freshness {
             provider = registry.get(kind);
             let ops = document.value().get("operations");
             gone.extend(
@@ -1146,7 +1151,7 @@ mod tests {
         parse(text.as_bytes()).ok().unwrap()
     }
     fn json(context: &Context) -> serde_json::Value {
-        serde_json::from_str(context.value().value().text()).unwrap()
+        serde_json::from_str(&context.value().value().text()).unwrap()
     }
     /// C2: what a challenge's schema leaves open, named by the walk that
     /// answered it, is added to member by member, so credentials accumulate

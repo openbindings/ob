@@ -2,6 +2,7 @@ use super::*;
 use crate::{kind_data::KindSchema, service::prompt as answers};
 use openbindings::ValueOutcome;
 use openbindings_context::{Context, ContextChallenge};
+use std::borrow::Cow;
 
 pub(super) fn terminal() -> bool {
     answers::interactive()
@@ -92,7 +93,7 @@ pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
 }
 /// A numbered menu; each choice may carry the schema's own description of
 /// it, shown under its title.
-fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usize> {
+fn choose_described(options: &[(&str, Option<Cow<'_, str>>)], label: &str) -> Result<usize> {
     if options.is_empty() {
         return Err(Error::refuse(format!(
             "no choices are available for {}",
@@ -190,7 +191,7 @@ impl<'a> Form<'a> {
                     let options: Vec<_> = titled
                         .iter()
                         .map(|(_, b, title)| {
-                            (*title, b.get("description").and_then(JsonRef::as_str))
+                            (&**title, b.get("description").and_then(JsonRef::as_str))
                         })
                         .collect();
                     let (i, branch, _) = titled[choose_described(&options, "Choose a form:")?];
@@ -201,7 +202,7 @@ impl<'a> Form<'a> {
                 // whole: the alternatives constrain it, and its members
                 // alone could not say which one it takes.
                 if let Some(title) = schema.get("title").and_then(JsonRef::as_str) {
-                    self.label = title.to_owned();
+                    self.label = title.into_owned();
                 }
             } else if let Some(properties) = schema.get("properties").and_then(JsonRef::members) {
                 let mut members = Vec::new();
@@ -217,16 +218,13 @@ impl<'a> Form<'a> {
                     let required = schema
                         .get("required")
                         .and_then(JsonRef::elements)
-                        .is_some_and(|mut a| a.any(|x| x.as_str() == Some(name)));
+                        .is_some_and(|mut a| a.any(|x| x.as_str().as_deref() == Some(&*name)));
                     if !required && !yes(&format!("Supply {name}?"), SOURCE_HINT)? {
                         continue;
                     }
-                    let title = p
-                        .value
-                        .get("title")
-                        .and_then(JsonRef::as_str)
-                        .unwrap_or(name);
-                    let at = format!("properties/{}", segment(name));
+                    let title = p.value.get("title").and_then(JsonRef::as_str);
+                    let title = title.as_deref().unwrap_or(&name);
+                    let at = format!("properties/{}", segment(&name));
                     let value = self.within(p.value, &at, title).fill(root, depth + 1)?;
                     members.push(format!("{}:{}", p.name.text(), value.text()));
                 }
@@ -243,7 +241,7 @@ impl<'a> Form<'a> {
     /// otherwise JSON, or `@FILE`, read as --data @FILE is (choice 77). A
     /// secret is only typed: a file named for one would be read unseen.
     fn ask(&self, root: &JsonValue) -> Result<JsonValue> {
-        let text = self.schema.get("type").and_then(JsonRef::as_str) == Some("string");
+        let text = self.schema.get("type").and_then(JsonRef::as_str).as_deref() == Some("string");
         let file = !text && !self.private;
         let label = text::visible(&self.label);
         let question = if text {
@@ -383,7 +381,8 @@ pub(super) fn challenge(
     hint: String,
 ) -> Result<Context> {
     let message = challenge.message();
-    let message = text::visible(message.as_str().unwrap_or("the kind needs context"));
+    let message = message.as_str();
+    let message = text::visible(message.as_deref().unwrap_or("the kind needs context"));
     let origin = if provider.origin() == "built-in" {
         provider.kind().to_owned()
     } else {

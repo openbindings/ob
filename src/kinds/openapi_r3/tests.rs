@@ -279,7 +279,7 @@ fn the_destination_words_name_the_base_url_member_ob_accepts() {
             )
             .into_inner()
             .unwrap();
-        let text = described.description().as_str().unwrap().to_owned();
+        let text = described.description().as_str().unwrap().into_owned();
         assert!(text.contains(" server.baseUrl, "), "{text}");
     }
 }

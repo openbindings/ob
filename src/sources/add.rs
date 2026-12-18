@@ -6,6 +6,7 @@ use openbindings_kind_description::{
     CHECK_SOURCE, CheckFailure, CheckResult, CheckSourceRequest, DescriptionLimits,
     SourceCheckerExt, SourceEntry,
 };
+use std::borrow::Cow;
 
 pub(super) fn run(
     loaded: &Loaded,
@@ -96,7 +97,7 @@ pub(super) fn run(
     {
         // With --pull, an identical source is still pulled, after its check.
         if !pull
-            && old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
+            && old.get("kind").and_then(JsonRef::as_str).as_deref() == Some(provider.kind())
             && context::same(old.get("data"), data.as_ref().map(JsonValue::view))
         {
             let mut result = Finish::new(
@@ -134,11 +135,12 @@ pub(super) fn run(
     let explicit = context::supplied(m)?;
     let ctx = check_context(m, explicit.clone(), provider, old, data.as_ref(), warnings)?;
     if check.executes() {
+        let sentence = check.description().as_str();
         let execution = prompt::Execution {
             provider,
             job: "check",
             source: key,
-            sentence: check.description().as_str().unwrap_or("the check executes"),
+            sentence: sentence.as_deref().unwrap_or("the check executes"),
         };
         if !prompt::confirmed(&execution, m)? {
             return Err(prompt::unconfirmed());
@@ -233,15 +235,15 @@ fn custom_description(
     let written = old.get("description")?.as_str()?;
     let new = checked.value().value().view();
     let derived_now = new.get("description").and_then(JsonRef::as_str);
-    if derived_now == Some(written) {
+    if derived_now.as_deref() == Some(&*written) {
         return None;
     }
     let old_kind = old.get("kind").and_then(JsonRef::as_str);
-    let same_kind = old_kind == Some(provider.kind());
+    let same_kind = old_kind.as_deref() == Some(provider.kind());
     let derived_then = if same_kind && context::same(old.get("data"), new.get("data")) {
-        Some(derived_now.map(str::to_owned))
+        Some(derived_now.map(Cow::into_owned))
     } else {
-        let deriver = match old_kind {
+        let deriver = match old_kind.as_deref() {
             _ if same_kind => Some(provider),
             Some(kind) => registry.get(kind),
             None => None,
@@ -249,8 +251,8 @@ fn custom_description(
         deriver.and_then(|deriver| derived(old, deriver, rt, m))
     };
     match derived_then {
-        Some(derived) if derived.as_deref() == Some(written) => None,
-        _ => Some(written.to_owned()),
+        Some(derived) if derived.as_deref() == Some(&*written) => None,
+        _ => Some(written.into_owned()),
     }
 }
 /// The extensions (OpenBindings §12) of the replaced entry, `old`, which
@@ -265,7 +267,7 @@ fn extensions(old: JsonRef<'_>, source: Document) -> Result<(Document, Vec<Strin
         let Some(name) = member.name.as_str().filter(|name| name.starts_with("x-")) else {
             continue;
         };
-        match source.value().get(name) {
+        match source.value().get(&name) {
             None => {
                 let at = format!("/{}", name.replace('~', "~0").replace('/', "~1"));
                 source = source
@@ -273,7 +275,7 @@ fn extensions(old: JsonRef<'_>, source: Document) -> Result<(Document, Vec<Strin
                     .map_err(|e| Error::usage(e.to_string()))?;
             }
             Some(given) if given.to_owned().semantic_eq(&member.value.to_owned()) != Some(true) => {
-                discarded.push(name.to_owned());
+                discarded.push(name.into_owned());
             }
             Some(_) => {}
         }
@@ -323,7 +325,7 @@ fn derived(
             .view()
             .get("description")
             .and_then(JsonRef::as_str)
-            .map(str::to_owned),
+            .map(Cow::into_owned),
     )
 }
 /// What this ob supports a kind for that it cannot check, each operation from
@@ -611,7 +613,7 @@ fn check_context(
     } else if explicit.is_some() {
         explicit
     } else if let Some(old) = old
-        && old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
+        && old.get("kind").and_then(JsonRef::as_str).as_deref() == Some(provider.kind())
         && context::same(old.get("data"), data.map(JsonValue::view))
     {
         context::load(one(m, "obi"), one(m, "key"), old)?
@@ -635,8 +637,9 @@ fn write_checked(
         .value()
         .get("sources")
         .and_then(|sources| sources.get(key));
-    let mut source = crate::document_limits::document(checked.source.value().value().text())
-        .map_err(|e| Error::usage(e.to_string()))?;
+    let mut source =
+        crate::document_limits::document(checked.source.value().value().text().as_bytes())
+            .map_err(|e| Error::usage(e.to_string()))?;
     if source.value().get("x-ob-pull").is_some() {
         source = source
             .remove("/x-ob-pull")
@@ -696,7 +699,8 @@ fn write_checked(
     );
     if !identical && let Some(old) = old {
         let verb = crate::output::Tense::of(preview(m)).verb(("change", "changed"));
-        let prior = old.get("kind").and_then(JsonRef::as_str);
+        let prior_kind = old.get("kind").and_then(JsonRef::as_str);
+        let prior = prior_kind.as_deref();
         if let Some(prior) = prior.filter(|kind| *kind != checked.provider.kind()) {
             result.summary_details.push(format!(
                 "kind {verb} from {} to {}",
@@ -805,7 +809,7 @@ fn write_checked(
                 text::visible(key),
                 json::quoted(kept),
                 text::visible(checked.provider.kind()),
-                json::quoted(now)
+                json::quoted(&now)
             ))
             .hints(vec![format!(
                 "to take the kind's, remove the description of source {} in your editor and run the add again",
@@ -840,7 +844,7 @@ fn write_checked(
                 Warning::new(format!(
                     "--keep-context keeps context only for a source whose kind stays the same, and source {} changes from {} to {}, so its stored context {goes}",
                     text::visible(key),
-                    text::visible(o.get("kind").and_then(JsonRef::as_str).unwrap_or_default()),
+                    text::visible(o.get("kind").and_then(JsonRef::as_str).as_deref().unwrap_or_default()),
                     text::visible(checked.provider.kind()),
                 ))
                 .hints(vec![format!(
@@ -1013,7 +1017,7 @@ fn unbound(
     let mut hints = Vec::new();
     let mut binding_data = 0;
     for (binding, entry) in entries(written.value().view(), "bindings") {
-        if entry.get("source").and_then(JsonRef::as_str) != Some(key) {
+        if entry.get("source").and_then(JsonRef::as_str).as_deref() != Some(key) {
             continue;
         }
         let problem = match provider.check_binding(&doc, binding) {
@@ -1036,7 +1040,8 @@ fn unbound(
             } else {
                 "correct the source description"
             };
-            let replace = SourceCommands::new(one(m, "obi"), key).replace_from_file(location);
+            let replace =
+                SourceCommands::new(one(m, "obi"), key).replace_from_file(location.as_deref());
             let hint = format!("{step}, then replace the source with {replace}");
             if !hints.contains(&hint) {
                 hints.push(hint);
@@ -1057,7 +1062,7 @@ fn unbound(
             .and_then(|at| data?.at_pointer(&at))
             .or(data)
             .unwrap_or(entry);
-        let place = findings::Place::new(written.as_bytes(), &node.location());
+        let place = findings::Place::new(&written.as_bytes(), &node.location());
         let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         // No document holds the lines of a dry run's result.
         let within = if dry {
@@ -1123,14 +1128,14 @@ fn kept_context_warnings(
     record: &crate::service::store::Found,
     check: crate::kinds::KeptContextCheck<'_>,
 ) {
-    let mut targets = std::collections::BTreeMap::<&str, Vec<JsonRef<'_>>>::new();
+    let mut targets = std::collections::BTreeMap::<Cow<'_, str>, Vec<JsonRef<'_>>>::new();
     if !record.choices.is_empty()
         && let Some(bindings) = doc.value().get("bindings").and_then(|v| v.members())
     {
         for binding in bindings.map(|m| m.value) {
-            if binding.get("source").and_then(JsonRef::as_str) == Some(key)
+            if binding.get("source").and_then(JsonRef::as_str).as_deref() == Some(key)
                 && let Some(op) = binding.get("operation").and_then(JsonRef::as_str)
-                && record.choices.contains_key(op)
+                && record.choices.contains_key(&*op)
                 && let Some(data) = binding.get("data")
             {
                 targets.entry(op).or_default().push(data);
@@ -1164,10 +1169,10 @@ fn kept_context_warnings(
     let context = record.context.value().value().view();
     warn(check(context, None), "", context);
     for (op, bindings) in targets {
-        let context = record.choices[op].value().value().view();
+        let context = record.choices[&*op].value().value().view();
         warn(
             check(context, Some(&bindings)),
-            &format!(" --operation {}", text::shell(op)),
+            &format!(" --operation {}", text::shell(&op)),
             context,
         );
     }
@@ -1224,12 +1229,13 @@ fn summary(verb: &str, key: &str, source: JsonRef<'_>, provider: &Provider) -> S
             source
                 .get("kind")
                 .and_then(JsonRef::as_str)
+                .as_deref()
                 .unwrap_or_default(),
         )
         .into_owned(),
     ];
     if let Some(desc) = source.get("description").and_then(JsonRef::as_str) {
-        parts.push(text::visible(desc).into_owned());
+        parts.push(text::visible(&desc).into_owned());
     }
     if let Some(data) = source.get("data") {
         let size = data.text().len();
@@ -1368,7 +1374,10 @@ fn checked(
             Ok(CheckResult::Rejected(r)) => {
                 let message = r.message();
                 let details = r.data();
-                let code = r.code().as_str().unwrap_or("rejected").to_owned();
+                let code = r
+                    .code()
+                    .as_str()
+                    .map_or_else(|| "rejected".to_owned(), Cow::into_owned);
                 let message = message.as_str().unwrap_or_default();
                 let hints = SourceCommands {
                     attempt: Some(m),
@@ -1377,13 +1386,13 @@ fn checked(
                 let explained = provider.explain_finding(
                     SourceFinding::Check {
                         code: &code,
-                        message,
+                        message: &message,
                         remedy: details.as_ref().and_then(|d| d.get("remedy")),
                     },
                     data.as_ref().map(JsonValue::view),
                     &hints,
                 );
-                let reason = explained.sentence.as_deref().unwrap_or(message);
+                let reason = explained.sentence.as_deref().unwrap_or(&message);
                 let reason = if reason.trim().is_empty() {
                     String::new()
                 } else {

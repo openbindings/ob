@@ -55,11 +55,11 @@ pub(super) fn label(document: &ConformantDocument) -> String {
     let name = name(document);
     document.version().map_or_else(
         || name.clone(),
-        |v| format!("{name} {}", crate::text::visible(v)),
+        |v| format!("{name} {}", crate::text::visible(&v)),
     )
 }
 fn name(document: &ConformantDocument) -> String {
-    crate::text::visible(document.name().unwrap_or("(unnamed)")).into_owned()
+    crate::text::visible(document.name().as_deref().unwrap_or("(unnamed)")).into_owned()
 }
 
 /// The one base directory for all of ob's per-user state, delegate
@@ -372,7 +372,7 @@ impl Store {
         self.replace(&path, |file| {
             serde_json::to_writer(&mut *file, &row.settings)?;
             file.write_all(b"\n")?;
-            file.write_all(row.document.as_bytes())
+            file.write_all(&row.document.as_bytes())
         })
         .map_err(failed(&self.dir, WRITE))?;
         Ok(())

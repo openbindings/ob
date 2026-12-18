@@ -8,6 +8,7 @@ use openbindings_kind_description::{
     DescribeKindRequest, KindDescription, KindDescriptor, KindSummary,
 };
 use std::{
+    borrow::Cow,
     future::{Future, Ready, ready},
     pin::Pin,
     rc::Rc,
@@ -137,7 +138,7 @@ impl BindingInvoker for Queue {
             .as_ref()
             .and_then(|c| c.value().value().get("lease"))
             .and_then(|v| v.as_str());
-        if lease == Some("current") {
+        if lease.as_deref() == Some("current") {
             return ready(Ok(()));
         }
         ready(Err(challenge_of(serde_json::json!({
@@ -152,7 +153,7 @@ impl BindingInvoker for Queue {
 /// The security set an answer elects in place of the one the context
 /// elected, in the fixture's words.
 fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> Option<String> {
-    let set = |context: &JsonValue| Some(context.get("security")?.text().to_owned());
+    let set = |context: &JsonValue| Some(context.get("security")?.text().into_owned());
     let (was, now) = (set(carried)?, set(answer)?);
     (was != now).then(|| format!("the security set {now} replaces {was}"))
 }
@@ -238,7 +239,7 @@ fn behavior(req: &BindingRequest) -> String {
         .binding(&req.binding)
         .unwrap()
         .data()
-        .and_then(|v| v.view().as_str().map(str::to_owned))
+        .and_then(|v| v.view().as_str().map(Cow::into_owned))
         .unwrap_or_default()
 }
 fn needs(req: &BindingRequest) -> bool {
@@ -396,7 +397,7 @@ impl BindingInvoker for Fixture {
                 "one-server" => {
                     let url = r.context.as_ref().and_then(|c| {
                         let url = c.value().value().get("server")?.get("url")?;
-                        url.as_str().map(str::to_owned)
+                        url.as_str().map(Cow::into_owned)
                     });
                     if url.as_deref() != Some("https://a.test") {
                         return Err(challenge_of(serde_json::json!({
@@ -485,7 +486,7 @@ impl BindingInvoker for Fixture {
                 "rejected" => {
                     let key = r.context.as_ref().and_then(|c| {
                         let key = c.value().value().get("apiKey")?;
-                        key.as_str().map(str::to_owned)
+                        key.as_str().map(Cow::into_owned)
                     });
                     let carried: &[_] = if key.is_some() {
                         &[("api_key", "/apiKey")]
@@ -544,7 +545,7 @@ impl BindingInvoker for Fixture {
                 "overlap" | "partly-titled" | "constant" => {
                     let given = r.context.as_ref().map(|c| {
                         let names: Vec<_> = (c.value().value().view().members().unwrap())
-                            .map(|m| m.name.as_str().unwrap().to_owned())
+                            .map(|m| m.name.as_str().unwrap())
                             .collect();
                         names
                     });
@@ -887,7 +888,7 @@ fn challenge_of(value: serde_json::Value) -> InvocationError {
 }
 fn context_of(req: &BindingRequest) -> serde_json::Value {
     req.context.as_ref().map_or(serde_json::json!({}), |c| {
-        serde_json::from_str(c.value().value().text()).unwrap()
+        serde_json::from_str(&c.value().value().text()).unwrap()
     })
 }
 impl Fixture {
@@ -991,9 +992,9 @@ impl Fixture {
 }
 async fn tasks(r: &BindingRequest, mut io: ProviderIo) -> Result<(), InvocationError> {
     let b = r.interface.binding(&r.binding).unwrap();
-    if b.data()
-        .is_some_and(|d| d.get("target").and_then(|v| v.as_str()) == Some("#/paths/~1tasks/get"))
-    {
+    if b.data().is_some_and(|d| {
+        d.get("target").and_then(|v| v.as_str()).as_deref() == Some("#/paths/~1tasks/get")
+    }) {
         let saved = std::fs::read_to_string("fixture-tasks").unwrap_or_default();
         let mut rows = vec![r#"{"id":"t_1","title":"Plan the release","done":false}"#];
         rows.extend(saved.lines());
@@ -1003,7 +1004,7 @@ async fn tasks(r: &BindingRequest, mut io: ProviderIo) -> Result<(), InvocationE
     let Some(v) = io.next().await else {
         return Err(InvocationError::refused());
     };
-    let title = v.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let title = v.get("title").and_then(|v| v.as_str()).unwrap_or_default();
     if title.is_empty() {
         io.send(output(r#"{"problem":"title must not be empty"}"#))
             .await?;
@@ -1013,7 +1014,7 @@ async fn tasks(r: &BindingRequest, mut io: ProviderIo) -> Result<(), InvocationE
     let id = previous.lines().count() + 2;
     let row = format!(
         r#"{{"id":"t_{id}","title":{},"done":false}}"#,
-        serde_json::to_string(title).unwrap()
+        serde_json::to_string(&*title).unwrap()
     );
     std::fs::write("fixture-tasks", format!("{previous}{row}\n")).unwrap();
     io.send(output(&row)).await

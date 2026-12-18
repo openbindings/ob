@@ -23,13 +23,18 @@ pub fn check(stdout: &[u8], stderr: &[u8]) -> Vec<String> {
     if stdout.starts_with(b"{\n  \"formatVersion\": 1,\n") {
         let report = JsonValue::parse(stdout).unwrap();
         let last = report.view().members().unwrap().last().unwrap();
-        assert_eq!(last.name.as_str(), Some("warnings"), "{}", report.text());
+        assert_eq!(
+            last.name.as_str().as_deref(),
+            Some("warnings"),
+            "{}",
+            report.text()
+        );
         let entries: Vec<Value> = printed
             .iter()
             .map(|(message, details)| json!({"message": message, "details": details}))
             .collect();
         assert_eq!(
-            serde_json::from_str::<Vec<Value>>(last.value.text()).unwrap(),
+            serde_json::from_str::<Vec<Value>>(&last.value.text()).unwrap(),
             entries,
             "{stderr}"
         );

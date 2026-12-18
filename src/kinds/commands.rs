@@ -17,6 +17,7 @@ use openbindings_kind_description::{
     LIST_KINDS,
 };
 use openbindings_source_pull::PULL_SOURCE;
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 const OPS: [(&str, &str); 3] = [
@@ -151,7 +152,7 @@ async fn list(
                 .supports()
                 .map(|s| String::from_utf16_lossy(&s.utf16_units().collect::<Vec<_>>()))
                 .collect::<Vec<_>>();
-            kinds.push((kind.to_owned(), supports, id, provider.preview()));
+            kinds.push((kind.into_owned(), supports, id, provider.preview()));
         }
     }
     // Assembling the registry already warned about its unasked delegates.
@@ -350,7 +351,7 @@ fn render_description(
         for m in d.value().value().view().members().into_iter().flatten() {
             // The members ob adds are its own alone.
             if matches!(
-                m.name.as_str(),
+                m.name.as_str().as_deref(),
                 Some("formatVersion" | "provider" | "preview" | "jobs" | "warnings")
             ) {
                 continue;
@@ -469,7 +470,7 @@ fn show_description(
     writeln!(
         out,
         "{} ({}{})",
-        visible(d.kind().as_str().unwrap_or_default()),
+        visible(&d.kind().as_str().unwrap_or_default()),
         origin(id),
         if preview { ", preview" } else { "" }
     )?;
@@ -477,7 +478,7 @@ fn show_description(
     // built-in kind's input and output mapping does. Every line is indented
     // two spaces, the first too, so no line a delegate describes passes for
     // one of ob's, as in ob show (STYLE S9, choice 80).
-    let description = d.description().as_str().unwrap_or_default().to_owned();
+    let description = d.description().as_str().unwrap_or_default().into_owned();
     for (i, paragraph) in paragraphs(&description).enumerate() {
         if i > 0 {
             writeln!(out)?;
@@ -486,7 +487,7 @@ fn show_description(
     }
     let supports = d
         .supports()
-        .filter_map(|s| s.as_str().map(str::to_owned))
+        .filter_map(|s| s.as_str().map(Cow::into_owned))
         .collect::<Vec<_>>();
     writeln!(out, "\nSupports   {}", labels(&supports, "none"))?;
     for (label, action) in [
@@ -509,7 +510,7 @@ fn show_description(
                 &format!("{label:<11}"),
                 &format!(
                     "{} ({})",
-                    visible(description),
+                    visible(&description),
                     if executes {
                         "executes what its data names"
                     } else {
@@ -534,13 +535,14 @@ fn show_schema(out: &mut impl Write, label: &str, schema: Option<JsonValue>) -> 
                     visible(
                         b.get("title")
                             .and_then(|t| t.as_str())
+                            .as_deref()
                             .unwrap_or("Alternative"),
                     )
                     .into_owned(),
                     {
                         let fields = fields(b);
                         if fields.is_empty() {
-                            visible(b.text()).into_owned()
+                            visible(&b.text()).into_owned()
                         } else {
                             fields
                                 .into_iter()
@@ -561,7 +563,7 @@ fn show_schema(out: &mut impl Write, label: &str, schema: Option<JsonValue>) -> 
         writeln!(out, "\n{label}")?;
         let fields = fields(s.view());
         if fields.is_empty() {
-            writeln!(out, "  {}", visible(s.text()))?;
+            writeln!(out, "  {}", visible(&s.text()))?;
         }
         for (name, description) in fields {
             if description.is_empty() {
@@ -585,15 +587,15 @@ fn fields(v: JsonRef<'_>) -> Vec<(String, String)> {
                 .get("format")
                 .or_else(|| m.value.get("type"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("JSON");
+                .unwrap_or(Cow::Borrowed("JSON"));
             (
                 format!(
                     "{}: {}",
-                    visible(m.name.as_str().unwrap_or_default()),
-                    visible(ty)
+                    visible(&m.name.as_str().unwrap_or_default()),
+                    visible(&ty)
                 ),
                 visible(
-                    m.value
+                    &m.value
                         .get("description")
                         .and_then(|v| v.as_str())
                         .unwrap_or_default(),

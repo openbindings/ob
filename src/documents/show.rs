@@ -2,7 +2,7 @@ mod draft;
 use super::*;
 use crate::output;
 use openbindings::{Conformance, ConformantDocument, JsonRef};
-use std::{collections::HashMap, io::IsTerminal};
+use std::{borrow::Cow, collections::HashMap, io::IsTerminal};
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if crate::native::enabled(m) {
@@ -114,7 +114,7 @@ fn metadata(
     hints: &mut Vec<String>,
 ) -> Option<String> {
     value.get(field).map(|v| {
-        v.as_str().map(label).unwrap_or_else(|| {
+        v.as_str().as_deref().map(label).unwrap_or_else(|| {
             warn_unreadable(
                 input,
                 v,
@@ -146,7 +146,7 @@ fn members<'a>(v: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, Json
         .and_then(|m| m.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+        .filter_map(|m| Some((crate::names::member_name(m.name.as_str()?), m.value)))
 }
 
 #[derive(Default)]
@@ -187,8 +187,8 @@ impl<'a> Links<'a> {
         for (key, v) in members(root, "dependencies") {
             let op = proof
                 .and_then(|p| p.dependency(key))
-                .map(|d| d.operation_key().to_owned())
-                .or_else(|| v.get("operation")?.as_str().map(str::to_owned));
+                .map(|d| d.operation_key().into_owned())
+                .or_else(|| v.get("operation")?.as_str().map(Cow::into_owned));
             if let Some(op) = op {
                 links.consumers.entry(op).or_default().push(key);
             }
@@ -249,7 +249,7 @@ fn overview(
     if let Some(v) = root.get("description") {
         match v.as_str() {
             Some(text) => {
-                for line in description(text) {
+                for line in description(&text) {
                     writeln!(out, "{line}")?;
                 }
             }
@@ -294,14 +294,16 @@ fn overview(
         };
         let rows = items
             .map(|m| {
-                let key = m.name.as_str().expect("OBI-01 gives scalar member names");
+                let key = crate::names::member_name(
+                    m.name.as_str().expect("OBI-01 gives scalar member names"),
+                );
                 if let Some(&bad) = malformed.get(map).and_then(|entries| entries.get(key)) {
                     return (vec![label(key), unreadable(input, bad)], None);
                 }
                 match row(map, key, m.value, links) {
                     Ok(row) => {
                         let description = (map == "operations")
-                            .then(|| m.value.get("description")?.as_str()?.lines().next())
+                            .then(|| first_line(m.value.get("description")?.as_str()?))
                             .flatten()
                             .filter(|line| !line.trim().is_empty());
                         (row, description)
@@ -313,6 +315,14 @@ fn overview(
         table(out, &rows, piped)?;
     }
     Ok(())
+}
+
+/// The first line of a text, lent from the document where the text is.
+fn first_line(text: Cow<'_, str>) -> Option<Cow<'_, str>> {
+    match text {
+        Cow::Borrowed(text) => text.lines().next().map(Cow::Borrowed),
+        Cow::Owned(text) => text.lines().next().map(|line| Cow::Owned(line.to_owned())),
+    }
 }
 
 /// A type/required finding in an entry can be on a field the overview
@@ -357,7 +367,7 @@ fn schema_shape(v: JsonRef<'_>) -> bool {
 type Field<'a, T> = std::result::Result<T, JsonRef<'a>>;
 fn string<'a>(entry: JsonRef<'a>, field: &str) -> Field<'a, String> {
     let v = entry.get(field).ok_or(entry)?;
-    v.as_str().map(label).ok_or(v)
+    v.as_str().as_deref().map(label).ok_or(v)
 }
 fn strings<'a>(entry: JsonRef<'a>, field: &str) -> Field<'a, Option<String>> {
     let Some(v) = entry.get(field) else {
@@ -365,7 +375,7 @@ fn strings<'a>(entry: JsonRef<'a>, field: &str) -> Field<'a, Option<String>> {
     };
     v.elements()
         .ok_or(v)?
-        .map(|v| v.as_str().map(label).ok_or(v))
+        .map(|v| v.as_str().as_deref().map(label).ok_or(v))
         .collect::<Field<Vec<_>>>()
         .map(|names| Some(names.join(", ")))
 }
@@ -443,7 +453,7 @@ fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a,
 }
 fn table(
     out: &mut impl Write,
-    rows: &[(Vec<String>, Option<&str>)],
+    rows: &[(Vec<String>, Option<Cow<'_, str>>)],
     piped: bool,
 ) -> io::Result<()> {
     if rows.is_empty() {
@@ -469,7 +479,7 @@ fn table(
     let room = output::columns().saturating_sub(5 + column);
     for (row, description) in rendered {
         write!(out, "  {row}")?;
-        if let Some(description) = description.filter(|_| piped || room >= 20) {
+        if let Some(description) = description.as_deref().filter(|_| piped || room >= 20) {
             write!(
                 out,
                 "{:padding$}",

@@ -1,8 +1,8 @@
 //! Presentation of exact SDK tokens. The flat width of each subtree is
 //! computed once, bottom up. Neither pass recurses on user-controlled depth.
 use super::{Result, Style};
-use crate::text::offset;
 use openbindings::{Document, JsonKind, JsonRef};
+use std::borrow::Cow;
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,14 +45,14 @@ impl Role {
 }
 
 struct Node<'a> {
-    key: Option<&'a str>,
+    key: Option<Cow<'a, str>>,
     value: JsonRef<'a>,
     role: Role,
     children: Range<usize>,
     width: usize,
 }
 impl<'a> Node<'a> {
-    fn new(key: Option<&'a str>, value: JsonRef<'a>, role: Role) -> Self {
+    fn new(key: Option<Cow<'a, str>>, value: JsonRef<'a>, role: Role) -> Self {
         Self {
             key,
             value,
@@ -86,9 +86,10 @@ fn index(root: JsonRef<'_>, role: Role, order: Order) -> Vec<Node<'_>> {
             let mut members: Vec<_> = members.collect();
             if order == Order::Ob && !fields.is_empty() {
                 members.sort_by_key(|m| {
+                    let name = m.name.as_str();
                     fields
                         .iter()
-                        .position(|k| Some(*k) == m.name.as_str())
+                        .position(|k| Some(*k) == name.as_deref())
                         .unwrap_or(fields.len())
                 });
             }
@@ -96,7 +97,7 @@ fn index(root: JsonRef<'_>, role: Role, order: Order) -> Vec<Node<'_>> {
                 Node::new(
                     Some(m.name.text()),
                     m.value,
-                    role.child(m.name.as_str().unwrap_or("")),
+                    role.child(m.name.as_str().as_deref().unwrap_or("")),
                 )
             }));
         } else if let Some(items) = value.elements() {
@@ -117,7 +118,10 @@ fn index(root: JsonRef<'_>, role: Role, order: Order) -> Vec<Node<'_>> {
             let mut width = if node.object() { 4 } else { 2 };
             for (n, child) in nodes[node.children.clone()].iter().enumerate() {
                 width += 2 * usize::from(n != 0) + child.width;
-                width += child.key.map_or(0, |s| s.chars().take(81).count() + 2);
+                width += child
+                    .key
+                    .as_deref()
+                    .map_or(0, |s| s.chars().take(81).count() + 2);
                 if width > 80 {
                     break;
                 }
@@ -198,14 +202,14 @@ pub(crate) fn expanded(root: JsonRef<'_>, source: &[u8]) -> Expanded {
         if node.role.expand() || node.width > 80 {
             continue;
         }
-        let at = offset(source, v.text());
-        let end = at + v.text().len();
+        let at = v.location().byte_offset;
+        let end = at + v.encoded_len();
         let comma = source[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
         if column(source, at).is_none_or(|c| c + node.width + usize::from(comma) > 80) {
             continue;
         }
         tally.judged += 1;
-        if source[at + 1..offset(source, first.text())].contains(&b'\n') {
+        if source[at + 1..first.location().byte_offset].contains(&b'\n') {
             tally.expanded += 1;
         }
     }
@@ -370,7 +374,7 @@ pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRe
 
 fn next_field<'a>(object: JsonRef<'a>, role: Role, map: &str) -> Option<JsonRef<'a>> {
     let fields = role.fields();
-    let rank = |name| {
+    let rank = |name: &str| {
         fields
             .iter()
             .position(|k| *k == name)
@@ -379,7 +383,7 @@ fn next_field<'a>(object: JsonRef<'a>, role: Role, map: &str) -> Option<JsonRef<
     let position = rank(map);
     object
         .members()?
-        .find(|m| rank(m.name.as_str().unwrap_or("")) > position)
+        .find(|m| rank(m.name.as_str().as_deref().unwrap_or("")) > position)
         .map(|m| m.name)
 }
 
@@ -399,11 +403,11 @@ fn render(
                 let n = &nodes[i];
                 let object = n.object();
                 if n.children.is_empty() {
-                    out.put(match n.value.kind() {
-                        JsonKind::Object => "{}",
-                        JsonKind::Array => "[]",
-                        _ => n.value.text(),
-                    })?;
+                    match n.value.kind() {
+                        JsonKind::Object => out.put("{}")?,
+                        JsonKind::Array => out.put("[]")?,
+                        _ => out.put(&n.value.text())?,
+                    }
                     continue;
                 }
                 let expanded = !out.one_line
@@ -426,7 +430,7 @@ fn render(
                 if !first {
                     out.put(",")?;
                 }
-                let key = nodes[i].key;
+                let key = nodes[i].key.as_deref();
                 if expanded {
                     out.newline(depth)?;
                 } else if !out.one_line && (!first || key.is_some()) {

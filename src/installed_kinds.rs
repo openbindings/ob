@@ -66,7 +66,7 @@ pub(crate) fn source_kinds(document: &openbindings::ConformantDocument) -> Vec<S
         .sources()
         .into_iter()
         .flatten()
-        .map(|source| source.kind().to_owned())
+        .map(|source| source.kind().into_owned())
         .collect();
     kinds.sort();
     kinds.dedup();
@@ -80,9 +80,13 @@ pub(crate) fn kinds_of(document: openbindings::JsonRef<'_>, keys: &[&str]) -> Ve
         .into_iter()
         .flatten()
         .filter(|source| {
-            keys.is_empty() || source.name.as_str().is_some_and(|key| keys.contains(&key))
+            keys.is_empty()
+                || source
+                    .name
+                    .as_str()
+                    .is_some_and(|key| keys.contains(&&*key))
         })
-        .filter_map(|source| Some(source.value.get("kind")?.as_str()?.to_owned()))
+        .filter_map(|source| Some(source.value.get("kind")?.as_str()?.into_owned()))
         .collect();
     kinds.sort();
     kinds.dedup();

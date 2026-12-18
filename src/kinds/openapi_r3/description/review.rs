@@ -43,7 +43,7 @@ fn observe(doc: &OpenApi, binding: JsonRef<'_>) -> Option<BTreeMap<String, JsonV
     // The same keep must compare identically regardless of other keeps.
     let mut remaining = document_limits::BYTES;
     let op = doc
-        .operation(binding.get("path")?.as_str()?, binding_method(binding)?.1)
+        .operation(&binding.get("path")?.as_str()?, binding_method(binding)?.1)
         .ok()?
         .inspect();
     let resource = doc.entry_resource();

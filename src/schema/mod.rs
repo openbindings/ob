@@ -318,7 +318,7 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         .and_then(|m| m.members())
         .into_iter()
         .flatten()
-        .find(|m| m.name.as_str() == Some(key))
+        .find(|m| m.name.as_str().as_deref() == Some(key))
     {
         return Ok(member);
     }
@@ -326,7 +326,7 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         .and_then(|m| m.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| m.name.as_str())
+        .filter_map(|m| m.name.as_str().map(crate::names::member_name))
         .collect();
     let argument = if loaded.name == "<stdin>" {
         "-"

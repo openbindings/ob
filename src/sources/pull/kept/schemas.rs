@@ -199,7 +199,7 @@ impl Offers {
             .remove()
             .into_iter()
             .flatten()
-            .any(|f| f.as_str() == Some("data"));
+            .any(|f| f.as_str().as_deref() == Some("data"));
         if !removes_data {
             roots.extend(entry.references().into_iter().flatten().map(word));
         }

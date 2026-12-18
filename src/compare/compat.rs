@@ -135,11 +135,12 @@ impl Entry {
                     .into_iter()
                     .map(|binding| {
                         let source = binding.source();
+                        let kind = source.kind();
                         BindingRow {
                             key: binding.key().into(),
                             source: source.key().into(),
-                            kind: source.kind().into(),
-                            meets: d.accepts_kind(source.kind()),
+                            meets: d.accepts_kind(&kind),
+                            kind: kind.into_owned(),
                         }
                     })
                     .collect();
@@ -308,7 +309,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         .transpose()?;
     let mut keys = selected(args, &required)?;
     if let Some(d) = &dep {
-        keys.insert(d.operation_key().to_owned());
+        keys.insert(d.operation_key().into_owned());
     }
     let roles = Roles::new(&provided.doc, arg(args, "check-as"));
     // In the shared contract's document order (profile::interface).
@@ -633,7 +634,7 @@ fn json(
             ("operation", Json::string(d.operation_key())),
         ];
         if let Some(kinds) = d.kinds() {
-            fields.push(("kinds", report::strings(kinds)));
+            fields.push(("kinds", Json::Array(kinds.map(Json::string).collect())));
         }
         fields.push(("answer", Json::string(answer.as_str())));
         object.push(("dependency", Json::Object(fields)));
@@ -693,7 +694,7 @@ fn show(
         text::visible(&required.name)
     )?;
     if let Some(d) = dep {
-        write!(out, "consumes {}", text::visible(d.operation_key()))?;
+        write!(out, "consumes {}", text::visible(&d.operation_key()))?;
         if let Some(kinds) = d.kinds() {
             write!(
                 out,

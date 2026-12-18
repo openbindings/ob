@@ -81,11 +81,11 @@ pub(super) async fn callable(
                 reasons.push(cause.why(&subject));
             }
             Ok(binding)
-                if op == INVOKE_BINDING && builtins.carries_one_input(binding.source().kind()) =>
+                if op == INVOKE_BINDING && builtins.carries_one_input(&binding.source().kind()) =>
             {
                 let source = binding.source();
                 let kind = source.kind();
-                let carries = if builtins.carries_one_value(kind) {
+                let carries = if builtins.carries_one_value(&kind) {
                     "carries one value each way per call"
                 } else {
                     "takes one input value per call"
@@ -94,7 +94,7 @@ pub(super) async fn callable(
                     "{subject} exchanges a stream of frames, but the binding ob would call it \
                      through, {}, uses {}, which {carries}",
                     visible(binding.key()),
-                    visible(kind)
+                    visible(&kind)
                 ));
             }
             Ok(_) => (),

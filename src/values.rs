@@ -623,7 +623,7 @@ impl Branches<'_> {
                     properties.any(|p| {
                         p.name
                             .as_str()
-                            .and_then(|name| value.get(name))
+                            .and_then(|name| value.get(&name))
                             .is_some_and(|actual| matches_fixed(p.value, actual))
                     })
                 })
@@ -879,7 +879,7 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
         pointer: problem.instance.clone(),
         place: value
             .locate(&problem.instance)
-            .map(|at| Place::new(value.original_source(), &at)),
+            .map(|at| Place::new(&value.original_source(), &at)),
         code: problem.code.clone(),
         keyword: keyword.to_owned(),
         message: at
@@ -950,7 +950,7 @@ pub(crate) fn explanation(
     schemas: Option<JsonRef<'_>>,
 ) -> Option<String> {
     let it = match at.kind() {
-        JsonKind::Number | JsonKind::Boolean | JsonKind::Null => at.text().to_owned(),
+        JsonKind::Number | JsonKind::Boolean | JsonKind::Null => at.text().into_owned(),
         JsonKind::String => "the string".to_owned(),
         JsonKind::Array => "the array".to_owned(),
         _ => "the object".to_owned(),
@@ -1000,7 +1000,7 @@ pub(crate) fn described(
             let pattern = operand(problem, schemas)?.as_str()?;
             format!(
                 "{it} does not match the pattern {}",
-                crate::text::visible(pattern)
+                crate::text::visible(&pattern)
             )
         }
         ("multipleOf", _) => {
@@ -1138,7 +1138,7 @@ fn disallowed_member(problem: &ValueProblem, schemas: Option<JsonRef<'_>>) -> Op
             .filter_map(|m| m.name.as_str())
             .filter(|declared| *declared != name)
             .collect::<Vec<_>>();
-        crate::validate::suggest_key(&name, allowed.into_iter())
+        crate::validate::suggest_key(&name, allowed.iter().map(|declared| &**declared))
             .map(|close| format!("; did you mean {close}?"))
     });
     Some(format!(
@@ -1180,7 +1180,7 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
                 .as_str()
         })
         .filter(|_| detail.code == "resource-unavailable")
-        .map(str::to_owned);
+        .map(Cow::into_owned);
     // The reason set is open (non-exhaustive), so take the SDK's own spelling.
     let reason = match serde_json::to_value(detail.reason) {
         Ok(serde_json::Value::String(reason)) => reason,

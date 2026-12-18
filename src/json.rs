@@ -62,8 +62,8 @@ impl Json {
 
     fn render(&self, text: &mut String, depth: usize) {
         match self {
-            Self::Exact(value) => text.push_str(value.text()),
-            Self::Indented(value) => indented(text, value.text(), depth),
+            Self::Exact(value) => text.push_str(&value.text()),
+            Self::Indented(value) => indented(text, &value.text(), depth),
             Self::Laid(value) => laid(text, value.view(), depth),
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
@@ -259,7 +259,7 @@ fn laid(text: &mut String, value: openbindings::JsonRef<'_>, depth: usize) {
             }
             steps.push(Step::Text(line(depth, "]")));
         } else {
-            text.push_str(value.text());
+            text.push_str(&value.text());
             continue;
         }
         stack.extend(steps.into_iter().rev());

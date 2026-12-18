@@ -71,7 +71,9 @@ async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
 /// Whether a listing claims support for the kind for `role`'s job.
 fn lists(summary: &KindSummary, role: Role) -> bool {
     let operation = role.job().map(|(_, operation)| operation);
-    summary.supports().any(|s| s.as_str() == operation)
+    summary
+        .supports()
+        .any(|s| s.as_str().as_deref() == operation)
 }
 /// The role the job named `job` is done in.
 fn role(job: &str) -> Role {
@@ -162,7 +164,7 @@ impl Observation {
         for kind in self.kinds.iter().flatten() {
             // The inventory retains the summary, a provider row, and up to
             // one selected entry and its index key.
-            let name = kind.kind().as_str().map_or(0, str::len);
+            let name = kind.kind().as_str().map_or(0, |name| name.len());
             budget.charge(kind.value().value().bytes().len() + 3 * name + 512)?;
         }
         Ok(())
@@ -170,7 +172,9 @@ impl Observation {
     /// The delegate's listing of `kind`, when it has one.
     fn lists(&self, kind: &str) -> Option<&KindSummary> {
         let listed = self.kinds.as_ref().ok()?;
-        listed.iter().find(|k| k.kind().as_str() == Some(kind))
+        listed
+            .iter()
+            .find(|k| k.kind().as_str().as_deref() == Some(kind))
     }
     /// The delegate as a provider of the kind `summary` lists, for the jobs
     /// it is registered for: those the listing names, or, `described` being
@@ -184,7 +188,7 @@ impl Observation {
         };
         let adapter = || self.adapter.clone();
         let route = adapter();
-        let mut provider = Provider::new(summary.kind().as_str()?, &self.row.id, adapter())
+        let mut provider = Provider::new(&summary.kind().as_str()?, &self.row.id, adapter())
             .with_checker(adapter())
             .with_route(Rc::new(move |op| {
                 let adapter = route.clone();
@@ -368,8 +372,9 @@ impl Consulted {
             match &answer.kinds {
                 Ok(listed) => {
                     for summary in listed {
+                        let name = summary.kind().as_str();
                         let described =
-                            (wanted.iter()).any(|w| summary.kind().as_str() == Some(w.as_str()));
+                            (wanted.iter()).any(|w| name.as_deref() == Some(w.as_str()));
                         if let Some(provider) = answer.provider(summary, described) {
                             registry.register(provider);
                         }

@@ -116,7 +116,7 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
     match name {
         "security" if value.elements()?.all(|v| v.as_str().is_some()) => {
             // Keep the public array alone, without the rest of the context's backing bytes.
-            JsonValue::parse(value.text()).ok()
+            JsonValue::parse(value.text().as_bytes()).ok()
         }
         "server" => {
             let mut shown = String::from("{");
@@ -124,16 +124,16 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
                 if i != 0 {
                     shown.push(',');
                 }
-                shown.push_str(m.name.text());
+                shown.push_str(&m.name.text());
                 shown.push(':');
-                match m.name.as_str()? {
+                match m.name.as_str().as_deref()? {
                     "url" | "baseUrl" => {
                         shown.push_str(&crate::text::quoted(&crate::text::uncredentialed(
-                            m.value.as_str()?,
+                            &m.value.as_str()?,
                         )));
                     }
                     "variables" if m.value.members()?.all(|v| v.value.as_str().is_some()) => {
-                        shown.push_str(m.value.text());
+                        shown.push_str(&m.value.text());
                     }
                     _ => return None,
                 }
@@ -145,6 +145,15 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
             JsonValue::parse_owned_with_limits(shown.into_bytes(), limits).ok()
         }
         _ => None,
+    }
+}
+
+/// Whether two documents' bytes are one identity: the same borrowed bytes,
+/// or, where either is an owned copy with no identity of its own, equal bytes.
+fn same_bytes(a: Cow<'_, [u8]>, b: Cow<'_, [u8]>) -> bool {
+    match (&a, &b) {
+        (Cow::Borrowed(a), Cow::Borrowed(b)) => std::ptr::eq(*a, *b),
+        _ => a == b,
     }
 }
 
@@ -162,7 +171,7 @@ fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = Strin
         .flatten()
         .filter_map(|entry| {
             let key = entry.name.as_str()?;
-            let parsed = url::Url::parse(key).ok();
+            let parsed = url::Url::parse(&key).ok();
             if parsed.as_ref().is_some_and(|url| {
                 let origin = url.origin();
                 origin.is_tuple() && origin.ascii_serialization() == key
@@ -173,7 +182,7 @@ fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = Strin
                 Some(url) if !url.username().is_empty() || url.password().is_some() => {
                     Cow::Owned(url.origin().ascii_serialization())
                 }
-                _ => crate::text::uncredentialed(key),
+                _ => crate::text::uncredentialed(&key),
             };
             Some(shown.into_owned())
         })
@@ -234,8 +243,8 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Sou
     }
     let mask = MessageMask::for_call(credentials);
     for name in stored {
-        if !declared.contains(name) {
-            let name = crate::text::quoted(&public_scheme(name, &mask));
+        if !declared.contains(&*name) {
+            let name = crate::text::quoted(&public_scheme(&name, &mask));
             warnings.push(
                 SourceNote::new(format!(
                     "no operation of this source declares credential scheme {name}"
@@ -264,7 +273,7 @@ fn reelected(
 ) -> Option<String> {
     let set = |value: JsonRef<'_>| -> Option<BTreeSet<String>> {
         (value.elements()?)
-            .map(|name| name.as_str().map(str::to_owned))
+            .map(|name| name.as_str().map(Cow::into_owned))
             .collect()
     };
     let elected = carried.get("security")?;
@@ -314,7 +323,7 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
     let document = data.get("document")?;
     if let Some(text) = document.as_str() {
         let location = data.get("location").and_then(JsonRef::as_str);
-        let schemes = description::parse(text.as_bytes(), location, &options())
+        let schemes = description::parse(text.as_bytes(), location.as_deref(), &options())
             .ok()?
             .root()
             .get("components")
@@ -334,7 +343,7 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
             .and_then(|c| c.get("securitySchemes")?.members())
             .into_iter()
             .flatten()
-            .filter_map(|member| member.name.as_str().map(str::to_owned))
+            .filter_map(|member| member.name.as_str().map(Cow::into_owned))
             .collect(),
     )
 }
@@ -364,12 +373,12 @@ fn observe_pull(
     control: &CancellationToken,
 ) -> Option<openbindings_source_pull::PullReport> {
     use openbindings_source_pull::{PullOutcome, PullRequest, SourcePuller};
-    if !supports(source.kind()) {
+    if !supports(&source.kind()) {
         return None;
     }
     let mut request = PullRequest::new(document.clone(), source.key());
     if let Some(prefix) = source.value().at("/x-ob-pull/prefix") {
-        request = request.with_key_prefix(prefix.as_str()?).ok()?;
+        request = request.with_key_prefix(prefix.as_str().as_deref()?).ok()?;
     }
     if let Some(context) = context {
         request = request.with_context(context);
@@ -399,7 +408,7 @@ fn has_input_proposal(
     .is_some_and(|report| {
         report.existing().is_some_and(|mut entries| {
             entries.any(|entry| {
-                matches!(entry.target(), ExistingTarget::Binding(key) if key.as_str() == Some(binding.key()))
+                matches!(entry.target(), ExistingTarget::Binding(key) if key.as_str().as_deref() == Some(binding.key()))
                     && matches!(entry.proposal(), Some(Proposal::Binding(proposal)) if proposal.input().is_some())
             })
         })
@@ -429,10 +438,10 @@ pub fn operation_lookup(
         .and_then(|bindings| bindings.members())
         .into_iter()
         .flatten()
-        .filter_map(|member| document.binding(member.name.as_str()?))
+        .filter_map(|member| document.binding(&member.name.as_str()?))
     {
         by_source
-            .entry(binding.source_key().to_owned())
+            .entry(binding.source_key().into_owned())
             .or_default()
             .push(binding);
     }
@@ -444,7 +453,7 @@ pub fn operation_lookup(
         .into_iter()
         .flatten()
     {
-        let Some(source) = member.name.as_str().and_then(|key| document.source(key)) else {
+        let Some(source) = member.name.as_str().and_then(|key| document.source(&key)) else {
             continue;
         };
         let Some(report) = observe_pull(&api, document, &source, None, control) else {
@@ -454,31 +463,31 @@ pub fn operation_lookup(
         for entry in report.omitted().into_iter().flatten() {
             if entry
                 .item()
-                .is_some_and(|item| item.as_str() == Some(&label))
+                .is_some_and(|item| item.as_str().as_deref() == Some(label.as_str()))
                 || entry
                     .also_identifies()
                     .into_iter()
                     .flatten()
-                    .any(|item| item.as_str() == Some(&label))
+                    .any(|item| item.as_str().as_deref() == Some(label.as_str()))
             {
                 lookup
                     .omitted
                     .get_or_insert_with(|| source.key().to_owned());
             }
-            if entry.reason_code().as_str()
+            if entry.reason_code().as_str().as_deref()
                 == Some("openbindings.openapi.path-item-resource-missing")
                 && let Some(details) = entry.value().value().get("details")
                 && let Some(path) = details.get("path").and_then(|v| v.as_str())
                 && let Some(pointer) = details.get("declaration").and_then(|v| v.as_str())
             {
-                let mut line = format!("{} (at {})", text::quoted(path), text::visible(pointer));
+                let mut line = format!("{} (at {})", text::quoted(&path), text::visible(&pointer));
                 let resources: Vec<_> = details
                     .at("/inventory/requiredResources")
                     .and_then(|v| v.elements())
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v.as_str())
-                    .map(|uri| text::resource_url(uri))
+                    .map(|uri| text::resource_url(&uri).into_owned())
                     .collect();
                 if !resources.is_empty() {
                     line.push_str(&format!(", which needs {}", resources.join(", ")));
@@ -504,7 +513,7 @@ pub fn operation_lookup(
             lookup.split.extend(bindings.iter().filter_map(|binding| {
                 let data = binding.data()?;
                 let target = (
-                    data.get("path")?.as_str()?.to_owned(),
+                    data.get("path")?.as_str()?.into_owned(),
                     description::binding_method(data.view())?
                         .1
                         .as_str()
@@ -512,7 +521,7 @@ pub fn operation_lookup(
                 );
                 targets
                     .contains(&target)
-                    .then(|| (binding.operation_key().to_owned(), target.1, target.0))
+                    .then(|| (binding.operation_key().into_owned(), target.1, target.0))
             }));
         }
     }

@@ -104,14 +104,15 @@ impl Records {
                     ))
                 })?;
                 let digest = m.value.as_str().ok_or_else(|| {
-                    Error::usage(format!("{path}/{} must be a string", segment(name)))
+                    Error::usage(format!("{path}/{} must be a string", segment(&name)))
                 })?;
-                let value = doc.value().get(entry.map()).and_then(|map| map.get(name));
+                let value = doc.value().get(entry.map()).and_then(|map| map.get(&name));
                 let exists = match entry {
                     Entry::Binding => {
                         value
                             .and_then(|b| b.get("source"))
                             .and_then(JsonRef::as_str)
+                            .as_deref()
                             == Some(key)
                     }
                     Entry::Schema => value.is_some(),
@@ -435,8 +436,8 @@ fn write_records(
             .flatten()
             .filter_map(|m| m.name.as_str())
         {
-            if !saved.contains_key(name) {
-                edits.push((format!("{path}/{}", segment(name)), None));
+            if !saved.contains_key(&*name) {
+                edits.push((format!("{path}/{}", segment(&name)), None));
             }
         }
         let cleared = edits.len();
@@ -451,7 +452,7 @@ fn write_records(
             return Ok(cleared);
         }
         for (name, digest) in saved {
-            if old.get(name).and_then(JsonRef::as_str) != Some(digest) {
+            if old.get(name).and_then(JsonRef::as_str).as_deref() != Some(digest) {
                 edits.push((format!("{path}/{}", segment(name)), Some(string(digest)?)));
             }
         }

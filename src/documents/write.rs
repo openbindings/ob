@@ -49,7 +49,7 @@ pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
 /// (e2e2-provider); `None` when it holds none. The value means the same, and
 /// every other token keeps its spelling.
 fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
-    short_escapes_text(value.text()).and_then(|text| crate::document_limits::value(text).ok())
+    short_escapes_text(&value.text()).and_then(|text| crate::document_limits::value(text).ok())
 }
 
 fn short_escapes_text(text: &str) -> Option<String> {
@@ -118,22 +118,23 @@ impl Style {
     /// and its expansion (layout::expanded). A document with no indented
     /// line, as jq -c writes one, has ob's own (`default`).
     pub(crate) fn of(doc: &Document) -> Self {
-        let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
+        let bytes = doc.as_bytes();
+        let source = std::str::from_utf8(&bytes).expect("admitted UTF-8");
         let root = doc.value().view();
         let indent = root
             .members()
             .and_then(|mut m| m.next())
             .and_then(|first| {
-                let body = root.text();
-                let at = text::offset(body.as_bytes(), first.name.text());
-                let (_, line) = body[..at].rsplit_once('\n')?;
+                // The root's text up to its first member's name.
+                let start = root.location().byte_offset;
+                let at = first.name.location().byte_offset;
+                let (_, line) = source[start..at].rsplit_once('\n')?;
                 Some(&line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
             })
             .filter(|indent| !indent.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| "  ".to_owned());
         // JSON holds a line break only as whitespace, never in a token.
-        let bytes = doc.as_bytes();
         let newline = if source.contains('\r') {
             let mut breaks = 0;
             let mut crlf = 0;
@@ -152,7 +153,7 @@ impl Style {
             expanded: if one_line {
                 Expanded::default()
             } else {
-                layout::expanded(root, bytes)
+                layout::expanded(root, &bytes)
             },
             one_line,
         }
@@ -203,8 +204,8 @@ fn laid(
 
 fn placement(doc: &Document, at: JsonRef<'_>) -> (usize, bool) {
     let bytes = doc.as_bytes();
-    let column = text::column(bytes, &at.location()) - 1;
-    let end = at.location().byte_offset + at.text().len();
+    let column = text::column(&bytes, &at.location()) - 1;
+    let end = at.location().byte_offset + at.encoded_len();
     let comma = bytes[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
     (column, comma)
 }
@@ -222,7 +223,7 @@ pub(crate) fn source_data_layout(
     // A replacement of this exact entry is a no-op for the writer. The
     // unchanged data should reach the check in the spelling already stored.
     if let Some(old) = old
-        && old.get("kind").and_then(JsonRef::as_str) == Some(kind)
+        && old.get("kind").and_then(JsonRef::as_str).as_deref() == Some(kind)
         && old.members().is_some_and(|members| members.len() == 2)
         && let Some(written) = old.get("data").map(JsonRef::to_owned)
         && written.semantic_eq(data) == Some(true)
@@ -255,11 +256,11 @@ pub(crate) fn source_data_layout(
         ),
     };
     let data_text = data.text();
-    let shortened = short_escapes_text(data_text);
+    let shortened = short_escapes_text(&data_text);
     let source = parse_for_source_check(format!(
         "{{\"kind\":{},\"data\":{}}}",
         quoted(kind),
-        shortened.as_deref().unwrap_or(data_text)
+        shortened.as_deref().unwrap_or(&data_text)
     ))?;
     let laid = layout::fragment(
         source.view(),
@@ -439,7 +440,7 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
                 }
                 raw.push_str(&quoted(key));
                 raw.push(':');
-                raw.push_str(value.text());
+                raw.push_str(&value.text());
             }
             raw.push('}');
             let container = crate::document_limits::value(raw).map_err(|e| {
@@ -480,12 +481,13 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
 /// Where a new last member goes, as (byte offset, column); the separator
 /// before the first member; and the text between its name and value. A
 /// document on one line takes neither's whitespace.
-fn siblings<'a>(
-    doc: &'a Document,
-    object: JsonRef<'a>,
+fn siblings(
+    doc: &Document,
+    object: JsonRef<'_>,
     style: &Style,
-) -> ((usize, usize), &'a str, &'a str) {
-    let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
+) -> ((usize, usize), String, String) {
+    let bytes = doc.as_bytes();
+    let source = std::str::from_utf8(&bytes).expect("admitted UTF-8");
     let mut members = object.members().expect("an object");
     let first = members.next().expect("a nonempty object");
     let last = members.last().unwrap_or(first).value;
@@ -496,15 +498,12 @@ fn siblings<'a>(
     } else {
         (
             &source[open..name],
-            &source[name + first.name.text().len()..first.value.location().byte_offset],
+            &source[name + first.name.encoded_len()..first.value.location().byte_offset],
         )
     };
-    let end = last.location().byte_offset + last.text().len();
-    let column = advance(
-        text::column(doc.as_bytes(), &last.location()) - 1,
-        last.text(),
-    );
-    ((end, column), sep, colon)
+    let end = last.location().byte_offset + last.encoded_len();
+    let column = advance(text::column(&bytes, &last.location()) - 1, &last.text());
+    ((end, column), sep.to_owned(), colon.to_owned())
 }
 
 fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> Result<Document> {
@@ -522,7 +521,8 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
     }
     let (end, sep, colon) = siblings(doc, root, style);
     if let Some(next) = layout::next_root_field(root, key) {
-        let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
+        let bytes = doc.as_bytes();
+        let source = std::str::from_utf8(&bytes).expect("admitted UTF-8");
         let start = next.location().byte_offset;
         let prefix = &source[..start];
         let gap = if style.one_line {
@@ -531,7 +531,7 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
             &prefix[prefix.trim_end_matches([' ', '\t', '\r', '\n']).len()..]
         };
         let lead = format!("{}{colon}", quoted(key));
-        let column = advance(text::column(doc.as_bytes(), &next.location()) - 1, &lead);
+        let column = advance(text::column(&bytes, &next.location()) - 1, &lead);
         splices.insert(start, format!("{lead}{},{gap}", lay(column, true)?));
     } else {
         let lead = format!(",{sep}{}{colon}", quoted(key));
@@ -570,7 +570,7 @@ impl<'a> Splices<'a> {
     }
     pub(crate) fn replace(&mut self, v: JsonRef<'_>, text: String) {
         let at = v.location().byte_offset;
-        self.splice(at..at + v.text().len(), text);
+        self.splice(at..at + v.encoded_len(), text);
     }
     pub(crate) fn insert(&mut self, at: usize, text: String) {
         self.splice(at..at, text);
@@ -702,7 +702,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            std::str::from_utf8(changed.as_bytes()).unwrap(),
+            std::str::from_utf8(&changed.as_bytes()).unwrap(),
             r#"{"openbindings":"0.2.0","description":"one  line","operations":{"a":{"tags":[ 1 ],"deprecated":true,"input":{"type":"string"}},"b":{"output":{"a":[1]}},"c":{}},"sources":{},"bindings":{"y":{"operation":"a","source":"s"}},"schemas":{"T":{}},"x-z":[ ]}"#
         );
     }
@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn control_escapes_take_their_short_forms_and_nothing_else_changes() {
         let respell = |text: &str| {
-            short_escapes(&JsonValue::parse(text).unwrap()).map(|v| v.text().to_owned())
+            short_escapes(&JsonValue::parse(text).unwrap()).map(|v| v.text().into_owned())
         };
         assert_eq!(
             respell(r#"{"d\u000a":"a\u000A\u000ab\u0009\u0008\u000c\u000D","n":1.50}"#).as_deref(),

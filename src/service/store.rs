@@ -316,7 +316,7 @@ impl Key {
         Self::new(
             doc,
             source.key(),
-            source.kind(),
+            &source.kind(),
             source.data().as_ref().map(openbindings::JsonValue::view),
         )
     }
@@ -971,7 +971,7 @@ impl Store {
         let new = Key::at(
             document.clone(),
             source,
-            after.kind(),
+            &after.kind(),
             after_data.as_ref().map(|v| v.view()),
         )
         .matches(&record);
@@ -988,7 +988,7 @@ impl Store {
                 Key::at(
                     document,
                     source,
-                    before.kind(),
+                    &before.kind(),
                     before_data.as_ref().map(|v| v.view()),
                 )
                 .matches(&record)
@@ -1066,7 +1066,7 @@ impl Store {
                 && record
                     .renewed_from
                     .get(place)
-                    .is_some_and(|digest| *digest == credential_digest(sent));
+                    .is_some_and(|digest| *digest == credential_digest(&sent));
             // Renew only the credential the service rejected. One stored since this
             // call's request went out, by hand or by another sign-in, is not this call's.
             let claim = access == sent && record.renewals.contains_key(place);
@@ -1076,12 +1076,12 @@ impl Store {
         };
         if reuse {
             // Another caller renewed exactly the credential we sent.
-            let Some(next) = answer(place, previous).await else {
+            let Some(next) = answer(place, &previous).await else {
                 return Ok(None);
             };
             let retry = Renewed {
                 place: place.clone(),
-                access: previous.to_owned(),
+                access: previous.into_owned(),
                 renewal: None,
             };
             return Ok(Some((retry, next)));
@@ -1115,7 +1115,7 @@ impl Store {
         record.context = next.value().value().text().into();
         record
             .renewed_from
-            .insert(place.clone(), credential_digest(previous));
+            .insert(place.clone(), credential_digest(&previous));
         record.renewals.insert(place.clone(), renewal);
         if let Some(limit) = at.backend.record_limit()
             && !record.fits(limit)?
@@ -1167,7 +1167,8 @@ impl Store {
                 .value()
                 .at(&retry.place)
                 .and_then(|v| v.as_str())
-                == Some(&retry.access)
+                .as_deref()
+                == Some(retry.access.as_str())
             {
                 record.renewals.remove(&retry.place);
                 record.renewed_from.remove(&retry.place);
@@ -1865,9 +1866,9 @@ fn removed_members(
     removed: &mut Vec<String>,
 ) {
     for member in old.members().into_iter().flatten() {
-        let name = member.name.as_str().unwrap_or(member.name.text());
-        let child = format!("{path}/{}", super::challenge::token(name));
-        let value = next.and_then(|n| n.get(name));
+        let name = member.name.as_str().unwrap_or_else(|| member.name.text());
+        let child = format!("{path}/{}", super::challenge::token(&name));
+        let value = next.and_then(|n| n.get(&name));
         if value.is_none() {
             removed.push(child.clone());
         }

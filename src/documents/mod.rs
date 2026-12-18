@@ -117,7 +117,7 @@ const SHOWN_ON_ONE_LINE: usize = 100;
 /// further line under it, after `pad` spaces the view does not add itself.
 /// Every token keeps its spelling; controls are escaped (text::visible).
 pub(crate) fn show_value(value: openbindings::JsonRef<'_>, column: usize, pad: usize) -> String {
-    let compact = text::compact(value.text());
+    let compact = text::compact(&value.text());
     let text = if compact.chars().count() <= SHOWN_ON_ONE_LINE {
         compact
     } else {
@@ -206,10 +206,10 @@ fn declares_version(doc: &Document) -> bool {
     let Some(members) = doc.value().view().members() else {
         return false;
     };
-    let mut declared = members.filter(|m| m.name.as_str() == Some("openbindings"));
+    let mut declared = members.filter(|m| m.name.as_str().as_deref() == Some("openbindings"));
     match (declared.next(), declared.next()) {
         (Some(member), None) => member.value.as_str().is_some_and(|version| {
-            openbindings::check_version(version) != openbindings::VersionDecision::Malformed
+            openbindings::check_version(&version) != openbindings::VersionDecision::Malformed
         }),
         _ => false,
     }

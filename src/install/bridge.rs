@@ -14,7 +14,7 @@ use openbindings_kind_description::{
     KindSummary, LIST_KINDS, SourceChecker,
 };
 use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullOutcome, PullRequest, SourcePuller};
-use std::{future::Future, pin::Pin, rc::Rc, time::Duration};
+use std::{borrow::Cow, future::Future, pin::Pin, rc::Rc, time::Duration};
 
 /// How long ob waits for a delegate to answer one descriptor query
 /// (listKinds, describeKind). A delegate that has not answered by then
@@ -102,7 +102,7 @@ impl std::fmt::Display for Unsupplied {
         let challenge = self.0.context_required();
         match challenge.as_ref().map(|c| c.message().as_str()) {
             // The kind's words, after a colon (S4).
-            Some(Some(message)) => write!(f, ": {}", crate::text::visible(message)),
+            Some(Some(message)) => write!(f, ": {}", crate::text::visible(&message)),
             _ => Ok(()),
         }
     }
@@ -291,7 +291,7 @@ impl Failure {
         Self {
             code: error.code().to_owned(),
             message: (error.data())
-                .and_then(|data| data.view().as_str().map(str::to_owned))
+                .and_then(|data| data.view().as_str().map(Cow::into_owned))
                 .or_else(|| {
                     explanation?
                         .words
@@ -582,13 +582,13 @@ impl BindingInvoker for Host {
                 .binding(&request.binding)
                 .ok_or_else(InvocationError::binding_not_found)?;
             let source = binding.source();
+            let kind = source.kind();
             let provider = self
-                .builtin(source.kind())
+                .builtin(&kind)
                 .ok_or_else(InvocationError::binding_not_found)?;
-            if Self::executes(provider, source.kind(), control.clone()).await {
+            if Self::executes(provider, &kind, control.clone()).await {
                 let reason = format!(
-                    "the built-in kind {} did not disclose a non-executing carrier. Give the delegate a binding through a built-in kind that does not execute",
-                    source.kind()
+                    "the built-in kind {kind} did not disclose a non-executing carrier. Give the delegate a binding through a built-in kind that does not execute"
                 );
                 return Err(
                     InvocationError::new("ERR_REFUSED", JsonValue::string(&reason).ok())
@@ -644,7 +644,7 @@ impl Delegate {
             }
             Err(_) => return Err(Unasked::NoBinding(op)),
         };
-        let kind = binding.source().kind().to_owned();
+        let kind = binding.source().kind().into_owned();
         let Some(provider) = self.host.builtin(&kind) else {
             return Err(Unasked::NoBinding(op));
         };
@@ -690,10 +690,13 @@ impl Delegate {
             let kind = item.kind();
             let why = match kind.as_str() {
                 None => format!("names a kind that is not Unicode text (at /{i}/kind)"),
-                Some(name) if !seen.insert(name) => {
-                    format!("names {} twice (at /{i}/kind)", crate::text::visible(name))
+                Some(name) if seen.contains(&name) => {
+                    format!("names {} twice (at /{i}/kind)", crate::text::visible(&name))
                 }
-                Some(_) => continue,
+                Some(name) => {
+                    seen.insert(name);
+                    continue;
+                }
             };
             return Err(Unasked::Malformed(Unfit::unusable(LIST_KINDS, why)));
         }
@@ -713,7 +716,7 @@ impl Delegate {
         {
             Ok(binding) => Carrier {
                 subject: format!("binding {} of {delegate}", visible(binding.key())),
-                kind: binding.source().kind().to_owned(),
+                kind: binding.source().kind().into_owned(),
                 why: None,
                 details: Vec::new(),
                 unasked: None,
@@ -785,8 +788,9 @@ impl Delegate {
     /// ended with `error`: None when the delegate answered with it.
     pub(crate) fn carried(&self, error: &InvocationError) -> Option<Carrier> {
         let failed = self.failed.take()?;
-        (failed.code == error.code() && failed.data.as_deref() == error.data().map(|d| d.bytes()))
-            .then_some(failed.carrier)
+        (failed.code == error.code()
+            && failed.data.as_deref() == error.data().map(|d| d.bytes()).as_deref())
+        .then_some(failed.carrier)
     }
     fn payload(&self, op: &'static str, clean: JsonValue) -> Call<JsonValue> {
         let answer = self
@@ -812,7 +816,7 @@ impl Delegate {
                 ))
             })
             .collect::<Call<std::collections::BTreeMap<_, _>>>()?;
-        fields.insert("context", answer.value().value().clone());
+        fields.insert(Cow::Borrowed("context"), answer.value().value().clone());
         JsonValue::from_serializable_with_limits(&fields, crate::document_limits::json())
             .map_err(|_| InvocationError::frame_protocol())
     }
@@ -896,7 +900,7 @@ impl Delegate {
         let carrying = (self.invoker)
             .select(&self.interface, &self.request(op).address)
             .ok()
-            .and_then(|binding| self.host.builtin(binding.source().kind()));
+            .and_then(|binding| self.host.builtin(&binding.source().kind()));
         let Some(provider) = carrying else {
             return Fault::Call(error);
         };
@@ -943,7 +947,7 @@ impl KindDescriptor for Delegate {
         control: CancellationToken,
     ) -> Self::Describe<'_> {
         Box::pin(async move {
-            let kind = request.kind().as_str().map(str::to_owned);
+            let kind = request.kind().as_str().map(Cow::into_owned);
             if let Some(kind) = &kind
                 && let Some(described) = self.described.borrow().get(kind)
             {
@@ -1104,7 +1108,7 @@ impl Delegate {
         Ok(self.prompted(
             INVOKE_BINDING,
             clean,
-            ask(&self.id, binding.source_key(), challenge),
+            ask(&self.id, &binding.source_key(), challenge),
         ))
     }
 

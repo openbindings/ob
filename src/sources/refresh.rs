@@ -24,7 +24,7 @@ impl<'a> Snapshot<'a> {
         let old_source = before.source(key);
         let new_source = after.source(key)?;
         if !registry
-            .for_invoke(new_source.kind())
+            .for_invoke(&new_source.kind())
             .is_some_and(Provider::preflight_sends_nothing)
         {
             return None;
@@ -73,7 +73,7 @@ impl<'a> Snapshot<'a> {
             return None;
         }
         let provider = registry
-            .for_invoke(binding.source().kind())
+            .for_invoke(&binding.source().kind())
             .filter(|p| p.preflight_sends_nothing())?;
         rt.block_on(refresh_preflight(provider, &binding, record))
     }
@@ -108,7 +108,7 @@ pub(super) fn report(
         let added = before
             .as_ref()
             .is_some_and(|doc| doc.binding(key).is_none());
-        if (added || replaced.contains(source) || result.applied_bindings.contains(key))
+        if (added || replaced.contains(&*source) || result.applied_bindings.contains(key))
             && let Some(operation) = binding.get("operation").and_then(JsonRef::as_str)
         {
             sources
@@ -126,11 +126,12 @@ pub(super) fn report(
     let path = one(m, "obi");
     let mut changes = Vec::new();
     for (source, mut bindings) in sources {
+        let source: &str = &source;
         // A delegate acquires its own context. A refresh never asks it to preflight.
         let entry = source_entries.and_then(|s| s.get(source));
         let provider = entry
             .and_then(|s| s.get("kind")?.as_str())
-            .and_then(|kind| registry.for_invoke(kind).or_else(|| registry.get(kind)));
+            .and_then(|kind| registry.for_invoke(&kind).or_else(|| registry.get(&kind)));
         if provider.is_some_and(|p| p.origin() != "built-in") {
             continue;
         }
@@ -188,7 +189,8 @@ pub(super) fn report(
         let mut new_commands = Supply::default();
         let mut changed = BTreeMap::<String, Vec<(&str, &str)>>::new();
         let mut details = Output::default();
-        for ((binding, op, added), was) in bindings.into_iter().zip(prior) {
+        for ((binding, op, added), was) in bindings.iter().zip(prior) {
+            let (binding, op, added) = (*binding, &**op, *added);
             let (was, without) = was.unzip();
             let now = pair.as_ref().and_then(|(_, new)| {
                 new.prediction(

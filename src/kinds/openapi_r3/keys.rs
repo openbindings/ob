@@ -27,7 +27,7 @@ fn member<'a>(value: Option<JsonRef<'a>>, location: &str, name: &str) -> Option<
     value?.get(location)?.members()?.find(|item| {
         item.name
             .as_str()
-            .is_some_and(|n| same_name(location, name, n))
+            .is_some_and(|n| same_name(location, name, &n))
     })
 }
 
@@ -45,7 +45,7 @@ pub(crate) fn supplied_values<'a>(
         None => member(input, location, name).map(|item| item.value),
         Some(map) => {
             let slot = member(Some(map), location, name)?.value;
-            slot.get("const").or_else(|| input?.get(slot.as_str()?))
+            slot.get("const").or_else(|| input?.get(&slot.as_str()?))
         }
     }
 }
@@ -120,7 +120,7 @@ fn supplied(parameters: &[Parameter], binding: &Binding, value: Option<&JsonValu
             } else {
                 let text = node.as_str().unwrap_or_else(|| node.text());
                 if !text.is_empty() {
-                    values.push(text.to_owned());
+                    values.push(text.into_owned());
                 }
             }
         }

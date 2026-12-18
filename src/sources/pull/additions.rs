@@ -443,7 +443,10 @@ fn prefixed_add(
     let [source] = keys.as_slice() else {
         return None;
     };
-    let prefix = arg(m, "prefix").or_else(|| report::stored_prefix(full, source))?;
+    let prefix = arg(m, "prefix")
+        .map(Cow::Borrowed)
+        .or_else(|| report::stored_prefix(full, source))?;
+    let prefix: &str = &prefix;
     let existing: BTreeSet<_> = report
         .existing()
         .into_iter()

@@ -154,7 +154,7 @@ fn a_delegated_call_preserves_values_even_when_the_carrier_declares_different_sc
                 let mut seen = Vec::new();
                 while let Some(event) = output.next().await {
                     match event {
-                        OutputEvent::Output(value) => seen.push(value.text().to_owned()),
+                        OutputEvent::Output(value) => seen.push(value.text().into_owned()),
                         OutputEvent::InputClosed => (),
                         OutputEvent::Complete => return seen,
                         other => panic!("{other:?}"),
@@ -250,7 +250,7 @@ fn delegate_roles_round_trip_exact_values_and_isolate_context() {
                 let mut values = Vec::new();
                 while let Some(event) = output.next().await {
                     match event {
-                        OutputEvent::Output(value) => values.push(value.text().to_owned()),
+                        OutputEvent::Output(value) => values.push(value.text().into_owned()),
                         OutputEvent::Complete => return values,
                         OutputEvent::InputClosed => (),
                         other => panic!("{other:?}"),
@@ -342,7 +342,11 @@ fn descriptor_and_job_roles_are_selected_independently() {
             for (job, id) in [("invoke", "d_0001"), ("pull", "d_0002")] {
                 let (_, report, warnings) =
                     choose(builtins.clone(), rows.clone(), job, install_fake::KIND).await;
-                let member = |at: &str| report.at(at).and_then(|v| v.as_str().map(str::to_owned));
+                let member = |at: &str| {
+                    report
+                        .at(at)
+                        .and_then(|v| v.as_str().map(std::borrow::Cow::into_owned))
+                };
                 assert_eq!(member("/provider").as_deref(), Some(id));
                 assert_eq!(member("/reason").as_deref(), Some("higher-preference"));
                 // The unreachable puller ranks first: it might have been chosen.
@@ -536,7 +540,7 @@ fn a_winning_delegate_beside_one_that_could_not_be_asked_is_the_only_one_that_an
             );
             let reason = report
                 .at("/reason")
-                .and_then(|r| r.as_str().map(str::to_owned));
+                .and_then(|r| r.as_str().map(std::borrow::Cow::into_owned));
             assert_eq!(
                 reason.as_deref(),
                 (job == "invoke").then_some("only-supporter")
@@ -573,8 +577,14 @@ fn builtins_then_earlier_registration_win_numeric_ties() {
                 "invoke",
                 kind,
             ));
-        assert_eq!(report.at("/provider").unwrap().as_str(), Some(expected));
-        assert_eq!(report.at("/reason").unwrap().as_str(), Some(reason));
+        assert_eq!(
+            report.at("/provider").unwrap().as_str().as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            report.at("/reason").unwrap().as_str().as_deref(),
+            Some(reason)
+        );
     }
 }
 
@@ -634,7 +644,7 @@ fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
                 let error = loop {
                     match output.next().await.unwrap() {
                         OutputEvent::Error(e) => break e,
-                        OutputEvent::Output(v) => got.push(v.text().to_owned()),
+                        OutputEvent::Output(v) => got.push(v.text().into_owned()),
                         OutputEvent::InputClosed => (),
                         other => panic!("{other:?}"),
                     }
@@ -818,7 +828,7 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                prediction.message().as_str(),
+                prediction.message().as_str().as_deref(),
                 Some("The test bridge needs an answer.")
             );
             assert_eq!(used.get(), 3);
@@ -839,7 +849,8 @@ fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
                 .unwrap();
             // A different original interface, even with the same binding key,
             // receives no answer. It also cannot consume the intended attempt's answer.
-            let mut other: serde_json::Value = serde_json::from_slice(target().as_bytes()).unwrap();
+            let mut other: serde_json::Value =
+                serde_json::from_slice(&target().as_bytes()).unwrap();
             other["name"] = "Other".into();
             let other = openbindings::validate_document(other.to_string().as_bytes())
                 .unwrap()
@@ -913,7 +924,7 @@ fn a_failed_chosen_invocation_does_not_dispatch_to_the_runner_up() {
         .preferences
         .insert("invoke".into(), "2".into());
     let mut document: serde_json::Value =
-        serde_json::from_slice(first.document.as_bytes()).unwrap();
+        serde_json::from_slice(&first.document.as_bytes()).unwrap();
     document["bindings"][INVOKE_BINDING]["data"] = "fail".into();
     first.document = openbindings::validate_document(document.to_string().as_bytes())
         .unwrap()
@@ -972,7 +983,13 @@ fn wire_input_closed_reaches_the_caller_before_the_terminal() {
                             control,
                             |mut io, _| async move {
                                 assert_eq!(
-                                    io.next().await.unwrap().get("kind").unwrap().as_str(),
+                                    io.next()
+                                        .await
+                                        .unwrap()
+                                        .get("kind")
+                                        .unwrap()
+                                        .as_str()
+                                        .as_deref(),
                                     Some("open")
                                 );
                                 io.send(JsonValue::parse(r#"{"kind":"input_closed"}"#).unwrap())
@@ -1125,7 +1142,7 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
         &[INVOKE_BINDING],
         &["invoke"],
     );
-    let mut doc: serde_json::Value = serde_json::from_slice(row.document.as_bytes()).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&row.document.as_bytes()).unwrap();
     doc["bindings"]["openbindings.kind-descriptor.listKinds"]["data"] = "hang".into();
     row.document = openbindings::validate_document(doc.to_string().as_bytes())
         .unwrap()
@@ -1157,7 +1174,7 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
 #[test]
 fn a_describe_query_the_delegate_never_answers_is_cancelled_at_the_deadline() {
     let mut doc: serde_json::Value = serde_json::from_slice(
-        install_fake::bridge_document("Slow", "1", "example.slow@1", &[INVOKE_BINDING]).as_bytes(),
+        &install_fake::bridge_document("Slow", "1", "example.slow@1", &[INVOKE_BINDING]).as_bytes(),
     )
     .unwrap();
     doc["bindings"]["openbindings.kind-descriptor.describeKind"]["data"] = "hang".into();
@@ -1238,7 +1255,7 @@ fn every_could_not_be_asked_warning_says_why() {
         );
         if let Some(data) = data {
             let mut doc: serde_json::Value =
-                serde_json::from_slice(row.document.as_bytes()).unwrap();
+                serde_json::from_slice(&row.document.as_bytes()).unwrap();
             doc["bindings"]["openbindings.kind-descriptor.listKinds"]["data"] = data.into();
             row.document = openbindings::validate_document(doc.to_string().as_bytes())
                 .unwrap()
@@ -1257,7 +1274,7 @@ fn every_could_not_be_asked_warning_says_why() {
                 });
         // Each candidate that did not answer carries its line's cause: the
         // sentence, and the code that ends it where it has one (choice 76).
-        let report: serde_json::Value = serde_json::from_slice(report.bytes()).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report.bytes()).unwrap();
         let causes: String = report["candidates"]
             .as_array()
             .unwrap()
@@ -1437,7 +1454,7 @@ fn a_delegate_query_the_carrying_kind_refused_says_its_reason() {
     use crate::kinds::ProviderError;
     use openbindings_source_pull::{PullError, PullFailure};
     let mut doc: serde_json::Value = serde_json::from_slice(
-        install_fake::bridge_document("Bridge", "1", "test.remote@1", &[PULL_SOURCE]).as_bytes(),
+        &install_fake::bridge_document("Bridge", "1", "test.remote@1", &[PULL_SOURCE]).as_bytes(),
     )
     .unwrap();
     doc["bindings"][PULL_SOURCE]["data"] = "refused".into();
@@ -1485,7 +1502,7 @@ fn what_a_delegate_querys_requests_showed_says_whether_it_answered() {
     use openbindings_source_pull::{PullError, PullFailure};
     let delegate = |mode: &str| {
         let mut doc: serde_json::Value = serde_json::from_slice(
-            install_fake::bridge_document("Bridge", "1", "test.remote@1", &[PULL_SOURCE])
+            &install_fake::bridge_document("Bridge", "1", "test.remote@1", &[PULL_SOURCE])
                 .as_bytes(),
         )
         .unwrap();
@@ -1558,8 +1575,13 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
     use openbindings_kind_description::{CheckFailure, DESCRIBE_KIND, KindError};
     use openbindings_source_pull::{PullError, PullFailure};
     let mut doc: serde_json::Value = serde_json::from_slice(
-        install_fake::bridge_document("Bridge", "1", "test.remote@1", &[CHECK_SOURCE, PULL_SOURCE])
-            .as_bytes(),
+        &install_fake::bridge_document(
+            "Bridge",
+            "1",
+            "test.remote@1",
+            &[CHECK_SOURCE, PULL_SOURCE],
+        )
+        .as_bytes(),
     )
     .unwrap();
     // An OBI that states no output schema, as a delegate's own may, so the
@@ -1671,7 +1693,7 @@ fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
          invoke   none       nothing that could be asked supports the kind\n"
     );
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(report.bytes()).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&report.bytes()).unwrap(),
         serde_json::json!({"job":"invoke","candidates":[
             {"provider":"built-in","preference":0,"supported":false},
             {"provider":"d_0001","preference":0,"answered":false,"reason":"delegate-unavailable",

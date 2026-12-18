@@ -244,9 +244,10 @@ pub(super) fn also_named(merge: &Merge<'_>, ops: &[&String]) -> Vec<String> {
     // By the operation of <obi> each alone identifies, as the merge matches.
     let mut incoming = BTreeMap::new();
     for op in merge.from.doc.operations() {
-        let names = std::iter::once(op.key()).chain(op.aliases().into_iter().flatten());
+        let names =
+            std::iter::once(Cow::Borrowed(op.key())).chain(op.aliases().into_iter().flatten());
         let matched: BTreeSet<String> = names
-            .filter_map(|name| merge.ours.doc.operation_identified_by(name))
+            .filter_map(|name| merge.ours.doc.operation_identified_by(&name))
             .map(|matched| matched.key().to_owned())
             .collect();
         if matched.len() == 1 {

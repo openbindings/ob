@@ -24,6 +24,7 @@ use dynamic_openapi_client::{
     inspect::{Edition, Method, ServerDescription},
 };
 use openbindings::{JsonRef, JsonValue};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
@@ -126,7 +127,7 @@ impl DescriptionReader for Reader {
         let location = data.get("location").and_then(JsonRef::as_str);
         References::read(&description).warnings(
             &description,
-            location,
+            location.as_deref(),
             |opts| hints.add(opts),
             |opts| hints.pull(opts),
         )
@@ -142,7 +143,7 @@ impl DescriptionReader for Reader {
         let base = data
             .get("location")
             .and_then(JsonRef::as_str)
-            .and_then(|location| reqwest::Url::parse(location).ok());
+            .and_then(|location| reqwest::Url::parse(&location).ok());
         let root = std::cell::LazyCell::new(|| {
             server_may_require_context(declared_servers(document), base.as_ref())
         });
@@ -300,7 +301,7 @@ fn declared_servers(object: JsonRef<'_>) -> Option<JsonRef<'_>> {
 
 fn server_may_require_context(list: Option<JsonRef<'_>>, base: Option<&reqwest::Url>) -> bool {
     let url = match list {
-        None => "/",
+        None => Cow::Borrowed("/"),
         Some(list) => {
             let Some(mut servers) = list.elements().filter(|servers| servers.len() == 1) else {
                 return true;
@@ -327,9 +328,9 @@ fn server_may_require_context(list: Option<JsonRef<'_>>, base: Option<&reqwest::
             url
         }
     };
-    reqwest::Url::parse(url)
+    reqwest::Url::parse(&url)
         .ok()
-        .or_else(|| base.and_then(|base| base.join(url).ok()))
+        .or_else(|| base.and_then(|base| base.join(&url).ok()))
         .is_none_or(|url| !matches!(url.scheme(), "http" | "https"))
 }
 
@@ -526,11 +527,8 @@ pub(super) fn parse(
 pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
     let document = data.get("document")?;
     let location = data.get("location").and_then(JsonRef::as_str);
-    let bytes = document
-        .as_str()
-        .unwrap_or_else(|| document.text())
-        .as_bytes();
-    parse(bytes, location, &super::options()).ok()
+    let text = document.as_str().unwrap_or_else(|| document.text());
+    parse(text.as_bytes(), location.as_deref(), &super::options()).ok()
 }
 
 pub(super) fn bound_operation(
@@ -540,28 +538,27 @@ pub(super) fn bound_operation(
     let path = data.get("path")?.as_str()?;
     let method = binding_method(data.view())?.1;
     embedded(binding.source().value().get("data")?)?
-        .operation(path, method)
+        .operation(&path, method)
         .ok()
 }
 
 pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)> {
     match (data.get("method"), data.get("additionalMethod")) {
         (Some(method), None) if !method.as_str()?.bytes().any(|b| b.is_ascii_uppercase()) => {
-            Some(("/method", Method::parse(method.as_str()?)?))
+            Some(("/method", Method::parse(&method.as_str()?)?))
         }
         (None, Some(method)) => Some((
             "/additionalMethod",
-            Method::from_token(method.as_str()?).ok()?,
+            Method::from_token(&method.as_str()?).ok()?,
         )),
         _ => None,
     }
 }
 
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
-    let bases = (
-        old.get("location").and_then(JsonRef::as_str),
-        new.get("location").and_then(JsonRef::as_str),
-    );
+    let old_base = old.get("location").and_then(JsonRef::as_str);
+    let new_base = new.get("location").and_then(JsonRef::as_str);
+    let bases = (old_base.as_deref(), new_base.as_deref());
     if let Some(note) =
         direct_server_change(old.get("document")?, new.get("document")?, bases, verb)
     {
@@ -585,7 +582,10 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
             continue;
         };
         fn choice(server: &ServerDescription) -> ServerChoice<'_> {
-            (&*server.url, server.variables.as_ref().map(|v| v.raw()))
+            (
+                Cow::Borrowed(&*server.url),
+                server.variables.as_ref().map(|v| Cow::Borrowed(v.raw())),
+            )
         }
         let old_choices = prior_servers.iter().map(choice).collect::<Vec<_>>();
         let now = now.iter().map(choice).collect::<Vec<_>>();
@@ -641,7 +641,7 @@ fn direct_server_change(
         let Some(name) = path.name.as_str().filter(|name| name.starts_with('/')) else {
             continue;
         };
-        let Some(old_item) = old_paths.get(name) else {
+        let Some(old_item) = old_paths.get(&name) else {
             continue;
         };
         let new_item = path.value;
@@ -649,10 +649,10 @@ fn direct_server_change(
         let old_path_servers = old_item.get("servers");
         let new_path_servers = new_item.get("servers");
         for op in new_ops {
-            let Some(method) = op.name.as_str().filter(|name| METHODS.contains(name)) else {
+            let Some(method) = op.name.as_str().filter(|name| METHODS.contains(&&**name)) else {
                 continue;
             };
-            let Some(prior) = old_item.get(method).filter(|op| op.members().is_some()) else {
+            let Some(prior) = old_item.get(&method).filter(|op| op.members().is_some()) else {
                 continue;
             };
             if op.value.members().is_none() {
@@ -678,7 +678,7 @@ fn direct_server_change(
                 if inherits_root {
                     return Some(Some(note));
                 }
-                changes.record(note, method, name);
+                changes.record(note, &method, &name);
             }
         }
     }
@@ -724,7 +724,7 @@ fn same_member(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
     }
 }
 
-type ServerChoice<'a> = (&'a str, Option<&'a str>);
+type ServerChoice<'a> = (Cow<'a, str>, Option<Cow<'a, str>>);
 
 fn server_choices(list: Option<JsonRef<'_>>) -> Option<Vec<ServerChoice<'_>>> {
     if let Some(list) = list {
@@ -741,7 +741,7 @@ fn server_choices(list: Option<JsonRef<'_>>) -> Option<Vec<ServerChoice<'_>>> {
             return Some(choices);
         }
     }
-    Some(vec![("/", None)])
+    Some(vec![(Cow::Borrowed("/"), None)])
 }
 
 fn server_choices_changed(
@@ -1093,7 +1093,7 @@ fn source_data(
     if let Some(location) = location {
         text.push_str(",\"location\":");
         text.push_str(
-            JsonValue::string(location)
+            &JsonValue::string(location)
                 .map_err(|e| Error::usage(e.to_string()))?
                 .text(),
         );

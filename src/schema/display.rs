@@ -37,7 +37,7 @@ fn referenced_at(doc: &Document, key: &str) -> (Vec<String>, Option<crate::outpu
     sites.sort_by_cached_key(|pointer| {
         doc.value()
             .at_pointer(pointer)
-            .map(|node| text::offset(doc.as_bytes(), node.text()))
+            .map(|node| node.location().byte_offset)
     });
     let mut rows: Vec<String> = sites.into_iter().map(text::at).collect();
     if warning.is_some() {
@@ -68,19 +68,16 @@ fn field(out: &mut impl Write, name: &str, rows: &[String], width: usize) -> io:
 /// whitespace, line endings and escapes retain their authored spelling.
 fn stored(doc: &Document, value: JsonRef<'_>) -> String {
     let offset = value.location().byte_offset;
-    let prefix = &doc.as_bytes()[..offset];
+    let bytes = doc.as_bytes();
+    let prefix = &bytes[..offset];
     let line = prefix.rsplit(|&b| b == b'\n').next().unwrap_or_default();
     let n = line
         .iter()
         .take_while(|&&b| b == b' ' || b == b'\t')
         .count();
     let mut common = n;
-    for part in value
-        .text()
-        .lines()
-        .skip(1)
-        .filter(|part| !part.trim().is_empty())
-    {
+    let text = value.text();
+    for part in text.lines().skip(1).filter(|part| !part.trim().is_empty()) {
         common = line[..common]
             .iter()
             .zip(part.as_bytes())
@@ -91,7 +88,7 @@ fn stored(doc: &Document, value: JsonRef<'_>) -> String {
         }
     }
     let indent = std::str::from_utf8(&line[..common]).unwrap_or("");
-    let mut lines = value.text().split_inclusive('\n');
+    let mut lines = text.split_inclusive('\n');
     let mut result = String::from(lines.next().unwrap_or(""));
     for line in lines {
         result.push_str(line.strip_prefix(indent).unwrap_or(line));
@@ -119,7 +116,7 @@ pub(super) fn show(
             return Ok(());
         };
         if let Some(id) = schema.get("$id").and_then(|v| v.as_str()) {
-            writeln!(out, "{:16}{}", "$id", text::visible(id))?;
+            writeln!(out, "{:16}{}", "$id", text::visible(&id))?;
         }
         field(&mut out, "Referenced at", &referenced, 16)?;
         writeln!(out)?;

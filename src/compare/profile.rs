@@ -6,7 +6,7 @@ pub(super) use sdk::{
     ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, PROFILE_VERSION,
     Verdict,
 };
-use std::{cell::OnceCell, collections::HashMap};
+use std::{borrow::Cow, cell::OnceCell, collections::HashMap};
 
 /// One of the two documents a comparison reads, named as its report names
 /// it.
@@ -109,7 +109,7 @@ impl Roles {
                 .dependencies()
                 .into_iter()
                 .flatten()
-                .map(|d| d.operation_key().to_owned())
+                .map(|d| d.operation_key().into_owned())
                 .collect(),
             fallback: match fallback {
                 "realized" => Role::Realized,
@@ -211,7 +211,7 @@ impl Location {
             document: side.name.clone(),
             pointer: pointer.into(),
             line: at.line,
-            column: text::column(document.as_bytes(), &at),
+            column: text::column(&document.as_bytes(), &at),
             offset: at.byte_offset,
         })
     }
@@ -495,7 +495,7 @@ pub(super) fn interface(
             // Every published name the operation was looked for by, key
             // first, as the SDK tries them (choice 79).
             let target = required.doc.operation(&row.required);
-            let names: Vec<&str> = std::iter::once(row.required.as_str())
+            let names: Vec<Cow<'_, str>> = std::iter::once(Cow::Borrowed(row.required.as_str()))
                 .chain(
                     target
                         .iter()
@@ -530,17 +530,20 @@ pub(super) fn interface(
             candidate: provided.doc.operation(key).expect("SDK provided key"),
         };
         // The target's published names, key first, as the SDK tries them.
-        let names: Vec<&str> = std::iter::once(pair.target.key())
+        let names: Vec<Cow<'_, str>> = std::iter::once(Cow::Borrowed(pair.target.key()))
             .chain(pair.target.aliases().into_iter().flatten())
             .collect();
-        let carried: BTreeSet<&str> = std::iter::once(key)
+        let carried: BTreeSet<Cow<'_, str>> = std::iter::once(Cow::Borrowed(key))
             .chain(pair.candidate.aliases().into_iter().flatten())
             .collect();
-        row.identified_by_key = names.contains(&key);
+        row.identified_by_key = names.iter().any(|name| *name == key);
         let matched = if row.identified_by_key {
             Some(key)
         } else {
-            names.iter().copied().find(|name| carried.contains(name))
+            names
+                .iter()
+                .find(|name| carried.contains(*name))
+                .map(|name| &**name)
         };
         if let Some(name) = matched {
             row.published = name.to_owned();
@@ -548,7 +551,7 @@ pub(super) fn interface(
         row.not_carried = names
             .iter()
             .filter(|name| !carried.contains(*name))
-            .map(|name| (*name).to_owned())
+            .map(|name| (**name).to_owned())
             .collect();
         row.not_compared = pair.unstated();
         row.roles.push(role);
@@ -891,7 +894,7 @@ fn literal(schema: JsonRef<'_>) -> bool {
         members.all(|m| {
             m.name.as_str().is_some_and(|key| {
                 matches!(
-                    key,
+                    &*key,
                     "type"
                         | "properties"
                         | "required"
@@ -937,7 +940,7 @@ fn reference_only(schema: JsonRef<'_>) -> bool {
             members.all(|m| {
                 m.name.as_str().is_some_and(|key| {
                     matches!(
-                        key,
+                        &*key,
                         "$ref" | "title" | "description" | "$comment" | "examples" | "default"
                     )
                 })
@@ -1038,7 +1041,7 @@ fn forbidden(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
     let required = sent
         .get("required")
         .and_then(|r| r.elements())
-        .is_some_and(|mut names| names.any(|n| n.as_str() == Some(name.as_str())));
+        .is_some_and(|mut names| names.any(|n| n.as_str().as_deref() == Some(name.as_str())));
     let verb = if required { "requires" } else { "allows" };
     Some(format!(
         "{} {verb} the property {}, which {} forbids with additionalProperties: false",
@@ -1113,7 +1116,7 @@ fn every_type(rest: &str, slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<
     };
     let plural: Vec<&str> = types
         .iter()
-        .map(|t| match *t {
+        .map(|t| match &**t {
             "object" => "objects",
             "array" => "arrays",
             "string" => "strings",
@@ -1390,7 +1393,8 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
             continue;
         }
         for m in position.members()? {
-            match m.name.as_str()? {
+            let name = m.name.as_str()?;
+            match &*name {
                 // Normalization keeps a oneOf as written.
                 "oneOf" => unions.push(text::visible(&operation.0.name)),
                 // It may merge an allOf away, and joins a reference's target
@@ -1399,7 +1403,7 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
                 // `schema_at`).
                 "$ref" | "allOf" => return None,
                 key if outside_profile(key) => {
-                    outside.insert(key);
+                    outside.insert(name);
                 }
                 _ => {}
             }
@@ -1408,7 +1412,7 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
     let (why, keyword) = match (outside.first(), outside.len(), unions.as_slice()) {
         (Some(keyword), 1, []) => (
             format!("{} is outside the profile", text::visible(keyword)),
-            *keyword,
+            &**keyword,
         ),
         (None, _, [one]) => (
             format!("{one} uses oneOf, which the profile does not decide where the schemas differ"),

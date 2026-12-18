@@ -134,7 +134,8 @@ fn a_copy_embedded_in_a_document_on_one_line_stays_on_it() {
             })
         })
         .unwrap();
-        let text = std::str::from_utf8(change.doc.as_bytes()).unwrap();
+        let bytes = change.doc.as_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap();
         assert_eq!(
             text,
             format!(
@@ -257,7 +258,8 @@ fn partial_bundle_follows_nested_ids_and_anchors_across_existing_resources_and_c
             .value()
             .at("/schemas/main-2/$id")
             .unwrap()
-            .as_str(),
+            .as_str()
+            .as_deref(),
         Some("https://EX.test/a/main.json")
     );
     assert_eq!(
@@ -266,7 +268,8 @@ fn partial_bundle_follows_nested_ids_and_anchors_across_existing_resources_and_c
             .value()
             .at("/schemas/main-2/$defs/child/$id")
             .unwrap()
-            .as_str(),
+            .as_str()
+            .as_deref(),
         Some("sub/own.json")
     );
     assert_eq!(
@@ -275,7 +278,8 @@ fn partial_bundle_follows_nested_ids_and_anchors_across_existing_resources_and_c
             .value()
             .at("/schemas/peer/$id")
             .unwrap()
-            .as_str(),
+            .as_str()
+            .as_deref(),
         Some("https://EX.test/a/./peer.json#")
     );
     assert_eq!(
@@ -300,7 +304,12 @@ fn relative_root_ids_keep_their_retrieval_identity_when_embedded() {
         let c = plan(&input, "tasks.obi.json", &[], |uri| at(uri, &body)).unwrap();
         checked(&c.doc);
         assert_eq!(
-            c.doc.value().at("/schemas/file/$id").unwrap().as_str(),
+            c.doc
+                .value()
+                .at("/schemas/file/$id")
+                .unwrap()
+                .as_str()
+                .as_deref(),
             Some("https://host/a/file.json")
         );
     }
@@ -487,7 +496,11 @@ fn the_report_carries_every_warning_the_bundle_printed() {
     );
     let report = JsonValue::parse(&out).unwrap();
     assert_eq!(
-        report.at("/warnings/0/details/0").unwrap().as_str(),
+        report
+            .at("/warnings/0/details/0")
+            .unwrap()
+            .as_str()
+            .as_deref(),
         Some("tasks.obi.json:1:104: false: no value is allowed here (at /)")
     );
 }
@@ -527,10 +540,10 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
         assert_eq!(patch.elements().unwrap().len(), 2);
         let mut replay = doc.clone();
         for op in patch.elements().unwrap() {
-            assert_eq!(op.get("op").unwrap().as_str(), Some("add"));
+            assert_eq!(op.get("op").unwrap().as_str().as_deref(), Some("add"));
             replay = replay
                 .set(
-                    op.get("path").unwrap().as_str().unwrap(),
+                    op.get("path").unwrap().as_str().as_deref().unwrap(),
                     &op.get("value").unwrap().to_owned(),
                 )
                 .unwrap();
@@ -541,7 +554,7 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
             "123456789012345678901234567890.00"
         );
         if dry {
-            previous_patch = Some(patch.text().to_owned());
+            previous_patch = Some(patch.text().into_owned());
             assert_eq!(std::fs::read(&path).unwrap(), src.as_bytes());
             // A dry run says what it would embed (choice 74; STYLE S10).
             assert_eq!(
@@ -549,8 +562,8 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
                 b"would embed https://test/number.json as schemas/number\n"
             );
         } else {
-            assert_eq!(previous_patch.as_deref(), Some(patch.text()));
-            assert_eq!(std::fs::read(&path).unwrap(), candidate.as_bytes());
+            assert_eq!(previous_patch.as_deref(), Some(&*patch.text()));
+            assert_eq!(std::fs::read(&path).unwrap(), &*candidate.as_bytes());
             assert_eq!(
                 err,
                 b"embedded https://test/number.json as schemas/number\n"
@@ -616,7 +629,8 @@ fn dynamic_scope_has_the_same_verdicts_with_supplied_embedded_and_renamed_resour
     check(&bundled, &ExternalSchemas::default());
     // Renaming an embedded copy's key in the editor changes nothing else:
     // references keep resolving through its $id (ob bundle's page).
-    let text = std::str::from_utf8(bundled.as_bytes()).unwrap();
+    let bytes = bundled.as_bytes();
+    let text = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(text.matches("\"inner\":").count(), 1);
     let renamed = Document::parse(text.replace("\"inner\":", "\"Value\":")).unwrap();
     check(&renamed, &ExternalSchemas::default());
@@ -625,11 +639,17 @@ fn dynamic_scope_has_the_same_verdicts_with_supplied_embedded_and_renamed_resour
             .value()
             .at("/schemas/outer/$dynamicRef")
             .unwrap()
-            .as_str(),
+            .as_str()
+            .as_deref(),
         Some("../base/inner#item")
     );
     assert_eq!(
-        renamed.value().at("/schemas/Value/$id").unwrap().as_str(),
+        renamed
+            .value()
+            .at("/schemas/Value/$id")
+            .unwrap()
+            .as_str()
+            .as_deref(),
         Some(INNER)
     );
 }
@@ -670,7 +690,7 @@ fn a_redirected_schema_keeps_the_served_base_behind_an_alias() {
                 "embedded {MOVED} as schemas/x (served from {SERVED}, as schemas/x-2), https://test/v2/y.json as schemas/y"
             )
         );
-        let at = |p: &str| change.doc.value().at(p).unwrap().text().to_owned();
+        let at = |p: &str| change.doc.value().at(p).unwrap().text().into_owned();
         // The alias is written in ob's layout, as every embedded schema is.
         let alias = JsonValue::parse(format!(r#"{{"$id":"{MOVED}","$ref":"{SERVED}"}}"#)).unwrap();
         assert_eq!(
@@ -1117,7 +1137,8 @@ fn an_embedded_schema_keeps_a_formatted_document_formatted() {
         )
     })
     .unwrap();
-    let written = std::str::from_utf8(change.doc.as_bytes()).unwrap();
+    let bytes = change.doc.as_bytes();
+    let written = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(crate::documents::format(&change.doc).unwrap(), written);
     assert!(written.contains("\"format\": \"date\",\n      \"x-n\": 1.0e1\n"));
 }

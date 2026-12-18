@@ -41,7 +41,7 @@ impl Walk<'_> {
             .filter_map(JsonRef::as_str)
         {
             self.spend()?;
-            self.names.insert(name.to_owned());
+            self.names.insert(name.into_owned());
         }
         Ok(())
     }
@@ -83,7 +83,8 @@ impl Walk<'_> {
                 }
             }
             if let Some(reference) = value.get("$ref").and_then(JsonRef::as_str)
-                && let Ok(target) = environment.resolve_with_control(&node, reference, self.control)
+                && let Ok(target) =
+                    environment.resolve_with_control(&node, &reference, self.control)
                 && target.schema.origin().retrieval_uri.is_none()
             {
                 pending.push(target.schema);
@@ -105,7 +106,7 @@ pub(super) fn rule() -> InputCoverage {
         let (read, work) = &mut *state.borrow_mut();
         let document = binding.document();
         if !read.as_ref().is_some_and(|read| {
-            std::ptr::eq(read.document().as_bytes(), document.document().as_bytes())
+            super::same_bytes(read.document().as_bytes(), document.document().as_bytes())
         }) {
             (*read, *work) = (Some(document.clone()), WORK);
         }

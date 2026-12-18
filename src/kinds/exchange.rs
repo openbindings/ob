@@ -485,7 +485,7 @@ impl MessageMask {
 fn strings(value: Option<JsonRef<'_>>, out: &mut Vec<String>) {
     let Some(value) = value else { return };
     if let Some(text) = value.as_str() {
-        out.push(text.to_owned());
+        out.push(text.into_owned());
     } else if let Some(members) = value.members() {
         for member in members {
             strings(Some(member.value), out);

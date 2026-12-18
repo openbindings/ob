@@ -186,8 +186,9 @@ fn addressed_resources(
 
 /// References on one minified line share a prefix. Count its scalar values once.
 fn place_after(doc: &Document, at: &SourceLocation, previous: Option<&Place>) -> Place {
+    let bytes = doc.as_bytes();
     if let Some(prev) = previous.filter(|p| p.line == at.line) {
-        let between = &doc.as_bytes()[prev.offset..at.byte_offset];
+        let between = &bytes[prev.offset..at.byte_offset];
         return Place {
             line: at.line,
             offset: at.byte_offset,
@@ -195,7 +196,7 @@ fn place_after(doc: &Document, at: &SourceLocation, previous: Option<&Place>) ->
             column: prev.column + String::from_utf8_lossy(between).chars().count(),
         };
     }
-    Place::new(doc.as_bytes(), at)
+    Place::new(&bytes, at)
 }
 
 impl Inventory {

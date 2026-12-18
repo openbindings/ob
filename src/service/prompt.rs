@@ -5,6 +5,7 @@ use openbindings::{ConformantDocument, ExternalSchema, ExternalSchemas, JsonRef,
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashSet},
     future::Future,
     io::{IsTerminal, Read},
@@ -316,7 +317,7 @@ pub(crate) fn held<'a>(
             format!(
                 "{} {}",
                 text::visible(&name),
-                text::visible(&text::compact(value.text()))
+                text::visible(&text::compact(&value.text()))
             )
         })
         .collect();
@@ -595,7 +596,7 @@ impl<'a> Walk<'a> {
         held: Option<JsonRef<'a>>,
     ) -> Vec<Asked> {
         let accepted = held.filter(|value| {
-            (places.iter()).all(|(place, _)| self.answers.satisfies(place, value.text()))
+            (places.iter()).all(|(place, _)| self.answers.satisfies(place, &value.text()))
         });
         if let [(place, spec)] = places {
             match challenge::shape(self.root, *spec, place) {
@@ -603,7 +604,7 @@ impl<'a> Walk<'a> {
                     return Vec::new();
                 }
                 Shape::Fixed(value) => {
-                    let value = accepted.map_or(value, |held| held.text().to_owned());
+                    let value = accepted.map_or(value, |held| held.text().into_owned());
                     return (self.answers.satisfies(place, &value))
                         .then(|| Asked::fixed(value))
                         .into_iter()
@@ -616,7 +617,7 @@ impl<'a> Walk<'a> {
             }
         }
         accepted
-            .map(|value| Asked::fixed(value.text().to_owned()))
+            .map(|value| Asked::fixed(value.text().into_owned()))
             .into_iter()
             .collect()
     }
@@ -635,8 +636,8 @@ impl<'a> Walk<'a> {
                 // holds there whole.
                 let complete = match level.with(self.root, *branch, format!("{place}/{i}")) {
                     Some(chosen) => self.found_object(&chosen, at, held),
-                    None => (held.filter(|v| self.answers.satisfies(&level.at, v.text())))
-                        .map(|v| Asked::fixed(v.text().to_owned()))
+                    None => (held.filter(|v| self.answers.satisfies(&level.at, &v.text())))
+                        .map(|v| Asked::fixed(v.text().into_owned()))
                         .into_iter()
                         .collect(),
                 };
@@ -652,7 +653,7 @@ impl<'a> Walk<'a> {
         let mut objects = vec![(String::new(), Vec::new())];
         for (member, places) in &level.members {
             let value = held.and_then(|h| h.get(member));
-            let required = level.required.contains(member);
+            let required = level.required.contains(&Cow::Borrowed(*member));
             if !required && value.is_none() {
                 continue;
             }
@@ -738,7 +739,7 @@ impl<'a> Walk<'a> {
                     [one] => one,
                     _ => {
                         let titles: Option<Vec<String>> = (viable.iter())
-                            .map(|i| Some(branches[*i].get("title")?.as_str()?.to_owned()))
+                            .map(|i| Some(branches[*i].get("title")?.as_str()?.into_owned()))
                             .collect();
                         let Some(titles) = titles else {
                             return Ok(None);
@@ -755,13 +756,15 @@ impl<'a> Walk<'a> {
             }
             // An object of one member that has a title names that member:
             // the alternative a person chose, such as "Access token".
-            let sole = (level.members.len() == 1).then_some(level.title).flatten();
+            let sole = (level.members.len() == 1)
+                .then_some(level.title.as_deref())
+                .flatten();
             let secret = secret || level.secret;
             let mut json = String::from("{");
             let mut open = Vec::new();
             let aliases = self.alias_groups(&level, at);
             for (member, places) in &level.members {
-                let required = level.required.contains(member);
+                let required = level.required.contains(&Cow::Borrowed(*member));
                 let Some(required) = alias_member(&aliases, member, held, required) else {
                     continue;
                 };
@@ -829,10 +832,11 @@ impl<'a> Walk<'a> {
         held: Option<JsonRef<'a>>,
         required: bool,
         secret: bool,
-        sole: Option<&'a str>,
+        sole: Option<&str>,
     ) -> Result<Option<Asked>> {
         let (place, spec) = &places[0];
-        let title = spec.get("title").and_then(JsonRef::as_str).or(sole);
+        let own = spec.get("title").and_then(JsonRef::as_str);
+        let title = own.as_deref().or(sole);
         if let [_] = places {
             match challenge::shape(self.root, *spec, place) {
                 // An optional constant adds nothing, so it is left out.
@@ -870,11 +874,11 @@ impl<'a> Walk<'a> {
             let labels: Vec<String> = (values.iter())
                 .map(|v| {
                     v.as_str()
-                        .map_or_else(|| v.text().to_owned(), str::to_owned)
+                        .map_or_else(|| v.text().into_owned(), Cow::into_owned)
                 })
                 .collect();
             let n = choose(Some(title.unwrap_or(name)), &labels).await?;
-            return Ok(Some(Asked::typed(values[n].text().to_owned())));
+            return Ok(Some(Asked::typed(values[n].text().into_owned())));
         }
         self.leaf((name, title, at), places, required, secret, true)
             .await
@@ -885,7 +889,7 @@ impl<'a> Walk<'a> {
         let description = spec
             .get("description")
             .and_then(JsonRef::as_str)
-            .unwrap_or("");
+            .unwrap_or_default();
         if !description.is_empty() {
             writeln!(
                 crate::output::stderr(),
@@ -1013,16 +1017,20 @@ pub(super) fn described(challenge: &ContextChallenge) -> HashSet<String> {
         names.extend(
             (properties.into_iter().flatten().map(|m| m.name))
                 .chain((required.into_iter().flatten()).filter(|v| v.as_string().is_some()))
-                .map(|name| name.as_str().unwrap_or_else(|| name.text()).to_owned()),
+                .map(|name| {
+                    name.as_str()
+                        .map_or_else(|| name.text().into_owned(), Cow::into_owned)
+                }),
         );
         for keyword in ["oneOf", "anyOf", "allOf"] {
             let branches = schema.get(keyword).and_then(JsonRef::elements);
             pending.extend(branches.into_iter().flatten());
         }
         if let Some(reference) = schema.get("$ref").and_then(JsonRef::as_str)
-            && followed.insert(reference)
+            && !followed.contains(&reference)
         {
-            pending.extend(within(root, reference));
+            pending.extend(within(root, &reference));
+            followed.insert(reference);
         }
     }
     names
@@ -1054,7 +1062,7 @@ pub(super) fn choice_only(
             return false;
         };
         context::merged(Some(stored), &choice, &[])
-            .is_ok_and(|ctx| walk.answers.satisfies("", ctx.value().value().text()))
+            .is_ok_and(|ctx| walk.answers.satisfies("", &ctx.value().value().text()))
     })
 }
 /// What an object holding the members `has` lacks of what a challenge's
@@ -1102,7 +1110,10 @@ impl<'a> Lacking<'a, '_> {
         let required = schema.get("required").and_then(JsonRef::elements);
         let own = (required.into_iter().flatten())
             .filter(|v| v.as_string().is_some())
-            .map(|v| v.as_str().unwrap_or_else(|| v.text()).to_owned())
+            .map(|v| {
+                v.as_str()
+                    .map_or_else(|| v.text().into_owned(), Cow::into_owned)
+            })
             .filter(|name| !self.has.contains(name))
             .collect();
         let mut sets = vec![own];
@@ -1110,7 +1121,7 @@ impl<'a> Lacking<'a, '_> {
         let referred = schema
             .get("$ref")
             .and_then(JsonRef::as_str)
-            .and_then(|reference| within(self.root, reference));
+            .and_then(|reference| within(self.root, &reference));
         for part in all.into_iter().flatten().chain(referred) {
             let part = self.of(part)?;
             sets = Self::both(&sets, &part)?;
@@ -1265,7 +1276,7 @@ async fn property(
         // knows the destination before saying yes (choice 79). It is
         // asked only where the annotation gives what a browser sign-in
         // needs: a client-credentials server, say, takes no browser.
-        let annotation: serde_json::Value = serde_json::from_str(ann.text()).unwrap_or_default();
+        let annotation: serde_json::Value = serde_json::from_str(&ann.text()).unwrap_or_default();
         let annotation = &annotation;
         if let Err(why) = oauth::sign_in(annotation) {
             let provider = annotation
@@ -1319,7 +1330,7 @@ async fn property(
     };
     // An echoed answer follows the prompt on its line; a hidden one ends it.
     let space = if secret { "" } else { " " };
-    let types: Vec<&str> = match typed.get("type") {
+    let types: Vec<Cow<'_, str>> = match typed.get("type") {
         Some(t) if t.as_str().is_some() => t.as_str().into_iter().collect(),
         Some(t) => t
             .elements()
@@ -1343,7 +1354,7 @@ async fn property(
         // the schema names; with no type, the string unless only its JSON
         // reading satisfies the schema.
         let mut readings = vec![];
-        if types.is_empty() || types.contains(&"string") {
+        if types.is_empty() || types.iter().any(|t| t == "string") {
             readings.push(quoted(&answer));
         }
         if types.iter().any(|t| *t != "string") || types.is_empty() {
