@@ -108,3 +108,18 @@ fn oversized_rotation() {
 fn renewal_without_local_preflight() {
     scenario("renewal_without_local_preflight");
 }
+
+#[test]
+fn combined_scopes_without_sign_in() {
+    scenario("combined_scopes_without_sign_in");
+}
+
+#[test]
+fn refused_login_alias_replaced() {
+    scenario("refused_alias_replaced_login");
+}
+
+#[test]
+fn refused_zebra_alias_replaced() {
+    scenario("refused_alias_replaced_zebra");
+}

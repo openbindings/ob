@@ -409,7 +409,16 @@ pub(super) fn challenge(
         .ok()
         .and_then(|v| v.conformant())
         .ok_or_else(|| Error::refuse("cannot check the answers"))?;
-    ask(answers::acquire(challenge, &origin, &document, None)).map(|answer| answer.value)
+    // A source command asks for each member as the schema names it.
+    ask(answers::acquire(
+        challenge,
+        &origin,
+        &document,
+        None,
+        false,
+        &[],
+    ))
+    .map(|answer| answer.value)
 }
 
 #[cfg(test)]

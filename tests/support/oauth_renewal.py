@@ -69,8 +69,10 @@ class Handler(BaseHTTPRequestHandler):
                 "code": "fixture-code", "state": query["state"][0]
             }))
         elif path.path == "/me":
-            token = self.headers.get("Authorization")
+            token, *more = self.headers.get_all("Authorization", [None])
             self.server.state.events.append(token)
+            if more:
+                self.server.state.events.append("more than one Authorization header")
             wait = self.server.state.delay_one_request
             if wait:
                 self.server.state.delay_one_request = None
@@ -231,6 +233,48 @@ def exercise(binary, stack, scenario):
     ob("init", doc)
     source("--pull")
     warning = "could not renew the stored credential for api. Its renewal token was removed. Sign in again or replace the credential with ob context set"
+
+    if scenario == "combined_scopes_without_sign_in":
+        # A second scheme in the same requirement redeems codes elsewhere, so no
+        # single sign-in covers both. Only the credential prompt remains.
+        schemes = spec["components"]["securitySchemes"]
+        schemes["login"]["flows"]["authorizationCode"]["scopes"] = {"read": "Read", "write": "Write"}
+        schemes["zebra"] = json.loads(json.dumps(schemes["login"]))
+        schemes["zebra"]["flows"]["authorizationCode"]["tokenUrl"] = issuer + "/other"
+        spec["security"] = [{"login": ["read"], "zebra": ["write"]}]
+        source("--replace")
+        _, err = ob(*invoke, steps=[("not echoed):", "access-one"), ("once used? [Y/n] ", "n")])
+        assert err.count("not echoed):") == 1
+        assert "[y/N]" not in err and "Sign in through your browser" not in err
+        assert ("No single sign-in is established for these permissions. Use a credential that "
+                "covers them all or contact the service administrator.") in " ".join(err.split())
+        state.saw("Bearer access-one")
+        return
+    if scenario.startswith("refused_alias_replaced_"):
+        # Two schemes in one requirement share one sign-in. A refused token stored
+        # by hand under either name is asked for and replaced there, whichever name
+        # the challenge prefers, so no refused alias stays beside the new token.
+        name = scenario.removeprefix("refused_alias_replaced_")
+        other = {"login": "zebra", "zebra": "login"}[name]
+        schemes = spec["components"]["securitySchemes"]
+        schemes["zebra"] = json.loads(json.dumps(schemes["login"]))
+        spec["security"] = [{"login": [], "zebra": []}]
+        source("--replace")
+        refused = "refused-" + secrets.token_urlsafe(24)
+        protected.append(refused.encode())
+        context = {"credentials": {api: {name: refused}}}
+        ob("context", "set", doc, "api", "-", stdin=json.dumps(context).encode())
+        steps = [(f"for {name}? [y/N] ", "y"), ("): ", "public-client"),
+                 ("once used? [Y/n] ", "")]
+        _, err = ob(*invoke, steps=steps)
+        assert "with a renewal token" in err and f"for {other}?" not in err
+        state.saw("Bearer " + refused, "authorize", "code", "Bearer access-one")
+        stored = json.loads(json.loads(record())["context"])
+        assert stored["credentials"] == {api: {name: "access-one"}}
+        listed(True)
+        ob(*invoke, "--no-input")
+        state.saw("Bearer access-one")
+        return
 
     @contextmanager
     def delayed_rejection(*, warns=False):

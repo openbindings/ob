@@ -385,6 +385,7 @@ pub struct Provider {
     one_value: bool,
     one_input: bool,
     credentials_bound: bool,
+    credential_aliases: bool,
     local_preflight: bool,
     own_errors: bool,
 }
@@ -522,6 +523,7 @@ impl Provider {
             one_value: false,
             one_input: false,
             credentials_bound: false,
+            credential_aliases: false,
             local_preflight: false,
             own_errors: false,
         }
@@ -609,6 +611,24 @@ impl Provider {
 
     pub fn credentials_stay_bound(&self) -> bool {
         self.origin == "built-in" && self.credentials_bound
+    }
+
+    /// Mark built-in support whose challenge names one credential by several
+    /// members of an object, requiring any one of them, and nothing else, in
+    /// a part of the object's `allOf`, as scheme names that share one
+    /// credential are. ob then asks for it once, under the first.
+    #[must_use]
+    pub(super) fn marked_credential_aliases(mut self) -> Self {
+        self.credential_aliases = true;
+        self
+    }
+
+    /// Whether this built-in kind says its challenges name one credential by
+    /// several members of an object, as scheme names that share one
+    /// credential are, so ob asks for it once. No interface carries the
+    /// mark, so a delegate's provider never does.
+    pub fn credential_aliases(&self) -> bool {
+        self.origin == "built-in" && self.credential_aliases
     }
 
     /// A context object whose nested changes are counted at the given path depth.

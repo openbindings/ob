@@ -164,6 +164,65 @@ impl<'a> Level<'a> {
         })
     }
 }
+/// The members of the object `level` describes that name one value, each
+/// group in the order the object declares them, the preferred name first:
+/// from each part of the object's `allOf` that is only an `anyOf` whose
+/// alternatives each only require one member, where each member is declared
+/// once, the same way, and not required otherwise. Such a schema alone says
+/// only that one of them is needed: they are aliases only where the kind
+/// says its challenges name a value so.
+pub(super) fn aliases<'a>(root: JsonRef<'a>, level: &Level<'a>) -> Vec<Vec<&'a str>> {
+    let Some(schema) = level.at.parse().ok().and_then(|at| root.at_pointer(&at)) else {
+        return Vec::new();
+    };
+    let declared = |name: &'a str| {
+        let i = level.members.iter().position(|(n, _)| *n == name)?;
+        match &level.members[i].1[..] {
+            [(_, spec)] if !level.required.contains(&name) => Some((i, *spec)),
+            _ => None,
+        }
+    };
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let parts = schema.get("allOf").and_then(JsonRef::elements);
+    for part in parts.into_iter().flatten() {
+        let Some(branches) = only(part, "anyOf").and_then(JsonRef::elements) else {
+            continue;
+        };
+        let group: Option<Vec<_>> = branches
+            .map(|branch| sole_required(branch).and_then(declared))
+            .collect();
+        let Some(mut group) = group else { continue };
+        group.sort_by_key(|(i, _)| *i);
+        let Some(&(_, first)) = group.first() else {
+            continue;
+        };
+        let first = first.to_owned();
+        let same = |spec: JsonRef<'a>| spec.to_owned().semantic_eq(&first) == Some(true);
+        if group.len() < 2
+            || group.windows(2).any(|w| w[0].0 == w[1].0)
+            || !group.iter().all(|&(_, spec)| same(spec))
+            || (groups.iter().flatten()).any(|i| group.iter().any(|(j, _)| i == j))
+        {
+            continue;
+        }
+        groups.push(group.into_iter().map(|(i, _)| i).collect());
+    }
+    (groups.into_iter())
+        .map(|group| group.into_iter().map(|i| level.members[i].0).collect())
+        .collect()
+}
+/// The value of `keyword` in a schema that has no other.
+fn only<'a>(schema: JsonRef<'a>, keyword: &str) -> Option<JsonRef<'a>> {
+    let mut members = schema.members()?;
+    let member = members.next()?;
+    (member.name.as_str() == Some(keyword) && members.next().is_none()).then_some(member.value)
+}
+/// The one member a schema that only requires one requires.
+fn sole_required(schema: JsonRef<'_>) -> Option<&str> {
+    let mut names = only(schema, "required")?.elements()?;
+    let name = names.next()?.as_str()?;
+    names.next().is_none().then_some(name)
+}
 /// Whether the schema of an object marks the object secret, or holds a
 /// secret beside the parts ob walks (its properties and alternatives),
 /// such as in an `allOf` that marks a member it names `writeOnly`.
@@ -293,5 +352,62 @@ mod tests {
             ["a", "c", "d", "e", "f", "g"].map(of),
             [true, true, false, true, true, false]
         );
+    }
+    /// Only a part of `allOf` that only requires one of several members,
+    /// declared alike and not required otherwise, groups them, in the order
+    /// the object declares them; any other condition groups none.
+    #[test]
+    fn aliases_are_members_declared_alike_of_which_only_one_is_required() {
+        let of = |schema: &str| {
+            let root = JsonValue::parse(schema).unwrap();
+            let view = root.view();
+            let level = Level::of(view, view, String::new()).unwrap();
+            (aliases(view, &level).into_iter())
+                .map(|group| group.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let object = |properties: &str, required: &str, any: &str| {
+            format!(
+                r#"{{"type":"object","properties":{properties},"required":{required},"allOf":[{{"anyOf":{any}}}]}}"#
+            )
+        };
+        let token =
+            r#"{"type":"string","writeOnly":true,"description":"Token","oauth2":{"scopes":{}}}"#;
+        let both = format!(r#"{{"zebra":{token},"login":{token}}}"#);
+        let either = r#"[{"required":["login"]},{"required":["zebra"]}]"#;
+        assert_eq!(of(&object(&both, "[]", either)), [["zebra", "login"]]);
+        let plain = r#"{"type":"string"}"#;
+        for schema in [
+            // Distinct credentials, or one the object requires anyway.
+            object(
+                &format!(r#"{{"zebra":{token},"login":{plain}}}"#),
+                "[]",
+                either,
+            ),
+            object(&both, r#"["login"]"#, either),
+            // An alternative that requires more, or says more.
+            object(
+                &both,
+                "[]",
+                r#"[{"required":["login","zebra"]},{"required":["zebra"]}]"#,
+            ),
+            object(
+                &both,
+                "[]",
+                r#"[{"required":["login"],"title":"Login"},{"required":["zebra"]}]"#,
+            ),
+            // A member the object does not declare, or only one member.
+            object(
+                &both,
+                "[]",
+                r#"[{"required":["login"]},{"required":["key"]}]"#,
+            ),
+            object(&both, "[]", r#"[{"required":["login"]}]"#),
+            // The object's own alternatives, or a part that says more.
+            format!(r#"{{"properties":{both},"anyOf":{either}}}"#),
+            format!(r#"{{"properties":{both},"allOf":[{{"anyOf":{either},"minProperties":1}}]}}"#),
+        ] {
+            assert!(of(&schema).is_empty(), "{schema}");
+        }
     }
 }

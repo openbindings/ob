@@ -1449,7 +1449,10 @@ async fn execute(
                     && let Some(key) = &call.lookup_key
                 {
                     store::Store::configured()?.discard(key, &retry, call.warnings)?;
-                    held.withhold(std::slice::from_ref(&retry.place))?;
+                    held.withhold(
+                        std::slice::from_ref(&retry.place),
+                        call.provider.credential_aliases(),
+                    )?;
                     // The kind may refuse the new credential before it can send it.
                     // The earlier service rejection still supplies the challenge.
                     if challenge.is_none()
@@ -2336,6 +2339,10 @@ struct Held {
     carried: Vec<Context>,
     pending: Option<SaveContext>,
     renewed: Option<(store::Renewed, ContextChallenge)>,
+    /// The places, as JSON Pointers, of each value the call held that the
+    /// kind asked ob to set aside, each once, where the kind names one
+    /// credential by several members ([prompt::acquire]). Never a value.
+    withheld: Vec<String>,
 }
 
 struct SaveContext {
@@ -2454,9 +2461,19 @@ impl Held {
     }
     /// What the call holds, less the values at `places`, JSON Pointers
     /// into it that the kind asked ob to set aside.
-    /// Everything else stays, and an answer may give them anew.
-    fn withhold(&mut self, places: &[String]) -> Result<()> {
+    /// Everything else stays, and an answer may give them anew. Where
+    /// `aliases` ([Provider::credential_aliases]), each place it held is
+    /// kept once, so the answer replaces the value there.
+    fn withhold(&mut self, places: &[String], aliases: bool) -> Result<()> {
         if let Some(values) = &self.values {
+            let root = values.value().value();
+            if aliases {
+                for place in places.iter().filter(|p| root.at(p.as_str()).is_some()) {
+                    if !self.withheld.contains(place) {
+                        self.withheld.push(place.clone());
+                    }
+                }
+            }
             self.values = Some(context::without(values, places)?);
         }
         Ok(())
@@ -2548,6 +2565,7 @@ impl Call<'_> {
             carried: Vec::new(),
             pending: None,
             renewed: None,
+            withheld: Vec::new(),
         }
     }
     fn key(&self) -> Result<Option<store::Key>> {
@@ -3433,7 +3451,7 @@ impl Call<'_> {
                 {
                     return Ok(next);
                 }
-                held.withhold(places)?;
+                held.withhold(places, self.provider.credential_aliases())?;
                 Some(text::visible(said).into_owned())
             }
             None => None,
@@ -3525,8 +3543,10 @@ impl Call<'_> {
         // asked again for is wanted otherwise: nothing ob holds is used.
         let reused = held.values.as_ref().filter(|_| !given);
         let answer = async {
+            let aliases = self.provider.credential_aliases();
+            let (document, withheld) = (self.binding.document(), &held.withheld);
             let mut answer =
-                prompt::acquire(question, &from, self.binding.document(), reused).await?;
+                prompt::acquire(question, &from, document, reused, aliases, withheld).await?;
             // What ob holds settles the answer, but only a person changes
             // the choice in force.
             if let (Some(was), Some(now), false) = (&held.choice, &protected, answer.acquired) {
@@ -3682,6 +3702,7 @@ pub(crate) async fn refresh_preflight(
         carried: Vec::new(),
         pending: None,
         renewed: None,
+        withheld: Vec::new(),
     };
     let control = CancellationToken::new();
     loop {
