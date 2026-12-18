@@ -4,6 +4,7 @@
 //! ordinary JSON Schema; a part ob does not read here is still checked,
 //! since every answer is judged against the schema itself.
 use openbindings::JsonRef;
+use std::borrow::Cow;
 
 /// What one place in a challenge's schema asks for.
 pub(super) enum Shape<'a> {
@@ -32,12 +33,12 @@ pub(super) fn shape<'a>(root: JsonRef<'a>, schema: JsonRef<'a>, at: &str) -> Sha
 /// The one value a schema allows, as JSON text, where it says so plainly.
 fn fixed(schema: JsonRef<'_>) -> Option<String> {
     if let Some(value) = schema.get("const") {
-        return Some(value.text().to_owned());
+        return Some(value.text().into_owned());
     }
     if let Some(values) = schema.get("enum").and_then(JsonRef::elements)
         && values.len() == 1
     {
-        return values.into_iter().next().map(|v| v.text().to_owned());
+        return values.into_iter().next().map(|v| v.text().into_owned());
     }
     // An exact set: as many distinct items as the items' enum lists, so
     // every listed value, each once. A list that repeats a value allows no
@@ -50,7 +51,8 @@ fn fixed(schema: JsonRef<'_>) -> Option<String> {
     let values = schema.get("items")?.get("enum")?;
     let n = values.elements()?.len();
     let count = |keyword| schema.get(keyword)?.text().parse::<usize>().ok();
-    (n > 0 && count("minItems")? == n && count("maxItems")? == n).then(|| values.text().to_owned())
+    (n > 0 && count("minItems")? == n && count("maxItems")? == n)
+        .then(|| values.text().into_owned())
 }
 /// The alternatives a schema offers, with their keyword.
 pub(super) fn alternatives(schema: JsonRef<'_>) -> Option<(&'static str, JsonRef<'_>)> {
@@ -68,7 +70,7 @@ pub(super) struct Level<'a> {
     /// alternative declares a member the object beside it declares too.
     pub members: Vec<(&'a str, Vec<(String, JsonRef<'a>)>)>,
     /// The names of the members it requires.
-    pub required: Vec<&'a str>,
+    pub required: Vec<Cow<'a, str>>,
     /// The alternatives left to choose: the place of their keyword, and
     /// each alternative's schema.
     pub choice: Option<(String, Vec<JsonRef<'a>>)>,
@@ -83,7 +85,7 @@ pub(super) struct Level<'a> {
     /// asked for in it is then typed without echo.
     pub secret: bool,
     /// The title of the alternative chosen last, or of the object.
-    pub title: Option<&'a str>,
+    pub title: Option<Cow<'a, str>>,
 }
 impl<'a> Level<'a> {
     /// The object the schema at `at` describes; None when it is not one ob
@@ -92,7 +94,7 @@ impl<'a> Level<'a> {
     fn of(root: JsonRef<'a>, schema: JsonRef<'a>, at: String) -> Option<Self> {
         if schema
             .get("type")
-            .is_some_and(|t| t.as_str() != Some("object"))
+            .is_some_and(|t| t.as_str().as_deref() != Some("object"))
             || schema.get("enum").is_some()
             || schema.members().is_none()
         {
@@ -105,7 +107,10 @@ impl<'a> Level<'a> {
             .into_iter()
             .flatten()
         {
-            let name = m.name.as_str()?;
+            // A member name is never byte-backed, so it borrows the schema.
+            let Cow::Borrowed(name) = m.name.as_str()? else {
+                return None;
+            };
             let place = (format!("{at}/properties/{}", token(name)), m.value);
             match members.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, places)) => places.push(place),
@@ -150,7 +155,7 @@ impl<'a> Level<'a> {
         required.extend(
             chosen
                 .required
-                .iter()
+                .into_iter()
                 .filter(|r| !self.required.contains(r)),
         );
         Some(Self {
@@ -160,7 +165,7 @@ impl<'a> Level<'a> {
             at: self.at.clone(),
             closed: self.closed || chosen.closed,
             secret: self.secret || chosen.secret,
-            title: chosen.title.or(self.title),
+            title: chosen.title.or_else(|| self.title.clone()),
         })
     }
 }
@@ -178,7 +183,7 @@ pub(super) fn aliases<'a>(root: JsonRef<'a>, level: &Level<'a>) -> Vec<Vec<&'a s
     let declared = |name: &'a str| {
         let i = level.members.iter().position(|(n, _)| *n == name)?;
         match &level.members[i].1[..] {
-            [(_, spec)] if !level.required.contains(&name) => Some((i, *spec)),
+            [(_, spec)] if !level.required.contains(&Cow::Borrowed(name)) => Some((i, *spec)),
             _ => None,
         }
     };
@@ -215,12 +220,16 @@ pub(super) fn aliases<'a>(root: JsonRef<'a>, level: &Level<'a>) -> Vec<Vec<&'a s
 fn only<'a>(schema: JsonRef<'a>, keyword: &str) -> Option<JsonRef<'a>> {
     let mut members = schema.members()?;
     let member = members.next()?;
-    (member.name.as_str() == Some(keyword) && members.next().is_none()).then_some(member.value)
+    (member.name.as_str().as_deref() == Some(keyword) && members.next().is_none())
+        .then_some(member.value)
 }
-/// The one member a schema that only requires one requires.
+/// The one member a schema that only requires one requires, where its name
+/// is borrowed from the schema; an owned one names no alias.
 fn sole_required(schema: JsonRef<'_>) -> Option<&str> {
     let mut names = only(schema, "required")?.elements()?;
-    let name = names.next()?.as_str()?;
+    let Cow::Borrowed(name) = names.next()?.as_str()? else {
+        return None;
+    };
     names.next().is_none().then_some(name)
 }
 /// Whether the schema of an object marks the object secret, or holds a
@@ -232,7 +241,7 @@ fn secret_beside(root: JsonRef<'_>, schema: JsonRef<'_>) -> bool {
         .members()
         .into_iter()
         .flatten()
-        .any(|m| match m.name.as_str() {
+        .any(|m| match m.name.as_str().as_deref() {
             Some("writeOnly") => m.value.as_bool() == Some(true),
             Some("oauth2") => true,
             Some(
@@ -259,11 +268,11 @@ pub(super) fn secret(root: JsonRef<'_>, schema: JsonRef<'_>) -> bool {
         budget = left;
         if let Some(members) = value.members() {
             for m in members {
-                match m.name.as_str() {
+                match m.name.as_str().as_deref() {
                     Some("writeOnly") if m.value.as_bool() == Some(true) => return true,
                     Some("oauth2") if m.value.members().is_some() => return true,
                     Some("$ref" | "$dynamicRef") => {
-                        let Some(target) = m.value.as_str().and_then(|r| within(root, r)) else {
+                        let Some(target) = m.value.as_str().and_then(|r| within(root, &r)) else {
                             return true;
                         };
                         if !followed.contains(&m.value.text()) {

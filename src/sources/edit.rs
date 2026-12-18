@@ -266,7 +266,7 @@ pub(super) fn finish(
 fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bool> {
     use crate::storage;
     let old_bytes = old.as_bytes();
-    drop(storage::lock_snapshot(path, old_bytes)?);
+    drop(storage::lock_snapshot(path, &old_bytes)?);
     context::commit(
         path,
         old,
@@ -278,9 +278,9 @@ fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bo
         },
         || {
             if plan.changed() {
-                storage::replace(path, old_bytes, plan.doc.as_bytes())
+                storage::replace(path, &old_bytes, &plan.doc.as_bytes())
             } else {
-                storage::lock_snapshot(path, old_bytes).map(drop)
+                storage::lock_snapshot(path, &old_bytes).map(drop)
             }
         },
     )
@@ -296,16 +296,14 @@ pub(super) fn series(items: &[String]) -> String {
 }
 /// Report locations, as every part edit reports them, of entries in `doc`.
 pub(super) fn locations(doc: &Document, pointers: &[String]) -> Result<Json> {
+    let bytes = doc.as_bytes();
     pointers
         .iter()
         .map(|at| {
             doc.value()
                 .at(at)
                 .map(|v| {
-                    crate::validate::location(&crate::findings::Place::new(
-                        doc.as_bytes(),
-                        &v.location(),
-                    ))
+                    crate::validate::location(&crate::findings::Place::new(&bytes, &v.location()))
                 })
                 .ok_or_else(|| Error::refuse("cannot locate the edited entry"))
         })

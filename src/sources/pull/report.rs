@@ -314,7 +314,7 @@ pub(super) fn render(
                 {
                     notes.warn(format!(
                         "review operations/{} through {}. The observation differs from the one kept. Pull cannot assess this binding or verify its mapping",
-                        text::visible(operation), text::visible(label)
+                        text::visible(&operation), text::visible(label)
                     ));
                 }
             }
@@ -466,7 +466,10 @@ pub(super) fn render(
                 && stored_prefix(doc, &row.key).is_none()
                 && !shared.is_empty()
                 && added(p).iter().any(|(a, _)| {
-                    a.reused() && a.operation().as_str().is_some_and(|op| shared.contains(op))
+                    a.reused()
+                        && a.operation()
+                            .as_str()
+                            .is_some_and(|op| shared.contains(&*op))
                 })
             {
                 notes.hint(format!("use --prefix when first pulling source {} to give its operations and schemas their own names",
@@ -523,7 +526,7 @@ pub(super) fn unmatched_remedies(
     let unmatched = p.report.existing().into_iter().flatten().any(|e| {
         e.status() == ExistingStatus::Unmatched
             && matches!(e.target(),
-            openbindings_source_pull::ExistingTarget::Binding(b) if b.as_str() == Some(key))
+            openbindings_source_pull::ExistingTarget::Binding(b) if b.as_str().as_deref() == Some(key))
     });
     if !unmatched {
         return vec![];
@@ -602,7 +605,7 @@ pub(super) fn rename_hints(
             let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
                 continue;
             };
-            if only.is_some_and(|wanted| key.as_str() != Some(wanted)) {
+            if only.is_some_and(|wanted| key.as_str().as_deref() != Some(wanted)) {
                 continue;
             }
             for label in
@@ -650,7 +653,7 @@ pub(super) fn rename_hints(
                 &pull,
                 mode.written().then_some(doc),
                 &key,
-                old,
+                &old,
                 &candidates,
             ))
         })
@@ -698,7 +701,7 @@ fn rename_hint(
     hint
 }
 
-pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<&'a str> {
+pub(super) fn stored_prefix<'a>(doc: &'a Document, key: &str) -> Option<Cow<'a, str>> {
     doc.value()
         .get("sources")?
         .get(key)?
@@ -722,7 +725,10 @@ fn shared_contract_hints(
     let mut found = false;
     for entry in report.existing().into_iter().flatten() {
         if entry.status() != ExistingStatus::Unassessed
-            || entry.reason_code().and_then(|code| code.as_str())
+            || entry
+                .reason_code()
+                .and_then(|code| code.as_str())
+                .as_deref()
                 != Some("openbindings.openapi.operation-contract-shared")
         {
             continue;
@@ -731,7 +737,7 @@ fn shared_contract_hints(
         if map != "bindings" {
             continue;
         }
-        let separates = prefix.is_some_and(|prefix| {
+        let separates = prefix.as_deref().is_some_and(|prefix| {
             super::binding_operations(doc, source)
                 .all(|(binding, operation)| binding != key || !operation.starts_with(prefix))
         });
@@ -779,7 +785,7 @@ fn prefixed_binding_hints(
                     else {
                         return None;
                     };
-                    key.as_str().map(str::to_owned)
+                    key.as_str().map(Cow::into_owned)
                 }),
         );
     }
@@ -812,11 +818,11 @@ fn prefixed_binding_hints(
     }
     let mut hints = Vec::new();
     for (binding, entry) in super::entries(root, "bindings") {
-        if entry.get("source").and_then(JsonRef::as_str) == Some(source)
+        if entry.get("source").and_then(JsonRef::as_str).as_deref() == Some(source)
             && entry
                 .get("operation")
                 .and_then(JsonRef::as_str)
-                .is_some_and(|op| !op.starts_with(prefix) && ops.contains(op))
+                .is_some_and(|op| !op.starts_with(&*prefix) && ops.contains(&*op))
         {
             hints.push(format!("to use the prefixed schemas of source {}, remove bindings/{} in your editor and run {} to pull its prefixed binding",
                 text::visible(source), text::visible(binding), commands.pull("")));
@@ -875,14 +881,14 @@ fn shared_prefix_hints(
                 continue;
             };
             if owner != row.key
-                && stored_prefix(doc, owner) == Some(prefix)
+                && stored_prefix(doc, &owner).as_deref() == Some(&*prefix)
                 && ((map == "bindings" && binding == key)
                     || entry
                         .get("operation")
                         .and_then(JsonRef::as_str)
-                        .is_some_and(|op| operations.contains(op)))
+                        .is_some_and(|op| operations.contains(&*op)))
             {
-                let mut keys = [row.key.as_str(), owner];
+                let mut keys = [row.key.as_str(), &*owner];
                 keys.sort_unstable();
                 notes.hint(format!("sources {} and {} both pull with the prefix {prefix}; use --prefix to give one of them another prefix",text::visible(keys[0]),text::visible(keys[1])));
             }
@@ -1184,9 +1190,10 @@ fn remaining_operations(p: &Pulled, mode: Mode, doc: &Document) -> String {
     }
     let mut conflicts = BTreeSet::new();
     for loss in report.omitted().into_iter().flatten() {
-        let op = loss
-            .item()
-            .and_then(|item| item.as_str()?.strip_prefix("operations/"));
+        let item = loss.item().and_then(|item| item.as_str());
+        let op = item
+            .as_deref()
+            .and_then(|item| item.strip_prefix("operations/"));
         if let Some(op) = op.filter(|_| loss.status() == OmittedStatus::Conflict) {
             conflicts.insert(op.to_owned());
         } else {
@@ -1318,7 +1325,7 @@ fn entries(
                 &mut rows,
                 entry.notices().map(|notices| {
                     notices.filter(|n| {
-                        !n.code().as_str().is_some_and(|code| {
+                        !n.code().as_str().as_deref().is_some_and(|code| {
                             explanation.obsolete_binding_notices.contains(&code)
                         }) && !repeated.contains(&(word(n.code()), word(n.message())))
                     })
@@ -1381,7 +1388,7 @@ fn entries(
                     notices.any(|notice| {
                         grouped
                             .as_ref()
-                            .is_none_or(|(code, _)| notice.code().as_str() != Some(code))
+                            .is_none_or(|(code, _)| notice.code().as_str().as_deref() != Some(code))
                     })
                 })
             {
@@ -1488,7 +1495,7 @@ fn counted_notices(entries: &[ExistingEntry], code: &str) -> Option<Vec<Entry>> 
         let openbindings_source_pull::ExistingTarget::Binding(key) = entry.target() else {
             continue;
         };
-        for notice in notices.filter(|n| n.code().as_str() == Some(code)) {
+        for notice in notices.filter(|n| n.code().as_str().as_deref() == Some(code)) {
             let label = format!("bindings/{}", word(key));
             bindings.insert(label.clone());
             messages.add(word(notice.message()), label);
@@ -1596,12 +1603,12 @@ fn existing_entry(
         detail.push_str(&format!(" ({})", word(code)));
     }
     if let Some(problem) = p.keep_problems.get(&label) {
-        if e.reason_code().and_then(|code| code.as_str()) != Some(&problem.code)
+        if e.reason_code().and_then(|code| code.as_str()).as_deref() != Some(&problem.code)
             && !e
                 .notices()
                 .into_iter()
                 .flatten()
-                .any(|n| n.code().as_str() == Some(&problem.code))
+                .any(|n| n.code().as_str().as_deref() == Some(&problem.code))
         {
             detail.push_str(&format!("; {} ({})", problem.message, problem.code));
         }
@@ -2135,7 +2142,7 @@ impl Contested {
                 }
             }
         }
-        let mut bound: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        let mut bound: BTreeMap<String, BTreeSet<Cow<'_, str>>> = BTreeMap::new();
         for (key, binding) in super::entries(doc.value().view(), "bindings") {
             if planned.contains(key) {
                 continue;
@@ -2143,7 +2150,7 @@ impl Contested {
             let field = |name: &str| binding.get(name).and_then(JsonRef::as_str);
             if let (Some(operation), Some(source)) = (field("operation"), field("source")) {
                 bound
-                    .entry(operation.to_owned())
+                    .entry(operation.into_owned())
                     .or_default()
                     .insert(source);
             }
@@ -2162,13 +2169,13 @@ impl Contested {
                     }
                 }
                 let through = bound.get(operation).into_iter().flatten();
-                let contesting = through.filter(|source| sources.contains(**source));
+                let contesting = through.filter(|source| sources.contains(&***source));
                 if contesting.clone().count() > 1 {
                     found
                         .split
                         .entry(operation.clone())
                         .or_default()
-                        .extend(contesting.map(|s| (*s).to_owned()));
+                        .extend(contesting.map(|s| (**s).to_owned()));
                 }
             }
         }
@@ -2542,7 +2549,7 @@ fn candidates(e: &ExistingEntry) -> Vec<String> {
     let details = e.details();
     let names = (details.as_ref()).and_then(|d| d.get("renameCandidates")?.elements());
     (names.into_iter().flatten())
-        .filter_map(|v| v.as_str().map(str::to_owned))
+        .filter_map(|v| v.as_str().map(Cow::into_owned))
         .collect()
 }
 /// Each unmatched binding to point at a new target by hand: the kind names no
@@ -2603,11 +2610,11 @@ pub(super) fn omitted(
     if let Some(rule) = loss.rule() {
         what.push_str(&format!(" under {}", word(rule)));
     }
-    format!(
-        "{}: {}",
-        text::visible(&what),
-        text::visible(sentence.unwrap_or_else(|| loss.message().as_str().unwrap_or_default()))
-    )
+    let sentence = match sentence {
+        Some(sentence) => Cow::Borrowed(sentence),
+        None => loss.message().as_str().unwrap_or_default(),
+    };
+    format!("{}: {}", text::visible(&what), text::visible(&sentence))
 }
 fn warnings(
     notes: &mut Notes,

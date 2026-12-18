@@ -1580,10 +1580,11 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
         .map(|c| {
             (
                 c.get("provider").unwrap().as_str().unwrap(),
-                c.get("preference").unwrap().text(),
+                c.get("preference").unwrap().number_text().unwrap(),
             )
         })
         .collect();
+    let order: Vec<_> = order.iter().map(|(p, n)| (&**p, *n)).collect();
     assert_eq!(
         order,
         [
@@ -1598,7 +1599,10 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
     // Only built-in support could be asked; the three that rank above it
     // could not, nothing answering where they are, and might have been
     // chosen.
-    assert_eq!(pull.get("provider").unwrap().as_str(), Some("built-in"));
+    assert_eq!(
+        pull.get("provider").unwrap().as_str().as_deref(),
+        Some("built-in")
+    );
     assert_eq!(
         text(&out.stderr).matches("might have ranked above").count(),
         3

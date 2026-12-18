@@ -836,10 +836,12 @@ fn ambiguous_keys<'a>(loaded: &'a Loaded, name: &str) -> Option<Vec<&'a str>> {
         .members()?;
     let keys: Vec<_> = entries
         .filter_map(|entry| {
-            let key = entry.name.as_str()?;
+            let key = member_name(entry.name.as_str())?;
             let aliases = entry.value.get("aliases").and_then(|v| v.elements());
             (key == name
-                || aliases.is_some_and(|mut aliases| aliases.any(|a| a.as_str() == Some(name))))
+                || aliases.is_some_and(|mut aliases| {
+                    aliases.any(|a| a.as_str().as_deref() == Some(name))
+                }))
             .then_some(key)
         })
         .collect();
@@ -976,12 +978,12 @@ pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -
 fn suggestion(document: &ConformantDocument, name: &str) -> Option<(String, Option<String>)> {
     // Every identifier, key or alias, with the key an alias identifies.
     let operations: Vec<_> = document.operations().into_iter().collect();
-    let identifiers: Vec<(&str, Option<&str>)> = operations
+    let identifiers: Vec<(Cow<'_, str>, Option<&str>)> = operations
         .iter()
         .flat_map(|operation| {
             let key = operation.key();
             let aliases = operation.aliases().into_iter().flatten();
-            std::iter::once((key, None)).chain(aliases.map(move |a| (a, Some(key))))
+            std::iter::once((Cow::Borrowed(key), None)).chain(aliases.map(move |a| (a, Some(key))))
         })
         .collect();
     let sources = document.document().value().get("sources");
@@ -1002,7 +1004,7 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<(String, Opti
             .collect();
         return Some((text::series(&words, "or"), name));
     }
-    let ids = || identifiers.iter().map(|(id, _)| *id);
+    let ids = || identifiers.iter().map(|(id, _)| &**id);
     // A name in a part's or a reference's shape means the operation it names
     // (`health` for `operations/health`), before any typo's match (R4).
     let close = crate::names::operation_meant(name)
@@ -1032,7 +1034,7 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<(String, Opti
     if matches.is_empty() || matches.len() > crate::names::LISTED {
         return None;
     }
-    let single = (matches.len() == 1).then(|| matches[0].0.to_owned());
+    let single = (matches.len() == 1).then(|| (*matches[0].0).to_owned());
     let words: Vec<_> = matches
         .iter()
         .map(|(id, of)| match of {
@@ -1403,22 +1405,31 @@ fn in_file(outcome: Outcome, loaded: &Loaded) -> Outcome {
 /// is sorted by key).
 fn in_order(document: &ConformantDocument) -> Vec<Operation> {
     names(document.document().value().get("operations"))
-        .filter_map(|key| document.operation(key))
+        .filter_map(|key| document.operation(&key))
         .collect()
 }
 
 /// An operation's examples in document order.
 fn examples_in_order(operation: &Operation) -> Vec<openbindings::Example> {
     names(operation.value().get("examples"))
-        .filter_map(|key| operation.example(key))
+        .filter_map(|key| operation.example(&key))
         .collect()
 }
 
-fn names(map: Option<openbindings::JsonRef<'_>>) -> impl Iterator<Item = &str> {
+fn names(map: Option<openbindings::JsonRef<'_>>) -> impl Iterator<Item = Cow<'_, str>> {
     map.and_then(|m| m.members())
         .into_iter()
         .flatten()
         .filter_map(|m| m.name.as_str())
+}
+
+/// A member's name as the document spells it, for a reference that outlives
+/// the member: a name never has native byte backing, so the SDK lends it.
+pub(crate) fn member_name(name: Option<Cow<'_, str>>) -> Option<&str> {
+    match name? {
+        Cow::Borrowed(name) => Some(name),
+        Cow::Owned(_) => unreachable!("member names have no native byte backing"),
+    }
 }
 
 fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {

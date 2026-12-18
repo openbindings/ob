@@ -33,7 +33,10 @@ pub(crate) fn inspect_embedding<E>(
             let Some(members) = v.members() else { continue };
             for member in members {
                 scan.push(member.value);
-                if !matches!(member.name.as_str(), Some("$ref" | "$dynamicRef")) {
+                if !matches!(
+                    member.name.as_str().as_deref(),
+                    Some("$ref" | "$dynamicRef")
+                ) {
                     continue;
                 }
                 let Some(reference) = member.value.as_str() else {
@@ -58,7 +61,7 @@ pub(crate) fn inspect_embedding<E>(
                         Err(_) => return Err(refused()),
                     }
                 };
-                match env.resolve(&node, reference) {
+                match env.resolve(&node, &reference) {
                     Ok(target) => {
                         // Built-ins are complete. Queue each physical target only
                         // once, even for recursive or heavily shared schemas.
@@ -70,7 +73,7 @@ pub(crate) fn inspect_embedding<E>(
                     }
                     Err(e) => match e.kind {
                         ResolutionFailureKind::ResourceUnavailable { uri } => {
-                            missing(&at, &uri, reference, member.value)?;
+                            missing(&at, &uri, &reference, member.value)?;
                         }
                         _ => return Err(refused()),
                     },

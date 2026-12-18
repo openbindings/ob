@@ -76,7 +76,7 @@ fn value(hash: &mut Sha256, root: JsonRef<'_>) {
             JsonKind::Boolean => hash.update(b"f"),
             JsonKind::Number => {
                 hash.update(b"#");
-                framed(hash, number(v.text()).as_bytes());
+                framed(hash, number(&v.text()).as_bytes());
             }
             JsonKind::String => hash.update(string(v)),
             JsonKind::Array => {

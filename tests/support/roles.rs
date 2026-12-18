@@ -6,6 +6,7 @@ use openbindings::{JsonRef, JsonValue};
 use openbindings_kind_description::*;
 use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullOutcome, PullRequest, SourcePuller};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::future::{Ready, ready};
 
 /// A kind and the provider that registers it.
@@ -255,7 +256,12 @@ fn permitted(kind: &str, context: Option<&Context>) -> bool {
     }
     !matches!(kind, "private@1" | "alts@1")
         || context.is_some_and(|c| {
-            c.value().value().get("token").and_then(JsonRef::as_str) == Some("test-secret")
+            c.value()
+                .value()
+                .get("token")
+                .and_then(JsonRef::as_str)
+                .as_deref()
+                == Some("test-secret")
         })
 }
 impl SourceChecker for Roles {
@@ -272,7 +278,7 @@ impl SourceChecker for Roles {
         }
         if let Some(reason) = r
             .data()
-            .and_then(|v| v.get("fail")?.as_str().map(str::to_owned))
+            .and_then(|v| v.get("fail")?.as_str().map(Cow::into_owned))
         {
             return ready(Err(CheckFailure::Operational(failure(
                 reason,
@@ -318,7 +324,7 @@ impl SourceChecker for Roles {
         {
             format!(
                 "{{\"kind\":\"layout@1\",\"description\":{},\"data\":{}}}",
-                serde_json::to_string(data.text()).unwrap(),
+                serde_json::to_string(&*data.text()).unwrap(),
                 data.text()
             )
         } else {
@@ -350,7 +356,7 @@ impl SourcePuller for Roles {
         }
         if let Some(reason) = data
             .as_ref()
-            .and_then(|v| v.get("fail")?.as_str().map(str::to_owned))
+            .and_then(|v| v.get("fail")?.as_str().map(Cow::into_owned))
         {
             return ready(Err(PullFailure::Operational(failure(
                 reason,
@@ -408,13 +414,18 @@ fn tasks(r: &PullRequest, kind: &str) -> Value {
                         .is_none() =>
                 {
                     let mut input: Value =
-                        serde_json::from_str(b.operation().input().unwrap().json().text()).unwrap();
+                        serde_json::from_str(&b.operation().input().unwrap().json().text())
+                            .unwrap();
                     input["properties"]["dueDate"] = json!({"type":"string"});
                     json!({"binding":b.key(),"status":"stale","message":"the operation's input gained the optional property dueDate","change":"non-breaking","proposal":{"input":input}})
                 }
                 ("completeTask", false)
                     if b.data()
-                        .and_then(|d| d.get("target").and_then(JsonRef::as_str).map(str::to_owned))
+                        .and_then(|d| {
+                            d.get("target")
+                                .and_then(JsonRef::as_str)
+                                .map(Cow::into_owned)
+                        })
                         .as_deref()
                         != Some("#/paths/~1tasks~1{id}~1done/post") =>
                 {

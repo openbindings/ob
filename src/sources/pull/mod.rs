@@ -7,7 +7,10 @@ use openbindings_source_pull::{
     PullFailure, PullLimits, PullOutcome, PullReport, PullRequest, PullResult, PullValidationError,
     RelationshipErrorKind, SourcePullerExt,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
 mod additions;
 mod data;
 mod describe;
@@ -21,8 +24,8 @@ use proposal::{Dropped, ProposalEdit, Reach, Reliance, Risk};
 
 fn word(s: JsonStringRef<'_>) -> String {
     s.as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| s.json().text().to_owned())
+        .map(Cow::into_owned)
+        .unwrap_or_else(|| s.json().text().into_owned())
 }
 struct Row<'a> {
     key: String,
@@ -438,8 +441,8 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             .ok_or_else(|| Error::refuse("source has no kind"))?;
         let mut row = Row {
             key: key.into(),
-            kind: kind.into(),
-            provider: registry.get(kind).filter(|p| p.puller().is_some()),
+            kind: (*kind).to_owned(),
+            provider: registry.get(&kind).filter(|p| p.puller().is_some()),
             file_options: Default::default(),
             data: source.get("data").map(|v| v.to_owned()),
             pulled: None,
@@ -456,11 +459,12 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         {
             warnings.warn(crate::install::bridge::context_unsent(id));
         }
-        match command.observe(kind, key, &proof, Run::First(explicit)) {
+        match command.observe(&kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
                 let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining, &mut pending)?;
                 if !check {
-                    if let Some(value) = requested.filter(|value| Some(*value) != stored) {
+                    if let Some(value) = requested.filter(|value| Some(*value) != stored.as_deref())
+                    {
                         store_prefix(&mut plan, key, value)?;
                         row.prefix_changed = true;
                     }
@@ -701,7 +705,7 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
 }
 const PULL_SETTINGS: &str = "x-ob-pull";
 
-fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<&'a str>> {
+fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<Cow<'a, str>>> {
     let Some(settings) = source.get(PULL_SETTINGS) else {
         return Ok(None);
     };
@@ -998,7 +1002,7 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
     // compare a detached copy, whose pointer references still start at `full`.
     let offered_schema = |value: Option<JsonRef<'_>>| {
         value.and_then(|v| {
-            crate::document_limits::value(v.text())
+            crate::document_limits::value(v.text().as_bytes())
                 .ok()
                 .map(|v| context.schema(v))
         })
@@ -1126,9 +1130,12 @@ fn warn_pruned_fields(
             .flatten()
             .filter_map(|member| {
                 let name = member.name.as_str()?;
-                (matches!(name, "description" | "preference" | "idempotent")
+                (matches!(&*name, "description" | "preference" | "idempotent")
                     || name.starts_with("x-"))
-                .then(|| text::visible(name))
+                .then(|| match name {
+                    Cow::Borrowed(name) => text::visible(name),
+                    Cow::Owned(name) => Cow::Owned(text::visible(&name).into_owned()),
+                })
             })
             .collect();
         if !fields.is_empty() {
@@ -1144,12 +1151,12 @@ fn warn_pruned_fields(
                 text::visible(key)
             );
             if let Some(operation) = binding.get("operation").and_then(JsonRef::as_str)
-                && let Some(replacements) = added.get(operation)
+                && let Some(replacements) = added.get(&*operation)
             {
                 let replacements = text::series(replacements, "and");
                 warning.push_str(&format!(
                     ". Pull adds {replacements} for operation {} without carrying {those} over",
-                    text::visible(operation)
+                    text::visible(&operation)
                 ));
             }
             notes.warn(warning);
@@ -1162,7 +1169,7 @@ fn unbound_after_prune<'a>(
     doc: &'a Document,
     edited: &Document,
     rows: &[Row],
-) -> BTreeSet<&'a str> {
+) -> BTreeSet<Cow<'a, str>> {
     let pruned: HashSet<_> = rows
         .iter()
         .filter_map(|r| r.pulled.as_ref())
@@ -1177,7 +1184,7 @@ fn unbound_after_prune<'a>(
         .collect();
     for (_, binding) in entries(edited.value().view(), "bindings") {
         if let Some(op) = binding.get("operation").and_then(JsonRef::as_str) {
-            unbound.remove(op);
+            unbound.remove(&*op);
         }
     }
     unbound
@@ -1286,14 +1293,12 @@ impl Command<'_> {
         let description = kind_description.pull().ok_or_else(no)?;
         // A pull run again in the same command was already consented to.
         if !again && description.executes() {
+            let sentence = description.description().as_str();
             let execution = prompt::Execution {
                 provider,
                 job: "pull",
                 source: key,
-                sentence: description
-                    .description()
-                    .as_str()
-                    .unwrap_or("the pull executes"),
+                sentence: sentence.as_deref().unwrap_or("the pull executes"),
             };
             if !prompt::confirmed(&execution, m).map_err(unreadable)? {
                 return Err(unconfirmed(key));
@@ -1335,7 +1340,8 @@ impl Command<'_> {
         } else {
             None
         };
-        let prefix = arg(m, "prefix").or(prefix(source.value(), key).map_err(unreadable)?);
+        let source_prefix = prefix(source.value(), key).map_err(unreadable)?;
+        let prefix = arg(m, "prefix").or(source_prefix.as_deref());
         let request = pull_request(doc, key, prefix).map_err(unreadable)?;
         let mut acquired = None;
         loop {
@@ -1591,7 +1597,9 @@ fn refused_result(
         text::visible(key),
         effects.join(" and ")
     ));
-    let text = after.document().map_or(&[][..], Document::as_bytes).into();
+    let text = after
+        .document()
+        .map_or_else(|| (&b""[..]).into(), |doc| (&*doc.as_bytes()).into());
     let after = Loaded {
         name: before.name.clone(),
         text,
@@ -1721,7 +1729,7 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
                 return None;
             }
             found = Some(Form {
-                title: title.to_owned(),
+                title: title.into_owned(),
             });
         }
     }
@@ -1957,20 +1965,20 @@ fn has_conflict(report: &PullReport) -> bool {
 fn binding_operations<'a>(
     doc: &'a Document,
     source: &'a str,
-) -> impl Iterator<Item = (&'a str, &'a str)> {
+) -> impl Iterator<Item = (&'a str, Cow<'a, str>)> {
     entries(doc.value().view(), "bindings")
-        .filter(move |(_, b)| b.get("source").and_then(JsonRef::as_str) == Some(source))
+        .filter(move |(_, b)| b.get("source").and_then(JsonRef::as_str).as_deref() == Some(source))
         .filter_map(|(name, b)| Some((name, b.get("operation")?.as_str()?)))
 }
 
 /// The operations bound through one source and the references its puller read
 /// from binding data, which can also reach an entry.
 struct SourceBindings<'a> {
-    operations: HashSet<&'a str>,
+    operations: HashSet<Cow<'a, str>>,
     references: HashSet<String>,
 }
 impl<'a> SourceBindings<'a> {
-    fn new(report: &PullReport, operations: impl Iterator<Item = &'a str>) -> Self {
+    fn new(report: &PullReport, operations: impl Iterator<Item = Cow<'a, str>>) -> Self {
         let mut references = HashSet::new();
         for entry in report.existing().into_iter().flatten() {
             references.extend(
@@ -2076,20 +2084,27 @@ fn apply(
             list: Some(offers(m)),
         };
         // --apply takes any entry, and a bare name names an operation (R4).
-        let parts: Vec<_> = offered
+        let operations: Vec<_> = offered
             .iter()
             .filter_map(|entry| entry.split_once('/'))
-            .map(|(map, key)| crate::names::Part {
-                map,
-                key,
-                operation: (map == "bindings")
+            .map(|(map, key)| {
+                let operation = (map == "bindings")
                     .then(|| {
                         plan.doc
                             .value()
                             .at(&format!("{}/operation", label(map, key)))
                     })
                     .flatten()
-                    .and_then(JsonRef::as_str),
+                    .and_then(JsonRef::as_str);
+                (map, key, operation)
+            })
+            .collect();
+        let parts: Vec<_> = operations
+            .iter()
+            .map(|(map, key, operation)| crate::names::Part {
+                map,
+                key,
+                operation: operation.as_deref(),
             })
             .collect();
         let mut error = unnamed(crate::names::unknown_part(

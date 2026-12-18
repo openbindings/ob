@@ -185,8 +185,17 @@ pub(crate) fn keys<'a>(root: openbindings::JsonRef<'a>, map: &str) -> Vec<&'a st
         .and_then(|map| map.members())
         .into_iter()
         .flatten()
-        .filter_map(|member| member.name.as_str())
+        .filter_map(|member| member.name.as_str().map(member_name))
         .collect()
+}
+
+/// A member name as the document holds it. A member name has no byte
+/// backing, so the SDK always lends it from the document.
+pub(crate) fn member_name(name: std::borrow::Cow<'_, str>) -> &str {
+    match name {
+        std::borrow::Cow::Borrowed(name) => name,
+        std::borrow::Cow::Owned(_) => unreachable!("a member name has no byte backing"),
+    }
 }
 
 /// A name that identifies several operations, which OBI-05 rules out, in the

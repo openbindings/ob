@@ -533,11 +533,11 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
 fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
     let pointer = finding.location.as_ref()?.pointer.as_ref()?;
     let root = document.value().view();
-    let named = |map: &'static str, taken: HashSet<&str>| {
+    let named = |map: &'static str, taken: HashSet<std::borrow::Cow<'_, str>>| {
         let name = root.at_pointer(pointer)?.as_str()?;
-        let keys = valid_keys(root, map).filter(|key| !taken.contains(key));
-        let close = crate::names::only_close(name, keys)?;
-        Some(Suggestion::new(close, Some((map, name))))
+        let keys = valid_keys(root, map).filter(|key| !taken.contains(*key));
+        let close = crate::names::only_close(&name, keys)?;
+        Some(Suggestion::new(close, Some((map, &*name))))
     };
     match (finding.rule, finding.code, finding.keyword) {
         ("OBI-02", _, Some("additionalProperties")) => {
@@ -573,13 +573,14 @@ fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
 fn realized_beside<'a>(
     root: openbindings::JsonRef<'a>,
     pointer: &Pointer,
-) -> Option<HashSet<&'a str>> {
+) -> Option<HashSet<std::borrow::Cow<'a, str>>> {
     let at = segments(pointer)?;
     let bindings = root.get("bindings")?;
     let source = bindings.get(at.get(1)?)?.get("source")?.as_str()?;
     let beside = bindings.members()?.filter(|binding| {
         let through = binding.value.get("source").and_then(|s| s.as_str());
-        through == Some(source) && binding.name.as_str() != at.get(1).map(String::as_str)
+        through.as_deref() == Some(&*source)
+            && binding.name.as_str().as_deref() != at.get(1).map(String::as_str)
     });
     Some(
         beside
@@ -641,13 +642,13 @@ fn reshaped(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Option<Sugges
     let reference = root.at_pointer(pointer)?.as_str()?;
     let (path, pointers) = match reference.strip_prefix('#') {
         Some(fragment) => (fragment, false),
-        None => (reference, true),
+        None => (&*reference, true),
     };
     let name = SHAPES
         .into_iter()
         .filter(|shape| !pointers || shape.starts_with('/'))
         .find_map(|shape| path.strip_prefix(shape))
-        .unwrap_or(reference);
+        .unwrap_or(&reference);
     let key = valid_keys(root, "schemas").find(|key| *key == name)?;
     Some(Suggestion::new(&schema_reference(key, ""), None))
 }
@@ -810,10 +811,10 @@ fn message(finding: &Finding, document: &Document) -> Option<String> {
             "the document has no field {}, which declares its version",
             quoted("openbindings")
         )),
-        "duplicate-operation-name" => Some(repeated_identifier(document, &at, value()?)),
-        "unknown-operation" => Some(format!("{} is not a key in operations", quoted(value()?))),
-        "unknown-source" => Some(format!("{} is not a key in sources", quoted(value()?))),
-        "reference-target" => Some(format!("{} identifies no schema", quoted(value()?))),
+        "duplicate-operation-name" => Some(repeated_identifier(document, &at, &value()?)),
+        "unknown-operation" => Some(format!("{} is not a key in operations", quoted(&value()?))),
+        "unknown-source" => Some(format!("{} is not a key in sources", quoted(&value()?))),
+        "reference-target" => Some(format!("{} identifies no schema", quoted(&value()?))),
         _ => None,
     }
 }
@@ -881,8 +882,8 @@ fn repeat(array: openbindings::JsonRef<'_>) -> Option<String> {
         .enumerate()
         .find(|(index, item)| items[..*index].iter().any(|earlier| same(earlier, item)))
         .map(|(_, item)| match item.as_str() {
-            Some(text) => quoted(text),
-            None => item.text().to_owned(),
+            Some(text) => quoted(&text),
+            None => item.text().into_owned(),
         })
 }
 
@@ -905,8 +906,8 @@ fn repeated_identifier(document: &Document, at: &[String], alias: &str) -> Strin
             if here {
                 break;
             }
-            if earlier.is_none() && other.as_str() == Some(alias) {
-                earlier = Some(key.to_owned());
+            if earlier.is_none() && other.as_str().as_deref() == Some(alias) {
+                earlier = Some(key.clone());
             }
         }
     }
@@ -935,7 +936,7 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
                 .value
                 .get("aliases")
                 .and_then(|aliases| aliases.elements())
-                .is_some_and(|mut aliases| aliases.any(|a| a.as_str() == Some(alias)))
+                .is_some_and(|mut aliases| aliases.any(|a| a.as_str().as_deref() == Some(&*alias)))
         })
         .filter_map(|operation| operation.name.as_str());
     let key = keys.next()?;
@@ -943,11 +944,11 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
         return None;
     }
     Some(AliasHint {
-        operation: key.to_owned(),
+        operation: key.to_string(),
         message: format!(
             "{} is an alias of {}; {parts} name operations by key",
-            text::visible(alias),
-            text::visible(key)
+            text::visible(&alias),
+            text::visible(&key)
         ),
     })
 }

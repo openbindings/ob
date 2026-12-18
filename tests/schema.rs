@@ -306,7 +306,7 @@ fn invoke_and_source_errors_satisfy_the_same_published_schema() {
             validator.evaluate(&source),
             ValueOutcome::Satisfies
         ));
-        let source = parse(source.text());
+        let source = parse(&source.text());
         assert_eq!(source["code"], code);
         assert_eq!(source["source"], key);
         assert_eq!(source["mayHaveTakenEffect"], false);
@@ -323,7 +323,7 @@ fn invoke_and_source_errors_satisfy_the_same_published_schema() {
             matches!(validator.evaluate(&report), ValueOutcome::Satisfies),
             "{report:?}"
         );
-        let report = parse(report.text());
+        let report = parse(&report.text());
         assert_eq!(report["code"], "ERR_DOCUMENT_NON_CONFORMANT");
         assert!(
             report["details"][0]
@@ -340,14 +340,14 @@ fn invoke_and_source_errors_satisfy_the_same_published_schema() {
         );
     }
 
-    let mut unknown = parse(report.text());
+    let mut unknown = parse(&report.text());
     unknown["undocumented"] = json!(true);
     assert!(matches!(
         validator.evaluate(&JsonValue::from_serializable(&unknown).unwrap()),
         ValueOutcome::Fails { .. }
     ));
 
-    let mut error = parse(report.text());
+    let mut error = parse(&report.text());
     for (location, valid) in [
         (json!({"pointer":"/title"}), true),
         (

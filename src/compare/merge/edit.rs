@@ -102,6 +102,8 @@ fn object(
     expand_empty: bool,
 ) -> Result<String> {
     let raw = obj.text();
+    // Offsets into `raw`, from the SDK's locations rather than its address.
+    let start = obj.location().byte_offset;
     let members: Vec<_> = obj
         .members()
         .ok_or_else(|| refused("merge expected an object"))?
@@ -116,10 +118,10 @@ fn object(
     let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     for field in fields {
         if let Some(m) = by_name.get(field.key.as_str()) {
-            let at = crate::text::offset(raw.as_bytes(), m.value.text());
+            let at = m.value.location().byte_offset - start;
             edits.push(Splice {
                 at,
-                end: at + m.value.text().len(),
+                end: at + m.value.encoded_len(),
                 value: field.value,
             });
         } else {
@@ -128,7 +130,7 @@ fn object(
             } else {
                 members
                     .iter()
-                    .position(|m| rank(m.name.as_str().unwrap_or("")) > rank(&field.key))
+                    .position(|m| rank(m.name.as_str().as_deref().unwrap_or("")) > rank(&field.key))
                     .unwrap_or(members.len())
             };
             insertions.entry(i).or_default().push(field);
@@ -137,7 +139,7 @@ fn object(
     for (i, mut fields) in insertions {
         fields.sort_by_key(|f| rank(&f.key));
         edits.push(insertion(
-            raw,
+            (&*raw, start),
             &members,
             i,
             fields,
@@ -146,10 +148,11 @@ fn object(
             newline,
         )?);
     }
-    splice(raw, edits)
+    splice(&raw, edits)
 }
+/// `raw` is the object's text, and `start` its byte offset in its source.
 fn insertion(
-    raw: &str,
+    (raw, start): (&str, usize),
     members: &[openbindings::JsonMember<'_>],
     i: usize,
     fields: Vec<Member>,
@@ -160,7 +163,7 @@ fn insertion(
     let multiline = raw.contains('\n') || (members.is_empty() && expand_empty);
     let indent = members
         .first()
-        .map(|m| indent_at(raw, crate::text::offset(raw.as_bytes(), m.name.text())).to_owned())
+        .map(|m| indent_at(raw, m.name.location().byte_offset - start).to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "  ".repeat(depth + 1));
     let sep = if multiline {
@@ -171,12 +174,12 @@ fn insertion(
     let pairs = render_members(fields, &indent, newline, &sep)?;
     let (at, text) = if let Some(m) = members.get(i) {
         (
-            crate::text::offset(raw.as_bytes(), m.name.text()),
+            m.name.location().byte_offset - start,
             format!("{pairs}{sep}"),
         )
     } else if let Some(last) = members.last() {
         (
-            crate::text::offset(raw.as_bytes(), last.value.text()) + last.value.text().len(),
+            last.value.location().byte_offset - start + last.value.encoded_len(),
             format!("{sep}{pairs}"),
         )
     } else if multiline {
@@ -250,7 +253,7 @@ pub(super) fn source_records(
         for m in map.and_then(|v| v.members()).into_iter().flatten() {
             if m.name
                 .as_str()
-                .is_some_and(|key| bindings.contains(key) == selected)
+                .is_some_and(|key| bindings.contains(&*key) == selected)
             {
                 records.push(format!("{}:{}", m.name.text(), m.value.text()));
             }
@@ -276,7 +279,7 @@ pub(super) fn source_records(
             Edit::set(&["x-ob-pull"], value(&format!(r#"{{"kept":{kept}}}"#))?)
         }
     };
-    let document = crate::document_limits::document(source.text())
+    let document = crate::document_limits::document(source.text().as_bytes())
         .map_err(refused)?
         .edit(&[change])
         .map_err(refused)?;
@@ -300,7 +303,7 @@ pub(super) fn document(original: &Document, source: &Document, edits: &Edits) ->
         let aliases: Vec<String> = held
             .into_iter()
             .flatten()
-            .map(|alias| alias.text().to_owned())
+            .map(|alias| alias.text().into_owned())
             .chain(gained.iter().map(|alias| crate::json::quoted(alias)))
             .collect();
         changes.push((path, Some(value(&format!("[{}]", aliases.join(", ")))?)));

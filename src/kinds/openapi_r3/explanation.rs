@@ -11,7 +11,7 @@ use openbindings_openapi::{
     Transport, diagnostics::Code,
 };
 use serde_json::{Map, json};
-use std::{collections::BTreeSet, error::Error, ops::Range};
+use std::{borrow::Cow, collections::BTreeSet, error::Error, ops::Range};
 
 pub(super) fn binding_diagnostic(
     data: openbindings::JsonRef<'_>,
@@ -234,7 +234,7 @@ pub(super) fn explain<T: Transport>(
             .and_then(CallHints::binding)
             .and_then(|b| b.source().data())
             && let Some(declared) = super::declared_schemes(source.view())
-            && choice.iter().all(|name| declared.contains(*name))
+            && choice.iter().all(|name| declared.contains(&**name))
         {
             *label = election_names(choice.into_iter(), &mask);
         }
@@ -348,7 +348,7 @@ fn branches(root: openbindings::JsonRef<'_>) -> impl Iterator<Item = openbinding
         .chain(one_of.is_none().then_some(root))
 }
 
-fn offered_schemes(security: openbindings::JsonRef<'_>) -> impl Iterator<Item = &str> {
+fn offered_schemes(security: openbindings::JsonRef<'_>) -> impl Iterator<Item = Cow<'_, str>> {
     security
         .at("/items/enum")
         .and_then(JsonRef::elements)
@@ -367,7 +367,7 @@ fn credentialed_elections(
         .filter_map(|branch| {
             let security = branch.at("/properties/security")?;
             let origin = branch.at("/properties/credentials/required/0")?.as_str()?;
-            let credentials = context.get("credentials")?.get(origin)?;
+            let credentials = context.get("credentials")?.get(&origin)?;
             let names: Vec<_> = offered_schemes(security).collect();
             (!names.is_empty() && names.iter().all(|name| credentials.get(name).is_some()))
                 .then(|| election_names(names.into_iter(), mask))
@@ -376,8 +376,10 @@ fn credentialed_elections(
     election_hint(alternatives.into_iter())
 }
 
-fn election_names<'a>(names: impl Iterator<Item = &'a str>, mask: &MessageMask) -> String {
-    let names: Vec<_> = names.map(|name| super::public_scheme(name, mask)).collect();
+fn election_names(names: impl Iterator<Item = impl AsRef<str>>, mask: &MessageMask) -> String {
+    let names: Vec<_> = names
+        .map(|name| super::public_scheme(name.as_ref(), mask))
+        .collect();
     serde_json::to_string(&names).expect("scheme names serialize")
 }
 
@@ -403,7 +405,7 @@ fn undeclared_credential_schemes(
     let schema = challenge.schema();
     let Some(entry) = branches(schema.value().view())
         .find_map(|b| b.at("/properties/credentials/required/0")?.as_str())
-        .and_then(|origin| credentials.get(origin)?.members())
+        .and_then(|origin| credentials.get(&origin)?.members())
     else {
         return;
     };
@@ -429,8 +431,8 @@ fn undeclared_credential_schemes(
     }
     let undeclared: BTreeSet<_> = stored
         .into_iter()
-        .filter(|name| !declared.contains(*name))
-        .map(|name| super::public_scheme(name, mask))
+        .filter(|name| !declared.contains(&**name))
+        .map(|name| super::public_scheme(&name, mask))
         .collect();
     if undeclared.is_empty() {
         return;
@@ -485,7 +487,7 @@ pub(super) fn protect_security(
 }
 
 /// The scheme names of the security alternative `context` elects.
-fn elected(context: &JsonValue) -> Option<BTreeSet<&str>> {
+fn elected(context: &JsonValue) -> Option<BTreeSet<Cow<'_, str>>> {
     let names = context.get("security")?.elements()?;
     names.map(JsonRef::as_str).collect()
 }
@@ -502,7 +504,7 @@ fn with(context: &JsonValue) -> String {
 /// aside each credential that it is about to ask for.
 fn reask_security(
     challenge: &ContextChallenge,
-    elected: &BTreeSet<&str>,
+    elected: &BTreeSet<Cow<'_, str>>,
     held: &[String],
 ) -> Option<ContextChallenge> {
     if elected.len() != held.len() {
@@ -518,7 +520,7 @@ fn reask_security(
     let origin = branch.at("/properties/credentials/required/0")?.as_str()?;
     if elected
         .iter()
-        .any(|name| !held.contains(&super::credential_path(origin, name)))
+        .any(|name| !held.contains(&super::credential_path(&origin, name)))
     {
         return None;
     }
@@ -592,12 +594,12 @@ pub(super) fn stored_entries(
                 continue;
             };
             if !required.iter().any(|map| {
-                map.get(key)
-                    .and_then(|s| s.get("properties")?.get(name))
+                map.get(&key)
+                    .and_then(|s| s.get("properties")?.get(&name))
                     .is_some()
             }) {
-                let origin = mask.words(&crate::text::public_url(key));
-                let name = crate::text::quoted(&super::public_scheme(name, &mask));
+                let origin = mask.words(&crate::text::public_url(&key));
+                let name = crate::text::quoted(&super::public_scheme(&name, &mask));
                 entries.push(format!("{name} for {}", crate::text::quoted(&origin)));
             }
         }
@@ -662,7 +664,7 @@ fn challenge_reason(
         else {
             continue;
         };
-        let entry = credentials.and_then(|c| c.get(origin));
+        let entry = credentials.and_then(|c| c.get(&origin));
         let mut missing = names
             .into_iter()
             .filter(|name| entry.and_then(|e| e.get(name)).is_none())
@@ -670,7 +672,7 @@ fn challenge_reason(
         if missing.peek().is_none() {
             satisfied += 1;
         } else {
-            missing_schemes.extend(missing.map(|name| (origin, name)));
+            missing_schemes.extend(missing.map(|name| (origin.clone(), name)));
         }
     }
     if selected.is_some() && !offered {
@@ -686,7 +688,7 @@ fn challenge_reason(
                 .and_then(JsonRef::members)
                 .into_iter()
                 .flatten()
-                .filter(|entry| entry.value.get(scheme).is_some())
+                .filter(|entry| entry.value.get(&scheme).is_some())
                 .filter_map(|entry| entry.name.as_str())
                 .filter(|key| {
                     *key != needed
@@ -694,11 +696,11 @@ fn challenge_reason(
                             u.origin().is_tuple() && u.origin().ascii_serialization() == *key
                         })
                 })
-                .map(|key| mask.words(key))
+                .map(|key| mask.words(&key))
                 .collect();
             if !given.is_empty() {
-                let needed = mask.words(needed);
-                let scheme = mask.words(scheme);
+                let needed = mask.words(&needed);
+                let scheme = mask.words(&scheme);
                 lines.push(format!(
                     "credentials for {scheme} are given for {}. This request needs {needed}",
                     given.iter().cloned().collect::<Vec<_>>().join(", ")
@@ -1505,7 +1507,7 @@ fn call_remedy(
             .and_then(CallHints::context)
             .and_then(|ctx| ctx.at("/server/baseUrl"))
             .and_then(JsonRef::as_str)
-            .and_then(|url| url::Url::parse(url).ok())
+            .and_then(|url| url::Url::parse(&url).ok())
             .is_some_and(|url| url.scheme() == "http")
     {
         return Some("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
@@ -1518,7 +1520,7 @@ fn call_remedy(
     Some(match kind {
         "description" => description_remedy(&target, show_source().as_deref()),
         "sourceData" => source_data_remedy(
-            binding.map(|b| b.source_key()),
+            binding.map(|b| b.source_key()).as_deref(),
             &target,
             show_source().as_deref(),
         ),
@@ -1673,7 +1675,7 @@ fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
         let location = data
             .as_ref()
             .and_then(|data| data.get("location")?.as_str())
-            .map(|url| format!(" --location {}", crate::text::hint_url(url)))
+            .map(|url| format!(" --location {}", crate::text::hint_url(&url)))
             .unwrap_or_default();
         if let Some(command) = hints.readd_source(&format!(" --from '<file>'{location} --replace"))
         {

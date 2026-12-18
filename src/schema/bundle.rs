@@ -287,10 +287,10 @@ fn object_with_id(doc: &Document, uri: &str, served: &str) -> Result<(JsonValue,
         declares(
             uri,
             served,
-            &format!("the $id {}, other than its URI", public_id(id)),
+            &format!("the $id {}, other than its URI", public_id(&id)),
         )
     };
-    if let Some(absolute) = resource::identity(id) {
+    if let Some(absolute) = resource::identity(&id) {
         return if absolute == uri {
             Ok((value.clone(), absolute))
         } else {
@@ -299,7 +299,7 @@ fn object_with_id(doc: &Document, uri: &str, served: &str) -> Result<(JsonValue,
     }
     // A relative root identifier has a retrieval base only before embedding:
     // the URI that served it.
-    let base = resource::resolve(served, id)
+    let base = resource::resolve(served, &id)
         .filter(|base| base == uri || base == served)
         .ok_or_else(invalid_id)?;
     let absolute = resolved_id(&base, uri)?;
@@ -381,7 +381,7 @@ fn needed_at(
         if let Some(line) = inside {
             fetched.push(line);
         } else if let Some(at) = original.value().locate(pointer) {
-            let place = crate::findings::Place::new(original.as_bytes(), &at);
+            let place = crate::findings::Place::new(&original.as_bytes(), &at);
             places.push(format!(
                 "{name}:{}:{} (at {})",
                 place.line,
@@ -499,7 +499,7 @@ fn unique_key(doc: &Document, uri: &str) -> Named {
         .and_then(|map| map.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| m.name.as_str())
+        .filter_map(|m| m.name.as_str().map(crate::names::member_name))
         .collect();
     // A key differing only in case from one the document has would read as
     // the same name to a person, and as the same symbol to many generators.
@@ -581,10 +581,10 @@ fn insert(doc: &Document, map: JsonRef<'_>, key: &str, value: &str) -> Result<Do
         .ok_or_else(|| Error::refused("cannot embed a schema: schemas is not an object"))?;
     let sibling = members
         .into_iter()
-        .find(|m| m.name.as_str() == Some("$schema"));
+        .find(|m| m.name.as_str().as_deref() == Some("$schema"));
     let first = map.members().and_then(|mut m| m.next());
-    let src = std::str::from_utf8(doc.as_bytes())
-        .map_err(|_| Error::trouble("cannot read schema text"))?;
+    let bytes = doc.as_bytes();
+    let src = std::str::from_utf8(&bytes).map_err(|_| Error::trouble("cannot read schema text"))?;
     let offset = sibling.map_or_else(|| range(map).start + 1, |m| range(m.value).end);
     let map_indent = line_indent(src, range(map).start);
     let first_line = first.map(|m| range(m.name).start);
@@ -620,7 +620,7 @@ fn insert(doc: &Document, map: JsonRef<'_>, key: &str, value: &str) -> Result<Do
         &mut added,
         value,
         &indent,
-        doc.limits().max_bytes.saturating_sub(doc.as_bytes().len()),
+        doc.limits().max_bytes.saturating_sub(bytes.len()),
     )?;
     if sibling.is_none() && first.is_some() {
         added.push(',');

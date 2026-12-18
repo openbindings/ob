@@ -128,12 +128,13 @@ impl<'a> Options<'a> {
     /// The call again after one that named or used `sources`: through another
     /// source it leaves out --context, which could hand a credential to a
     /// service it was not given for, and --yes, which confirmed another call.
-    fn retry_after<'b>(
+    fn retry_after(
         &self,
         binding: &Binding,
-        mut sources: impl Iterator<Item = &'b str>,
+        mut sources: impl Iterator<Item = impl AsRef<str>>,
     ) -> String {
-        self.again(binding, sources.any(|s| s == binding.source_key()))
+        let source = binding.source_key();
+        self.again(binding, sources.any(|s| s.as_ref() == source))
     }
     fn again(&self, binding: &Binding, same_source: bool) -> String {
         let mut cmd = self.command(Some(binding.key()));
@@ -399,7 +400,7 @@ async fn call(
         } else {
             let mut wanted: Vec<_> = bindings
                 .iter()
-                .map(|b| b.source().kind().to_owned())
+                .map(|b| b.source().kind().into_owned())
                 .collect();
             wanted.sort();
             wanted.dedup();
@@ -494,7 +495,7 @@ fn check_local_providers(
         .filter(|b| named.is_empty() || named.iter().any(|key| key == b.key()))
     {
         if !registry
-            .for_invoke(b.source().kind())
+            .for_invoke(&b.source().kind())
             .is_some_and(Provider::preflight_sends_nothing)
         {
             let key = text::visible(b.key());
@@ -521,7 +522,8 @@ fn identify(
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
         listing(&mut e, &obi::shown_name(opts.doc), opts.doc, proof);
-        let keys = operation_keys(proof);
+        let spelled = operation_keys(proof);
+        let keys: Vec<&str> = spelled.iter().map(AsRef::as_ref).collect();
         if keys.iter().all(|key| unbound(proof, key)) {
             // No call can reach one yet: the hints bind them, as compat's
             // do, the first saying why (choice 74; STYLE S6).
@@ -655,7 +657,7 @@ fn consumers(op: &Operation) -> Vec<String> {
         .and_then(|deps| deps.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| op.document().dependency(m.name.as_str()?))
+        .filter_map(|m| op.document().dependency(&m.name.as_str()?))
         .filter(|d| d.operation_key() == op.key())
         .map(|d| text::visible(d.key()).into_owned())
         .collect()
@@ -672,7 +674,7 @@ fn ordered_bindings(op: &Operation) -> Vec<Binding> {
         .and_then(|bindings| bindings.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| op.document().binding(m.name.as_str()?))
+        .filter_map(|m| op.document().binding(&m.name.as_str()?))
         .filter(|b| b.operation_key() == op.key())
         .collect()
 }
@@ -682,10 +684,12 @@ fn ordered_bindings(op: &Operation) -> Vec<Binding> {
 /// realizes, which no call can reach (item 49). A close name was already
 /// offered, by key or alias, so none is looked for here.
 fn listing(e: &mut Error, holder: &str, doc: &str, proof: &ConformantDocument) {
+    let spelled = operation_keys(proof);
+    let keys: Vec<&str> = spelled.iter().map(AsRef::as_ref).collect();
     let fallback = crate::names::There {
         holder,
         noun: ("operation", "operations"),
-        names: &operation_keys(proof),
+        names: &keys,
         list: Some(format!("ob show {}", copyable(doc))),
     }
     .fallback_marked(|key| unbound(proof, key).then_some("no binding"));
@@ -700,7 +704,7 @@ fn unbound(proof: &ConformantDocument, key: &str) -> bool {
         .is_none_or(|op| op.bindings().is_empty())
 }
 /// Each operation's key, in document order, as spelled.
-fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {
+fn operation_keys(proof: &ConformantDocument) -> Vec<std::borrow::Cow<'_, str>> {
     let root = proof.document().value().view();
     root.get("operations")
         .and_then(|ops| ops.members())
@@ -1098,14 +1102,14 @@ impl<'a> StartingContext<'a> {
                             --context @FILE for this call. Use an empty object to accept \
                             the binding's defaults";
         let source = binding.source_key();
-        if store::Store::has_marker_for_call(doc, source, &self.deadline.waiting_for_lock)
+        if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting_for_lock)
             .await
             .map_err(|error| error.hint(HINT))?
         {
             let message = format!(
                 "native references prevent ob from using saved context for source {}. \
                  The destination is uncertain, nothing sent",
-                text::visible(source)
+                text::visible(&source)
             );
             return Err(crate::native::unsupported(message).hint(HINT.into()).into());
         }
@@ -1167,7 +1171,7 @@ impl<'a> StartingContext<'a> {
                 } else if let Some(key) = self.key_for_lookup(binding).await? {
                     match self.lookup(&key).await? {
                         store::Lookup::Found(found) => {
-                            Some(found.for_operation(binding.operation_key())?)
+                            Some(found.for_operation(&binding.operation_key())?)
                         }
                         _ => None,
                     }
@@ -1205,7 +1209,7 @@ async fn select<'a, 'ctx: 'a>(
     }
     if named.is_empty()
         && let [binding] = bindings.as_slice()
-        && let Some(provider) = registry.for_invoke(binding.source().kind())
+        && let Some(provider) = registry.for_invoke(&binding.source().kind())
         && let Some(reason) = context.unavailable(binding, provider, false).await?
     {
         let mut error = Error::new(
@@ -1226,7 +1230,7 @@ async fn select<'a, 'ctx: 'a>(
     } else if bindings.len() > 1
         && bindings
             .iter()
-            .any(|b| registry.can_act_on(b.source().kind()))
+            .any(|b| registry.can_act_on(&b.source().kind()))
     {
         let mut candidates = Candidates::default();
         for binding in bindings {
@@ -1275,10 +1279,10 @@ async fn select<'a, 'ctx: 'a>(
                 error
             })?
     };
-    let provider = registry.for_invoke(binding.source().kind());
+    let provider = registry.for_invoke(&binding.source().kind());
     opts.selected_binding.set(Some(SelectedBinding {
         key: binding.key().to_owned(),
-        source: binding.source_key().to_owned(),
+        source: binding.source_key().into_owned(),
         diagnostic: provider
             .filter(|_| opts.json)
             .and_then(|p| p.binding_diagnostic(&binding)),
@@ -1365,7 +1369,7 @@ async fn execute(
             async {
                 if context.is_none() && opts.context.is_none() && call.stored.get().is_none() {
                     kinds::Exchange::unconfigured_source(
-                        call.binding.source_key(),
+                        &call.binding.source_key(),
                         call.other_entry.get(),
                         stored_for_other_document(call.lookup_key.clone()),
                     );
@@ -1579,7 +1583,10 @@ fn named_bindings(
             named.push(name.clone());
             continue;
         }
-        let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
+        let through: Vec<_> = all
+            .iter()
+            .filter(|b| b.source_key() == name.as_str())
+            .collect();
         match through[..] {
             [one] => named.push(one.key().to_owned()),
             [_, _, ..] => {
@@ -1692,7 +1699,7 @@ fn selection_error(
                 format!(
                     "{} is a binding of {}, not of {key}",
                     text::visible(name),
-                    text::visible(other.operation_key())
+                    text::visible(&other.operation_key())
                 ),
             );
             // The next step is the call through the operation's own
@@ -1712,10 +1719,11 @@ fn selection_error(
         );
         // --binding takes a binding's key or its source's key (choice 65),
         // so a close match is looked for among both, bindings first.
+        let sources: Vec<_> = all.iter().map(|b| b.source_key()).collect();
         let mut names: Vec<&str> = all.iter().map(Binding::key).collect();
-        for b in &all {
-            if !names.contains(&b.source_key()) {
-                names.push(b.source_key());
+        for source in &sources {
+            if !names.contains(&source.as_ref()) {
+                names.push(source);
             }
         }
         if let Some(key) = crate::names::closest(name, names) {
@@ -1768,7 +1776,7 @@ fn selection_error(
                 format!(
                     "this ob cannot invoke {}, whose kind is {}",
                     text::visible(one.key()),
-                    text::visible(one.source().kind())
+                    text::visible(&one.source().kind())
                 )
             } else {
                 details = binding_rows(registry, tried);
@@ -1828,7 +1836,7 @@ impl Unavailable {
 
     fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
         let key = binding.key().to_owned();
-        let source = binding.source_key().to_owned();
+        let source = binding.source_key().into_owned();
         let location = || {
             Some(
                 binding
@@ -1836,7 +1844,7 @@ impl Unavailable {
                     .data()?
                     .get("location")?
                     .as_str()?
-                    .to_owned(),
+                    .into_owned(),
             )
         };
         match check {
@@ -1885,10 +1893,12 @@ impl Unavailable {
     fn repair(&self, doc: &str) -> String {
         self.hint(doc).unwrap_or_else(|| {
             let source = match self {
-                Self::Problem { source, .. } | Self::Uncallable { source, .. } => source,
+                Self::Problem { source, .. } | Self::Uncallable { source, .. } => {
+                    std::borrow::Cow::Borrowed(source.as_str())
+                }
                 Self::Unsupported(binding) => binding.source_key(),
             };
-            crate::sources::check_source_hint(doc, source)
+            crate::sources::check_source_hint(doc, &source)
         })
     }
 
@@ -2023,7 +2033,7 @@ fn problem_location(problem: &kinds::BindingProblem, message: &str) -> Option<St
 
 fn invoke_provider<'a>(registry: &'a Registry, binding: &Binding) -> Option<&'a Provider> {
     registry
-        .for_invoke(binding.source().kind())
+        .for_invoke(&binding.source().kind())
         .filter(|provider| provider.invoker().is_some())
 }
 
@@ -2031,7 +2041,7 @@ fn unsupported_binding(binding: &Binding) -> String {
     format!(
         "this ob cannot invoke {}, whose kind is {}",
         text::visible(binding.key()),
-        text::visible(binding.source().kind())
+        text::visible(&binding.source().kind())
     )
 }
 
@@ -2040,7 +2050,7 @@ const KIND_HINT: &str = "ob kind shows the kinds this ob supports, and for what"
 fn unsupported_problem(binding: &Binding) -> crate::json::Json {
     use crate::json::Json;
     let source = binding.source_key();
-    let pointer = format!("/sources/{}/kind", challenge::token(source));
+    let pointer = format!("/sources/{}/kind", challenge::token(&source));
     Json::Object(vec![
         (
             "location",
@@ -2195,7 +2205,7 @@ fn no_call_hint(err: &mut Error, registry: &Registry, op: &Operation, opts: &Opt
         let unsupported = op
             .bindings()
             .iter()
-            .any(|b| !registry.can_act_on(b.source().kind()));
+            .any(|b| !registry.can_act_on(&b.source().kind()));
         err.hints.push(if unsupported {
             KIND_HINT.into()
         } else {
@@ -2222,7 +2232,7 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
                 notes.push("deprecated".into());
             }
             if let Some(id) = registry
-                .for_invoke(source.kind())
+                .for_invoke(&source.kind())
                 .map(Provider::origin)
                 .filter(|id| *id != "built-in")
             {
@@ -2231,7 +2241,7 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
             [
                 text::visible(b.key()).into_owned(),
                 text::visible(source.key()).into_owned(),
-                text::visible(source.kind()).into_owned(),
+                text::visible(&source.kind()).into_owned(),
                 notes.join(", "),
             ]
         })
@@ -2506,12 +2516,13 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
             .filter(|r| !matches!(r, Unavailable::Unsupported(_)))
             .map(|r| r.describe(false)),
     );
+    let used_source = used.source_key();
     for b in candidates.callable {
         err.report.candidates.push(b.key().to_owned());
         err.hints.push(format!(
             "{} calls it through source {}",
-            opts.retry_after(&b, std::iter::once(used.source_key())),
-            text::visible(b.source_key())
+            opts.retry_after(&b, std::iter::once(&*used_source)),
+            text::visible(&b.source_key())
         ));
     }
 }
@@ -2542,7 +2553,7 @@ impl Call<'_> {
                 format!(
                     "ob context set {} {} - stores it{replaced}, or --context @FILE gives it for one call",
                     copyable(self.opts.doc),
-                    text::shell(self.binding.source_key())
+                    text::shell(&self.binding.source_key())
                 )
             }
         };
@@ -2681,7 +2692,8 @@ impl Call<'_> {
     /// Why stored context was not used, when the store holds some for the
     /// source: a reason, so a detail line under the error (STYLE S2).
     fn other_entry_note(&self, provided: bool) -> Option<String> {
-        let source = text::visible(self.binding.source_key());
+        let key = self.binding.source_key();
+        let source = text::visible(&key);
         (!provided && self.other_entry.get()).then(|| {
             format!(
                 "the context stored for {source} was acquired when {source} had a different kind or data, so this call does not use it"
@@ -2703,7 +2715,7 @@ impl Call<'_> {
         format!(
             "ob context set {} {} --operation {} -",
             copyable(self.opts.doc),
-            text::shell(self.binding.source_key()),
+            text::shell(&self.binding.source_key()),
             text::shell(&self.operation)
         )
     }
@@ -2730,7 +2742,7 @@ impl Call<'_> {
         format!(
             "ob context set {} {} -",
             copyable(self.opts.doc),
-            text::shell(self.binding.source_key())
+            text::shell(&self.binding.source_key())
         )
     }
     fn choice_only(&self, ch: &ContextChallenge) -> bool {
@@ -2768,26 +2780,23 @@ impl Call<'_> {
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
         let source = self.binding.source();
-        let describe = DescribeKindRequest::new(source.kind())
+        let kind = source.kind();
+        let describe = DescribeKindRequest::new(&*kind)
             .map_err(|_| Error::usage("cannot describe source kind"))?;
         let desc = self
             .provider
             .descriptor()
             .describe_kind(describe, control.clone())
             .await;
-        let invoke = invocation_disclosure(
-            source.kind(),
-            self.binding.key(),
-            self.provider.origin(),
-            desc,
-        )?;
+        let invoke =
+            invocation_disclosure(&kind, self.binding.key(), self.provider.origin(), desc)?;
         if invoke.executes() {
             let sentence: Vec<_> = invoke.description().utf16_units().collect();
             let sentence = String::from_utf16_lossy(&sentence);
             writeln!(
                 crate::output::stderr(),
                 "{}",
-                prompt::disclosure(self.provider, "call", self.binding.source_key(), &sentence)
+                prompt::disclosure(self.provider, "call", &self.binding.source_key(), &sentence)
             )?;
             let answer = if self.opts.yes {
                 true
@@ -2967,15 +2976,13 @@ impl Call<'_> {
         binding: &str,
         challenge: Option<&ContextChallenge>,
     ) -> Result<()> {
-        let raw = challenge
-            .map(|c| c.value().value().text())
-            .unwrap_or("null");
+        let raw = challenge.map(|c| c.value().value().text());
         // Keep the exact challenge, compacting only when its whitespace would split the report.
-        let value = carrier(raw);
+        let value = carrier(raw.as_deref().unwrap_or("null"));
         let answer = format!(
             "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}\n",
             quoted(binding),
-            quoted(self.binding.source_key())
+            quoted(&self.binding.source_key())
         );
         self.deadline.checkpoint().await;
         // A reader that went away leaves the answer's status.
@@ -3083,13 +3090,11 @@ impl Call<'_> {
     /// Why the binding cannot proceed: one sentence for invoke and
     /// --preflight alike (STYLE S4), with the producer's message after it.
     fn needs(&self, ch: &ContextChallenge, refused: bool) -> String {
-        let source = text::visible(self.binding.source_key());
+        let key = self.binding.source_key();
+        let source = text::visible(&key);
         let b = text::visible(self.binding.key());
-        let message = text::visible(
-            ch.message()
-                .as_str()
-                .unwrap_or("the binding requires context"),
-        );
+        let message = ch.message().as_str();
+        let message = text::visible(message.as_deref().unwrap_or("the binding requires context"));
         match self.provider.origin() {
             id if id != "built-in" => format!(
                 "delegate {} needs context for {source} to invoke {b}: {message}",
@@ -3105,7 +3110,7 @@ impl Call<'_> {
         format!(
             "configure context for delegate {} and source {}",
             text::visible(id),
-            text::visible(self.binding.source_key())
+            text::visible(&self.binding.source_key())
         )
     }
     /// --preflight's answer when the binding knows it will ask for context ob
@@ -3134,7 +3139,7 @@ impl Call<'_> {
                 format!(
                     "supply it with ob context set {} {} - (an object the schema above describes{replaced}), or for one call with --context @FILE",
                     copyable(self.opts.doc),
-                    text::shell(self.binding.source_key())
+                    text::shell(&self.binding.source_key())
                 )
             }
         };
@@ -3353,7 +3358,14 @@ impl Call<'_> {
                 std::iter::empty(),
             )?;
             let next = answer.value;
-            if next.value().value().at(place).and_then(|v| v.as_str()) != Some(access) {
+            if next
+                .value()
+                .value()
+                .at(place)
+                .and_then(|v| v.as_str())
+                .as_deref()
+                != Some(access)
+            {
                 return None;
             }
             // The schema permits strings the kind can still refuse to send.
@@ -3516,7 +3528,7 @@ impl Call<'_> {
             Some(reason) => writeln!(
                 crate::output::stderr(),
                 "{b} needs {need}; {from} says: {}",
-                text::visible(reason)
+                text::visible(&reason)
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs {need}")?,
         }
@@ -3536,7 +3548,7 @@ impl Call<'_> {
             writeln!(
                 crate::output::stderr(),
                 "  what you enter for source {} goes to {from}, for this attempt only",
-                text::visible(self.binding.source_key())
+                text::visible(&self.binding.source_key())
             )?;
         }
         // An answer made of what ob holds that the binding was given and
@@ -3692,7 +3704,7 @@ pub(crate) async fn refresh_preflight(
     use openbindings_invocation::BindingInvoker;
     let invoker = provider.invoker()?;
     let mut context = record
-        .map(|r| r.for_operation(binding.operation_key()))
+        .map(|r| r.for_operation(&binding.operation_key()))
         .transpose()
         .ok()?;
     let mut held = Held {
@@ -3761,7 +3773,7 @@ impl Advice<'_> {
         };
         format!(
             "ob source pull {doc} {}",
-            text::shell(self.call.binding.source_key())
+            text::shell(&self.call.binding.source_key())
         )
     }
 
@@ -3806,7 +3818,8 @@ impl kinds::CallHints for Advice<'_> {
                 .is_some_and(|given| given.to_owned().semantic_eq(&value) == Some(true))
         };
         let opts = self.call.opts;
-        let source = text::shell(self.call.binding.source_key());
+        let key = self.call.binding.source_key();
+        let source = text::shell(&key);
         let doc = copyable(opts.doc);
         let from = if supplied(self.initial_context) && opts.context.is_some() {
             "--context".into()
@@ -3833,7 +3846,8 @@ impl kinds::CallHints for Advice<'_> {
             return None;
         }
         let doc = copyable(self.call.opts.doc);
-        let source = text::shell(self.call.binding.source_key());
+        let key = self.call.binding.source_key();
+        let source = text::shell(&key);
         let repair = self.call.set_stores(None, true);
         Some(format!(
             "correct {} in the replacement. {repair}. Or ob context remove {doc} {source} removes the stored object",
@@ -3853,7 +3867,7 @@ impl kinds::CallHints for Advice<'_> {
             format!(
                 "ob source add {} {}",
                 text::hint_document(doc),
-                text::shell(self.call.binding.source_key())
+                text::shell(&self.call.binding.source_key())
             )
         })
     }
@@ -3872,7 +3886,7 @@ impl kinds::CallHints for Advice<'_> {
     fn source_location(&self, member: &str) -> Option<String> {
         let data = self.call.binding.source().data()?;
         let location = data.get(member)?.as_str()?;
-        obi::is_url(location).then(|| text::hint_url(location).into_owned())
+        obi::is_url(&location).then(|| text::hint_url(&location).into_owned())
     }
 }
 /// What ob holds makes of a challenge, unasked ([Call::unasked]).
@@ -3900,12 +3914,12 @@ fn changed(held: openbindings::JsonRef<'_>, answer: openbindings::JsonRef<'_>) -
         let Some(name) = member.name.as_str() else {
             continue;
         };
-        let Some(given) = answer.get(name) else {
+        let Some(given) = answer.get(&name) else {
             continue;
         };
         if let Some(below) = changed(member.value, given) {
             return Some(match below.is_empty() {
-                true => name.to_owned(),
+                true => name.into_owned(),
                 false => format!("{name}.{below}"),
             });
         }
@@ -4044,9 +4058,11 @@ fn terminal(
     } else {
         sentence
     };
-    let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
-        .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
-        .filter(|_| answered.is_none());
+    let relayed = (e
+        .data()
+        .and_then(|d| d.view().as_str().map(std::borrow::Cow::into_owned)))
+    .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
+    .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
         None => sentence,
@@ -4233,7 +4249,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         let binding = || binding_member(opts.first_binding.take().and(binding.clone()).as_deref());
         match event {
             Some(OutputEvent::Output(v)) => {
-                let value = text::compact(v.text());
+                let value = text::compact(&v.text());
                 advice.call.deadline.checkpoint().await;
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
@@ -4490,7 +4506,7 @@ mod tests {
         assert_eq!(which(key, r#"{"key":"wrong"}"#), Some(String::new()));
         let fixture = include_str!("../../tests/fixtures/service-challenge.json");
         let tasks = JsonValue::parse(fixture.trim_end()).unwrap();
-        let tasks = tasks.view().get("schema").unwrap().text().to_owned();
+        let tasks = tasks.view().get("schema").unwrap().text().into_owned();
         assert_eq!(
             which(&tasks, r#"{"region":"eu","zone":"a"}"#),
             Some(", which lacks accessToken or apiKey, and holds region and zone, members this challenge does not ask for".into())

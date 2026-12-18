@@ -10,7 +10,7 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
             let base = data
                 .get("location")
                 .and_then(JsonRef::as_str)
-                .and_then(|s| reqwest::Url::parse(s).ok());
+                .and_then(|s| reqwest::Url::parse(&s).ok());
             Some((embedded(data)?, base))
         })
     });
@@ -37,14 +37,15 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
             };
             // OA31-129 compares the exact canonical origin. Other member
             // names cannot establish a destination and may contain userinfo.
-            if !url::Url::parse(origin).is_ok_and(|u| {
-                matches!(u.scheme(), "http" | "https") && u.origin().ascii_serialization() == origin
+            if !url::Url::parse(&origin).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.origin().ascii_serialization() == *origin
             }) {
                 continue;
             }
             let kept_matches = |servers: &Servers| {
                 kept.as_ref().is_some_and(|url| {
-                    matches_origin(url, None, servers.1.as_ref(), origin) == Some(true)
+                    matches_origin(url, None, servers.1.as_ref(), &origin) == Some(true)
                 })
             };
             if kept_matches(after) {
@@ -54,7 +55,7 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
                 server_offers(
                     description,
                     targets,
-                    |url, vars| matches_origin(url, vars, base.as_ref(), origin),
+                    |url, vars| matches_origin(url, vars, base.as_ref(), &origin),
                     |url, vars| {
                         let expanded = default_server_url(url.to_owned(), vars);
                         reqwest::Url::options()
@@ -79,7 +80,7 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
                 } else {
                     choices.into_iter().collect::<Vec<_>>().join(" or ")
                 };
-                let member = super::super::explanation::pointer_key(origin);
+                let member = super::super::explanation::pointer_key(&origin);
                 warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {offered}. Review /credentials/{member}"));
             }
         }
@@ -93,15 +94,16 @@ type Servers = (OpenApi, Option<reqwest::Url>);
 /// prevent an absolute authority from identifying the credential origin.
 fn kept_url(server: JsonRef<'_>) -> Option<String> {
     if let Some(base) = server.get("baseUrl") {
-        return Some(reqwest::Url::parse(base.as_str()?).ok()?.to_string());
+        return Some(reqwest::Url::parse(&base.as_str()?).ok()?.to_string());
     }
-    let mut rest = server.get("url")?.as_str()?;
+    let url = server.get("url")?.as_str()?;
+    let mut rest: &str = &url;
     let mut expanded = String::new();
     while let Some((literal, tail)) = rest.split_once('{') {
         let (name, after) = tail.split_once('}')?;
         expanded.push_str(literal);
         if let Some(value) = server.get("variables").and_then(|vars| vars.get(name)) {
-            expanded.push_str(value.as_str()?);
+            expanded.push_str(&value.as_str()?);
         } else {
             expanded.push('{');
             expanded.push_str(name);
@@ -127,11 +129,11 @@ fn removed_server(
         let matches = |url: &str, vars: Option<&Value>| {
             if field == "url" {
                 Some(
-                    without_slash(url) == without_slash(held)
+                    without_slash(url) == without_slash(&held)
                         && admits_variables(vars, server.get("variables")),
                 )
             } else {
-                matches_base(url, vars, base.as_ref(), held)
+                matches_base(url, vars, base.as_ref(), &held)
             }
         };
         server_offers(description, targets, matches, |url, _| {
@@ -149,7 +151,7 @@ fn removed_server(
     }
     Some(format!(
         "the kept server.{field} is {}, but the new description offers {}",
-        text::public_url(held),
+        text::public_url(&held),
         choices.into_iter().collect::<Vec<_>>().join(" or ")
     ))
 }
@@ -219,7 +221,7 @@ fn server_offers(
             .filter_map(|binding| {
                 let path = binding.get("path")?.as_str()?;
                 let method = super::binding_method(*binding)?.1;
-                Some(inherited(description.operation(path, method).ok()?))
+                Some(inherited(description.operation(&path, method).ok()?))
             })
             .collect(),
         None => description.operations().map(inherited).collect(),
@@ -269,11 +271,12 @@ fn admits_variables(declared: Option<&Value>, supplied: Option<JsonRef<'_>>) -> 
         .into_iter()
         .flat_map(|s| s.members().into_iter().flatten())
         .all(|member| {
-            let variable = member.name.as_str().and_then(|name| declared?.get(name));
+            let variable = member.name.as_str().and_then(|name| declared?.get(&name));
             variable.is_some_and(|v| {
                 v.get("enum").is_none_or(|values| {
+                    let supplied = member.value.as_str();
                     values.elements().is_some_and(|mut values| {
-                        values.any(|value| value.as_str() == member.value.as_str())
+                        values.any(|value| value.as_str() == supplied.as_deref())
                     })
                 })
             })

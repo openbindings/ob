@@ -94,7 +94,10 @@ impl From<WriteError> for SendFailure {
 fn decode(value: &JsonValue) -> Result<OutputEvent, InvocationError> {
     let fail = InvocationError::frame_protocol;
     let fields = value.view().members().ok_or_else(fail)?.len();
-    match (value.get("kind").and_then(|v| v.as_str()), fields) {
+    match (
+        value.get("kind").and_then(|v| v.as_str()).as_deref(),
+        fields,
+    ) {
         (Some("input_closed"), 1) => Ok(OutputEvent::InputClosed),
         (Some("complete"), 1) => Ok(OutputEvent::Complete),
         (Some("output"), 2) => Ok(OutputEvent::Output(

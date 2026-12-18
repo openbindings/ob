@@ -219,8 +219,8 @@ impl Chains {
             }
             line.push_str(&coordinate(uri, &at));
             if let Some(reference) = value.get("$ref").and_then(|v| v.as_str()) {
-                fields.push(("ref", Json::string(reference)));
                 line.push_str(&format!(" -> {reference} "));
+                fields.push(("ref", Json::string(reference)));
             }
             sites.push(Json::Line(fields));
             if self.bytes + line.len() > Limits::default().max_pointer_bytes
@@ -275,7 +275,7 @@ impl Chains {
                 {
                     for item in examples {
                         if let Some(ex) = item.name.as_str()
-                            && let Some(path) = a.chain(Entry::Example(key, ex))
+                            && let Some(path) = a.chain(Entry::Example(key, &ex))
                             && !result.add(&format!("{name}/examples/{ex}"), &path)
                         {
                             return result;

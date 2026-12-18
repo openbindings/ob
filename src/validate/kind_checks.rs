@@ -197,20 +197,20 @@ impl Checks {
             .build()?;
         // In document order, as every list ob prints (the SDK's are sorted).
         let sources: Vec<_> = keys(doc, "sources")
-            .filter_map(|key| doc.source(key))
+            .filter_map(|key| doc.source(&key))
             .collect();
         let bindings: Vec<_> = keys(doc, "bindings")
-            .filter_map(|key| doc.binding(key))
+            .filter_map(|key| doc.binding(&key))
             .collect();
         let entries = sources
             .iter()
-            .map(|s| ("source", s.key(), s.kind().to_owned(), s.value(), None))
+            .map(|s| ("source", s.key(), s.kind().into_owned(), s.value(), None))
             .chain(bindings.iter().map(|b| {
                 let source = b.source();
                 (
                     "binding",
                     b.key(),
-                    source.kind().to_owned(),
+                    source.kind().into_owned(),
                     b.value(),
                     Some((source.key().to_owned(), source.data())),
                 )
@@ -327,7 +327,10 @@ impl Checks {
                                         .as_ref()
                                         .and_then(|data| data.get("location")?.as_str());
                                     let hint = crate::sources::source_repair_hint(
-                                        remedy, argument, source, location,
+                                        remedy,
+                                        argument,
+                                        source,
+                                        location.as_deref(),
                                     );
                                     if !checks.hints.contains(&hint) {
                                         checks.hints.push(hint);
@@ -432,7 +435,7 @@ impl Checks {
                                     source.as_ref(),
                                     &data.to_owned(),
                                     doc.document().value().view(),
-                                    operation,
+                                    &operation,
                                 )
                             })
                         {
@@ -507,7 +510,7 @@ impl Checks {
                 && issues.iter().any(|issue| issue.remedy.is_some())
                 && let Some(source) = entry.get("source").and_then(JsonRef::as_str)
             {
-                let hint = crate::sources::check_source_hint(argument, source);
+                let hint = crate::sources::check_source_hint(argument, &source);
                 if !checks.hints.contains(&hint) {
                     checks.hints.push(hint);
                 }
@@ -821,7 +824,10 @@ fn failures<'a>(data: JsonRef<'a>, problems: &[ValueProblem]) -> Vec<(JsonRef<'a
 }
 
 /// The keys of one of the document's maps, in document order.
-fn keys<'a>(doc: &'a ConformantDocument, map: &str) -> impl Iterator<Item = &'a str> {
+fn keys<'a>(
+    doc: &'a ConformantDocument,
+    map: &str,
+) -> impl Iterator<Item = std::borrow::Cow<'a, str>> {
     doc.document()
         .value()
         .get(map)

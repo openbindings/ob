@@ -270,16 +270,19 @@ impl Source {
                     .get_or_init(|| {
                         // The source check already applied the kind's YAML admission rules.
                         let location = data.get("location").and_then(JsonRef::as_str);
-                        let document =
-                            super::description::parse(text.as_bytes(), location, &super::options())
-                                .ok()?;
+                        let document = super::description::parse(
+                            text.as_bytes(),
+                            location.as_deref(),
+                            &super::options(),
+                        )
+                        .ok()?;
                         document.root().get("paths")
                     })
                     .as_ref()
-                    .is_some_and(|paths| paths.get(path).is_some()),
+                    .is_some_and(|paths| paths.get(&path).is_some()),
                 None => document
                     .get("paths")
-                    .and_then(|paths| paths.get(path))
+                    .and_then(|paths| paths.get(&path))
                     .is_some(),
             }
         });
@@ -307,7 +310,7 @@ impl Checks {
         };
         // Keep the owner while using its bytes as an identity.
         if !self.document.as_ref().is_some_and(|cached| {
-            std::ptr::eq(cached.document().as_bytes(), document.document().as_bytes())
+            super::same_bytes(cached.document().as_bytes(), document.document().as_bytes())
         }) {
             self.document = Some(document.clone());
             self.sources.clear();

@@ -458,7 +458,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     );
     assert_eq!(
         reported,
-        serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
+        serde_json::from_slice::<Value>(&d.value().value().bytes()).unwrap()
     );
     for role in ["check", "pull", "invoke"] {
         assert_eq!(reported[role]["executes"], false);
@@ -532,7 +532,7 @@ fn versioned_reports_validate_real_values() {
     for report in [&listing, &descriptor, &none] {
         assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
         // Every report ends with its run's warnings (choice 76).
-        let mut without: Value = serde_json::from_str(report.text()).unwrap();
+        let mut without: Value = serde_json::from_str(&report.text()).unwrap();
         without.as_object_mut().unwrap().remove("warnings").unwrap();
         assert!(!schema_accepts(
             JsonValue::parse(schema).unwrap(),
@@ -540,7 +540,7 @@ fn versioned_reports_validate_real_values() {
         ));
     }
     // A listing marks a preview kind, and no other.
-    let mut unmarked: Value = serde_json::from_str(listing.text()).unwrap();
+    let mut unmarked: Value = serde_json::from_str(&listing.text()).unwrap();
     unmarked["kinds"][0]["preview"] = json!(false);
     assert!(!schema_accepts(
         JsonValue::parse(schema).unwrap(),

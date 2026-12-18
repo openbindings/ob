@@ -35,7 +35,7 @@ fn string(value: JsonRef<'_>) -> std::result::Result<String, Reason> {
     }) {
         return Err("a string contains a Unicode noncharacter");
     }
-    serde_json::to_string(s).map_err(|_| "cannot serialize a string")
+    serde_json::to_string(&*s).map_err(|_| "cannot serialize a string")
 }
 
 /// serde_json supplies shortest round-trippable binary64 digits. Place the
@@ -106,7 +106,7 @@ pub(super) fn render(root: &JsonValue, source: &Loaded) -> Result<String> {
             Token::Value(v) => v,
         };
         match v.kind() {
-            JsonKind::Null | JsonKind::Boolean => out.push_str(v.text()),
+            JsonKind::Null | JsonKind::Boolean => out.push_str(&v.text()),
             JsonKind::String => out.push_str(&string(v).map_err(|r| refused_at(r, v, source))?),
             JsonKind::Number => out.push_str(&number(v).map_err(|r| refused_at(r, v, source))?),
             JsonKind::Array => {

@@ -93,20 +93,29 @@ impl From<io::Error> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 fn field<'a>(v: JsonRef<'a>, key: &str) -> Option<&'a str> {
-    v.get(key)?.as_str()
+    v.get(key)?.as_str().map(parsed)
 }
 fn members(v: Option<JsonRef<'_>>) -> impl Iterator<Item = (&str, JsonRef<'_>)> {
     v.and_then(|v| v.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+        .filter_map(|m| Some((crate::validate::member_name(m.name.as_str())?, m.value)))
 }
 fn strings<'a>(v: JsonRef<'a>, key: &str) -> impl Iterator<Item = &'a str> {
     v.get(key)
         .and_then(|x| x.elements())
         .into_iter()
         .flatten()
-        .filter_map(|x| x.as_str())
+        .filter_map(|x| x.as_str().map(parsed))
+}
+/// A string of the document ob parsed from its text, which every part shown
+/// is: the SDK lends each string it parsed, and owns only the Base64 of a
+/// value built from native bytes, which no parsed document holds.
+fn parsed(text: std::borrow::Cow<'_, str>) -> &str {
+    match text {
+        std::borrow::Cow::Borrowed(text) => text,
+        std::borrow::Cow::Owned(_) => unreachable!("a parsed document's strings are borrowed"),
+    }
 }
 /// The document operand of a command a hint gives: `-` is `<obi>`, since the
 /// document on standard input is not there to read again (spine, R7).
@@ -174,5 +183,5 @@ fn words<'a>(items: impl IntoIterator<Item = &'a str>, empty: &str) -> String {
 
 /// A compact spelling for a value in a text table.
 fn compact(value: JsonRef<'_>) -> String {
-    text::compact(value.text())
+    text::compact(&value.text())
 }

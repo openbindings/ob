@@ -122,11 +122,11 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
     if arg(m, "kind").is_some_and(|named| named != kind) {
         return Err(Error::usage(format!(
             "the selected source has kind {}; omit --kind to use it",
-            text::visible(kind)
+            text::visible(&kind)
         )));
     }
     Ok(Some(Source {
-        kind: kind.to_owned(),
+        kind: kind.into_owned(),
         data: entry.get("data").map(|v| v.to_owned()),
         warnings: vec![],
     }))
@@ -228,6 +228,7 @@ pub(super) fn ingest(
     let mut redirect = None;
     let mut html_page = None;
     let chosen = arg(m, "location");
+    let kept = prior.and_then(|source| source.get("kind")?.as_str());
     for reader in readers {
         if let Some(location) = chosen
             && let Err(reason) = reader.check_location(location)
@@ -268,7 +269,7 @@ pub(super) fn ingest(
             redirected: bytes.redirected.as_deref(),
             key: one(m, "key"),
             named,
-            kept: prior.and_then(|source| source.get("kind")?.as_str()),
+            kept: kept.as_deref(),
             dry_run: preview(m),
             hints: &hints,
         };
@@ -285,7 +286,7 @@ pub(super) fn ingest(
                             source
                                 .get("kind")
                                 .and_then(JsonRef::as_str)
-                                .and_then(|kind| builtins.get(kind))
+                                .and_then(|kind| builtins.get(&kind))
                                 .and_then(Provider::description_reader)
                                 .is_some_and(|old| std::rc::Rc::ptr_eq(old, &reader))
                         })
@@ -302,11 +303,11 @@ pub(super) fn ingest(
                         crate::kinds::SourceNote::new(format!(
                             "replacing source {} from {origin} {action} its recorded location {}",
                             text::visible(input.key),
-                            text::public_url(old_url)
+                            text::public_url(&old_url)
                         ))
                         .hints(vec![format!(
                             "to retain that location, give --location {}",
-                            text::hint_url(old_url)
+                            text::hint_url(&old_url)
                         )]),
                     );
                 }

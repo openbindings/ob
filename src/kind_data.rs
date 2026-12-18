@@ -152,7 +152,11 @@ impl KindSchema {
         depth: usize,
     ) -> Option<Vec<ValueProblem>> {
         let members = node.members()?.collect::<Vec<_>>();
-        let has = |name: &str| members.iter().any(|m| m.name.as_str() == Some(name));
+        let has = |name: &str| {
+            members
+                .iter()
+                .any(|m| m.name.as_str().as_deref() == Some(name))
+        };
         let mut aimed = forms.elements()?.filter(|form| {
             let required = required(*form);
             !required.is_empty() && required.iter().all(|name| has(name))
@@ -185,7 +189,7 @@ fn parent(at: &Pointer) -> Option<Pointer> {
 }
 
 /// The members a form requires, in its order.
-fn required(form: JsonRef<'_>) -> Vec<&str> {
+fn required(form: JsonRef<'_>) -> Vec<std::borrow::Cow<'_, str>> {
     form.get("required")
         .and_then(|r| r.elements())
         .into_iter()
@@ -205,7 +209,7 @@ fn forms_message(code: &str, forms: JsonRef<'_>, node: JsonRef<'_>) -> Option<St
             match (members.is_empty(), title) {
                 (false, Some(title)) => format!("{members} ({title})"),
                 (false, None) => members,
-                (true, Some(title)) => title.to_owned(),
+                (true, Some(title)) => title.into_owned(),
                 (true, None) => "a form with no required member".to_owned(),
             }
         })

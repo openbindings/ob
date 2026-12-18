@@ -5417,7 +5417,7 @@ fn a_pull_writes_additions_in_the_order_its_report_lists_them() {
             .and_then(|v| v.members())
             .into_iter()
             .flatten()
-            .filter_map(|m| m.name.as_str().map(str::to_owned))
+            .filter_map(|m| m.name.as_str().map(std::borrow::Cow::into_owned))
             .collect()
     };
     assert_eq!(keys("operations"), ["op", "zeta", "alpha"]);

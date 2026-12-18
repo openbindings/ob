@@ -7,6 +7,7 @@
 //! when a pull points an operation back at the name its source gives a
 //! schema: `changes anyOf: $ref #/schemas/StockItem becomes #/schemas/Item`.
 use openbindings::JsonRef;
+use std::borrow::Cow;
 
 /// The changes from `old` to `new`, each a short phrase, in the order a
 /// reader meets them: required members, properties, then other keywords.
@@ -21,7 +22,7 @@ pub(super) fn schema(old: Option<JsonRef<'_>>, new: Option<JsonRef<'_>>) -> Vec<
     }
 }
 
-fn keys(schema: JsonRef<'_>) -> Vec<&str> {
+fn keys(schema: JsonRef<'_>) -> Vec<Cow<'_, str>> {
     schema
         .members()
         .into_iter()
@@ -30,7 +31,7 @@ fn keys(schema: JsonRef<'_>) -> Vec<&str> {
         .filter(|k| !super::proposal::is_annotation(k))
         .collect()
 }
-fn strings(value: Option<JsonRef<'_>>) -> Vec<&str> {
+fn strings(value: Option<JsonRef<'_>>) -> Vec<Cow<'_, str>> {
     value
         .and_then(JsonRef::elements)
         .into_iter()
@@ -38,7 +39,7 @@ fn strings(value: Option<JsonRef<'_>>) -> Vec<&str> {
         .filter_map(JsonRef::as_str)
         .collect()
 }
-fn names(value: Option<JsonRef<'_>>) -> Vec<&str> {
+fn names(value: Option<JsonRef<'_>>) -> Vec<Cow<'_, str>> {
     value
         .and_then(JsonRef::members)
         .into_iter()
@@ -50,8 +51,16 @@ fn names(value: Option<JsonRef<'_>>) -> Vec<&str> {
 fn object(old: JsonRef<'_>, new: JsonRef<'_>) -> Vec<String> {
     let mut phrases = Vec::new();
     let (r0, r1) = (strings(old.get("required")), strings(new.get("required")));
-    let dropped: Vec<_> = r0.iter().copied().filter(|r| !r1.contains(r)).collect();
-    let gained: Vec<_> = r1.iter().copied().filter(|r| !r0.contains(r)).collect();
+    let dropped: Vec<&str> = r0
+        .iter()
+        .filter(|r| !r1.contains(r))
+        .map(|r| &**r)
+        .collect();
+    let gained: Vec<&str> = r1
+        .iter()
+        .filter(|r| !r0.contains(r))
+        .map(|r| &**r)
+        .collect();
     // One required member traded for another reads as a rename.
     let renamed = match (dropped.as_slice(), gained.as_slice()) {
         ([a], [b]) => {
@@ -71,23 +80,25 @@ fn object(old: JsonRef<'_>, new: JsonRef<'_>) -> Vec<String> {
     let (p0, p1) = (old.get("properties"), new.get("properties"));
     let (n0, n1) = (names(p0), names(p1));
     let (from, to) = renamed.unzip();
-    let added: Vec<_> = n1
+    let added: Vec<&str> = n1
         .iter()
-        .copied()
-        .filter(|k| !n0.contains(k) && to != Some(*k))
+        .filter(|k| !n0.contains(k))
+        .map(|k| &**k)
+        .filter(|k| to != Some(*k))
         .collect();
-    let removed: Vec<_> = n0
+    let removed: Vec<&str> = n0
         .iter()
-        .copied()
-        .filter(|k| !n1.contains(k) && from != Some(*k))
+        .filter(|k| !n1.contains(k))
+        .map(|k| &**k)
+        .filter(|k| from != Some(*k))
         .collect();
     let changes: Vec<(&str, Change<'_>)> = n0
         .iter()
-        .filter_map(|k| Some((*k, Change::of_schema(p0?.get(k)?, p1?.get(k)?))))
+        .filter_map(|k| Some((&**k, Change::of_schema(p0?.get(k)?, p1?.get(k)?))))
         .collect();
     let like = |test: fn(&Change<'_>) -> bool| -> Vec<&str> {
         let found = |k: &str| changes.iter().any(|(name, c)| *name == k && test(c));
-        n1.iter().copied().filter(|k| found(k)).collect()
+        n1.iter().map(|k| &**k).filter(|k| found(k)).collect()
     };
     let changed = like(|c| matches!(c, Change::Other));
     let redirected = like(|c| matches!(c, Change::References(_)));
@@ -111,7 +122,7 @@ fn object(old: JsonRef<'_>, new: JsonRef<'_>) -> Vec<String> {
     let keywords = k1
         .iter()
         .chain(k0.iter().filter(|k| !k1.contains(k)))
-        .filter(|k| !matches!(**k, "required" | "properties"));
+        .filter(|&k| !matches!(&**k, "required" | "properties"));
     for keyword in keywords {
         match (old.get(keyword), new.get(keyword)) {
             (None, Some(_)) => phrases.push(format!("adds {keyword}")),
@@ -133,7 +144,7 @@ fn object(old: JsonRef<'_>, new: JsonRef<'_>) -> Vec<String> {
 
 /// A reference that names something else: its keyword, what it named and what
 /// it names.
-type Moved<'a> = (&'a str, &'a str, &'a str);
+type Moved<'a> = (Cow<'a, str>, Cow<'a, str>, Cow<'a, str>);
 
 /// How two values at one place differ, annotations at their schema positions
 /// apart.
@@ -149,7 +160,7 @@ impl<'a> Change<'a> {
         let alike = alike(old, new, &mut moved);
         Self::of(alike, moved)
     }
-    fn of_keyword(keyword: &'a str, old: JsonRef<'a>, new: JsonRef<'a>) -> Self {
+    fn of_keyword(keyword: &str, old: JsonRef<'a>, new: JsonRef<'a>) -> Self {
         let mut moved = Vec::new();
         let alike = alike_at(keyword, old, new, &mut moved);
         Self::of(alike, moved)
@@ -198,23 +209,23 @@ fn alike<'a>(a: JsonRef<'a>, b: JsonRef<'a>, moved: &mut Vec<Moved<'a>>) -> bool
     if ka.len() != kb.len() || ka.iter().any(|k| !kb.contains(k)) {
         return false;
     }
-    ka.into_iter().all(|k| match (a.get(k), b.get(k)) {
+    ka.iter().all(|k| match (a.get(k), b.get(k)) {
         (Some(x), Some(y)) => alike_at(k, x, y, moved),
         _ => false,
     })
 }
 /// [alike] for the two values of one keyword.
-fn alike_at<'a>(
-    keyword: &'a str,
-    x: JsonRef<'a>,
-    y: JsonRef<'a>,
-    moved: &mut Vec<Moved<'a>>,
-) -> bool {
+fn alike_at<'a>(keyword: &str, x: JsonRef<'a>, y: JsonRef<'a>, moved: &mut Vec<Moved<'a>>) -> bool {
     match keyword {
         "$ref" | "$dynamicRef" => match (x.as_str(), y.as_str()) {
             (Some(old), Some(new)) => {
                 if old != new {
-                    moved.push((keyword, old, new));
+                    let keyword = if keyword == "$ref" {
+                        "$ref"
+                    } else {
+                        "$dynamicRef"
+                    };
+                    moved.push((Cow::Borrowed(keyword), old, new));
                 }
                 true
             }

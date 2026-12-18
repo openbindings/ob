@@ -214,7 +214,7 @@ impl Error {
                 .frame
                 .data
                 .as_ref()
-                .map(|v| format!(",\"data\":{}", carrier(v.text())))
+                .map(|v| format!(",\"data\":{}", carrier(&v.text())))
                 .unwrap_or_default();
             let binding = binding_member(self.frame.binding.as_deref());
             let error = format!(
@@ -239,7 +239,7 @@ impl Error {
         {
             // Relayed text, escaped as JSON escapes (STYLE S4), not only where
             // the output is a terminal: standard error is a person's.
-            details.push(text::displayed(&carrier(value.text())).0);
+            details.push(text::displayed(&carrier(&value.text())).0);
         }
         // The call's own error is the run's, its frame unwritten or not.
         if let Err(error) = &shown
@@ -267,7 +267,7 @@ impl Error {
                     .report
                     .challenge
                     .as_ref()
-                    .map(|ch| raw(ch.text()))
+                    .map(|ch| raw(&ch.text()))
                     .transpose()?,
                 problems,
                 candidates: &self.report.candidates,

@@ -156,7 +156,7 @@ impl Server {
             None
         };
         let declared = |key: &str, discovered: &str| match annotation.get(key) {
-            Some(value) => value.as_str(),
+            Some(value) => value.as_str().map(std::borrow::Cow::Borrowed),
             None => metadata.as_ref()?.1.get(discovered)?.as_str(),
         };
         let auth = declared("authorizationUrl", "authorization_endpoint");
@@ -172,7 +172,11 @@ impl Server {
             })
         };
         let token = declared("tokenUrl", "token_endpoint");
-        let authorization = required(auth, "authorizationUrl", "authorization_endpoint")?;
+        let authorization = required(
+            auth.as_deref(),
+            "authorizationUrl",
+            "authorization_endpoint",
+        )?;
         if let Some((key, _)) = authorization.query_pairs().find(|(k, _)| {
             matches!(
                 k.as_ref(),
@@ -201,8 +205,8 @@ impl Server {
             .and_then(Value::as_object)
             .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let token = required(token, "tokenUrl", "token_endpoint")?;
-        let registration = auth.and_then(|auth| registration_path(auth, &token));
+        let token = required(token.as_deref(), "tokenUrl", "token_endpoint")?;
+        let registration = auth.and_then(|auth| registration_path(&auth, &token));
         Ok(Self {
             authorization,
             token,
@@ -490,15 +494,15 @@ fn token_response(
         };
         if let Ok(body) = body {
             let field = |name| body.get(name).and_then(JsonRef::as_str);
-            let secrets: Vec<_> = form
+            let issued: Vec<_> = ["access_token", "refresh_token", "id_token"]
+                .into_iter()
+                .filter_map(field)
+                .collect();
+            let secrets: Vec<&str> = form
                 .iter()
                 .filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token"))
                 .map(|(_, value)| *value)
-                .chain(
-                    ["access_token", "refresh_token", "id_token"]
-                        .into_iter()
-                        .filter_map(field),
-                )
+                .chain(issued.iter().map(AsRef::as_ref))
                 .collect();
             let fields: &[(&str, usize)] = if unsupported {
                 &[("token_type", crate::kinds::FIELD_SHOWN)]
@@ -510,7 +514,7 @@ fn token_response(
             };
             for &(name, bound) in fields {
                 if let Some(value) = field(name) {
-                    let shown = crate::kinds::Exchange::masked_field(value, &secrets, bound);
+                    let shown = crate::kinds::Exchange::masked_field(&value, &secrets, bound);
                     let cut = shown.cut();
                     let mut value = shown.text;
                     if cut {
@@ -539,13 +543,13 @@ fn tokens(token: &Url, client_id: &str, response: JsonValue) -> Result<Tokens> {
                 token.origin().ascii_serialization()
             ))
         })?
-        .to_owned();
+        .into_owned();
     let renewal = field("refresh_token")
         .filter(|_| token.scheme() == "https")
         .map(|s| Renewal {
             endpoint: token.to_string(),
             client_id: client_id.to_owned(),
-            refresh_token: s.to_owned(),
+            refresh_token: s.into_owned(),
         });
     Ok(Tokens { access, renewal })
 }

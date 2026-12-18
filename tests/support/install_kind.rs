@@ -47,7 +47,7 @@ impl Local {
         }
         if let Some(supplied) = supplied {
             assert_eq!(
-                supplied.get("answer").unwrap().as_str(),
+                supplied.get("answer").unwrap().as_str().as_deref(),
                 Some("for this bridge only")
             );
             self.prompted.set(self.prompted.get() + 1);
@@ -81,14 +81,14 @@ pub(crate) fn registry(local: Local) -> Registry {
 fn exact(v: Value) -> JsonValue {
     JsonValue::parse(v.to_string()).unwrap()
 }
-fn description(kind: &str, operations: &[&str]) -> JsonValue {
+fn description(kind: &str, operations: &[impl AsRef<str> + serde::Serialize]) -> JsonValue {
     let mut result = json!({"kind":kind,"description":"A test-only kind","supports":operations});
     for (key, short) in [
         (CHECK_SOURCE, "check"),
         (PULL_SOURCE, "pull"),
         (INVOKE_BINDING, "invoke"),
     ] {
-        if operations.contains(&key) {
+        if operations.iter().any(|operation| operation.as_ref() == key) {
             result[short] = json!({"description":"Calls the test fixture.","executes":false});
         }
     }
@@ -111,9 +111,9 @@ impl KindDescriptor for Local {
         r: DescribeKindRequest,
         _: CancellationToken,
     ) -> Self::Describe<'_> {
-        assert_eq!(r.kind().as_str(), Some(KIND));
+        assert_eq!(r.kind().as_str().as_deref(), Some(KIND));
         let mut described: Value = serde_json::from_str(
-            description(KIND, &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING]).text(),
+            &description(KIND, &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING]).text(),
         )
         .unwrap();
         described["invoke"]["executes"] = self.executes.into();
@@ -171,21 +171,28 @@ impl BindingInvoker for Local {
                 .unwrap()
                 .map(|v| v.as_str().unwrap())
                 .collect();
-            let value = match call.view().as_str().unwrap() {
+            let operation = call.view().as_str().unwrap();
+            let value = match &*operation {
                 LIST_KINDS => {
                     assert!(io.next().await.is_none());
                     exact(json!([{"kind":kind,"supports":supports}]))
                 }
                 DESCRIBE_KIND => {
                     assert_eq!(
-                        io.next().await.unwrap().get("kind").unwrap().as_str(),
-                        Some(kind)
+                        io.next()
+                            .await
+                            .unwrap()
+                            .get("kind")
+                            .unwrap()
+                            .as_str()
+                            .as_deref(),
+                        Some(&*kind)
                     );
-                    description(kind, &supports)
+                    description(&kind, &supports)
                 }
                 CHECK_SOURCE => {
                     let request = io.next().await.unwrap();
-                    if self.context(kind, request.view()).is_err() {
+                    if self.context(&kind, request.view()).is_err() {
                         return io
                             .send(exact(json!({"challenge": challenge().value().value()})))
                             .await;
@@ -201,8 +208,8 @@ impl BindingInvoker for Local {
                     *self.pull_prefix.borrow_mut() = request
                         .get("keyPrefix")
                         .and_then(|p| p.as_str())
-                        .map(str::to_owned);
-                    if self.context(kind, request.view()).is_err() {
+                        .map(std::borrow::Cow::into_owned);
+                    if self.context(&kind, request.view()).is_err() {
                         return io
                             .send(exact(json!({"challenge": challenge().value().value()})))
                             .await;
@@ -221,8 +228,8 @@ impl BindingInvoker for Local {
                 }
                 INVOKE_BINDING => {
                     let frame = io.next().await.unwrap();
-                    assert_eq!(frame.get("kind").unwrap().as_str(), Some("open"));
-                    if let Err(error) = self.context(kind, frame.get("input").unwrap()) {
+                    assert_eq!(frame.get("kind").unwrap().as_str().as_deref(), Some("open"));
+                    if let Err(error) = self.context(&kind, frame.get("input").unwrap()) {
                         let error = error.to_json().unwrap();
                         return io
                             .send(
@@ -235,7 +242,7 @@ impl BindingInvoker for Local {
                             .await;
                     }
                     while let Some(frame) = io.next().await {
-                        match frame.get("kind").unwrap().as_str().unwrap() {
+                        match frame.get("kind").unwrap().as_str().as_deref().unwrap() {
                             "input" => {
                                 let value = frame.get("value").unwrap().text();
                                 io.send(

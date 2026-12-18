@@ -4,7 +4,7 @@
 use super::*;
 use crate::json::Json;
 use openbindings::{JsonRef, JsonValue};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 const MAPS: [&str; 5] = [
     "operations",
@@ -50,7 +50,7 @@ pub(super) fn patch(changes: &[Change]) -> Json {
     Json::Array(changes.iter().map(|c| c.patch(3)).collect())
 }
 
-fn names(value: JsonRef<'_>) -> impl Iterator<Item = (&str, JsonRef<'_>)> {
+fn names(value: JsonRef<'_>) -> impl Iterator<Item = (Cow<'_, str>, JsonRef<'_>)> {
     value
         .members()
         .into_iter()
@@ -58,10 +58,13 @@ fn names(value: JsonRef<'_>) -> impl Iterator<Item = (&str, JsonRef<'_>)> {
         .filter_map(|m| Some((m.name.as_str()?, m.value)))
 }
 
-fn pairs<'a>(left: JsonRef<'a>, right: JsonRef<'a>) -> Vec<(&'a str, Pair<'a>)> {
+fn pairs<'a>(left: JsonRef<'a>, right: JsonRef<'a>) -> Vec<(Cow<'a, str>, Pair<'a>)> {
     let mut remaining: HashMap<_, _> = names(right).collect();
     let mut pairs: Vec<_> = names(left)
-        .map(|(k, v)| (k, (Some(v), remaining.remove(k))))
+        .map(|(k, v)| {
+            let other = remaining.remove(&*k);
+            (k, (Some(v), other))
+        })
         .collect();
     pairs.extend(
         names(right)
@@ -75,7 +78,7 @@ fn pairs<'a>(left: JsonRef<'a>, right: JsonRef<'a>) -> Vec<(&'a str, Pair<'a>)> 
 /// fields first, then its maps in the specification's order.
 pub(super) fn differences(before: &Document, after: &Document) -> Result<Vec<Change>> {
     enum Visit<'a> {
-        Key(&'a str, Pair<'a>),
+        Key(Cow<'a, str>, Pair<'a>),
         Leave,
     }
     let mut root = pairs(before.value().view(), after.value().view());

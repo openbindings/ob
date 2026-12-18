@@ -37,6 +37,7 @@ pub(super) fn show(
                 "{} ({label})",
                 proof
                     .name()
+                    .as_deref()
                     .map(text::name)
                     .unwrap_or_else(|| obi::label(path))
             )?;
@@ -103,7 +104,7 @@ pub(super) fn show(
                         ("key", Json::string(b.key())),
                         (
                             "meetsKinds",
-                            Json::Bool(dep.accepts_kind(b.source().kind())),
+                            Json::Bool(dep.accepts_kind(&b.source().kind())),
                         ),
                     ])
                 })
@@ -120,7 +121,7 @@ pub(super) fn show(
         .and_then(|v| v.get(&key))
         .ok_or_else(missing)?;
     if raw && !m.get_flag("effective") {
-        output::result(authored.text(), warnings)?;
+        output::result(authored.text().as_bytes(), warnings)?;
         return Ok(Status::Done);
     }
     let selected = if map == "schemas" {
@@ -155,7 +156,7 @@ pub(super) fn show(
         for (field, value) in relations {
             writeln!(out, "{field}  {}", text::visible(&value.compact()))?;
         }
-        writeln!(out, "{}", text::visible(selected.text()))?;
+        writeln!(out, "{}", text::visible(&selected.text()))?;
     }
     Ok(Status::Done)
 }

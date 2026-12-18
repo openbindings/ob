@@ -1,6 +1,7 @@
 use super::*;
 use openbindings::JsonObject;
 use openbindings_context::Context;
+use std::borrow::Cow;
 
 pub(super) struct Advice<'a> {
     pub example: String,
@@ -12,7 +13,7 @@ pub(super) struct Advice<'a> {
 /// ask for next. Nothing is sent or stored.
 pub(super) fn advice<'a>(
     needs: &[(&'a str, &'a str, JsonObject)],
-    other_bindings: &[(&str, &str)],
+    other_bindings: &[(&str, Cow<'_, str>)],
     provider: &Provider,
     stored: Option<&Found>,
     mut predict: impl FnMut(&str, &str, Option<&Found>) -> Option<ContextNeed>,
@@ -61,7 +62,7 @@ pub(super) fn advice<'a>(
     record.context = Context::try_from(after.value().clone()).ok()?;
     // A source-wide choice also applies to unchanged bindings and additions
     // that needed nothing. Stop at the first one it could break.
-    for &(binding, op) in other_bindings {
+    for (binding, op) in other_bindings.iter().map(|(binding, op)| (*binding, &**op)) {
         if !matches!(
             predict(binding, op, Some(&record)),
             Some(ContextNeed::NoChallenge)
@@ -127,14 +128,14 @@ fn choices(provider: &Provider, schema: &JsonObject) -> Vec<(&'static str, Strin
                 }
                 let mut values = branch
                     .get("properties")?
-                    .get(member)?
+                    .get(&member)?
                     .get("enum")?
                     .elements()?;
                 let value = values.next()?.as_str()?;
                 if values.next().is_some() {
                     return None;
                 }
-                let object = format!("{{{}:{}}}", json::quoted(member), json::quoted(value));
+                let object = format!("{{{}:{}}}", json::quoted(&member), json::quoted(&value));
                 let candidate = JsonValue::parse(&object).ok()?;
                 let public = provider.public_choice(name, candidate.view())?;
                 (public.semantic_eq(&candidate) == Some(true)).then_some(object)

@@ -1255,7 +1255,7 @@ mod tests {
             loop {
                 match output.next().await {
                     Some(OutputEvent::Output(value)) => {
-                        values.push(crate::text::compact(value.text()));
+                        values.push(crate::text::compact(&value.text()));
                         if let Some(first) = first.take() {
                             first.send(()).unwrap();
                         }
