@@ -345,6 +345,96 @@ fn multipart_editions() {
 }
 
 #[test]
+#[ignore = "requires a loopback socket for a JSON-encoded multipart part"]
+fn multipart_object_part_needs_json_encoding() {
+    let j = Journey::new("send kiln metadata as a declared JSON part on 3.0.4", 1);
+    let host = &j.servers[0];
+    let form = "multipart/form-data";
+    let schema = json!({"type":"object","properties":{"meta":{"type":["string","null"]}}});
+    let mut paths = json!({});
+    for (id, encoding) in [
+        ("plain", None),
+        ("encoded", Some(json!({"meta":{"contentType":JSON}}))),
+    ] {
+        let mut op = empty(id);
+        body(&mut op, form, schema.clone());
+        if let Some(encoding) = encoding {
+            op["requestBody"]["content"][form]["encoding"] = encoding;
+        }
+        paths[format!("/{id}")] = json!({"post":op});
+    }
+    add(&j, &api("3.0.4", &host.url, paths));
+    // Pull omits both malformed operations, so author them against the
+    // pulled source and paths to reach the adapter.
+    let mut doc = j.obi();
+    let member = "payload";
+    for id in ["plain", "encoded"] {
+        let binding = format!("{id}.kiln");
+        assert!(doc["bindings"].get(&binding).is_none(), "{doc}");
+        doc["operations"][id] = json!({"input":{
+            "type":"object","properties":{(member):schema.clone()},"required":[member]
+        }});
+        doc["bindings"][binding.as_str()] = json!({"operation":id,"source":"kiln","data":{
+            "path":format!("/{id}"),"method":"post","media":form,"input":{"body":member}
+        }});
+    }
+    j.file(DOC, doc.to_string());
+    let input = json!({(member):{"meta":{"n":1}}}).to_string();
+    let input = input.as_str();
+    // Without an encoding nothing says how to write an object as a part.
+    let refused = call(&j, "plain", &["--input", input], 3);
+    assert!(refused.out.is_empty(), "{}", refused.out);
+    for missing in ["ERR_OPERATION_NOT_FOUND", "ERR_BINDING_NOT_FOUND"] {
+        assert!(!refused.err.contains(missing), "{}", refused.err);
+    }
+    refused.says(&["meta"]);
+    let part = "--{boundary}\r\nContent-Disposition: form-data; name=\"meta\"\r\nContent-Type: application/json\r\n\r\n{\"n\":1}\r\n--{boundary}--\r\n";
+    host.expect(
+        Wire::new("POST", "/encoded", "*/*").multipart(part),
+        Reply::new(204, ""),
+    );
+    call(&j, "encoded", &["--input", input], 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for an OpenAPI 3.2 event stream"]
+fn event_stream_emits_only_dispatched_events() {
+    let j = Journey::new("read the finished events of a 3.2 event stream", 1);
+    let host = &j.servers[0];
+    let stream = "text/event-stream";
+    let item = json!({"type":"object","required":["data"],"properties":{"data":{"type":"string"}}});
+    let op = json!({"operationId":"firings","responses":{"200":{"description":"Firings",
+        "content":{(stream):{"itemSchema":item}}}}});
+    add(&j, &api("3.2.0", &host.url, json!({"/firings":{"get":op}})));
+    assert_eq!(j.obi()["sources"]["kiln"]["kind"], "local.openapi-3.2.r4");
+    // The last event has no blank line to dispatch it. The recorder refuses
+    // any reconnect after the close.
+    let get = || Wire::new("GET", "/firings", stream);
+    let reply = || Reply::new(200, "data: a\n\ndata: b\n\ndata: c\n").field("Content-Type", stream);
+    host.expect(get(), reply());
+    assert_eq!(
+        call(&j, "firings", &[], 0).out,
+        "[{\"data\":\"a\"}]\n[{\"data\":\"b\"}]\n"
+    );
+    host.expect(get(), reply());
+    let framed = call(&j, "firings", &["--frames"], 0);
+    let frames: Vec<serde_json::Value> = framed
+        .out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let values: Vec<_> = frames
+        .iter()
+        .filter(|f| f["kind"] == "output")
+        .map(|f| &f["value"])
+        .collect();
+    assert_eq!(values, [&json!([{"data":"a"}]), &json!([{"data":"b"}])]);
+    assert_eq!(frames.last().unwrap()["kind"], "complete");
+    j.finish();
+}
+
+#[test]
 #[ignore = "loopback journey"]
 fn malformed_response() {
     let j = Journey::new("diagnose malformed JSON", 1);
