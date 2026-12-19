@@ -4465,6 +4465,618 @@ fn an_authored_swagger_patch_sends_the_chosen_media_and_nothing_once_undeclared(
     }
 }
 
+// ---- OpenAPI 3.x: a PATCH body whose media type the binding chooses (PD-1)
+
+const PATCH_ORIGIN: &str = "https://api.example.test/v1";
+/// Pairs of declared body media types that leave a PATCH body open, each in
+/// both orders: neither order may decide.
+const PATCH_PAIRS: [[&str; 2]; 4] = [
+    [JSON_PATCH, "text/plain"],
+    ["text/plain", JSON_PATCH],
+    [MERGE_PATCH, JSON_PATCH],
+    [JSON_PATCH, MERGE_PATCH],
+];
+const CHANGE: &[&str] = &[
+    "invoke",
+    PATCH_DOC,
+    "changeItem",
+    "--binding",
+    "changeItem.author",
+];
+
+/// Each OpenAPI 3 edition's kind, with a version of it.
+fn patch_editions() -> [(&'static str, &'static str); 3] {
+    [
+        (KIND_30, "3.0.4"),
+        (KIND_31, "3.1.1"),
+        (openbindings_openapi::KIND_32, "3.2.0"),
+    ]
+}
+
+/// A schema for a PATCH body in `media`.
+fn patch_body_schema(media: &str) -> Value {
+    match media {
+        JSON_PATCH => json!({"type":"array","items":{"type":"object"}}),
+        "text/plain" => json!({"type":"string"}),
+        _ => json!({"type":"object"}),
+    }
+}
+
+/// The text of an OpenAPI `version` description whose PATCH, `required` or
+/// not, takes a body in each media type of `content` in that order, beside a
+/// GET of the same item that takes none.
+fn patch_api(version: &str, origin: &str, content: &[&str], required: bool) -> String {
+    let id = json!({"name":"id","in":"path","required":true,"schema":{"type":"string"}});
+    let spec = api(
+        version,
+        origin,
+        json!({"/items/{id}":{
+            "get":{"operationId":"readItem","parameters":[id.clone()],
+                "responses":{"204":{"description":"Done"}}},
+            "patch":{"operationId":"patchItem","parameters":[id],
+                "requestBody":{"required":required,"content":{}},
+                "responses":{"204":{"description":"Done"}}}
+        }}),
+    );
+    // Written out by hand, since a Value need not keep the declaration order.
+    let content: Vec<String> = content
+        .iter()
+        .map(|media| {
+            let schema = json!({"schema":patch_body_schema(media)});
+            format!("{}:{schema}", json!(media))
+        })
+        .collect();
+    spec.to_string().replacen(
+        r#""content":{}"#,
+        &format!(r#""content":{{{}}}"#, content.join(",")),
+        1,
+    )
+}
+
+/// A new PATCH_DOC with the description `text` added from api.json and pulled.
+fn add_patch_api(work: &Work, text: &str) -> Value {
+    work.run(&["init", PATCH_DOC], 0);
+    work.file("api.json", text);
+    let mut add = add_from(PATCH_DOC, "api", "api.json");
+    add.push("--pull".into());
+    run_owned(work, &add, 0);
+    written(work, PATCH_DOC)
+}
+
+/// Refresh the source from the description `text`, and pull if `pull`.
+fn refresh_patch_api(work: &Work, text: &str, pull: bool) -> Output {
+    work.file("api.json", text);
+    let mut refresh = add_from(PATCH_DOC, "api", "api.json");
+    refresh.push("--replace".into());
+    if pull {
+        refresh.push("--pull".into());
+    }
+    run_owned(work, &refresh, 0)
+}
+
+/// The author's own binding of the PATCH, choosing `media` where given.
+fn author_patch(work: &Work, media: Option<&str>) {
+    let mut obi = written(work, PATCH_DOC);
+    obi["operations"]["changeItem"] = json!({});
+    let mut data = json!({"path":"/items/{id}","method":"patch"});
+    if let Some(media) = media {
+        data["media"] = json!(media);
+    }
+    obi["bindings"]["changeItem.author"] =
+        json!({"operation":"changeItem","source":"api","data":data});
+    work.file(PATCH_DOC, obi.to_string());
+}
+
+/// The media the author's binding names.
+fn authored_media(work: &Work) -> Value {
+    written(work, PATCH_DOC)["bindings"]["changeItem.author"]["data"]["media"].clone()
+}
+
+/// A call through the author's binding with `input` is refused before any
+/// request: the binding is passed over or refuses the body, and no client
+/// cause is reported.
+fn refused_unsent(work: &Work, input: &str) {
+    let args = [CHANGE, &["--input", input, "--timeout", "8s", "-Fjson"]].concat();
+    let output = work.ob(&args).output().unwrap();
+    let said = notes(&output);
+    assert!(matches!(output.status.code(), Some(2 | 3)), "{said}");
+    let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert!(
+        report["code"] == "ERR_REFUSED" || report["code"] == "ERR_BINDING_NOT_FOUND",
+        "{said}"
+    );
+    assert_eq!(report["mayHaveTakenEffect"], false, "{said}");
+    assert!(report["diagnostic"]["clientCause"].is_null(), "{said}");
+    assert!(said.contains("changeItem.author"), "{said}");
+}
+
+/// The request a call through the author's binding with `input` sent.
+fn sent_change(work: &Work, server: &Server, input: &str) -> Request {
+    let args = [CHANGE, &["--input", input, "--timeout", "8s"]].concat();
+    expect(&work.ob(&args).output().unwrap(), 0);
+    server.request()
+}
+
+const MERGE_INPUT: &str = r#"{"path":{"id":"7"},"body":{"title":"Glaze"}}"#;
+const PATCH_INPUT: &str =
+    r#"{"path":{"id":"7"},"body":[{"op":"replace","path":"/title","value":"Glaze"}]}"#;
+
+/// A sole media range, or two declared types, leave a 3.x PATCH body open
+/// in either order: pull writes no binding for it and its report explains
+/// the choice of media, while the GET beside it is bound as usual. A
+/// binding of the author's without media is refused the body before any
+/// request, and one that names a declared type passes preflight.
+#[test]
+fn a_3x_patch_body_left_open_needs_the_bindings_media_before_any_request() {
+    let ranges = [["*/*"], ["application/*"]];
+    let pairs = PATCH_PAIRS;
+    let cases: Vec<(&[&str], &str)> = ranges
+        .iter()
+        .map(|range| (&range[..], "application/json"))
+        .chain(pairs.iter().map(|pair| (&pair[..], pair[0])))
+        .collect();
+    for (kind, version) in patch_editions() {
+        for &(content, chosen) in &cases {
+            let work = Work::new();
+            let obi = add_patch_api(&work, &patch_api(version, PATCH_ORIGIN, content, true));
+            let case = format!("{version} {content:?}");
+            assert_eq!(obi["sources"]["api"]["kind"], kind, "{case}");
+            assert!(bound_by(&obi, "patch").is_empty(), "{case}: {obi}");
+            assert_eq!(bound_by(&obi, "get"), ["readItem.api"], "{case}: {obi}");
+            let check = work.run(
+                &["source", "pull", PATCH_DOC, "api", "--check", "-F", "json"],
+                0,
+            );
+            let said = String::from_utf8(check.stdout).unwrap();
+            assert!(
+                said.contains("patchItem") && said.contains("media"),
+                "{case}: {said}"
+            );
+            author_patch(&work, None);
+            refused_unsent(&work, MERGE_INPUT);
+            author_patch(&work, Some(chosen));
+            work.run(&[CHANGE, &["--preflight"]].concat(), 0);
+        }
+    }
+}
+
+/// Without media, the author's binding of an optional PATCH body passes
+/// preflight, since a call can leave the body out, and a call that supplies
+/// the body is refused before any request. A refresh and pull keep the media
+/// a binding chose, in either order of the declarations. Once a refresh
+/// withdraws it, the binding keeps its media and still passes preflight. The
+/// pull check reports it unassessed for its media, with a remedy at the
+/// binding's media, and writes nothing. A call that supplies the body is
+/// refused: the type left never takes its place.
+#[test]
+fn a_3x_optional_patch_media_survives_refresh_and_pull_check_reports_its_withdrawal() {
+    for (_, version) in patch_editions() {
+        for pair in [[JSON_PATCH, "text/plain"], ["text/plain", JSON_PATCH]] {
+            let work = Work::new();
+            let case = format!("{version} {pair:?}");
+            add_patch_api(&work, &patch_api(version, PATCH_ORIGIN, &pair, false));
+            let preflight = [CHANGE, &["--preflight"]].concat();
+            author_patch(&work, None);
+            work.run(&preflight, 0);
+            refused_unsent(&work, PATCH_INPUT);
+            author_patch(&work, Some(JSON_PATCH));
+            work.run(&preflight, 0);
+            let mut swapped = pair;
+            swapped.reverse();
+            refresh_patch_api(
+                &work,
+                &patch_api(version, PATCH_ORIGIN, &swapped, false),
+                true,
+            );
+            assert_eq!(authored_media(&work), JSON_PATCH, "{case}");
+            work.run(&preflight, 0);
+            refresh_patch_api(
+                &work,
+                &patch_api(version, PATCH_ORIGIN, &["text/plain"], false),
+                false,
+            );
+            assert_eq!(authored_media(&work), JSON_PATCH, "{case}");
+            let before = work.read(PATCH_DOC);
+            let check = work.run(
+                &["source", "pull", PATCH_DOC, "api", "--check", "-F", "json"],
+                1,
+            );
+            assert_eq!(work.read(PATCH_DOC), before, "{case}");
+            let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+            let entry = report["sources"][0]["report"]["existing"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["binding"] == "changeItem.author")
+                .unwrap_or_else(|| panic!("{case}: {report}"));
+            assert_eq!(entry["status"], "unassessed", "{case}: {entry}");
+            assert_eq!(
+                entry["reasonCode"], "openbindings.openapi.media-unmatched",
+                "{case}: {entry}"
+            );
+            let remedy = &entry["details"]["remedy"];
+            assert_eq!(remedy["kind"], "bindingData", "{case}: {entry}");
+            assert_eq!(remedy["target"], "/media", "{case}: {entry}");
+            work.run(&preflight, 0);
+            refused_unsent(&work, PATCH_INPUT);
+        }
+    }
+}
+
+/// Once a refresh withdraws the media chosen for a required PATCH body, in
+/// either order of the declarations, the refresh names the binding, which
+/// keeps its media. The kind check finds it at its media, preflight refuses
+/// it and says why, and a call is refused: the type left never takes its
+/// place.
+#[test]
+fn a_3x_required_patch_media_withdrawn_by_refresh_is_named_and_refused() {
+    for (_, version) in patch_editions() {
+        for pair in [[JSON_PATCH, "text/plain"], ["text/plain", JSON_PATCH]] {
+            let work = Work::new();
+            let case = format!("{version} {pair:?}");
+            add_patch_api(&work, &patch_api(version, PATCH_ORIGIN, &pair, true));
+            let preflight = [CHANGE, &["--preflight"]].concat();
+            author_patch(&work, Some(JSON_PATCH));
+            work.run(&preflight, 0);
+            let refreshed = refresh_patch_api(
+                &work,
+                &patch_api(version, PATCH_ORIGIN, &["text/plain"], true),
+                false,
+            );
+            assert!(
+                notes(&refreshed).contains("changeItem.author"),
+                "{case}: {}",
+                notes(&refreshed)
+            );
+            assert_eq!(authored_media(&work), JSON_PATCH, "{case}");
+            let validated = work.run(&["validate", PATCH_DOC, "--kinds", "-F", "json"], 1);
+            let report = String::from_utf8(validated.stdout).unwrap();
+            assert!(
+                report.contains("/bindings/changeItem.author/data/media"),
+                "{case}: {report}"
+            );
+            let refused = work.run(&preflight, 2);
+            let said = notes(&refused);
+            for fragment in ["ERR_BINDING_NOT_FOUND", "changeItem.author", "media"] {
+                assert!(said.contains(fragment), "{case}: {said}");
+            }
+            refused_unsent(&work, PATCH_INPUT);
+        }
+    }
+}
+
+/// A binding without media sends a PATCH body in the sole concrete format
+/// the description declares. A refresh that swaps that format between JSON
+/// Merge Patch and JSON Patch, in an otherwise identical description, changes
+/// what the binding sends. The replace names the binding and both formats on
+/// one line, with --pull or without, and leaves its data as the author wrote
+/// it. A refresh that keeps the format reports no such change.
+#[test]
+fn automatic_patch_change_of_the_sole_format_is_named_by_the_refresh() {
+    let named = |output: &Output| {
+        notes(output).lines().any(|line| {
+            ["changeItem.author", MERGE_PATCH, JSON_PATCH]
+                .iter()
+                .all(|part| line.contains(part))
+        })
+    };
+    for (_, version) in patch_editions() {
+        for pull in [false, true] {
+            let work = Work::new();
+            let case = format!("{version} pull {pull}");
+            let merge = patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH], true);
+            add_patch_api(&work, &merge);
+            author_patch(&work, None);
+            work.run(&[CHANGE, &["--preflight"]].concat(), 0);
+            let same = merge.replacen(r#""version":"1""#, r#""version":"2""#, 1);
+            assert_ne!(same, merge, "{case}");
+            let kept = refresh_patch_api(&work, &same, pull);
+            assert!(!named(&kept), "{case}: {}", notes(&kept));
+            let swapped = same.replacen(MERGE_PATCH, JSON_PATCH, 1);
+            let changed = refresh_patch_api(&work, &swapped, pull);
+            assert!(named(&changed), "{case}: {}", notes(&changed));
+            assert_eq!(
+                written(&work, PATCH_DOC)["bindings"]["changeItem.author"]["data"],
+                json!({"path":"/items/{id}","method":"patch"}),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Whether the replace in `output` names `binding` for a change of its
+/// automatic format from JSON Merge Patch to JSON Patch.
+fn merge_to_json_patch(output: &Output, binding: &str) -> bool {
+    let line = format!("binding {binding} from {MERGE_PATCH} to {JSON_PATCH}");
+    notes(output).lines().any(|said| said.contains(&line))
+}
+
+/// A dry run of a refresh that swaps the sole PATCH format says the format
+/// would change and writes nothing. Once the binding names its media, the
+/// same refresh reports the withdrawn media and names no change of format,
+/// and the media stays. A PUT whose sole format changes the same way is not
+/// named. Swagger 2.0 names the change of its sole consumes type as 3.x does.
+#[test]
+fn a_refresh_names_only_the_automatic_patch_format_it_changes() {
+    for (_, version) in patch_editions() {
+        let work = Work::new();
+        let merge = patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH], true);
+        let swapped = merge.replacen(MERGE_PATCH, JSON_PATCH, 1);
+        add_patch_api(&work, &merge);
+        author_patch(&work, None);
+        let before = work.read(PATCH_DOC);
+        work.file("api.json", &swapped);
+        let mut dry = add_from(PATCH_DOC, "api", "api.json");
+        dry.extend(["--replace".into(), "--dry-run".into()]);
+        let dry = run_owned(&work, &dry, 0);
+        let said = notes(&dry);
+        assert!(
+            merge_to_json_patch(&dry, "changeItem.author"),
+            "{version}: {said}"
+        );
+        assert!(
+            said.contains("the source add would change the request body format of"),
+            "{version}: {said}"
+        );
+        assert_eq!(work.read(PATCH_DOC), before, "{version}");
+
+        author_patch(&work, Some(MERGE_PATCH));
+        let refreshed = refresh_patch_api(&work, &swapped, false);
+        let said = notes(&refreshed);
+        assert!(said.contains("changeItem.author"), "{version}: {said}");
+        assert!(
+            !merge_to_json_patch(&refreshed, "changeItem.author"),
+            "{version}: {said}"
+        );
+        assert_eq!(authored_media(&work), MERGE_PATCH, "{version}");
+
+        let work = Work::new();
+        let put = merge.replacen(r#""patch":"#, r#""put":"#, 1);
+        assert_ne!(put, merge, "{version}");
+        add_patch_api(&work, &put);
+        let mut obi = written(&work, PATCH_DOC);
+        obi["operations"]["changeItem"] = json!({});
+        obi["bindings"]["changeItem.author"] = json!({"operation":"changeItem","source":"api",
+            "data":{"path":"/items/{id}","method":"put"}});
+        work.file(PATCH_DOC, obi.to_string());
+        let swapped = put.replacen(MERGE_PATCH, JSON_PATCH, 1);
+        let refreshed = refresh_patch_api(&work, &swapped, false);
+        let said = notes(&refreshed);
+        assert!(!said.contains("request body format"), "{version}: {said}");
+    }
+    let work = Work::new();
+    add_patch_source(
+        &work,
+        &patch_swagger("https", "api.example.test", &[MERGE_PATCH]),
+    );
+    author_patch(&work, None);
+    let refreshed = drop_merge_patch(&work, "https", "api.example.test");
+    assert!(
+        merge_to_json_patch(&refreshed, "changeItem.author"),
+        "{}",
+        notes(&refreshed)
+    );
+}
+
+/// Whether the replace in `output` names `binding` for a change of its
+/// automatic format from `was` to `now`.
+fn names_format_change(output: &Output, binding: &str, was: &str, now: &str) -> bool {
+    let line = format!("binding {binding} from {was} to {now}");
+    notes(output).lines().any(|said| said.contains(&line))
+}
+
+const LEFT_OPEN: &str = "no single format";
+
+/// A refresh that leaves the format of an optional PATCH body open, where
+/// the description had established one, names the author's binding with
+/// the old format and no single format, with --pull or without. The binding
+/// keeps its data, passes preflight and is refused a supplied body before
+/// any request. A refresh back to the sole format names no change.
+#[test]
+fn a_refresh_that_leaves_an_optional_automatic_patch_format_open_names_the_binding() {
+    let preflight = [CHANGE, &["--preflight"]].concat();
+    let contents: [&[&str]; 3] = [
+        &[MERGE_PATCH, JSON_PATCH],
+        &[JSON_PATCH, MERGE_PATCH],
+        &["*/*"],
+    ];
+    for (_, version) in patch_editions() {
+        for content in contents {
+            for pull in [false, true] {
+                let work = Work::new();
+                let case = format!("{version} {content:?} pull {pull}");
+                let sole = patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH], false);
+                let mut obi = add_patch_api(&work, &sole);
+                // The author's binding is the only one of the PATCH.
+                for key in bound_by(&obi, "patch") {
+                    obi["bindings"].as_object_mut().unwrap().remove(&key);
+                }
+                work.file(PATCH_DOC, obi.to_string());
+                author_patch(&work, None);
+                let data = json!({"path":"/items/{id}","method":"patch"});
+                let open = patch_api(version, PATCH_ORIGIN, content, false);
+                let refreshed = refresh_patch_api(&work, &open, pull);
+                assert!(
+                    names_format_change(&refreshed, "changeItem.author", MERGE_PATCH, LEFT_OPEN),
+                    "{case}: {}",
+                    notes(&refreshed)
+                );
+                assert_eq!(
+                    written(&work, PATCH_DOC)["bindings"]["changeItem.author"]["data"],
+                    data,
+                    "{case}"
+                );
+                work.run(&preflight, 0);
+                refused_unsent(&work, MERGE_INPUT);
+                let back = refresh_patch_api(&work, &sole, pull);
+                assert!(
+                    !notes(&back).contains("request body format"),
+                    "{case}: {}",
+                    notes(&back)
+                );
+            }
+        }
+    }
+}
+
+/// Each change is named in its own direction. A dry run that would leave an
+/// optional format open says so and writes nothing, and a swap from JSON
+/// Patch to JSON Merge Patch names the old format first. A required body
+/// left open is named once with the old format and no single format, with
+/// --pull or without. Swagger 2.0 names a required or optional body left
+/// open as 3.x does.
+#[test]
+fn a_refresh_names_an_automatic_patch_format_change_in_its_direction() {
+    for (_, version) in patch_editions() {
+        let work = Work::new();
+        let sole = patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH], false);
+        add_patch_api(&work, &sole);
+        author_patch(&work, None);
+        let before = work.read(PATCH_DOC);
+        work.file(
+            "api.json",
+            patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH, JSON_PATCH], false),
+        );
+        let mut dry = add_from(PATCH_DOC, "api", "api.json");
+        dry.extend(["--replace".into(), "--dry-run".into()]);
+        let dry = run_owned(&work, &dry, 0);
+        let said = notes(&dry);
+        assert!(
+            said.contains("the source add would change the request body format of"),
+            "{version}: {said}"
+        );
+        assert!(
+            names_format_change(&dry, "changeItem.author", MERGE_PATCH, LEFT_OPEN),
+            "{version}: {said}"
+        );
+        assert_eq!(work.read(PATCH_DOC), before, "{version}");
+
+        let work = Work::new();
+        let json_patch = patch_api(version, PATCH_ORIGIN, &[JSON_PATCH], true);
+        add_patch_api(&work, &json_patch);
+        author_patch(&work, None);
+        let swapped = json_patch.replacen(JSON_PATCH, MERGE_PATCH, 1);
+        let refreshed = refresh_patch_api(&work, &swapped, false);
+        let said = notes(&refreshed);
+        assert!(
+            names_format_change(&refreshed, "changeItem.author", JSON_PATCH, MERGE_PATCH),
+            "{version}: {said}"
+        );
+        assert!(
+            !merge_to_json_patch(&refreshed, "changeItem.author"),
+            "{version}: {said}"
+        );
+
+        for pull in [false, true] {
+            let work = Work::new();
+            add_patch_api(
+                &work,
+                &patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH], true),
+            );
+            author_patch(&work, None);
+            let open = patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH, JSON_PATCH], true);
+            let refreshed = refresh_patch_api(&work, &open, pull);
+            let said = notes(&refreshed);
+            assert!(
+                names_format_change(&refreshed, "changeItem.author", MERGE_PATCH, LEFT_OPEN),
+                "{version} pull {pull}: {said}"
+            );
+            assert_eq!(
+                said.matches("binding changeItem.author from").count(),
+                1,
+                "{version} pull {pull}: {said}"
+            );
+        }
+    }
+    let swagger = |consumes: &[&str], required: bool| {
+        let mut spec = patch_swagger("https", "api.example.test", consumes);
+        spec["paths"]["/items/{id}"]["patch"]["parameters"][1]["required"] = json!(required);
+        spec
+    };
+    for required in [false, true] {
+        let work = Work::new();
+        add_patch_source(&work, &swagger(&[MERGE_PATCH], required));
+        author_patch(&work, None);
+        work.file(
+            "swagger.json",
+            swagger(&[MERGE_PATCH, JSON_PATCH], required).to_string(),
+        );
+        let mut refresh = add_from(PATCH_DOC, "api", "swagger.json");
+        refresh.push("--replace".into());
+        let refreshed = run_owned(&work, &refresh, 0);
+        assert!(
+            names_format_change(&refreshed, "changeItem.author", MERGE_PATCH, LEFT_OPEN),
+            "required {required}: {}",
+            notes(&refreshed)
+        );
+    }
+}
+
+/// On a loopback service, each 3.x edition sends the media a binding names
+/// as the exact Content-Type with the body as given, and an omitted optional
+/// body with no Content-Type and no body, also after a refresh withdrew the
+/// chosen media. A supplied body left open, or in media a refresh withdrew,
+/// sends nothing.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_3x_patch_sends_the_chosen_media_or_no_body_and_nothing_left_open() {
+    let server = Server::start(|_| (204, None));
+    let origin = format!("{}/v1", server.origin);
+    for (_, version) in patch_editions() {
+        let work = Work::new();
+        add_patch_api(&work, &patch_api(version, &origin, &["*/*"], true));
+        author_patch(&work, None);
+        refused_unsent(&work, MERGE_INPUT);
+        server.empty();
+        author_patch(&work, Some("application/json"));
+        let sent = sent_change(&work, &server, MERGE_INPUT);
+        assert_eq!(sent.line, "PATCH /v1/items/7 HTTP/1.1", "{version}");
+        assert_eq!(
+            sent.field("content-type"),
+            Some("application/json"),
+            "{version}: {sent:?}"
+        );
+        assert_eq!(sent.body, br#"{"title":"Glaze"}"#);
+        server.empty();
+
+        for pair in [[JSON_PATCH, "text/plain"], ["text/plain", JSON_PATCH]] {
+            let work = Work::new();
+            let case = format!("{version} {pair:?}");
+            add_patch_api(&work, &patch_api(version, &origin, &pair, false));
+            author_patch(&work, None);
+            let omitted = sent_change(&work, &server, r#"{"path":{"id":"7"}}"#);
+            assert_eq!(omitted.line, "PATCH /v1/items/7 HTTP/1.1", "{case}");
+            assert_eq!(omitted.field("content-type"), None, "{case}: {omitted:?}");
+            assert!(omitted.body.is_empty(), "{case}: {omitted:?}");
+            refused_unsent(&work, PATCH_INPUT);
+            server.empty();
+            author_patch(&work, Some(JSON_PATCH));
+            let sent = sent_change(&work, &server, PATCH_INPUT);
+            assert_eq!(sent.line, "PATCH /v1/items/7 HTTP/1.1", "{case}");
+            assert_eq!(
+                sent.field("content-type"),
+                Some(JSON_PATCH),
+                "{case}: {sent:?}"
+            );
+            assert_eq!(
+                sent.body,
+                br#"[{"op":"replace","path":"/title","value":"Glaze"}]"#
+            );
+            refresh_patch_api(
+                &work,
+                &patch_api(version, &origin, &["text/plain"], false),
+                false,
+            );
+            let omitted = sent_change(&work, &server, r#"{"path":{"id":"7"}}"#);
+            assert_eq!(omitted.line, "PATCH /v1/items/7 HTTP/1.1", "{case}");
+            assert_eq!(omitted.field("content-type"), None, "{case}: {omitted:?}");
+            assert!(omitted.body.is_empty(), "{case}: {omitted:?}");
+            refused_unsent(&work, PATCH_INPUT);
+            server.empty();
+        }
+    }
+}
+
 // ---- Swagger 2.0: allowEmptyValue on query parameters (§6.4.9)
 
 const EMPTY_DOC: &str = "empty.obi.json";

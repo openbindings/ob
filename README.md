@@ -6,6 +6,8 @@ ob does what needs OpenBindings, and you edit the file: ob has no command that a
 
 The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
+A PATCH binding names its body's media type in `media` where the description leaves it open, such as a sole `*/*` or JSON Patch beside JSON Merge Patch. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
+
 The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/13e5013a02711ab49ead117eda9425b61726ad09/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/13e5013a02711ab49ead117eda9425b61726ad09/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/13e5013a02711ab49ead117eda9425b61726ad09/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
