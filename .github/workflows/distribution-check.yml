@@ -5,8 +5,10 @@ name: Distribution check
 # Upgrade and rollback switch builds only within the tool's own staging
 # layout, a same-version alias included. They exercise no release channel,
 # no binary in use and no system compatibility. Archives carry the
-# first-party LICENSE and no third-party notices. Every file stays on the
-# runner.
+# first-party LICENSE and no third-party notices. On the five targets the ob
+# v0.1.0 release covered, each job also fetches that public archive, checks
+# it against its pin and rehearses the move from 0.1.0 to the candidate.
+# Every file stays on the runner.
 on:
   pull_request:
     branches: [release/0.2]
@@ -15,6 +17,9 @@ on:
       - .github/workflows/ci.yml
       - tools/distribution.py
       - tools/test_distribution.py
+      - tools/legacy_transition.py
+      - tools/test_legacy_transition.py
+      - legacy-checksums.txt
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -34,25 +39,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # legacy-archive names the target's ob v0.1.0 release archive. ob
+        # v0.1.0 had no Windows arm64 release, so that entry names none.
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
             required: true
+            legacy-archive: ob_0.1.0_darwin_arm64.tar.gz
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             required: false
+            legacy-archive: ob_0.1.0_darwin_amd64.tar.gz
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             required: true
+            legacy-archive: ob_0.1.0_windows_amd64.zip
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             required: false
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             required: true
+            legacy-archive: ob_0.1.0_linux_amd64.tar.gz
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             required: true
+            legacy-archive: ob_0.1.0_linux_arm64.tar.gz
     runs-on: ${{ matrix.runner }}
     # Each target reports its own job result. An optional target's failure
     # does not fail the workflow run.
@@ -94,6 +106,7 @@ jobs:
           check . "$COMMIT"
           check ../predecessor "$PREDECESSOR_COMMIT"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        id: python
         with:
           python-version: '3.13'
       - name: Read the pinned Rust toolchain
@@ -113,6 +126,16 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Test the distribution tool
         run: python -B tools/test_distribution.py
+      # The legacy transition tests use synthetic archives and fake builds and
+      # run on every runner. The new steps run Python by the absolute path
+      # setup-python reports, which Git Bash on Windows needs in Unix form.
+      - name: Test the legacy transition tool
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then PYTHON=$(cygpath -u "$PYTHON"); fi
+          "$PYTHON" -I -B tools/test_legacy_transition.py
       - name: Build the locked release binary
         timeout-minutes: 20
         shell: bash
@@ -215,3 +238,57 @@ jobs:
           cmp "$(brew --prefix "$tap/$name")/bin/ob" "target/$TARGET/release/ob"
           brew uninstall --formula "$tap/$name"
           brew untap "$tap"
+      # curl ignores any .curlrc, sends no credentials, allows HTTPS alone,
+      # redirects included, and stops at the tool's 64 MiB archive limit. The
+      # archive lands in a new directory of its own in the runner's temporary
+      # directory, and the tool checks it against its pin before anything
+      # parses or runs it.
+      - name: Fetch and verify the ob v0.1.0 archive
+        if: matrix.legacy-archive != ''
+        timeout-minutes: 10
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.legacy-archive }}
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then PYTHON=$(cygpath -u "$PYTHON"); fi
+          mkdir "$RUNNER_TEMP/ob-legacy-archive"
+          curl -q --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --connect-timeout 30 --max-time 300 --max-filesize 67108864 --retry 3 \
+            --output "$RUNNER_TEMP/ob-legacy-archive/$ARCHIVE" \
+            "https://github.com/openbindings/ob/releases/download/v0.1.0/$ARCHIVE"
+          "$PYTHON" -I tools/legacy_transition.py --verify-only --target "$TARGET" \
+            --archive "$RUNNER_TEMP/ob-legacy-archive/$ARCHIVE"
+      # The tool installs the verified 0.1.0 binary and the candidate in a new
+      # directory, makes a 0.1 project with synthetic inputs, checks that the
+      # candidate refuses it unchanged and rolls back. It exits 1 unless every
+      # check passes with native execution. Its last line goes to the job
+      # summary.
+      - name: Rehearse the transition from ob v0.1.0
+        if: matrix.legacy-archive != ''
+        timeout-minutes: 20
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.legacy-archive }}
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then PYTHON=$(cygpath -u "$PYTHON"); fi
+          binary="target/$TARGET/release/ob"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          log="$RUNNER_TEMP/ob-legacy-transition.log"
+          status=0
+          "$PYTHON" -I tools/legacy_transition.py --target "$TARGET" \
+            --archive "$RUNNER_TEMP/ob-legacy-archive/$ARCHIVE" --binary "$binary" \
+            --work "$RUNNER_TEMP/ob-legacy-transition" 2>&1 | tee "$log" || status=$?
+          echo "Legacy transition rehearsal for $TARGET: \`$(tail -n 1 "$log")\`" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Note the missing ob v0.1.0 archive
+        if: matrix.legacy-archive == ''
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          echo "Legacy transition rehearsal for $TARGET: untested. ob v0.1.0 had no release archive for this target, so nothing was fetched or run." | tee -a "$GITHUB_STEP_SUMMARY"

@@ -132,6 +132,10 @@ ordinary jobs. The two optional targets run with `continue-on-error`, so
 their failure does not fail the workflow run. Readiness is read from the four
 required results.
 
+A separate rehearsal in the same jobs runs the Go 0.1.0 release binary, as
+[legacy-transition.md](legacy-transition.md#in-ci) describes. Changes to its
+tool, its tests or `legacy-checksums.txt` also trigger the workflow.
+
 ## Local replay
 
 Run the tests, build, then rehearse into a new directory outside the
