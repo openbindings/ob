@@ -4464,3 +4464,135 @@ fn an_authored_swagger_patch_sends_the_chosen_media_and_nothing_once_undeclared(
         server.empty();
     }
 }
+
+// ---- Swagger 2.0: allowEmptyValue on query parameters (§6.4.9)
+
+const EMPTY_DOC: &str = "empty.obi.json";
+
+/// A Swagger 2.0 GET of /v1/`id` whose optional query parameters are
+/// `shade`, a string, and `tags`, strings sent once per item. Both carry
+/// `allow` as allowEmptyValue, or leave it out when it is None.
+fn empty_query_get(id: &str, allow: Option<bool>) -> Value {
+    let mut shade = json!({"name":"shade","in":"query","type":"string"});
+    let mut tags = json!({"name":"tags","in":"query","type":"array",
+        "items":{"type":"string"},"collectionFormat":"multi"});
+    if let Some(allow) = allow {
+        shade["allowEmptyValue"] = json!(allow);
+        tags["allowEmptyValue"] = json!(allow);
+    }
+    json!({"operationId":id,"parameters":[shade,tags],
+        "responses":{"204":{"description":"Done"}}})
+}
+
+/// An empty query occurrence is sent as `name=` only where allowEmptyValue
+/// is true. Where it is absent or false, the pulled input gives `shade` and
+/// each `tags` item a minLength of 1, and an empty string, or one empty item
+/// of a multi array, is refused before any request, naming the parameter and
+/// the allowEmptyValue rule. Every operation still sends a nonempty value and
+/// leaves an omitted parameter out, and a space is sent where empty values
+/// are refused. Each refusal is followed by a call the server must see next,
+/// so a request the refusal let through fails the test.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn swagger_empty_query_values_are_sent_only_where_allow_empty_value_is_true() {
+    let server = Server::start(|_| (204, None));
+    let host = server.origin.strip_prefix("http://").unwrap();
+    let spec = json!({
+        "swagger":"2.0","info":{"title":"Glazes","version":"1"},
+        "host":host,"basePath":"/v1","schemes":["http"],
+        "paths":{
+            "/unset":{"get":empty_query_get("unset", None)},
+            "/denied":{"get":empty_query_get("denied", Some(false))},
+            "/allowed":{"get":empty_query_get("allowed", Some(true))}
+        }
+    });
+    let work = Work::new();
+    work.run(&["init", EMPTY_DOC], 0);
+    work.file("swagger.json", spec.to_string());
+    run_owned(&work, &add_from(EMPTY_DOC, "api", "swagger.json"), 0);
+    work.run(&["source", "pull", EMPTY_DOC, "api"], 0);
+    let obi = written(&work, EMPTY_DOC);
+    assert_eq!(obi["sources"]["api"]["kind"], KIND_20);
+    for id in ["unset", "denied", "allowed"] {
+        assert!(obi["bindings"][format!("{id}.api")].is_object(), "{obi}");
+        // The abstract operation knows nothing of the HTTP rule.
+        let operation = obi["operations"][id].to_string();
+        assert!(operation.contains("shade"), "{operation}");
+        assert!(!operation.contains("allowEmptyValue"), "{operation}");
+        // Its input carries the rule as a minimum length where empty values
+        // are refused.
+        let properties = &obi["operations"][id]["input"]["properties"];
+        let minimum = (id != "allowed").then(|| json!(1));
+        for schema in [&properties["shade"], &properties["tags"]["items"]] {
+            assert!(schema.is_object(), "{id}: {operation}");
+            assert_eq!(
+                schema.get("minLength"),
+                minimum.as_ref(),
+                "{id}: {operation}"
+            );
+        }
+    }
+    let call = |id: &str, input: &str| {
+        work.ob(&[
+            "invoke",
+            EMPTY_DOC,
+            id,
+            "--input",
+            input,
+            "--timeout",
+            "8s",
+            "-Fjson",
+        ])
+        .output()
+        .unwrap()
+    };
+    let sent = |id: &str, input: &str| {
+        expect(&call(id, input), 0);
+        server.request().line
+    };
+    let line = |id: &str, query: &str| format!("GET /v1/{id}{query} HTTP/1.1");
+    for id in ["unset", "denied"] {
+        for (name, empty, filled, query) in [
+            (
+                "shade",
+                r#"{"shade":""}"#,
+                r#"{"shade":"teal"}"#,
+                "?shade=teal",
+            ),
+            (
+                "tags",
+                r#"{"tags":["a",""]}"#,
+                r#"{"tags":["a","b"]}"#,
+                "?tags=a&tags=b",
+            ),
+        ] {
+            let refused = call(id, empty);
+            let said = notes(&refused);
+            assert!(!refused.status.success(), "{id} {empty}: {said}");
+            let report: Value = serde_json::from_str(said.lines().last().unwrap_or(""))
+                .unwrap_or_else(|e| panic!("{id} {empty}: {e}: {said}"));
+            assert_eq!(report["mayHaveTakenEffect"], false, "{id} {empty}: {said}");
+            assert!(said.contains(name), "{id} {empty}: {said}");
+            assert!(
+                said.contains("allowEmptyValue: true"),
+                "{id} {empty}: {said}"
+            );
+            assert_eq!(sent(id, filled), line(id, query), "{id} {filled}");
+        }
+        let space = sent(id, r#"{"shade":" "}"#);
+        assert!(
+            [line(id, "?shade=%20"), line(id, "?shade=+")].contains(&space),
+            "{space}"
+        );
+        assert_eq!(sent(id, "{}"), line(id, ""));
+    }
+    for (input, query) in [
+        (r#"{"shade":""}"#, "?shade="),
+        (r#"{"tags":["a",""]}"#, "?tags=a&tags="),
+        (r#"{"shade":"teal"}"#, "?shade=teal"),
+        ("{}", ""),
+    ] {
+        assert_eq!(sent("allowed", input), line("allowed", query), "{input}");
+    }
+    server.empty();
+}
