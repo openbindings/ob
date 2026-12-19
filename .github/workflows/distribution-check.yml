@@ -1,7 +1,12 @@
 name: Distribution check
 
-# Builds each target on its own runner and rehearses staging, installation,
-# upgrade and rollback there. Every file stays on the runner.
+# Builds the candidate and a fixed predecessor for each target on its own
+# runner and rehearses staging, installation, upgrade and rollback there.
+# Upgrade and rollback switch builds only within the tool's own staging
+# layout, a same-version alias included. They exercise no release channel,
+# no binary in use and no system compatibility. Archives carry the
+# first-party LICENSE and no third-party notices. Every file stays on the
+# runner.
 on:
   pull_request:
     branches: [release/0.2]
@@ -52,11 +57,42 @@ jobs:
     # Each target reports its own job result. An optional target's failure
     # does not fail the workflow run.
     continue-on-error: ${{ !matrix.required }}
-    timeout-minutes: 45
+    timeout-minutes: 60
+    # The candidate and the predecessor are checked out side by side, so
+    # neither tree holds the other.
+    defaults:
+      run:
+        working-directory: candidate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          path: candidate
           persist-credentials: false
+      # A fixed earlier 0.2 commit of ob with another Cargo.lock. Its build is
+      # the predecessor to upgrade from. Its version is the candidate's today
+      # and may diverge later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: openbindings/ob
+          ref: 788a0d87dadb7085ecf1c0d76d5b6fb61299093a
+          path: predecessor
+          fetch-tags: false
+          persist-credentials: false
+      # The candidate is the commit this run was triggered for, and the
+      # predecessor is the fixed commit above.
+      - name: Confirm the checked out commits
+        shell: bash
+        env:
+          COMMIT: ${{ github.sha }}
+          PREDECESSOR_COMMIT: 788a0d87dadb7085ecf1c0d76d5b6fb61299093a
+        run: |
+          check() {
+            found=$(git -C "$1" rev-parse HEAD)
+            echo "$1 is at $found"
+            if [ "$found" != "$2" ]; then echo "$1 should be at $2" >&2; exit 1; fi
+          }
+          check . "$COMMIT"
+          check ../predecessor "$PREDECESSOR_COMMIT"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
@@ -78,12 +114,26 @@ jobs:
       - name: Test the distribution tool
         run: python -B tools/test_distribution.py
       - name: Build the locked release binary
+        timeout-minutes: 20
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
         run: cargo build --locked --release --target "$TARGET"
+      # The predecessor builds with the candidate's pinned toolchain, installed
+      # above, and its own pin goes unread. RUSTUP_AUTO_INSTALL=0 makes rustup
+      # fail before it installs another toolchain.
+      - name: Build the locked predecessor binary
+        working-directory: predecessor
+        timeout-minutes: 20
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RUST_TOOLCHAIN: ${{ steps.rust-version.outputs.version }}
+          RUSTUP_AUTO_INSTALL: '0'
+        run: cargo +"$RUST_TOOLCHAIN" build --locked --release --target "$TARGET"
       # The tool compares the runner's native architecture with the target and
-      # exits 1 unless the build and its execution are both native.
+      # exits 1 unless the build and its execution are both native. It fails
+      # a predecessor with the candidate's SHA-256.
       - name: Rehearse staging, installation, upgrade and rollback
         shell: bash
         env:
@@ -94,6 +144,7 @@ jobs:
           binary="target/$TARGET/release/ob"
           if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
           python -B tools/distribution.py --binary "$binary" --target "$TARGET" \
+            --predecessor "../predecessor/$binary" \
             --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native \
             --commit "$COMMIT" --head-commit "$HEAD_COMMIT"
       # On the arm64 macOS runner, the preinstalled Homebrew installs the
