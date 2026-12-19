@@ -11,8 +11,9 @@ pub use response::{repeat_hint, safe_method};
 mod validation;
 pub use validation::invocation_problem_message;
 
+use super::provider::Election;
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes};
-use dynamic_openapi_client::inspect::Edition;
+use dynamic_openapi_client::inspect::{Edition, Method};
 use openbindings::{JsonRef, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
@@ -366,6 +367,47 @@ pub(crate) fn adapter() -> OpenApi {
     OpenApi::new(options()).expect("ob's OpenAPI options are within the adapter's own")
 }
 
+/// The format the description establishes for each named binding's PATCH
+/// body when its data names no media, or whether it leaves the format of a
+/// required or optional body open. A call may still be unable to send the
+/// format. The source is read once, and only when one of the bindings is a
+/// PATCH without media. None when it cannot be read in full, as past a size
+/// limit.
+fn elected_patch_media(
+    document: &openbindings::ConformantDocument,
+    source: &str,
+    bindings: &[&str],
+) -> Option<Vec<Election>> {
+    let unnamed_patch = |key: &&str| {
+        let Some(binding) = document.binding(key) else {
+            return false;
+        };
+        binding.data().is_some_and(|data| {
+            data.get("media").is_none()
+                && description::binding_method(data.view())
+                    .is_some_and(|(_, method)| method == Method::Patch)
+        })
+    };
+    if !bindings.iter().any(unnamed_patch) {
+        return Some(vec![Election::NotCompared; bindings.len()]);
+    }
+    let source = document.source(source).filter(|s| supports(&s.kind()))?;
+    let prepared = adapter().prepare_source(source, &CancellationToken::new());
+    if prepared.error().is_some() {
+        return None;
+    }
+    Some(
+        bindings
+            .iter()
+            .map(|key| match prepared.elected_patch_media(key) {
+                Some(format) => Election::Format(format),
+                None if prepared.patch_media_open(key) => Election::Open,
+                None => Election::NotCompared,
+            })
+            .collect(),
+    )
+}
+
 pub fn runtime_media_repair(control: &openbindings_invocation::InvocationControl) -> bool {
     control.diagnostic().is_some_and(|diagnostic| {
         diagnostic
@@ -583,6 +625,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_local_preflight()
             .marked_own_errors()
             .with_input_credentials(keys::protect)
+            .with_elected_formats(elected_patch_media, "media")
             .with_input_coverage(coverage.clone())
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)

@@ -762,11 +762,33 @@ fn write_checked(
     }
     // A replaced entry may no longer hold what its bindings name, such as a
     // path a newer description dropped: each is checked as ob validate
-    // --kinds checks it.
-    if !identical && old.is_some() {
-        result
-            .warnings
-            .extend(unbound(&plan.doc, loaded, m, key, checked.provider));
+    // --kinds checks it. For one that names no format, the description may
+    // now establish another one or leave the body's format open, required
+    // or optional, which passes that check.
+    if !identical && let Some(old) = old {
+        let proof = if crate::native::enabled(m) {
+            super::pull::draft_value(&plan.doc).ok()
+        } else {
+            plan.doc.validate().ok().and_then(|v| v.conformant())
+        };
+        if let Some(proof) = &proof {
+            result
+                .warnings
+                .extend(unbound(proof, &plan.doc, loaded, m, key, checked.provider));
+            result.warnings.extend(
+                format_changes(
+                    proof,
+                    loaded,
+                    m,
+                    key,
+                    old,
+                    checked.provider,
+                    checked.registry,
+                )
+                .into_iter()
+                .flatten(),
+            );
+        }
     }
     // An extension the kind's entry gives another value replaces the
     // author's, which the replacement discards: said, never silent.
@@ -992,20 +1014,17 @@ fn description_warning(mut note: crate::kinds::SourceNote) -> Warning {
 /// each binding a line in its finding form, located in the document the
 /// add writes, as a rejected entry's data is, as many as text shows, since
 /// a description whose paths all moved fails every one. A call through
-/// such a binding is refused. None when every one passes, or the document
-/// does not conform, which the add then refuses.
+/// such a binding is refused. None when every one passes. `doc` is
+/// `written` as it conforms, and the caller warns of nothing for a document
+/// that does not conform, which the add then refuses.
 fn unbound(
+    doc: &openbindings::ConformantDocument,
     written: &Document,
     loaded: &Loaded,
     m: &ArgMatches,
     key: &str,
     provider: &Provider,
 ) -> Option<Warning> {
-    let doc = if crate::native::enabled(m) {
-        super::pull::draft_value(written).ok()?
-    } else {
-        written.validate().ok()?.conformant()?
-    };
     let dry = preview(m);
     let location = written
         .value()
@@ -1020,7 +1039,7 @@ fn unbound(
         if entry.get("source").and_then(JsonRef::as_str).as_deref() != Some(key) {
             continue;
         }
-        let problem = match provider.check_binding(&doc, binding) {
+        let problem = match provider.check_binding(doc, binding) {
             crate::kinds::BindingCheck::Problem(problem) => problem,
             crate::kinds::BindingCheck::Uncallable(crate::kinds::Uncallable {
                 problem: Some(problem),
@@ -1118,6 +1137,83 @@ fn unbound(
         warning.detail(line);
     }
     Some(warning.hints(hints))
+}
+
+/// The warnings for the bindings of source `key` that name no request body
+/// format and whose format the description establishes changes under the
+/// entry the add writes, as when a PATCH body's sole declared type moves
+/// from JSON Merge Patch to JSON Patch, or gains a second type that leaves
+/// the format of a required or optional body open. The kind's binding check
+/// still passes such a binding, so [unbound] does not name it. The old
+/// entry, from the loaded document, is compared only when the kind that
+/// read it reads the new one too. When the kind cannot read
+/// either entry in full, a warning says the formats went uncompared, and
+/// no binding is read on its own instead. The bindings' data stays as
+/// written.
+fn format_changes(
+    written: &openbindings::ConformantDocument,
+    loaded: &Loaded,
+    m: &ArgMatches,
+    key: &str,
+    old: JsonRef<'_>,
+    provider: &Provider,
+    registry: &Registry,
+) -> Option<Vec<Warning>> {
+    let member = provider.format_member()?;
+    let reader = provider.description_reader()?;
+    let prior = old.get("kind").and_then(JsonRef::as_str);
+    let prior = registry.get(prior.as_deref()?)?.description_reader()?;
+    if !std::rc::Rc::ptr_eq(reader, prior) {
+        return None;
+    }
+    let before = if crate::native::enabled(m) {
+        super::pull::draft_value(loaded.validation.document()?).ok()?
+    } else {
+        loaded.validation.conformant()?
+    };
+    let changes = provider.format_changes(&before, written, key);
+    let mut warnings = Vec::new();
+    if !changes.changed.is_empty() {
+        let n = changes.changed.len();
+        let mut warning = Warning::new(format!(
+            "the source add {} the request body format of {} of source {}, which {} no {member}",
+            if preview(m) {
+                "would change"
+            } else {
+                "changed"
+            },
+            crate::documents::count(n, "binding"),
+            text::visible(key),
+            if n == 1 { "names" } else { "name" },
+        ))
+        .capped();
+        for change in &changes.changed {
+            let now = match &change.now {
+                Some(now) => text::visible(now).into_owned(),
+                None => "no single format".into(),
+            };
+            warning.detail(format!(
+                "binding {} from {} to {now}",
+                text::visible(&change.binding),
+                text::visible(&change.was),
+            ));
+        }
+        warnings.push(warning.hints(vec![format!(
+            "set the {member} of a listed binding to the format the service expects"
+        )]));
+    }
+    if changes.uncompared {
+        warnings.push(
+            Warning::new(format!(
+                "the source add could not compare the request body format of bindings of source {} that name no {member}, since the kind could not read the old or new description in full",
+                text::visible(key),
+            ))
+            .hints(vec![format!(
+                "set the {member} of each such binding to the format the service expects"
+            )]),
+        );
+    }
+    Some(warnings)
 }
 /// Check the source context and each stored choice against its operation targets.
 fn kept_context_warnings(

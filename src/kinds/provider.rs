@@ -116,6 +116,44 @@ type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
 type ProtectInput = fn(&Binding, Option<&JsonValue>);
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
+/// Given a document, a source key and bindings of that source, what the
+/// description establishes for each binding's request body format when its
+/// data names none. None when one of them may take such a format and the
+/// kind cannot read the source in full, as past a size limit.
+type ElectedFormats = fn(&ConformantDocument, &str, &[&str]) -> Option<Vec<Election>>;
+
+/// What a description establishes for the request body format of one
+/// binding whose data names none. It describes the description, and a call
+/// may still be unable to send the format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Election {
+    /// The one format the description establishes.
+    Format(String),
+    /// The description leaves the format of the body, required or
+    /// optional, to the binding. A call that supplies the body is refused.
+    Open,
+    /// Nothing to compare. The binding names a format, its target takes no
+    /// such body, or the kind's binding check judges it.
+    NotCompared,
+}
+
+/// A binding whose request body format, elected without its own choice,
+/// differs between two documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatChange {
+    pub binding: String,
+    pub was: String,
+    /// None when the new description leaves the format open.
+    pub now: Option<String>,
+}
+
+/// The format changes between two documents, and whether a binding went
+/// uncompared because the kind could not read either source in full.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormatChanges {
+    pub changed: Vec<FormatChange>,
+    pub uncompared: bool,
+}
 
 /// Where a call through a delegate failed before the delegate could answer
 /// it: the delegate's own binding, which ob calls it through, and that
@@ -381,6 +419,7 @@ pub struct Provider {
     context_warnings: Option<ContextWarnings>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
+    elected_formats: Option<(ElectedFormats, &'static str)>,
     preview: bool,
     one_value: bool,
     one_input: bool,
@@ -519,6 +558,7 @@ impl Provider {
             context_warnings: None,
             context_summary_group: None,
             protect_input: None,
+            elected_formats: None,
             preview: false,
             one_value: false,
             one_input: false,
@@ -1163,6 +1203,96 @@ impl Provider {
     pub(super) fn with_input_credentials(mut self, protect: ProtectInput) -> Self {
         self.protect_input = Some(protect);
         self
+    }
+
+    /// Attach the format a built-in kind elects for a binding's request body
+    /// when the binding names none, with the binding data member that names
+    /// one, such as `media`. No interface carries either.
+    #[must_use]
+    pub(super) fn with_elected_formats(
+        mut self,
+        elected: ElectedFormats,
+        member: &'static str,
+    ) -> Self {
+        self.elected_formats = Some((elected, member));
+        self
+    }
+
+    fn format_election(&self) -> Option<(ElectedFormats, &'static str)> {
+        self.elected_formats.filter(|_| self.origin == "built-in")
+    }
+
+    /// The binding data member that names a request body format, for a kind
+    /// that elects one without it.
+    pub fn format_member(&self) -> Option<&'static str> {
+        self.format_election().map(|(_, member)| member)
+    }
+
+    /// The bindings of source `source` in `new` whose elected request body
+    /// format differs from the one `old` elects for the same binding, or
+    /// that `new` leaves open, in `new`'s order. Only a binding with a format
+    /// elected in `old` is compared. Where either document cannot be read in
+    /// full, nothing is compared and the result says so. `old` is read only
+    /// when `new` elects or leaves open a format for some binding.
+    pub fn format_changes(
+        &self,
+        old: &ConformantDocument,
+        new: &ConformantDocument,
+        source: &str,
+    ) -> FormatChanges {
+        let mut changes = FormatChanges::default();
+        let Some((elected, _)) = self.format_election() else {
+            return changes;
+        };
+        let keys: Vec<String> = new
+            .document()
+            .value()
+            .get("bindings")
+            .and_then(|bindings| bindings.members())
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.name.as_str().map(Cow::into_owned))
+            .filter(|key| new.binding(key).is_some_and(|b| b.source_key() == source))
+            .collect();
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let Some(now) = elected(new, source, &keys) else {
+            changes.uncompared = true;
+            return changes;
+        };
+        let now: Vec<(&str, Election)> = keys
+            .iter()
+            .copied()
+            .zip(now)
+            .filter(|(_, now)| *now != Election::NotCompared)
+            .collect();
+        if now.is_empty() {
+            return changes;
+        }
+        let named: Vec<&str> = now.iter().map(|(key, _)| *key).collect();
+        let Some(was) = elected(old, source, &named) else {
+            changes.uncompared = true;
+            return changes;
+        };
+        changes.changed = now
+            .into_iter()
+            .zip(was)
+            .filter_map(|((binding, now), was)| {
+                let Election::Format(was) = was else {
+                    return None;
+                };
+                let now = match now {
+                    Election::Format(now) if now != was => Some(now),
+                    Election::Open => None,
+                    _ => return None,
+                };
+                Some(FormatChange {
+                    binding: binding.to_owned(),
+                    was,
+                    now,
+                })
+            })
+            .collect();
+        changes
     }
 
     pub fn descriptor(
