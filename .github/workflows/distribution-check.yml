@@ -1,0 +1,98 @@
+name: Distribution check
+
+# Builds each target on its own runner and rehearses staging, installation,
+# upgrade and rollback there. Every file stays on the runner.
+on:
+  pull_request:
+    branches: [release/0.2]
+    paths:
+      - .github/workflows/distribution-check.yml
+      - .github/workflows/ci.yml
+      - tools/distribution.py
+      - tools/test_distribution.py
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - LICENSE
+      - src/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: rehearse ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            required: true
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            required: false
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            required: true
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            required: false
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            required: true
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            required: true
+    runs-on: ${{ matrix.runner }}
+    # Each target reports its own job result. An optional target's failure
+    # does not fail the workflow run.
+    continue-on-error: ${{ !matrix.required }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Read the pinned Rust toolchain
+        id: rust-version
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          with open('rust-toolchain.toml', 'rb') as source:
+              version = tomllib.load(source)['toolchain']['channel']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('version=' + version + '\n')
+          PY
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+          targets: ${{ matrix.target }}
+      - name: Test the distribution tool
+        run: python -B tools/test_distribution.py
+      - name: Build the locked release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --target "$TARGET"
+      # The tool compares the runner's native architecture with the target and
+      # exits 1 unless the build and its execution are both native.
+      - name: Rehearse staging, installation, upgrade and rollback
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ github.sha }}
+          HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          binary="target/$TARGET/release/ob"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          python -B tools/distribution.py --binary "$binary" --target "$TARGET" \
+            --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native \
+            --commit "$COMMIT" --head-commit "$HEAD_COMMIT"

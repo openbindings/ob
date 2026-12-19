@@ -1,0 +1,488 @@
+"""Focused tests for tools/distribution.py and its workflow. They need no ob binary."""
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+import zipfile
+
+import distribution as d
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / '.github' / 'workflows' / 'distribution-check.yml'
+CI = ROOT / '.github' / 'workflows' / 'ci.yml'
+# The GitHub-hosted runner each target qualifies on.
+RUNNERS = {
+    'aarch64-apple-darwin': 'macos-15',
+    'x86_64-apple-darwin': 'macos-15-intel',
+    'x86_64-pc-windows-msvc': 'windows-2025',
+    'aarch64-pc-windows-msvc': 'windows-11-arm',
+    'x86_64-unknown-linux-gnu': 'ubuntu-24.04',
+    'aarch64-unknown-linux-gnu': 'ubuntu-24.04-arm',
+}
+LINUX = 'x86_64-unknown-linux-gnu'
+WINDOWS = 'x86_64-pc-windows-msvc'
+ALLOWED = {'LICENSE': 0o644, 'ob': 0o755}
+
+
+def tar_with(path, *entries):
+    with tarfile.open(path, 'w:gz') as archive:
+        for name, data, kind in entries:
+            info = tarfile.TarInfo(name)
+            info.type = kind
+            if kind == tarfile.SYMTYPE:
+                info.linkname = 'elsewhere'
+            if kind == tarfile.REGTYPE:
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            else:
+                archive.addfile(info)
+    return path
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name).resolve()
+        self.source = self.dir / 'source'
+        self.source.mkdir()
+        (self.source / 'LICENSE').write_text('license text\n', encoding='utf-8')
+        (self.source / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.0"\n', encoding='utf-8')
+        self.binary = self.dir / 'build' / 'ob'
+        self.binary.parent.mkdir()
+        self.binary.write_bytes(b'candidate build')
+
+    def staged(self, label='1.0.0', target=LINUX, data=None, under='stage'):
+        binary = self.binary
+        if data is not None:
+            binary = self.dir / f'{label}.bin'
+            binary.write_bytes(data)
+        out = self.dir / under / label
+        d.stage(binary, label, target, self.source, out, d.DEFAULT_EPOCH, {})
+        return out
+
+
+class Targets(unittest.TestCase):
+    def test_four_targets_are_required_and_two_optional(self):
+        required = {target for target, (_, _, needed) in d.TARGETS.items() if needed}
+        self.assertEqual(required, {'aarch64-apple-darwin', 'x86_64-pc-windows-msvc',
+                                    'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'})
+        self.assertEqual(d.TARGETS.keys() - required, {'x86_64-apple-darwin', 'aarch64-pc-windows-msvc'})
+
+
+class Headers(unittest.TestCase):
+    def test_elf(self):
+        head = bytearray(64)
+        head[:6] = b'\x7fELF\x02\x01'
+        head[18:20] = (0xB7).to_bytes(2, 'little')
+        self.assertEqual(d.binary_kind(bytes(head)), ('linux', 'arm64'))
+
+    def test_mach_o(self):
+        head = b'\xcf\xfa\xed\xfe' + (0x01000007).to_bytes(4, 'little')
+        self.assertEqual(d.binary_kind(head), ('macos', 'x86_64'))
+        self.assertEqual(d.binary_kind(b'\xca\xfe\xba\xbe' + bytes(4)), ('macos', 'universal'))
+
+    def test_pe(self):
+        head = bytearray(256)
+        head[:2] = b'MZ'
+        head[0x3C:0x40] = (0x80).to_bytes(4, 'little')
+        head[0x80:0x86] = b'PE\0\0' + (0xAA64).to_bytes(2, 'little')
+        self.assertEqual(d.binary_kind(bytes(head)), ('windows', 'arm64'))
+        head[0x80:0x84] = b'NOPE'
+        with self.assertRaises(d.Failure):
+            d.binary_kind(bytes(head))
+
+    def test_other_files_are_refused(self):
+        for head in (b'', b'#!/bin/sh\n', b'\x7fEL'):
+            with self.assertRaises(d.Failure):
+                d.binary_kind(head)
+
+    def test_a_universal_binary_has_no_target(self):
+        with self.assertRaises(d.Failure):
+            d.target_of(('macos', 'universal'))
+        self.assertEqual(d.target_of(('windows', 'x86_64')), WINDOWS)
+
+
+class Host(unittest.TestCase):
+    def test_macos_needs_positive_evidence(self):
+        self.assertEqual(d.macos_arch(1, 'arm64'), 'arm64')
+        self.assertEqual(d.macos_arch(1, 'x86_64'), 'arm64')
+        self.assertEqual(d.macos_arch(0, 'x86_64'), 'x86_64')
+        for support, machine in [(None, 'x86_64'), (None, 'arm64'), (0, 'arm64'), (0, '')]:
+            self.assertEqual(d.macos_arch(support, machine), 'unknown', (support, machine))
+
+    def test_a_blocked_macos_probe_is_unknown(self):
+        # A sandbox that blocked the probe once made this host x86_64.
+        with mock.patch.object(d.sys, 'platform', 'darwin'), \
+                mock.patch.object(d, 'arm64_support', return_value=None), \
+                mock.patch.object(d.os, 'uname', create=True, return_value=SimpleNamespace(machine='x86_64')):
+            here = d.host()
+        self.assertEqual(here, ('macos', 'unknown'))
+        self.assertEqual(d.execution(('macos', 'x86_64'), here), 'unknown')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the probe reads a macOS sysctl')
+    def test_the_macos_probe_gives_a_settled_answer_or_none(self):
+        self.assertIn(d.arm64_support(), (0, 1, None))
+
+    def test_an_empty_machine_is_unknown(self):
+        with mock.patch.object(d.sys, 'platform', 'linux'), \
+                mock.patch.object(d.os, 'uname', create=True, return_value=SimpleNamespace(machine='')):
+            self.assertEqual(d.host(), ('linux', 'unknown'))
+
+
+class Classification(unittest.TestCase):
+    def test_execution(self):
+        self.assertEqual(d.execution(('macos', 'arm64'), ('macos', 'arm64')), 'native')
+        self.assertEqual(d.execution(('macos', 'x86_64'), ('macos', 'arm64')), 'emulated')
+        self.assertEqual(d.execution(('windows', 'x86_64'), ('windows', 'arm64')), 'emulated')
+        self.assertEqual(d.execution(('windows', 'x86_64'), ('windows', 'unknown')), 'unknown')
+        self.assertEqual(d.execution(('linux', 'x86_64'), ('macos', 'x86_64')), 'untested')
+
+    def test_only_a_native_build_run_natively_qualifies(self):
+        self.assertEqual(d.verdict([], 'native', 'native'), 'qualified')
+        for execution, build in [('emulated', 'native'), ('unknown', 'native'), ('native', 'cross'),
+                                 ('native', 'unrecorded')]:
+            self.assertEqual(d.verdict([], execution, build), 'not-qualified')
+        self.assertEqual(d.verdict([], 'untested', 'native'), 'untested')
+        self.assertEqual(d.verdict([{'passed': False}], 'native', 'native'), 'failed')
+
+    def test_exit_status(self):
+        self.assertEqual(d.exit_status('qualified', True), 0)
+        self.assertEqual(d.exit_status('not-qualified', False), 0)
+        self.assertEqual(d.exit_status('not-qualified', True), 1)
+        for result in ('untested', 'failed'):
+            self.assertEqual(d.exit_status(result, False), 1)
+
+    def test_version_line(self):
+        self.assertEqual(d.version_of('ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 7f9d9b6)\n'), '0.2.0-alpha.1')
+        for line in ('ob 0.2.0\n', 'ob 0.2.0 (OpenBindings 0.2.0, revision 7f9d9b6)\nmore\n', 'obx 1 (OpenBindings 0.2.0, revision 7f9d9b6)'):
+            self.assertIsNone(d.version_of(line))
+
+
+class Staging(Scratch):
+    def test_staging_is_deterministic(self):
+        for target in (LINUX, WINDOWS):
+            first = self.staged(target=target, under=f'first-{target}')
+            again = self.staged(target=target, under=f'again-{target}')
+            for name in (d.archive_name('1.0.0', target), 'provenance.json', 'SHA256SUMS'):
+                self.assertEqual((first / name).read_bytes(), (again / name).read_bytes(), name)
+
+    def test_archive_entries_carry_fixed_metadata(self):
+        staged = self.staged()
+        with tarfile.open(staged / d.archive_name('1.0.0', LINUX)) as archive:
+            members = archive.getmembers()
+        self.assertEqual([m.name for m in members], ['ob-1.0.0-' + LINUX, f'ob-1.0.0-{LINUX}/LICENSE', f'ob-1.0.0-{LINUX}/ob'])
+        for member in members:
+            self.assertEqual((member.mtime, member.uid, member.gid, member.uname), (d.DEFAULT_EPOCH, 0, 0, ''))
+        staged = self.staged(target=WINDOWS, under='zip')
+        with zipfile.ZipFile(staged / d.archive_name('1.0.0', WINDOWS)) as archive:
+            for info in archive.infolist():
+                self.assertEqual((info.date_time, info.create_system), ((1980, 1, 1, 0, 0, 0), 3))
+
+    def test_provenance_names_the_archive_and_no_signature(self):
+        staged = self.staged()
+        record = json.loads((staged / 'provenance.json').read_text(encoding='utf-8'))
+        self.assertEqual(record['archive']['sha256'], d.sha256(staged / d.archive_name('1.0.0', LINUX)))
+        self.assertEqual(record['binary']['sha256'], d.sha256(self.binary))
+        self.assertEqual(record['archive']['files'], ['LICENSE', 'ob'])
+
+    def test_a_label_that_could_name_a_path_is_refused(self):
+        for label in ('../1.0.0', 'a/b', '', '-x'):
+            with self.assertRaises(d.Failure):
+                d.archive_name(label, LINUX)
+
+
+class Checksums(Scratch):
+    def test_a_listed_archive_passes(self):
+        staged = self.staged()
+        d.verify(staged, d.archive_name('1.0.0', LINUX))
+
+    def test_a_changed_byte_is_refused(self):
+        staged = self.staged()
+        archive = staged / d.archive_name('1.0.0', LINUX)
+        data = bytearray(archive.read_bytes())
+        data[-1] ^= 1
+        archive.write_bytes(data)
+        with self.assertRaisesRegex(d.Failure, 'SHA256SUMS lists'):
+            d.verify(staged, archive.name)
+
+    def test_an_unlisted_name_is_refused(self):
+        staged = self.staged()
+        with self.assertRaisesRegex(d.Failure, 'lists no'):
+            d.verify(staged, d.archive_name('1.0.1', LINUX))
+
+    def test_malformed_lists_are_refused(self):
+        staged = self.staged()
+        sums = staged / 'SHA256SUMS'
+        good = sums.read_text(encoding='utf-8')
+        name = d.archive_name('1.0.0', LINUX)
+        for text in ('', good.rstrip('\n'), good.upper(), good.replace('  ', ' '), good + good,
+                     good.replace(name, '../' + name), 'é\n'):
+            sums.write_bytes(text.encode('utf-8'))
+            with self.assertRaises(d.Failure, msg=repr(text)):
+                d.verify(staged, name)
+
+
+class Unpacking(Scratch):
+    def refused(self, archive, allowed=ALLOWED):
+        destination = Path(tempfile.mkdtemp(dir=self.dir))
+        with self.assertRaises(d.Failure):
+            d.unpack(archive, 'ob-1', allowed, destination)
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertFalse((self.dir / 'evil').exists())
+
+    def test_traversal_absolute_and_backslash_entries_are_refused(self):
+        for index, name in enumerate(('ob-1/../../evil', '/ob-1/ob', 'ob-1\\ob')):
+            with self.subTest(name=name):
+                self.refused(tar_with(self.dir / f'{index}.tar.gz', ('ob-1/LICENSE', b'l', tarfile.REGTYPE),
+                                      (name, b'x', tarfile.REGTYPE)))
+
+    def test_links_are_refused(self):
+        self.refused(tar_with(self.dir / 'a.tar.gz', ('ob-1/LICENSE', b'l', tarfile.REGTYPE),
+                              ('ob-1/ob', b'', tarfile.SYMTYPE)))
+
+    def test_extra_repeated_and_missing_entries_are_refused(self):
+        cases = [
+            [('ob-1/LICENSE', b'l', tarfile.REGTYPE), ('ob-1/ob', b'o', tarfile.REGTYPE), ('ob-1/extra', b'x', tarfile.REGTYPE)],
+            [('ob-1/LICENSE', b'l', tarfile.REGTYPE), ('ob-1/ob', b'o', tarfile.REGTYPE), ('ob-1/ob', b'p', tarfile.REGTYPE)],
+            [('ob-1/ob', b'o', tarfile.REGTYPE)],
+            [('other/LICENSE', b'l', tarfile.REGTYPE), ('other/ob', b'o', tarfile.REGTYPE)],
+        ]
+        for index, entries in enumerate(cases):
+            with self.subTest(case=index):
+                self.refused(tar_with(self.dir / f'{index}.tar.gz', *entries))
+
+    def test_a_zip_link_is_refused(self):
+        archive = self.dir / 'a.zip'
+        with zipfile.ZipFile(archive, 'w') as packed:
+            packed.writestr('ob-1/LICENSE', b'l')
+            link = zipfile.ZipInfo('ob-1/ob.exe')
+            link.create_system = 3
+            link.external_attr = 0o120777 << 16
+            packed.writestr(link, b'elsewhere')
+        self.refused(archive, {'LICENSE': 0o644, 'ob.exe': 0o755})
+
+
+class Installing(Scratch):
+    def test_upgrade_rollback_and_roll_forward(self):
+        for target in (LINUX, WINDOWS):
+            with self.subTest(target=target):
+                stages = {label: self.staged(label, target, data, under=target) for label, data in
+                          [('1.0.0', b'old build'), ('1.1.0', b'new build')]}
+                prefix = d.fresh_prefix(self.dir / f'prefix-{target}')
+                active = prefix / 'bin' / d.program(target)
+                for label in stages:
+                    d.install(stages[label], label, target, prefix)
+                d.activate(prefix, '1.0.0', target)
+                d.activate(prefix, '1.1.0', target)
+                self.assertEqual(active.read_bytes(), b'new build')
+                d.rollback(prefix, target)
+                self.assertEqual(active.read_bytes(), b'old build')
+                self.assertEqual(d.read_state(prefix), {'active': '1.0.0', 'previous': '1.1.0'})
+                d.rollback(prefix, target)
+                self.assertEqual(active.read_bytes(), b'new build')
+                self.assertEqual(sorted(p.name for p in (prefix / 'versions').iterdir()), ['1.0.0', '1.1.0'])
+                self.assertEqual(sorted(p.name for p in active.parent.iterdir()), [active.name])
+
+    def test_rollback_needs_a_previous_version(self):
+        prefix = d.fresh_prefix(self.dir / 'prefix')
+        d.install(self.staged(), '1.0.0', LINUX, prefix)
+        d.activate(prefix, '1.0.0', LINUX)
+        with self.assertRaisesRegex(d.Failure, 'no previous'):
+            d.rollback(prefix, LINUX)
+
+    def test_a_clean_install_needs_a_new_prefix(self):
+        (self.dir / 'prefix').mkdir()
+        with self.assertRaises(d.Failure):
+            d.fresh_prefix(self.dir / 'prefix')
+
+    def test_an_installed_version_is_not_replaced(self):
+        prefix = d.fresh_prefix(self.dir / 'prefix')
+        staged = self.staged()
+        d.install(staged, '1.0.0', LINUX, prefix)
+        with self.assertRaisesRegex(d.Failure, 'already installed'):
+            d.install(staged, '1.0.0', LINUX, prefix)
+
+    def test_a_tampered_archive_writes_nothing(self):
+        staged = self.staged()
+        archive = staged / d.archive_name('1.0.0', LINUX)
+        data = bytearray(archive.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        archive.write_bytes(data)
+        prefix = d.fresh_prefix(self.dir / 'prefix')
+        with self.assertRaises(d.Failure):
+            d.install(staged, '1.0.0', LINUX, prefix)
+        self.assertEqual(list(prefix.iterdir()), [])
+
+    def test_activating_an_uninstalled_version_is_refused(self):
+        prefix = d.fresh_prefix(self.dir / 'prefix')
+        with self.assertRaisesRegex(d.Failure, 'not installed'):
+            d.activate(prefix, '1.0.0', LINUX)
+
+
+class Work(Scratch):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {'OB_CONFIG_DIR': str(self.dir / 'real')})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_inside_the_checkout_the_binary_or_real_settings_is_refused(self):
+        for work in (self.source / 'target' / 'rehearsal', self.binary.parent / 'rehearsal',
+                     self.dir / 'real' / 'rehearsal', self.source):
+            with self.subTest(work=work):
+                with self.assertRaisesRegex(d.Failure, 'inside'):
+                    d.prepare_work(work, self.source, self.binary)
+
+    def test_real_settings_inside_a_new_work_are_refused(self):
+        work = self.dir / 'outer'
+        with mock.patch.dict(os.environ, {'OB_CONFIG_DIR': str(work / 'ob')}):
+            with self.assertRaisesRegex(d.Failure, 'inside --work'):
+                d.prepare_work(work, self.source, self.binary)
+        self.assertFalse(work.exists())
+
+    def test_the_callers_ob_config_dir_is_covered_and_left_alone(self):
+        real = self.dir / 'real'
+        listed = d.real_settings()
+        self.assertEqual(listed[0], real)
+        d.prepare_work(self.dir / 'fresh', self.source, self.binary)
+        self.assertFalse(real.exists())
+        with mock.patch.dict(os.environ, {'OB_CONFIG_DIR': ''}):
+            self.assertEqual(d.real_settings(), listed[1:])
+
+    def test_a_directory_in_use_is_refused(self):
+        used = self.dir / 'used'
+        used.mkdir()
+        (used / 'kept').write_text('kept', encoding='utf-8')
+        with self.assertRaisesRegex(d.Failure, 'not an empty directory'):
+            d.prepare_work(used, self.source, self.binary)
+        self.assertEqual((used / 'kept').read_text(encoding='utf-8'), 'kept')
+
+    def test_a_new_directory_is_made(self):
+        work = d.prepare_work(self.dir / 'fresh' / 'work', self.source, self.binary)
+        self.assertTrue(work.is_dir())
+
+
+class Build(Scratch):
+    def test_an_external_binary_is_unrecorded(self):
+        record = d.build_record(self.source, LINUX, self.binary, False)
+        self.assertEqual((record['mode'], record['origin']), ('unrecorded', 'external'))
+        with self.assertRaisesRegex(d.Failure, 'target directory'):
+            d.build_record(self.source, LINUX, self.binary, True)
+
+    def test_an_in_tree_binary_without_built_here_is_unrecorded(self):
+        binary = self.source / 'target' / LINUX / 'release' / 'ob'
+        self.assertEqual(d.origin(binary, self.source), 'in-tree')
+        record = d.build_record(self.source, LINUX, binary, False)
+        self.assertEqual((record['mode'], record['origin'], record['pinned']), ('unrecorded', 'in-tree', '1.0.0'))
+
+
+class Isolation(Scratch):
+    def test_ob_config_dir_names_the_sentinels_and_homes_move(self):
+        work = self.dir / 'work'
+        real = {'OB_CONFIG_DIR': '/real/ob', 'OB_TEST_X': '1', 'HTTPS_PROXY': 'http://proxy',
+                'all_proxy': 'http://proxy', 'APPDATA': '/real/appdata', 'HOME': '/real/home'}
+        with mock.patch.dict(os.environ, real):
+            env = d.isolated_env(work)
+        self.assertEqual([key for key in env if key.upper().startswith('OB_')], ['OB_CONFIG_DIR'])
+        self.assertEqual(Path(env['OB_CONFIG_DIR']), d.settings_dir(work))
+        self.assertFalse([key for key in env if 'proxy' in key.lower()])
+        for key in ('OB_CONFIG_DIR', 'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA',
+                    'TMPDIR', 'TEMP', 'TMP'):
+            self.assertTrue(d.within(Path(env[key]), work), key)
+        roots = d.write_sentinels(work)
+        self.assertEqual(roots['settings'], Path(env['OB_CONFIG_DIR']))
+        self.assertTrue((roots['settings'] / 'config.json').is_file())
+
+    def test_sentinel_changes_removals_and_additions_are_found(self):
+        work = self.dir / 'work'
+        roots = d.write_sentinels(work)
+        self.assertEqual(json.loads(d.LEGACY_DOCUMENT)['openbindings'], '0.1.0')
+        before = {name: d.snapshot(root) for name, root in roots.items()}
+        (roots['settings'] / 'config.json').write_text('{}', encoding='utf-8')
+        (roots['project'] / 'notes.txt').unlink()
+        (roots['settings'] / 'added.json').write_text('{}', encoding='utf-8')
+        self.assertEqual(d.compare(before['settings'], d.snapshot(roots['settings'])), (['config.json'], ['added.json']))
+        self.assertEqual(d.compare(before['project'], d.snapshot(roots['project'])), (['notes.txt'], []))
+
+
+class Workflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding='utf-8')
+
+    def test_only_source_pull_requests_on_named_paths_trigger_it(self):
+        events = re.search(r'^on:\n((?:  .*\n)+)', self.text, re.M)[1]
+        self.assertEqual(re.findall(r'^  (\w[\w-]*):', events, re.M), ['pull_request'])
+        self.assertIn('    paths:\n', events)
+        self.assertNotIn('tags', events)
+
+    def test_the_paths_cover_what_the_tests_read(self):
+        paths = re.findall(r'(?m)^      - (\S+)$', re.search(r'(?m)^    paths:\n((?:      - .*\n)+)', self.text)[1])
+        for path in (WORKFLOW, CI, ROOT / 'tools' / 'distribution.py', Path(__file__).resolve()):
+            self.assertIn(path.relative_to(ROOT).as_posix(), paths)
+
+    def test_each_target_reports_its_own_result(self):
+        self.assertEqual(re.findall(r'(?m)^  (\w[\w-]*):\n', self.text.split('\njobs:\n', 1)[1]), ['rehearse'])
+        self.assertNotIn('needs:', self.text)
+
+    def test_permissions_are_read_only(self):
+        self.assertEqual(self.text.count('permissions:'), 1)
+        self.assertRegex(self.text, r'(?m)^permissions:\n  contents: read\n\n')
+
+    def test_no_secrets_tokens_or_artifacts(self):
+        lowered = self.text.lower()
+        for word in ('secrets.', 'github_token', 'github.token', 'id-token', 'upload', 'artifact',
+                     'pull_request_target', 'workflow_dispatch', 'release:', 'publish'):
+            self.assertNotIn(word, lowered)
+        self.assertIn('persist-credentials: false', self.text)
+
+    def test_actions_are_pinned_as_ci_pins_them(self):
+        uses = set(re.findall(r'uses: (\S+ # \S+)', self.text))
+        self.assertTrue(uses)
+        self.assertLessEqual(uses, set(re.findall(r'uses: (\S+ # \S+)', CI.read_text(encoding='utf-8'))))
+        for action in uses:
+            self.assertRegex(action, r'@[0-9a-f]{40} #')
+        self.assertEqual(len(re.findall(r'uses: ', self.text)), len(uses))
+
+    def test_run_steps_take_values_from_the_environment(self):
+        lines = self.text.splitlines()
+        for index, line in enumerate(lines):
+            match = re.match(r'(\s*)(?:- )?run:(.*)', line)
+            if not match:
+                continue
+            body = [match[2]]
+            if match[2].strip() in ('|', '>'):
+                for following in lines[index + 1:]:
+                    if following.strip() and len(following) - len(following.lstrip()) <= len(match[1]):
+                        break
+                    body.append(following)
+            self.assertNotIn('${{', '\n'.join(body), line)
+
+    def test_the_matrix_is_the_six_targets(self):
+        entries = re.findall(r'- runner: (\S+)\n\s+target: (\S+)\n\s+required: (true|false)\n', self.text)
+        self.assertEqual({target: (runner, required == 'true') for runner, target, required in entries},
+                         {target: (RUNNERS[target], d.TARGETS[target][2]) for target in d.TARGETS})
+        self.assertEqual(len(entries), len(d.TARGETS))
+        self.assertIn('fail-fast: false', self.text)
+        self.assertIn('continue-on-error: ${{ !matrix.required }}', self.text)
+        self.assertIn('--require-native', self.text)
+
+
+class Scope(unittest.TestCase):
+    def test_the_tool_has_no_network_or_publishing_path(self):
+        text = (ROOT / 'tools' / 'distribution.py').read_text(encoding='utf-8')
+        self.assertFalse(re.findall(r'(?m)^\s*(?:import|from)\s+(?:urllib|http|socket|ssl|ftplib|smtplib)\b', text))
+        for command in ('cargo publish', 'npm publish', 'git push', 'git tag', 'gh release'):
+            self.assertNotIn(command, text)
+
+
+if __name__ == '__main__':
+    unittest.main()
