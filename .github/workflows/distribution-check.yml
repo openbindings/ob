@@ -96,3 +96,71 @@ jobs:
           python -B tools/distribution.py --binary "$binary" --target "$TARGET" \
             --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native \
             --commit "$COMMIT" --head-commit "$HEAD_COMMIT"
+      # On the arm64 macOS runner, the preinstalled Homebrew installs the
+      # archive staged above through a temporary formula in a local tap made
+      # for this run, tests its version, then removes both. The checksums are
+      # compared before Homebrew is called. Network access is not blocked. The
+      # commands here are meant to need none.
+      - name: Rehearse a local Homebrew installation
+        if: matrix.target == 'aarch64-apple-darwin' && runner.arch == 'ARM64'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+          HOMEBREW_NO_GITHUB_API: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_ENV_HINTS: '1'
+        run: |
+          name="ob-rehearsal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          tap="ob-rehearsal/run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          formula="$RUNNER_TEMP/$name.rb"
+          python -I - "$name" "$formula" <<'PY'
+          import hashlib, json, os, re, sys, tomllib
+          from pathlib import Path
+          name, formula = sys.argv[1], Path(sys.argv[2])
+          with open('Cargo.toml', 'rb') as source:
+              version = tomllib.load(source)['package']['version']
+          staged = Path(os.environ['RUNNER_TEMP'], 'ob-distribution', 'stage', 'candidate')
+          archive = staged / f"ob-{version}-{os.environ['TARGET']}.tar.gz"
+          sums = {}
+          for line in (staged / 'SHA256SUMS').read_text(encoding='ascii').splitlines():
+              digest, listed = line.split('  ', 1)
+              sums[listed] = digest
+          for path in (archive, staged / 'provenance.json'):
+              found = hashlib.sha256(path.read_bytes()).hexdigest()
+              if sums.get(path.name) != found:
+                  sys.exit(f'{path.name} has SHA-256 {found}, and SHA256SUMS lists {sums.get(path.name)}')
+          record = json.loads((staged / 'provenance.json').read_text(encoding='utf-8'))
+          if record['version'] != version or record['archive']['sha256'] != sums[archive.name]:
+              sys.exit('provenance.json does not name the pinned version and the staged archive')
+          url = archive.as_uri()
+          if not all(re.fullmatch(r'[A-Za-z0-9_./:+-]+', value) for value in (name, url, version)):
+              sys.exit('a formula value holds a character outside the expected set')
+          cls = ''.join(part.capitalize() for part in name.split('-'))
+          formula.write_text(rf"""class {cls} < Formula
+            desc 'Rehearsal of the ob archive built in this job'
+            homepage 'https://github.com/openbindings/ob'
+            url '{url}'
+            version '{version}'
+            sha256 '{sums[archive.name]}'
+            license 'Apache-2.0'
+            keg_only 'it is a temporary rehearsal of a local archive'
+
+            def install
+              bin.install 'ob'
+            end
+
+            test do
+              assert_match(/\Aob #{{Regexp.escape(version.to_s)}} \(/, shell_output("#{{bin}}/ob --version"))
+            end
+          end
+          """, encoding='utf-8')
+          PY
+          brew tap-new --no-git "$tap"
+          cp "$formula" "$(brew --repository "$tap")/Formula/"
+          brew install --formula "$tap/$name"
+          brew test "$tap/$name"
+          cmp "$(brew --prefix "$tap/$name")/bin/ob" "target/$TARGET/release/ob"
+          brew uninstall --formula "$tap/$name"
+          brew untap "$tap"
