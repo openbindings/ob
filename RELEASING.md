@@ -10,18 +10,23 @@ creating a release tag, updating Homebrew, or replacing an installed binary.
 or GoReleaser configuration. The historical GitHub Release workflow is disabled
 at the repository level as well, so a new tag does not silently resume
 automatic publication. Existing release tags and assets remain
-unchanged.
+unchanged. The distribution check workflow stages, installs and rolls back
+archives on each runner and keeps every file there.
 
 ## Before the first Rust release
 
 1. Implement and qualify the operational profile the release will advertise,
    with actual SDK and binding-kind integrations tested as consumers.
-2. Define the supported operating systems and architectures for distributed
-   binaries. CI runs on Linux, macOS and Windows; it is not a complete release
-   artifact matrix.
+2. Qualify the distributed binaries on native runners with the
+   [distribution rehearsal](docs/distribution.md). Readiness requires macOS
+   arm64, Windows x86_64, and Linux GNU x86_64 and arm64. macOS x86_64 and
+   Windows arm64 are included when they qualify, and they cannot block
+   readiness alone. Repeat the rehearsal on the final pins.
 3. Review and implement Rust binary packaging, installation/upgrade behavior,
-   checksums, build provenance, and the intended distribution channels. Do not
-   reactivate the Go publishing job as a Rust release mechanism.
+   checksums, signatures, build provenance, license notices, and the intended
+   distribution channels. The rehearsal covers staging, checksums and
+   installation locally, and it signs nothing. Do not reactivate the Go
+   publishing job as a Rust release mechanism.
 4. Update capability documentation and the changelog, and obtain explicit
    maintainer authorization for publication. Remove the publication hold only
    as part of that reviewed release work.
