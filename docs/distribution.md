@@ -76,7 +76,9 @@ otherwise, and 2 when it cannot start, for example with an unusable `--work`.
 - `ob validate` refuses a 0.1.0 document with `ERR_UNSUPPORTED_VERSION` (exit
   3), and `ob fmt` refuses it. The document is unchanged afterwards.
 - An upgrade from a predecessor, a rollback and a second upgrade each leave
-  `bin` running the expected build, and the predecessor stays installed.
+  `bin` running the expected build, and the predecessor stays installed. A
+  supplied predecessor must differ from the candidate by SHA-256, so each step
+  tells the two builds apart.
 - The sentinel 0.1 settings and project are unchanged at the end, and the
   project gains no files.
 
@@ -89,7 +91,10 @@ The caller's `OB_CONFIG_DIR` is replaced, and the tool never writes to it.
 
 An install keeps each version in `versions/<label>` and copies the active one
 to `bin` with one rename. `state.json` records the active and previous
-versions, which rollback swaps.
+versions, which rollback swaps. A predecessor that prints the candidate's
+version is staged and installed as `<version>+predecessor`. This layout is
+the tool's own, so the upgrade and rollback show only that it switches
+builds as expected. The limits below list what they leave untested.
 
 ## In CI
 
@@ -102,6 +107,25 @@ uses. Each target builds in-tree with `cargo build --locked --release
 --target <target>` on its own runner and runs the rehearsal with
 `--built-here` and `--require-native`. The report stays on the runner, and
 the job log carries it in full.
+
+Each job checks out the candidate into `candidate` and the public commit
+`788a0d87dadb7085ecf1c0d76d5b6fb61299093a` into `predecessor` beside it,
+both without kept credentials, and the second without tags. A step then
+confirms that `candidate` is at the commit the run was triggered for and
+`predecessor` at the fixed commit. That commit has another `Cargo.lock`. Its
+version is the candidate's 0.2 version today and may diverge later, and the
+predecessor is then staged under its own version.
+
+The job builds the predecessor with `cargo +<pin> build --locked --release
+--target <target>`, where `<pin>` is the channel the candidate's
+`rust-toolchain.toml` names, and passes it as `--predecessor`. The
+predecessor's own pin goes unread, and `RUSTUP_AUTO_INSTALL=0` makes rustup
+fail before it installs another toolchain. A later pin that cannot build the
+fixed commit fails the job. The predecessor's staged provenance names the
+version it prints and its SHA-256 and leaves its source, lock file, declared
+license and build unrecorded. The checkout log and the confirming step name
+its commit. Each build has a 20 minute limit and uses the runner's Cargo home
+and the pinned toolchain the job installs.
 
 Each target reports its own job result. The four required targets run as
 ordinary jobs. The two optional targets run with `continue-on-error`, so
@@ -126,20 +150,37 @@ Without `--built-here`, the build is unrecorded and the verdict is at best
 or another machine. Such a binary is external, and its build stays
 unrecorded. `--target` names the triple when the header alone does not
 settle it. `--predecessor` takes an earlier Rust build of `ob` to upgrade
-from. `--work` must be new or empty. It may neither sit inside nor contain
-the checkout, the binary's directory, the caller's `OB_CONFIG_DIR` or a usual
-per-user `ob` config folder. The tool leaves it in place for inspection, with
-`report.json` at its top. Delete it when you are done.
+from, such as a build of the CI predecessor commit in a separate checkout.
+Without it, the run is a quick smoke test of the switch. `--work` must be new
+or empty. It may neither sit inside nor contain the checkout, the binary's
+directory, the caller's `OB_CONFIG_DIR` or a usual per-user `ob` config
+folder. Names compare without case, and existing directories also compare by
+file identity, so a case difference or a link cannot hide an overlap. A name
+that differs from one of these only in case is refused on every file system.
+The check runs again once `--work` exists. The tool leaves it in place for
+inspection, with `report.json` at its top. Delete it when you are done.
 
 ## Limits
 
 - Nothing is signed, and no signature is verified.
-- The archive carries the first-party `LICENSE` only. Dependency licenses and
-  notices are not assembled.
+- The archive carries the first-party `LICENSE` only. It bundles no
+  dependency licenses or third-party notices.
 - The 0.1 document, settings and project are synthetic sentinels. The Go 0.1
   release wrote none of them.
 - Without `--predecessor`, the upgrade replaces the build with a copy of
   itself under another label, so it exercises the switch alone.
+- A predecessor's source, lock file, declared license and build are
+  unrecorded, and its archive carries the candidate checkout's `LICENSE`. Its
+  provenance names the version it prints and its SHA-256, which alone tells it
+  from a candidate of the same version.
+- Upgrade and rollback exercise only this tool's own staging layout, the
+  `<version>+predecessor` alias included. No release channel, no replacement
+  of a binary in use and no system compatibility is tested.
+- The CI predecessor is an earlier 0.2 build. No Go 0.1 binary is installed,
+  upgraded from or rolled back to. A changed build path can also change a
+  SHA-256, so the source difference rests on the fixed commit. The CI
+  predecessor is built with the candidate's Rust pin and can differ from a
+  build with its own pin.
 - No command that reads or stores context runs, so the keychain and the file
   store go unexercised.
 - Commands run with `OB_CONFIG_DIR`, the home, XDG, AppData and temporary

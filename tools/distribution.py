@@ -56,9 +56,14 @@ SENTINELS = {
 }
 LIMITS = [
     'Nothing is signed, and no signature is verified.',
-    'The archive carries the first-party LICENSE only. Dependency licenses and notices are not assembled.',
+    'The archive carries the first-party LICENSE only. It bundles no dependency licenses or third-party notices.',
     'The 0.1 document, settings and project are synthetic sentinels. The Go 0.1 release wrote none of them.',
     'Without --predecessor, the upgrade replaces the build with a copy of itself under another label.',
+    'A predecessor\'s source, lock file, declared license and build are unrecorded, and its archive carries the '
+    'candidate checkout\'s LICENSE. Its provenance names the version it prints and its SHA-256, which alone tells '
+    'it from a candidate of the same version.',
+    'Upgrade and rollback exercise only this tool\'s own staging layout, the <version>+predecessor alias included. '
+    'No release channel, no replacement of a binary in use and no system compatibility is tested.',
     'No command that reads or stores context runs, so the keychain and the file store go unexercised.',
     'Commands run with OB_CONFIG_DIR, the home, XDG, AppData and temporary variables inside --work. '
     'A location those variables do not govern is not redirected.',
@@ -108,6 +113,26 @@ def sha256(path):
 
 def within(path, root):
     return path == root or root in path.parents
+
+
+def contains(root, path):
+    """Whether path is root or lies under it. Names compare without case,
+    and each existing directory along path compares with root by file
+    identity, so neither a case difference nor a link hides one inside the
+    other."""
+    if [part.casefold() for part in path.parts[:len(root.parts)]] == [part.casefold() for part in root.parts]:
+        return True
+    try:
+        identity = root.stat()
+    except OSError:
+        return False
+    for ancestor in (path, *path.parents):
+        try:
+            if os.path.samestat(ancestor.stat(), identity):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def program(target):
@@ -267,17 +292,30 @@ def build_record(source, target, binary, built_here):
 
 def prepare_work(work, source, binary):
     """The rehearsal directory, new or empty, apart from the checkout, the
-    binary's directory and ob's real settings."""
+    binary's directory and ob's real settings. The check runs again once the
+    directory exists."""
     work = work.resolve()
-    for root in [source.resolve(), binary.parent, *real_settings()]:
-        if within(work, root):
-            raise Failure(f'--work {work} is inside {root}. Give a directory outside it')
-        if within(root, work):
-            raise Failure(f'{root} is inside --work {work}. Give a directory outside it')
+    roots = [source.resolve(), binary.parent, *real_settings()]
+    apart(work, roots)
     if work.exists() and (not work.is_dir() or any(work.iterdir())):
         raise Failure(f'--work {work} is not an empty directory. Give a new one')
+    made = not work.exists()
     work.mkdir(parents=True, exist_ok=True)
+    try:
+        apart(work, roots)
+    except Failure:
+        if made:
+            work.rmdir()
+        raise
     return work
+
+
+def apart(work, roots):
+    for root in roots:
+        if contains(root, work):
+            raise Failure(f'--work {work} is inside {root}. Give a directory outside it')
+        if contains(work, root):
+            raise Failure(f'{root} is inside --work {work}. Give a directory outside it')
 
 
 def real_settings():
@@ -387,6 +425,25 @@ def stage(binary, label, target, source, out, epoch, provenance):
     (out / 'provenance.json').write_bytes((json.dumps(record, indent=2, sort_keys=True) + '\n').encode())
     write_sums(out, [archive.name, 'provenance.json'])
     return archive
+
+
+def stage_predecessor(binary, version, candidate_version, target, source, out, epoch, provenance):
+    """Stage the predecessor under the version it prints, or under
+    <version>+predecessor when that is the candidate's, and return the
+    label. Its provenance keeps the format fields of the candidate's, names
+    the predecessor's own version and SHA-256 and leaves its source, lock
+    file, declared license and build unrecorded."""
+    label = version if version != candidate_version else f'{version}+predecessor'
+    record = {key: provenance[key] for key in ('format', 'published', 'signature')}
+    record.update(
+        role='predecessor', target=target, version=version,
+        source={'commit': 'unrecorded', 'cargo_lock_sha256': 'unrecorded'},
+        build={'mode': 'unrecorded', 'origin': origin(binary, source)},
+        licenses={'declared': 'unrecorded', 'included': ['LICENSE'], 'included_from': 'candidate checkout',
+                  'third_party': 'not assembled'},
+    )
+    stage(binary, label, target, source, out, epoch, record)
+    return label
 
 
 def write_sums(directory, names):
@@ -601,6 +658,21 @@ def legacy(checks, binary, env, project):
                   document.read_bytes() == before and not leftovers, ', '.join(leftovers))
 
 
+def predecessor(checks, old_binary, binary, kind, env, cwd):
+    """Check that a supplied predecessor is another build for the same
+    target, and return the version it prints."""
+    with open(old_binary, 'rb') as file:
+        old_kind = binary_kind(file.read(4096))
+    checks.record('the predecessor is built for the target', old_kind == kind, f'{old_kind[0]} {old_kind[1]}')
+    old_digest = sha256(old_binary)
+    checks.record('the predecessor and the candidate are different builds', old_digest != sha256(binary),
+                  f'predecessor {old_digest}')
+    old_version = version_of(run(old_binary, ['--version'], env, cwd).stdout)
+    if not old_version:
+        raise Failure('the predecessor printed no ob --version line')
+    return old_version
+
+
 def upgrade(checks, prefix, stages, expected, target, env, cwd):
     """Install the predecessor, upgrade to the candidate, then roll back and
     forward again, checking which build bin runs after each step."""
@@ -694,19 +766,11 @@ def rehearse(args):
     def upgrade_phase():
         if args.predecessor:
             old_binary = args.predecessor.resolve(strict=True)
-            with open(old_binary, 'rb') as file:
-                old_kind = binary_kind(file.read(4096))
-            checks.record('the predecessor is built for the target', old_kind == kind,
-                          f'{old_kind[0]} {old_kind[1]}')
-            old_version = version_of(run(old_binary, ['--version'], env, work).stdout)
-            if not old_version:
-                raise Failure('the predecessor printed no ob --version line')
+            old_version = predecessor(checks, old_binary, binary, kind, env, work)
         else:
             old_binary, old_version = binary, version
-        old = old_version if old_version != version else f'{version}+predecessor'
-        stage(old_binary, old, target, source, stages / 'predecessor', args.epoch,
-              {**provenance, 'role': 'predecessor', 'source': {'commit': 'unrecorded'},
-               'build': {'mode': 'unrecorded', 'origin': origin(old_binary, source)}})
+        old = stage_predecessor(old_binary, old_version, version, target, source, stages / 'predecessor',
+                                args.epoch, provenance)
         expected = {old: (sha256(old_binary), old_version), version: (sha256(binary), version)}
         upgrade(checks, work / 'upgrade', {old: stages / 'predecessor', version: staged},
                 expected, target, env, work)

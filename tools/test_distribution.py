@@ -1,4 +1,5 @@
 """Focused tests for tools/distribution.py and its workflow. They need no ob binary."""
+import contextlib
 import io
 import json
 import os
@@ -29,6 +30,10 @@ RUNNERS = {
 LINUX = 'x86_64-unknown-linux-gnu'
 WINDOWS = 'x86_64-pc-windows-msvc'
 ALLOWED = {'LICENSE': 0o644, 'ob': 0o755}
+# The public 0.2 commit CI builds as the predecessor.
+PREDECESSOR = '788a0d87dadb7085ecf1c0d76d5b6fb61299093a'
+VERSION_LINE = 'ob 1.0.0 (OpenBindings 0.2.0, revision 7f9d9b6)\n'
+ELF_X86_64 = b'\x7fELF\x02\x01' + bytes(12) + (0x3E).to_bytes(2, 'little') + bytes(44)
 
 
 def tar_with(path, *entries):
@@ -327,6 +332,90 @@ class Installing(Scratch):
             d.activate(prefix, '1.0.0', LINUX)
 
 
+class Predecessor(Scratch):
+    def checked(self, action):
+        checks = d.Checks()
+        with mock.patch.object(d, 'run', return_value=SimpleNamespace(stdout=VERSION_LINE)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            value = action(checks)
+        return {result['check']: result['passed'] for result in checks.results}, value
+
+    def test_a_distinct_build_for_the_target_passes(self):
+        self.binary.write_bytes(ELF_X86_64 + b'candidate')
+        old = self.dir / 'old'
+        old.write_bytes(ELF_X86_64 + b'predecessor')
+        results, version = self.checked(lambda checks: d.predecessor(checks, old, self.binary, ('linux', 'x86_64'),
+                                                                     {}, self.dir))
+        self.assertEqual(version, '1.0.0')
+        self.assertEqual(results, {'the predecessor is built for the target': True,
+                                   'the predecessor and the candidate are different builds': True})
+
+    def test_a_copy_of_the_candidate_fails(self):
+        self.binary.write_bytes(ELF_X86_64 + b'candidate')
+        results, _ = self.checked(lambda checks: d.predecessor(checks, self.binary, self.binary,
+                                                               ('linux', 'x86_64'), {}, self.dir))
+        self.assertFalse(results['the predecessor and the candidate are different builds'])
+
+    def test_each_step_runs_the_build_it_activated(self):
+        stages = {'1.0.0+predecessor': self.staged('1.0.0+predecessor', data=b'old build'),
+                  '1.0.0': self.staged('1.0.0', data=b'new build')}
+        expected = {label: (d.sha256(self.dir / f'{label}.bin'), '1.0.0') for label in stages}
+        results, _ = self.checked(lambda checks: d.upgrade(checks, self.dir / 'prefix', stages, expected,
+                                                           LINUX, {}, self.dir))
+        self.assertEqual(len(results), 5)
+        self.assertTrue(all(results.values()), results)
+        # The same steps with the builds swapped fail at every activation.
+        swapped = dict(zip(expected, reversed(expected.values())))
+        results, _ = self.checked(lambda checks: d.upgrade(checks, self.dir / 'again', stages, swapped,
+                                                           LINUX, {}, self.dir))
+        self.assertEqual([name for name, passed in results.items() if passed],
+                         ['the upgrade keeps the predecessor installed'])
+
+
+class PredecessorProvenance(Scratch):
+    # The candidate's provenance, with values the predecessor's must not repeat.
+    CANDIDATE = {
+        'format': 'ob distribution rehearsal 1', 'published': False, 'signature': 'none', 'target': LINUX,
+        'version': '1.1.0',
+        'source': {'repository': 'https://example.invalid/ob', 'commit': 'c0ffee1', 'pull_request_head': 'bead123',
+                   'cargo_lock_sha256': 'a' * 64},
+        'build': {'mode': 'native', 'origin': 'in-tree', 'pinned': '9.9.9', 'rustc': '9.9.9'},
+        'licenses': {'declared': 'Apache-2.0', 'included': ['LICENSE'], 'third_party': 'not assembled'},
+    }
+
+    def staged_predecessor(self, version, candidate_version):
+        old = self.dir / 'old'
+        old.write_bytes(b'predecessor build')
+        out = self.dir / 'stage' / 'predecessor'
+        label = d.stage_predecessor(old, version, candidate_version, LINUX, self.source, out, d.DEFAULT_EPOCH,
+                                    self.CANDIDATE)
+        d.verify(out, d.archive_name(label, LINUX))
+        text = (out / 'provenance.json').read_text(encoding='utf-8')
+        return label, json.loads(text), text
+
+    def test_the_candidates_version_is_staged_under_an_alias(self):
+        label, record, _ = self.staged_predecessor('1.1.0', '1.1.0')
+        self.assertEqual(label, '1.1.0+predecessor')
+        self.assertEqual((record['label'], record['version']), (label, '1.1.0'))
+
+    def test_another_version_is_staged_under_its_own(self):
+        label, record, text = self.staged_predecessor('1.0.0', '1.1.0')
+        self.assertEqual((label, record['label'], record['version']), ('1.0.0', '1.0.0', '1.0.0'))
+        self.assertNotIn('1.1.0', text)
+
+    def test_nothing_is_taken_from_the_candidate(self):
+        _, record, text = self.staged_predecessor('1.0.0', '1.1.0')
+        for value in ('example.invalid', 'c0ffee1', 'bead123', 'a' * 64, '9.9.9', 'Apache-2.0', 'repository',
+                      'pull_request_head', 'pinned', 'rustc', 'in-tree', 'native'):
+            self.assertNotIn(value, text)
+        self.assertEqual((record['role'], record['target']), ('predecessor', LINUX))
+        self.assertEqual(record['source'], {'commit': 'unrecorded', 'cargo_lock_sha256': 'unrecorded'})
+        self.assertEqual(record['build'], {'mode': 'unrecorded', 'origin': 'external'})
+        self.assertEqual(record['licenses']['declared'], 'unrecorded')
+        self.assertEqual(record['binary']['sha256'], d.sha256(self.dir / 'old'))
+        self.assertNotEqual(record['binary']['sha256'], d.sha256(self.binary))
+
+
 class Work(Scratch):
     def setUp(self):
         super().setUp()
@@ -343,10 +432,27 @@ class Work(Scratch):
 
     def test_real_settings_inside_a_new_work_are_refused(self):
         work = self.dir / 'outer'
-        with mock.patch.dict(os.environ, {'OB_CONFIG_DIR': str(work / 'ob')}):
-            with self.assertRaisesRegex(d.Failure, 'inside --work'):
-                d.prepare_work(work, self.source, self.binary)
+        for real in (work / 'ob', self.dir / 'OUTER' / 'ob'):
+            with self.subTest(real=real), mock.patch.dict(os.environ, {'OB_CONFIG_DIR': str(real)}):
+                with self.assertRaisesRegex(d.Failure, 'inside --work'):
+                    d.prepare_work(work, self.source, self.binary)
         self.assertFalse(work.exists())
+
+    def test_a_case_variant_of_the_checkout_is_refused(self):
+        variant = self.source.with_name(self.source.name.upper()) / 'rehearsal'
+        with self.assertRaisesRegex(d.Failure, 'inside'):
+            d.prepare_work(variant, self.source, self.binary)
+        self.assertFalse((self.source / 'rehearsal').exists())
+        self.assertFalse(variant.exists())
+
+    def test_a_link_into_the_checkout_is_found_by_identity(self):
+        link = self.dir / 'link'
+        try:
+            link.symlink_to(self.source, target_is_directory=True)
+        except OSError:
+            self.skipTest('this system cannot make a symbolic link')
+        self.assertTrue(d.contains(self.source, link / 'rehearsal'))
+        self.assertFalse(d.contains(self.source, self.dir / 'elsewhere'))
 
     def test_the_callers_ob_config_dir_is_covered_and_left_alone(self):
         real = self.dir / 'real'
@@ -445,12 +551,45 @@ class Workflow(unittest.TestCase):
         self.assertIn('persist-credentials: false', self.text)
 
     def test_actions_are_pinned_as_ci_pins_them(self):
-        uses = set(re.findall(r'uses: (\S+ # \S+)', self.text))
+        uses = re.findall(r'uses: (\S+ # \S+)', self.text)
         self.assertTrue(uses)
-        self.assertLessEqual(uses, set(re.findall(r'uses: (\S+ # \S+)', CI.read_text(encoding='utf-8'))))
+        self.assertLessEqual(set(uses), set(re.findall(r'uses: (\S+ # \S+)', CI.read_text(encoding='utf-8'))))
         for action in uses:
             self.assertRegex(action, r'@[0-9a-f]{40} #')
         self.assertEqual(len(re.findall(r'uses: ', self.text)), len(uses))
+
+    def test_the_predecessor_is_a_fixed_commit_checked_out_beside_the_candidate(self):
+        checkouts = re.findall(r'(?m)^      - uses: actions/checkout@\S+ # \S+\n        with:\n((?:          .*\n)+)',
+                               self.text)
+        self.assertEqual(len(checkouts), 2)
+        candidate, predecessor = (dict(re.findall(r'(?m)^          ([\w-]+): (.*)$', block)) for block in checkouts)
+        self.assertEqual(candidate, {'path': 'candidate', 'persist-credentials': 'false'})
+        self.assertEqual(predecessor, {'repository': 'openbindings/ob', 'ref': PREDECESSOR, 'path': 'predecessor',
+                                       'fetch-tags': 'false', 'persist-credentials': 'false'})
+        self.assertRegex(self.text, r'(?m)^    defaults:\n      run:\n        working-directory: candidate\n')
+
+    def test_both_checkouts_are_confirmed_before_the_builds(self):
+        step = re.search(r'(?m)^      - name: Confirm the checked out commits\n((?:        .*\n)+)', self.text)[1]
+        self.assertIn('          COMMIT: ${{ github.sha }}\n', step)
+        self.assertIn(f'          PREDECESSOR_COMMIT: {PREDECESSOR}\n', step)
+        self.assertIn('          check . "$COMMIT"\n', step)
+        self.assertIn('          check ../predecessor "$PREDECESSOR_COMMIT"\n', step)
+        self.assertLess(self.text.index('Confirm the checked out commits'), self.text.index('Build the locked'))
+
+    def test_the_predecessor_is_built_with_the_candidates_pin_and_supplied(self):
+        builds = re.findall(r'(?m)^      - name: Build the locked (\w+) binary\n((?:        .*\n)+)', self.text)
+        self.assertEqual([name for name, _ in builds], ['release', 'predecessor'])
+        (_, release), (_, predecessor) = builds
+        for body in (release, predecessor):
+            self.assertIn('        timeout-minutes: 20\n', body)
+        self.assertIn('        run: cargo build --locked --release --target "$TARGET"\n', release)
+        self.assertIn('        working-directory: predecessor\n', predecessor)
+        self.assertIn('          RUST_TOOLCHAIN: ${{ steps.rust-version.outputs.version }}\n', predecessor)
+        self.assertIn("          RUSTUP_AUTO_INSTALL: '0'\n", predecessor)
+        self.assertIn('        run: cargo +"$RUST_TOOLCHAIN" build --locked --release --target "$TARGET"\n',
+                      predecessor)
+        self.assertNotIn('predecessor/rust-toolchain.toml', self.text)
+        self.assertIn('--predecessor "../predecessor/$binary"', self.text)
 
     def test_run_steps_take_values_from_the_environment(self):
         lines = self.text.splitlines()
