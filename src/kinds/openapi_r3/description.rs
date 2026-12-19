@@ -137,7 +137,9 @@ impl DescriptionReader for Reader {
         let Some(document) = data.get("document").filter(|d| d.members().is_some()) else {
             return true;
         };
-        if self.may_require_credentials(data) {
+        // A Swagger 2.0 call's destination depends on schemes, host, basePath
+        // and the retrieval base, which only the provider's preflight judges.
+        if document.get("swagger").is_some() || self.may_require_credentials(data) {
             return true;
         }
         let base = data
@@ -228,11 +230,17 @@ impl DescriptionReader for Reader {
         };
         let version = description.version().unwrap_or_default();
         let version = text::visible(&version);
+        let swagger = matches!(edition, Some(Edition::Swagger20));
+        let described = if swagger {
+            "a Swagger 2.0 description".to_owned()
+        } else {
+            format!("an OpenAPI {version} description")
+        };
         let key = text::visible(input.key);
         let kind = match (input.named, input.kept) {
             (Some(named), _) => reading(named).ok_or_else(|| {
                 Error::usage(format!(
-                    "{what} is an OpenAPI {version} description, which {selected} reads, not {}",
+                    "{what} is {described}, which {selected} reads, not {}",
                     text::visible(named)
                 ))
                 .hint("omit --kind: --from takes the kind from the description")
@@ -246,11 +254,17 @@ impl DescriptionReader for Reader {
                     "review every binding on source {key}, then give --kind {selected} --replace to change its kind deliberately"
                 )));
             }
-            // Only --kind moves a 3.2 source to another edition's kind.
-            (None, Some(kept)) if kept == openbindings_openapi::KIND_32 => {
+            // Only --kind moves a 3.2 source to another edition's kind, or any
+            // source, whatever its kind, to or from the Swagger 2.0 kind.
+            (None, Some(kept))
+                if kept == openbindings_openapi::KIND_32
+                    || kept == openbindings_openapi::KIND_20
+                    || swagger =>
+            {
                 reading(kept).ok_or_else(|| {
                     Error::refuse(format!(
-                        "{what} is an OpenAPI {version} description, which {kept} does not read, and source {key} keeps its kind unless --kind names another; nothing was written"
+                        "{what} is {described}, which {} does not read, and source {key} keeps its kind unless --kind names another; nothing was written",
+                        text::visible(kept)
                     ))
                     .hint(format!(
                         "review every binding on source {key}, then give --kind {selected} to change its kind deliberately"
@@ -272,7 +286,7 @@ impl DescriptionReader for Reader {
             .collect();
         notes.extend(query(input));
         if input.location.is_none() && needs_base(&description) {
-            notes.push(relative(key));
+            notes.push(relative(key, swagger));
         }
         notes.extend(resources.warnings(
             &description,
@@ -291,6 +305,13 @@ impl DescriptionReader for Reader {
 pub(super) const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
+
+/// Swagger 2.0 declares no Server Objects. The client derives each
+/// operation's servers from its schemes, or the document's, with host and
+/// basePath, against the retrieval base.
+fn swagger(description: &OpenApi) -> bool {
+    matches!(description.edition(), Ok(Edition::Swagger20))
+}
 
 /// An empty server list defers to the enclosing one during preflight.
 fn declared_servers(object: JsonRef<'_>) -> Option<JsonRef<'_>> {
@@ -372,6 +393,35 @@ fn context_can_be_ruled_out_only_when_every_operation_has_a_server_and_no_scheme
             data.text()
         );
     }
+}
+
+/// A Swagger 2.0 description declares no Server Objects, so a servers
+/// member, which 3.x would read, never rules out context: preflight judges.
+/// A replacement names a destination that moved with host or schemes,
+/// including one operation's own schemes.
+#[test]
+fn a_swagger_destination_is_the_clients_to_derive() {
+    use serde_json::json;
+    let data = |host: &str, write: &str| {
+        let data = json!({"location":"https://spec.example/swagger.json",
+            "document":{"swagger":"2.0","info":{"title":"t","version":"1"},
+            "host":host,"basePath":"/v1","schemes":["https"],
+            "servers":[{"url":"https://decoy.example"}],
+            "paths":{"/read":{"get":{"responses":{"200":{"description":"ok"}}}},
+                "/write":{"post":{"schemes":[write],"responses":{"200":{"description":"ok"}}}}}}});
+        JsonValue::parse(data.to_string()).unwrap()
+    };
+    let before = data("a.example", "https");
+    assert!(Reader.may_require_context(before.view()));
+    let note = |after: &JsonValue| Reader.replacement_note(before.view(), after.view(), "changed");
+    assert_eq!(note(&data("a.example", "https")), None);
+    let moved = note(&data("b.example", "https")).unwrap();
+    assert!(
+        moved.contains("a.example") && moved.contains("b.example") && !moved.contains("decoy"),
+        "{moved}"
+    );
+    let one = note(&data("a.example", "http")).unwrap();
+    assert!(one.ends_with(" for 1 operation (POST /write)"), "{one}");
 }
 
 /// The hint after a description URL that asks for sign-in: the pipeline that
@@ -590,12 +640,16 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
         let old_choices = prior_servers.iter().map(choice).collect::<Vec<_>>();
         let now = now.iter().map(choice).collect::<Vec<_>>();
         if let Some(note) = server_choices_changed(&old_choices, &now, bases, verb) {
-            let inherits_root = |op: &dynamic_openapi_client::Operation| {
+            let inherits_root = |op: &dynamic_openapi_client::Operation, swagger: bool| {
+                if swagger {
+                    // An operation's own schemes replace the document's.
+                    return op.value().get("schemes").is_none();
+                }
                 op.inspect()
                     .servers
                     .is_none_or(|s| s.location().pointer == "/servers")
             };
-            if inherits_root(prior) && inherits_root(&op) {
+            if inherits_root(prior, swagger(&before)) && inherits_root(&op, swagger(&after)) {
                 return Some(note);
             }
             changes.record(note, op.method().as_str(), op.path());
@@ -604,13 +658,19 @@ fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<Strin
     if let Some(note) = changes.note(verb) {
         return Some(note);
     }
-    let before = before.root().get("servers");
-    let after = after.root().get("servers");
-    let same = match (before, after) {
-        (None, None) => true,
-        (Some(a), Some(b)) => same_json(a.raw(), b.raw()),
-        _ => false,
+    // Swagger 2.0 declares its destination in schemes, host and basePath.
+    let members: &[&str] = if swagger(&before) || swagger(&after) {
+        &["servers", "schemes", "host", "basePath"]
+    } else {
+        &["servers"]
     };
+    let same = members.iter().all(
+        |name| match (before.root().get(name), after.root().get(name)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_json(a.raw(), b.raw()),
+            _ => false,
+        },
+    );
     (!same).then(|| format!("server declarations {verb}"))
 }
 
@@ -623,6 +683,10 @@ fn direct_server_change(
     bases: (Option<&str>, Option<&str>),
     verb: &str,
 ) -> Option<Option<String>> {
+    // A Swagger 2.0 destination is the client's to derive, never these lists.
+    if before.get("swagger").is_some() || after.get("swagger").is_some() {
+        return None;
+    }
     let old_paths = before.get("paths")?;
     let new_paths = after.get("paths")?;
     if old_paths
@@ -1041,9 +1105,6 @@ fn kind(what: &str, description: &OpenApi) -> Result<&'static str> {
         ))
     };
     match description.edition() {
-        Ok(Edition::Swagger20) => {
-            Err(none("a Swagger 2.0").hint("convert it to OpenAPI 3.0 first"))
-        }
         Ok(edition) => super::EDITIONS
             .iter()
             .find_map(|(supported, kind)| (*supported == edition).then_some(*kind))
@@ -1128,9 +1189,14 @@ fn query(input: &DescriptionInput<'_>) -> Option<Warning> {
 
 /// The warning for a source with no location whose description has relative
 /// servers, or none, which OAS reads as one server at `/` (Decision 4).
-fn relative(key: &str) -> Warning {
+fn relative(key: &str, swagger: bool) -> Warning {
+    let servers = if swagger {
+        "its Swagger 2.0 description lacks a host or scheme for some operation (Swagger 2.0 takes them from the URL it was read from)"
+    } else {
+        "its description's servers are relative or absent (OpenAPI reads none as /)"
+    };
     Warning::new(format!(
-        "source {} has no location, and its description's servers are relative or absent (OpenAPI reads none as /), so calls through it ask for a base URL",
+        "source {} has no location, and {servers}, so calls through it ask for a base URL",
         text::visible(key)
     ))
     .hints(vec![
@@ -1144,12 +1210,16 @@ fn relative(key: &str) -> Warning {
 /// Item reference), is a URL that names no scheme once its variables take
 /// their defaults. An operation that offers an absolute server can be called
 /// at it.
+/// Without a retrieval base, the client may not derive a Swagger 2.0
+/// operation's servers at all, which also asks for one.
 fn needs_base(description: &OpenApi) -> bool {
-    description.operations().any(|operation| {
-        operation
-            .servers()
-            .is_ok_and(|servers| servers.iter().all(relative_server))
-    })
+    let swagger = swagger(description);
+    description
+        .operations()
+        .any(|operation| match operation.servers() {
+            Ok(servers) => servers.iter().all(relative_server),
+            Err(_) => swagger,
+        })
 }
 
 /// Whether an operation of the description offers a relative server, which

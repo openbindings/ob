@@ -22,11 +22,11 @@ your own in your editor.
 
 --from reads a description from a URL, a file or standard input and adds it
 under the built-in kind that recognises it. For example, the built-in OpenAPI
-kinds read JSON or YAML and select the kind by its openapi version, so a 3.2
-description gets local.openapi-3.2.r4. A --kind must read that version. A
-refresh refuses to move a 3.2 source to another edition until --kind names
-one. The retired local.openapi-3.2.r3 is unsupported (ob help openapi).
-Swagger 2.0 is refused. ob reads a URL with no credentials. It takes
+kinds read JSON or YAML and select the kind by its openapi or swagger version,
+so a 3.2 description gets local.openapi-3.2.r4 and a Swagger 2.0 one gets
+local.openapi-2.0.r3. A --kind must read that version. A refresh moves a source
+from 3.2, or to or from 2.0, only by --kind. The retired local.openapi-3.2.r3
+is unsupported (ob help openapi). ob reads a URL with no credentials. It takes
 only a complete 200 response. For a description that requires sign-in, use a
 tool that can sign in and pass its result to --from -. The data is the
 description's JSON value and its location. --location sets that location for any

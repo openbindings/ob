@@ -1,8 +1,9 @@
 The built-in OpenAPI kinds
 
-These kinds call HTTP APIs described in OpenAPI {editions}. The client
-reads descriptions nested at most 128 levels deep.
-
+These kinds call HTTP APIs described in OpenAPI {editions}.
+The client reads descriptions nested at most 128 levels deep. Swagger 2.0 gets
+local.openapi-2.0.r3. Preflight places its calls by each operation's schemes,
+host and basePath against the source location, and refuses what it cannot place.
 A 3.2 description gets local.openapi-3.2.r4. It answers a successful 2xx NDJSON,
 JSON Lines or JSON text sequence response (+json-seq included) with one value
 per record as it arrives. Each record's body value is a one-element array
@@ -12,8 +13,8 @@ A malformed record or mapping error after a value ends the call unsuccessfully,
 and earlier values remain. An empty sequence gives none. A complete
 application/json array is one value. The failure member, map or JSONata, sees
 a non-2xx response's complete representation. Combine values yourself for one
-result. A refresh refuses to move a 3.2 source to another edition until --kind
-names one. The retired local.openapi-3.2.r3 is unsupported, with no way back.
+result. A refresh moves a source from 3.2, or to or from 2.0, only by --kind.
+The retired local.openapi-3.2.r3 is unsupported, with no way back.
 Review its sources' bindings, then give --kind local.openapi-3.2.r4 --replace.
 
 Credentials
@@ -58,11 +59,11 @@ context list shows the OpenAPI scheme names, server and variable values. Server
 URLs omit userinfo, query and fragment. Credential values are always masked.
 
 Server choice
-When the operation offers several servers, set server.url to the URL of
-the chosen server as written in the description. With one server, ob uses
-its variable defaults and asks nothing. Use server.variables to change
-them. ob show DOC sources/SRC prints the source with its embedded description.
-To see the top-level servers (paths and operations can declare their own), run
+In 3.x, when the operation offers several servers, set server.url to the URL
+of the chosen server as written in the description. With one server, ob uses
+its variable defaults and asks nothing. Use server.variables to change them.
+Swagger 2.0 reads no servers; its schemes, host and basePath place each call.
+To see the 3.x top-level servers (paths and operations can declare their own),
   ob show DOC sources/SRC -F json | jq .data.document.servers
 Set server.baseUrl alone to replace the whole server URL, even an unusable
 one. Give an absolute http or https URL without userinfo, query or fragment.
@@ -72,9 +73,9 @@ Pull keeps dots in keys taken from an operationId, such as book.read. In a
 key built from the method and path, dots become underscores, so
 GET /files/info.json gives get_files_info_json. These kinds take at most one
 input value and, except r4 as above, return at most one output value. A binding
-can take path, query, header, cookie and body from input, plus querystring in
-3.2, or map other input members to those parts. Pull maps a declared request
-body to the input member payload. For example,
+can take path, query, header and body from input, plus cookie in 3.x and
+querystring in 3.2, or map other input members to those parts. Pull maps a
+declared request body to the input member payload. For example,
   ob invoke tasks.obi.json createTask \
     --input '{"payload":{"title":"Plan the release"}}'
 To use a required object payload's own members as the operation's input,
@@ -106,7 +107,6 @@ For example, application/json can match a declaration of application/json;
 profile=v1. Pull proposes an output change if broadening the selector admits
 a different schema. If only the received parameters differ, the error suggests
 a selector that keeps the constraints the response met.
-
 By default, a 2xx response supplies its content as output. The binding's
 failure member can accept other statuses. A 401 can lead to a challenge
 for new credentials. An unmapped status can end the call with

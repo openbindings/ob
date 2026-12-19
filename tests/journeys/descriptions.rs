@@ -456,7 +456,11 @@ fn acquire_and_repair() {
     assert!(call(&j, "pots", &[], 0).out.is_empty());
     let saved = j.obi();
     for (bad, reason) in [
-        ("swagger: '2.0'", "2.0"),
+        // A 3.1 source keeps its kind: only --kind moves it to Swagger 2.0's.
+        (
+            "swagger: '2.0'",
+            "a Swagger 2.0 description, which local.openapi-3.1.r3 does not read",
+        ),
         ("openapi: 3.1.1\nx-stamp:\n  <<: {name: pot}", "/x-stamp/<<"),
     ] {
         let text = format!("{bad}\ninfo: {{title: Pots, version: '2'}}\npaths: {{}}");
@@ -479,6 +483,90 @@ fn acquire_and_repair() {
         Some(expanded),
         0,
     );
+    j.finish();
+}
+
+/// A Swagger 2.0 description is added under its own kind, pulled and
+/// called where its host, basePath and schemes place the operation. A
+/// refresh that moves the host says so, and the next call goes only there.
+#[test]
+#[ignore = "requires loopback sockets for Swagger 2.0 calls"]
+fn swagger_calls_follow_host_base_path_and_schemes() {
+    let j = Journey::new("add, pull and call a Swagger 2.0 description", 2);
+    let (first, moved) = (&j.servers[0], &j.servers[1]);
+    let spec = |url: &str| {
+        json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+            "host":url.strip_prefix("http://").unwrap(),"basePath":"/v1","schemes":["http"],
+            "produces":[JSON],
+            "paths":{"/jars":{"get":{"operationId":"jars",
+                "responses":{"200":{"description":"Jars","schema":{"type":"integer"}}}}}}})
+    };
+    let add = ["source", "add", DOC, "kiln", "--from", "swagger.json"];
+    j.file("swagger.json", spec(&first.url).to_string());
+    j.run(&add, 0);
+    assert_eq!(j.obi()["sources"]["kiln"]["kind"], "local.openapi-2.0.r3");
+    j.run(&["source", "pull", DOC, "kiln"], 0)
+        .says(&["bindings/jars.kiln"]);
+    validate(&j);
+    first.expect(Wire::new("GET", "/v1/jars", JSON), json_reply(&json!(3)));
+    assert_eq!(call(&j, "jars", &[], 0).out, "3\n");
+    j.file("swagger.json", spec(&moved.url).to_string());
+    j.run(&[&add[..], &["--replace"]].concat(), 0)
+        .says(&["server changed from", &format!("{}/v1", moved.url)]);
+    moved.expect(Wire::new("GET", "/v1/jars", JSON), json_reply(&json!(4)));
+    assert_eq!(call(&j, "jars", &[], 0).out, "4\n");
+    j.finish();
+}
+
+/// Context kept across a Swagger 2.0 refresh is judged by the host the
+/// operations now have, not by a servers member 2.0 does not read.
+#[test]
+fn a_kept_swagger_context_names_the_moved_host() {
+    const KEY: &str = "synthetic-swagger-key-7f3a";
+    let mut j = Journey::new("keep context across a Swagger 2.0 host move", 0);
+    j.protect(&[KEY]);
+    let spec = |host: &str, title: &str| {
+        json!({"swagger":"2.0","info":{"title":title,"version":"1"},
+            "host":host,"basePath":"/v1","schemes":["https"],
+            "servers":[{"url":"https://old.example/v1"}],
+            "securityDefinitions":{"staff":{"type":"apiKey","name":"X-Key","in":"header"}},
+            "security":[{"staff":[]}],
+            "paths":{"/seal":{"post":{"operationId":"seal",
+                "responses":{"204":{"description":"Sealed"}}}}}})
+    };
+    j.file("swagger.json", spec("old.example", "Kiln").to_string());
+    j.run(&["source", "add", DOC, "kiln", "--from", "swagger.json"], 0);
+    j.file(
+        "ctx.json",
+        json!({"server":{"baseUrl":"https://old.example/v1"},
+            "credentials":{"https://old.example":{"staff":KEY}}})
+        .to_string(),
+    );
+    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "swagger.json",
+        "--keep-context",
+        "--replace",
+        "--dry-run",
+    ];
+    j.file(
+        "swagger.json",
+        spec("old.example", "Kiln ledger").to_string(),
+    );
+    let same = j.run(&replace, 0);
+    assert!(!same.err.contains("the kept server"), "{}", same.err);
+    j.file("swagger.json", spec("new.example", "Kiln").to_string());
+    let moved = j.run(&replace, 0);
+    moved.says(&[
+        "the kept server.baseUrl is https://old.example/v1, but the new description offers https://new.example/v1",
+    ]);
+    // The stored base URL still holds the credential at its own origin.
+    assert!(!moved.err.contains("the kept credentials"), "{}", moved.err);
     j.finish();
 }
 
