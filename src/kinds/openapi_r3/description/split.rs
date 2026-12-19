@@ -108,6 +108,11 @@ pub(super) fn bundle(
     input: &DescriptionInput<'_>,
     options: &Options,
 ) -> Result<OpenApi> {
+    // Swagger 2.0 has no components to bundle into, and a referenced
+    // operation's own schemes could move a call's destination.
+    if swagger(&root) {
+        return Err(unsupported("a Swagger 2.0 description"));
+    }
     let entry = input
         .location
         .ok_or_else(|| Error::usage("--resource needs --location"))?;

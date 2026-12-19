@@ -200,6 +200,9 @@ fn server_offers(
     matches: impl Fn(&str, Option<&Value>) -> Option<bool>,
     display: impl Fn(&str, Option<&Value>) -> String,
 ) -> Option<Offer> {
+    if super::swagger(description) {
+        return effective_offers(description, targets, matches, display);
+    }
     let root = description.root();
     let inherited = |op: dynamic_openapi_client::Operation| {
         let servers = op.inspect().servers;
@@ -260,6 +263,40 @@ fn server_offers(
         }
     }
     Some(Offer::Others(alternatives))
+}
+
+/// A Swagger 2.0 operation's servers as the client derives them, each from
+/// that operation's own schemes or the document's, host and basePath. Only
+/// the targeted operations count, and one the client cannot place leaves
+/// the replacement unjudged. So does finding no server at all, such as when
+/// the description has none of the targets: that is not a removed choice.
+fn effective_offers(
+    description: &OpenApi,
+    targets: Option<&[JsonRef<'_>]>,
+    matches: impl Fn(&str, Option<&Value>) -> Option<bool>,
+    display: impl Fn(&str, Option<&Value>) -> String,
+) -> Option<Offer> {
+    let operations: Vec<_> = match targets {
+        Some(bindings) => bindings
+            .iter()
+            .filter_map(|binding| {
+                let path = binding.get("path")?.as_str()?;
+                let method = super::binding_method(*binding)?.1;
+                description.operation(&path, method).ok()
+            })
+            .collect(),
+        None => description.operations().collect(),
+    };
+    let mut alternatives = BTreeSet::new();
+    for operation in operations {
+        for server in operation.servers().ok()? {
+            if matches(&server.url, None)? {
+                return Some(Offer::Matches);
+            }
+            alternatives.insert(display(&server.url, None));
+        }
+    }
+    (!alternatives.is_empty()).then_some(Offer::Others(alternatives))
 }
 
 fn without_slash(url: &str) -> &str {
@@ -498,4 +535,97 @@ fn kept_server_warns_only_for_a_choice_the_replacement_removed() {
         ),
         None
     );
+}
+
+/// A Swagger 2.0 replacement is judged by each operation's servers as the
+/// client derives them, never a servers member, and a choice stored for one
+/// operation only by that operation's own schemes.
+#[test]
+fn a_swagger_kept_choice_follows_each_operations_destination() {
+    use super::{DescriptionReader, Reader};
+    use openbindings::JsonValue;
+    use serde_json::json;
+    let data = |host: &str, write: &str| {
+        JsonValue::from_serializable(&json!({
+            "location":"https://spec.example/swagger.json",
+            "document":{"swagger":"2.0","info":{"title":"Example","version":"1"},
+                "host":host,"basePath":"/v1","schemes":["https"],
+                "servers":[{"url":"https://a.example/v1"}],
+                "paths":{"/read":{"get":{"responses":{"200":{"description":"ok"}}}},
+                    "/write":{"post":{"schemes":[write],"responses":{"200":{"description":"ok"}}}}}}
+        }))
+        .unwrap()
+    };
+    let warnings = |old: &JsonValue,
+                    new: &JsonValue,
+                    context: serde_json::Value,
+                    target: Option<(&str, &str)>| {
+        let context = JsonValue::from_serializable(&context).unwrap();
+        let binding = target.map(|(path, method)| {
+            JsonValue::from_serializable(&json!({"path":path,"method":method})).unwrap()
+        });
+        let targets: Vec<_> = binding.iter().map(JsonValue::view).collect();
+        Reader.kept_context_check(old.view(), new.view()).unwrap()(
+            context.view(),
+            binding.as_ref().map(|_| &targets[..]),
+        )
+    };
+    let before = data("a.example", "https");
+    let server = json!({"server":{"baseUrl":"https://a.example/v1"}});
+    assert!(warnings(&before, &data("a.example", "https"), server.clone(), None).is_empty());
+    // The host moved, though the servers member, which 2.0 does not read, did not.
+    let moved = warnings(&before, &data("b.example", "https"), server, None);
+    assert!(
+        moved.iter().any(|w| w.starts_with(
+            "the kept server.baseUrl is https://a.example/v1, but the new description offers "
+        ) && w.contains("b.example")),
+        "{moved:?}"
+    );
+    // Only /write moved to http. A credential kept for /read is still bound
+    // to its origin there, and another operation's destination says nothing of it.
+    let credentials = json!({"credentials":{"https://a.example":{"key":"example"}}});
+    let after = data("a.example", "http");
+    let read = warnings(&before, &after, credentials.clone(), Some(("/read", "get")));
+    assert!(read.is_empty(), "{read:?}");
+    let write = warnings(&before, &after, credentials, Some(("/write", "post")));
+    assert!(
+        write.iter().any(|w| w.starts_with(
+            "the kept credentials name the origin https://a.example, but the new description offers http://a.example."
+        )),
+        "{write:?}"
+    );
+}
+
+/// A Swagger 2.0 target the description lacks offers no servers to judge,
+/// which leaves the replacement unjudged rather than offering nothing.
+#[test]
+fn a_swagger_target_the_description_lacks_is_unjudged() {
+    use openbindings::JsonValue;
+    use serde_json::json;
+    let data = JsonValue::from_serializable(&json!({
+        "location":"https://spec.example/swagger.json",
+        "document":{"swagger":"2.0","info":{"title":"Example","version":"1"},
+            "host":"a.example","schemes":["https"],
+            "paths":{"/read":{"get":{"responses":{"200":{"description":"ok"}}}}}}
+    }))
+    .unwrap();
+    let description = embedded(data.view()).unwrap();
+    let offers = |path: &str| {
+        let binding = JsonValue::from_serializable(&json!({"path":path,"method":"get"})).unwrap();
+        server_offers(
+            &description,
+            Some(&[binding.view()][..]),
+            |_, _| Some(false),
+            |url, _| url.to_owned(),
+        )
+    };
+    assert!(matches!(offers("/read"), Some(Offer::Others(choices)) if !choices.is_empty()));
+    assert!(offers("/gone").is_none());
+    let none = server_offers(
+        &description,
+        Some(&[][..]),
+        |_, _| Some(false),
+        |url, _| url.to_owned(),
+    );
+    assert!(none.is_none());
 }

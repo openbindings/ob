@@ -1,5 +1,5 @@
 //! CLI acceptance at the boundary between ob and the pinned adapter.
-use openbindings_openapi::{KIND_30, KIND_31};
+use openbindings_openapi::{KIND_20, KIND_30, KIND_31};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -2895,14 +2895,37 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
         assert_eq!(work.read("doc.obi.json"), before);
         notes(&output).to_owned()
     };
-    let swagger = refused(
-        "swagger: '2.0'\ninfo: {title: Old, version: '1'}\npaths: {}\n",
-        3,
+    // Swagger 2.0 has a kind, which a refresh of a 3.x source never infers:
+    // the source keeps its kind, and nothing is written, until --kind names it.
+    work.run(&["init", "swagger.obi.json"], 0);
+    work.file(
+        "old.yaml",
+        tasks_yaml("3.1.0", Some("https://tasks.example")),
     );
+    run_owned(&work, &add_from("swagger.obi.json", "api", "old.yaml"), 0);
+    let kept = work.read("swagger.obi.json");
+    work.file(
+        "api.yaml",
+        "swagger: '2.0'\ninfo: {title: Old, version: '1'}\nhost: tasks.example\npaths: {}\n",
+    );
+    let mut replace = add_from("swagger.obi.json", "api", "api.yaml");
+    replace.push("--replace".into());
+    let swagger = run_owned(&work, &replace, 3);
+    assert_eq!(work.read("swagger.obi.json"), kept);
+    let swagger = notes(&swagger);
     assert!(
-        swagger.contains("api.yaml is a Swagger 2.0 description, which this ob has no kind for")
-            && swagger.contains("hint: convert it to OpenAPI 3.0 first"),
+        swagger.contains("api.yaml is a Swagger 2.0 description, which local.openapi-3.1.r3 does not read, and source api keeps its kind unless --kind names another; nothing was written")
+            && swagger.contains("hint: review every binding on source api, then give --kind local.openapi-2.0.r3 to change its kind deliberately")
+            && !swagger.contains("convert it to OpenAPI 3.0"),
         "{swagger}"
+    );
+    replace.extend(["--kind".into(), KIND_20.into()]);
+    run_owned(&work, &replace, 0);
+    let moved = written(&work, "swagger.obi.json");
+    assert_eq!(moved["sources"]["api"]["kind"], KIND_20);
+    assert_eq!(
+        moved["sources"]["api"]["data"]["document"]["swagger"],
+        "2.0"
     );
     // A key that is a sequence names no member, and is refused at its line.
     let composite = tasks_yaml("3.1.0", None).replace("'200':", "? [200, 201]\n        :");
@@ -4212,4 +4235,232 @@ fn an_indeterminate_output_explains_the_lost_guarantee_and_waits_for_review() {
         serde_json::from_str::<Value>(&original).unwrap()
     );
     pull(&["--check"], 0);
+}
+
+// ---- Swagger 2.0: a PATCH body in either of two declared media types
+
+const MERGE_PATCH: &str = "application/merge-patch+json";
+const JSON_PATCH: &str = "application/json-patch+json";
+/// Both orders of the two declarations: neither order may decide.
+const PATCH_ORDERS: [[&str; 2]; 2] = [[MERGE_PATCH, JSON_PATCH], [JSON_PATCH, MERGE_PATCH]];
+const PATCH_DOC: &str = "patch.obi.json";
+
+/// A Swagger 2.0 description whose PATCH requires a body in any media type
+/// of `consumes`, beside a GET of the same item that takes no body.
+fn patch_swagger(scheme: &str, host: &str, consumes: &[&str]) -> Value {
+    let id = json!({"name":"id","in":"path","required":true,"type":"string"});
+    json!({
+        "swagger":"2.0","info":{"title":"Glazes","version":"1"},
+        "host":host,"basePath":"/v1","schemes":[scheme],
+        "paths":{"/items/{id}":{
+            "get":{"operationId":"readItem","parameters":[id.clone()],
+                "responses":{"204":{"description":"Done"}}},
+            "patch":{"operationId":"patchItem","consumes":consumes,
+                "parameters":[id,{"name":"change","in":"body","required":true,"schema":{}}],
+                "responses":{"204":{"description":"Done"}}}
+        }}
+    })
+}
+
+/// A new PATCH_DOC with `spec` added from swagger.json and pulled.
+fn add_patch_source(work: &Work, spec: &Value) -> Value {
+    work.run(&["init", PATCH_DOC], 0);
+    work.file("swagger.json", spec.to_string());
+    let mut add = add_from(PATCH_DOC, "api", "swagger.json");
+    add.push("--pull".into());
+    run_owned(work, &add, 0);
+    written(work, PATCH_DOC)
+}
+
+/// The keys of the bindings whose data names `method`, in any case.
+fn bound_by(doc: &Value, method: &str) -> Vec<String> {
+    doc["bindings"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, binding)| {
+            binding["data"]["method"]
+                .as_str()
+                .is_some_and(|named| named.eq_ignore_ascii_case(method))
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The author's own binding of the PATCH, choosing JSON Merge Patch.
+fn author_merge_patch(work: &Work) {
+    let mut obi = written(work, PATCH_DOC);
+    obi["operations"]["mergeItem"] = json!({});
+    obi["bindings"]["mergeItem.author"] = json!({"operation":"mergeItem","source":"api",
+        "data":{"path":"/items/{id}","method":"patch","media":MERGE_PATCH}});
+    work.file(PATCH_DOC, obi.to_string());
+}
+
+/// Refresh the source from a description whose PATCH declares JSON Patch alone.
+fn drop_merge_patch(work: &Work, scheme: &str, host: &str) -> Output {
+    let spec = patch_swagger(scheme, host, &[JSON_PATCH]);
+    work.file("swagger.json", spec.to_string());
+    let mut refresh = add_from(PATCH_DOC, "api", "swagger.json");
+    refresh.push("--replace".into());
+    run_owned(work, &refresh, 0)
+}
+
+/// Two declared body media types leave a Swagger 2.0 PATCH's request
+/// undetermined, in either order: pull writes no binding for it and its
+/// report accounts for it, while the GET beside it is bound as usual. A
+/// refresh that swaps the order changes neither.
+#[test]
+fn a_swagger_patch_with_two_body_media_gets_no_pulled_binding() {
+    for consumes in PATCH_ORDERS {
+        let work = Work::new();
+        let spec = patch_swagger("https", "api.example.test", &consumes);
+        let obi = add_patch_source(&work, &spec);
+        let source = &obi["sources"]["api"];
+        assert_eq!(source["kind"], KIND_20, "{consumes:?}");
+        assert_eq!(source["data"]["document"], spec, "{consumes:?}");
+        assert!(bound_by(&obi, "patch").is_empty(), "{consumes:?}: {obi}");
+        assert_eq!(
+            bound_by(&obi, "get"),
+            ["readItem.api"],
+            "{consumes:?}: {obi}"
+        );
+        assert_eq!(
+            obi["bindings"]["readItem.api"]["data"]["path"],
+            "/items/{id}"
+        );
+        let check = work.run(
+            &["source", "pull", PATCH_DOC, "api", "--check", "-F", "json"],
+            0,
+        );
+        let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+        let pulled = &report["sources"][0];
+        assert_eq!(pulled["source"], "api", "{report}");
+        let get = pulled["report"]["existing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["binding"] == "readItem.api");
+        assert_eq!(
+            get.map(|entry| &entry["status"]),
+            Some(&json!("current")),
+            "{report}"
+        );
+        // Not silently: the report names the PATCH it left unbound.
+        let said = pulled["report"].to_string();
+        assert!(
+            said.contains("patchItem") || said.contains("PATCH"),
+            "{consumes:?}: {report}"
+        );
+        let mut swapped = consumes;
+        swapped.reverse();
+        let spec = patch_swagger("https", "api.example.test", &swapped);
+        work.file("swagger.json", spec.to_string());
+        let mut refresh = add_from(PATCH_DOC, "api", "swagger.json");
+        refresh.extend(["--replace".into(), "--pull".into()]);
+        run_owned(&work, &refresh, 0);
+        let refreshed = written(&work, PATCH_DOC);
+        assert_eq!(refreshed["sources"]["api"]["data"]["document"], spec);
+        assert!(
+            bound_by(&refreshed, "patch").is_empty(),
+            "{swapped:?}: {refreshed}"
+        );
+        assert_eq!(
+            refreshed["bindings"]["readItem.api"],
+            obi["bindings"]["readItem.api"]
+        );
+    }
+}
+
+/// An author's binding can choose one of the two types, which preflight
+/// accepts without sending anything. When a refresh removes the chosen
+/// type, the binding keeps it and is refused: the type left never takes
+/// its place.
+#[test]
+fn an_authored_swagger_patch_media_is_kept_and_refused_once_undeclared() {
+    for consumes in PATCH_ORDERS {
+        let work = Work::new();
+        add_patch_source(
+            &work,
+            &patch_swagger("https", "api.example.test", &consumes),
+        );
+        author_merge_patch(&work);
+        let preflight = [
+            "invoke",
+            PATCH_DOC,
+            "mergeItem",
+            "--binding",
+            "mergeItem.author",
+            "--preflight",
+        ];
+        let ready: Value = serde_json::from_slice(&work.run(&preflight, 0).stdout).unwrap();
+        assert_eq!(ready["binding"], "mergeItem.author", "{consumes:?}");
+        let refreshed = drop_merge_patch(&work, "https", "api.example.test");
+        assert!(
+            notes(&refreshed).contains("mergeItem.author"),
+            "{}",
+            notes(&refreshed)
+        );
+        let obi = written(&work, PATCH_DOC);
+        assert_eq!(
+            obi["bindings"]["mergeItem.author"]["data"]["media"],
+            MERGE_PATCH
+        );
+        assert_eq!(bound_by(&obi, "patch"), ["mergeItem.author"], "{obi}");
+        let validated = work.run(&["validate", PATCH_DOC, "--kinds", "-F", "json"], 1);
+        let report = String::from_utf8(validated.stdout).unwrap();
+        assert!(
+            report.contains("/bindings/mergeItem.author/data/media"),
+            "{report}"
+        );
+        let refused = work.run(&preflight, 2);
+        let said = notes(&refused);
+        assert!(
+            said.contains("ERR_BINDING_NOT_FOUND") && said.contains("mergeItem.author"),
+            "{said}"
+        );
+    }
+}
+
+/// On a loopback service, the authored binding sends the PATCH the author
+/// chose and the pulled GET its own request, and nothing else. Once a
+/// refresh removes the chosen type, the call is refused before any request.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_authored_swagger_patch_sends_the_chosen_media_and_nothing_once_undeclared() {
+    let server = Server::start(|_| (204, None));
+    let host = server.origin.strip_prefix("http://").unwrap().to_owned();
+    for consumes in PATCH_ORDERS {
+        let work = Work::new();
+        add_patch_source(&work, &patch_swagger("http", &host, &consumes));
+        author_merge_patch(&work);
+        let call = |args: &[&str]| {
+            work.ob(&[&["invoke", PATCH_DOC][..], args, &["--timeout", "8s"]].concat())
+                .output()
+                .unwrap()
+        };
+        expect(&call(&["readItem", "--input", r#"{"id":"7"}"#]), 0);
+        assert_eq!(server.request().line, "GET /v1/items/7 HTTP/1.1");
+        let merge = [
+            "mergeItem",
+            "--binding",
+            "mergeItem.author",
+            "--input",
+            r#"{"path":{"id":"7"},"body":{"title":"Glaze"}}"#,
+        ];
+        expect(&call(&merge), 0);
+        let sent = server.request();
+        assert_eq!(sent.line, "PATCH /v1/items/7 HTTP/1.1", "{consumes:?}");
+        assert_eq!(sent.field("content-type"), Some(MERGE_PATCH), "{sent:?}");
+        assert_eq!(sent.body, br#"{"title":"Glaze"}"#);
+        server.empty();
+        drop_merge_patch(&work, "http", &host);
+        let refused = call(&merge);
+        assert!(!refused.status.success(), "{}", notes(&refused));
+        assert!(
+            notes(&refused).contains("mergeItem.author"),
+            "{}",
+            notes(&refused)
+        );
+        server.empty();
+    }
 }

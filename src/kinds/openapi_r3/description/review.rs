@@ -42,10 +42,10 @@ impl crate::kinds::Provider {
 fn observe(doc: &OpenApi, binding: JsonRef<'_>) -> Option<BTreeMap<String, JsonValue>> {
     // The same keep must compare identically regardless of other keeps.
     let mut remaining = document_limits::BYTES;
-    let op = doc
+    let operation = doc
         .operation(&binding.get("path")?.as_str()?, binding_method(binding)?.1)
-        .ok()?
-        .inspect();
+        .ok()?;
+    let op = operation.inspect();
     let resource = doc.entry_resource();
     let mut pending: Vec<_> = [
         op.path_parameters,
@@ -56,6 +56,14 @@ fn observe(doc: &OpenApi, binding: JsonRef<'_>) -> Option<BTreeMap<String, JsonV
     .into_iter()
     .flatten()
     .collect();
+    // Swagger 2.0 media types come from the operation, else the document.
+    // An operation's own list, even an empty one, replaces the document's.
+    if super::swagger(doc) {
+        let root = doc.root();
+        for name in ["consumes", "produces"] {
+            pending.extend(operation.value().get(name).or_else(|| root.get(name)));
+        }
+    }
     let mut parts = BTreeMap::new();
     while let Some(root) = pending.pop() {
         let at = root.location().pointer;
@@ -107,6 +115,71 @@ fn observe(doc: &OpenApi, binding: JsonRef<'_>) -> Option<BTreeMap<String, JsonV
         parts.insert(at, value.edit(&prose).ok()?.value().clone());
     }
     Some(parts)
+}
+
+/// The review of a kept Swagger 2.0 GET /jars binding, with the document's
+/// produces and, given one, the operation's own.
+#[cfg(test)]
+fn swagger_review(root: &str, operation: Option<&[&str]>) -> Vec<String> {
+    use serde_json::json;
+    let mut get = json!({"responses":{"200":{"description":"Jars","schema":{"type":"integer"}}}});
+    if let Some(produces) = operation {
+        get["produces"] = json!(produces);
+    }
+    let data = JsonValue::from_serializable(&json!({"document":{"swagger":"2.0",
+        "info":{"title":"t","version":"1"},"host":"kiln.example","produces":[root],
+        "paths":{"/jars":{"get":get}}}}))
+    .unwrap();
+    let binding = JsonValue::from_serializable(
+        &json!({"path":"/jars","method":"get","output":{"value":"body"}}),
+    )
+    .unwrap();
+    let doc = embedded(data.view()).unwrap();
+    assert!(super::swagger(&doc));
+    observe(&doc, binding.view())
+        .unwrap()
+        .iter()
+        .map(|(at, part)| format!("{at}={}", part.view().text()))
+        .collect()
+}
+
+/// A kept Swagger 2.0 binding is reviewed with the media types its
+/// operation inherits, so a changed produces is no longer the same review.
+#[test]
+fn a_swagger_review_covers_the_media_types_an_operation_inherits() {
+    let json = swagger_review("application/json", None);
+    assert!(
+        json.iter().any(|part| part.starts_with("/produces=")),
+        "{json:?}"
+    );
+    assert_ne!(json, swagger_review("application/xml", None));
+}
+
+/// Only the effective media types are reviewed. A document's produces that
+/// the operation overrides, even with an empty list, changes nothing.
+#[test]
+fn a_swagger_review_ignores_media_types_the_operation_overrides() {
+    let overrides: [&[&str]; 2] = [&[], &["application/json"]];
+    for own in overrides {
+        let before = swagger_review("application/json", Some(own));
+        assert!(
+            before
+                .iter()
+                .any(|part| part.starts_with("/paths/~1jars/get/produces=")),
+            "{before:?}"
+        );
+        assert!(
+            !before.iter().any(|part| part.starts_with("/produces=")),
+            "{before:?}"
+        );
+        assert_eq!(before, swagger_review("application/xml", Some(own)));
+    }
+    let json = swagger_review("application/json", Some(&["application/json"]));
+    assert_ne!(
+        json,
+        swagger_review("application/json", Some(&["application/xml"]))
+    );
+    assert_ne!(json, swagger_review("application/json", Some(&[])));
 }
 
 fn protocol(

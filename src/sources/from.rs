@@ -638,6 +638,122 @@ mod tests {
         }
     }
 
+    /// A Swagger 2.0 description gets its own kind, which --kind alone moves
+    /// a source to or from: a refresh never infers the move from a 3.x
+    /// source, or one of another kind, nor from a 2.0 source to 3.x. The
+    /// retired 3.2 kind keeps its own refusal.
+    #[test]
+    fn a_refresh_moves_a_source_to_or_from_swagger_only_by_name() {
+        use openbindings_openapi::{KIND_20, KIND_30, KIND_31, KIND_32};
+        const RETIRED: &str = "local.openapi-3.2.r3";
+        assert_eq!(KIND_20, "local.openapi-2.0.r3");
+        let m = add(&["doc", "api", "--from", "api.json"]);
+        let reader = crate::installed_kinds::builtins()
+            .description_readers(None)
+            .pop()
+            .unwrap();
+        let ingest = |bytes: &str, named: Option<&str>, kept: Option<&str>| {
+            let input = DescriptionInput {
+                from: "api.json",
+                resources: &[],
+                shown: "api.json",
+                bytes: bytes.as_bytes(),
+                size: None,
+                location: None,
+                served: None,
+                moved: None,
+                redirected: None,
+                key: "api",
+                named,
+                kept,
+                dry_run: false,
+                hints: &Hints(&m),
+            };
+            reader
+                .ingest(&input)
+                .map(|ingested| ingested.expect("an OpenAPI description").kind)
+        };
+        let swagger = r#"{"swagger":"2.0","info":{"title":"Ledger","version":"1"},"host":"ledger.example","schemes":["https"],"paths":{}}"#;
+        let openapi = |version: &str| {
+            format!(
+                r#"{{"openapi":"{version}","info":{{"title":"Ledger","version":"1"}},"servers":[{{"url":"https://ledger.example"}}],"paths":{{}}}}"#
+            )
+        };
+        for (named, kept) in [
+            (None, None),
+            (Some(KIND_20), None),
+            (None, Some(KIND_20)),
+            (Some(KIND_20), Some(KIND_31)),
+            (Some(KIND_20), Some(RETIRED)),
+        ] {
+            assert_eq!(
+                ingest(swagger, named, kept).unwrap(),
+                KIND_20,
+                "{named:?} {kept:?}"
+            );
+        }
+        let deliberately = |kind: &str| {
+            [format!(
+                "review every binding on source api, then give --kind {kind} to change its kind deliberately"
+            )]
+        };
+        for kept in [KIND_30, KIND_31, KIND_32, "example.text@1"] {
+            let refused = ingest(swagger, None, Some(kept)).unwrap_err();
+            assert!(refused.refused, "{kept}");
+            assert_eq!(
+                refused.message,
+                format!(
+                    "api.json is a Swagger 2.0 description, which {kept} does not read, and source api keeps its kind unless --kind names another; nothing was written"
+                )
+            );
+            assert_eq!(refused.hints, deliberately(KIND_20));
+        }
+        for (version, kind) in [("3.0.3", KIND_30), ("3.1.0", KIND_31), ("3.2.0", KIND_32)] {
+            let refused = ingest(&openapi(version), None, Some(KIND_20)).unwrap_err();
+            assert!(refused.refused, "{version}");
+            assert_eq!(
+                refused.message,
+                format!(
+                    "api.json is an OpenAPI {version} description, which local.openapi-2.0.r3 does not read, and source api keeps its kind unless --kind names another; nothing was written"
+                )
+            );
+            assert_eq!(refused.hints, deliberately(kind));
+            assert_eq!(
+                ingest(&openapi(version), Some(kind), Some(KIND_20)).unwrap(),
+                kind
+            );
+        }
+        // Another kind than 2.0's, without --kind, still takes a 3.x edition's.
+        assert_eq!(
+            ingest(&openapi("3.1.0"), None, Some("example.text@1")).unwrap(),
+            KIND_31
+        );
+        let retired = ingest(swagger, None, Some(RETIRED)).unwrap_err();
+        assert!(retired.refused);
+        assert_eq!(
+            retired.message,
+            "source api has kind local.openapi-3.2.r3, which this ob does not support, and keeps it unless --kind names another; nothing was written"
+        );
+        assert_eq!(
+            retired.hints,
+            [
+                "review every binding on source api, then give --kind local.openapi-2.0.r3 --replace to change its kind deliberately"
+            ]
+        );
+        // --kind must read the description's edition, either way.
+        let named = ingest(swagger, Some(KIND_30), None).unwrap_err();
+        assert!(!named.refused);
+        assert_eq!(
+            named.message,
+            "api.json is a Swagger 2.0 description, which local.openapi-2.0.r3 reads, not local.openapi-3.0.r3"
+        );
+        let named = ingest(&openapi("3.0.3"), Some(KIND_20), None).unwrap_err();
+        assert_eq!(
+            named.message,
+            "api.json is an OpenAPI 3.0.3 description, which local.openapi-3.0.r3 reads, not local.openapi-2.0.r3"
+        );
+    }
+
     #[test]
     fn from_without_a_builtin_reader_refuses_before_reading() {
         let m = add(&["doc", "s", "--from", "missing"]);

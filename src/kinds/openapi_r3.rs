@@ -18,17 +18,19 @@ use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
 };
 use openbindings_openapi::{
-    DirectLoopback, Error, KIND_30, KIND_31, KIND_32, OpenApi, Options, Transport,
+    DirectLoopback, Error, KIND_20, KIND_30, KIND_31, KIND_32, OpenApi, Options, Transport,
 };
 use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
 /// Every kind ob supports, in `ob kind`'s order, and the edition each reads:
-/// what a description added or refreshed without --kind gets.
-pub const EDITIONS: [(Edition, &str); 3] = [
+/// what a description added or refreshed without --kind gets. A refresh
+/// moves a source to or from the Swagger 2.0 kind only by --kind.
+pub const EDITIONS: [(Edition, &str); 4] = [
     (Edition::OpenApi32, KIND_32),
     (Edition::OpenApi31, KIND_31),
     (Edition::OpenApi30, KIND_30),
+    (Edition::Swagger20, KIND_20),
 ];
 
 /// The 3.2 kind an earlier, unreleased ob offered, which this ob does not
@@ -318,16 +320,20 @@ fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
     }
 }
 
-/// The security scheme names declared in the embedded object or text.
+/// The security scheme names declared in the embedded object or text:
+/// Swagger 2.0 declares them in securityDefinitions.
 fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
     let document = data.get("document")?;
     if let Some(text) = document.as_str() {
         let location = data.get("location").and_then(JsonRef::as_str);
-        let schemes = description::parse(text.as_bytes(), location.as_deref(), &options())
-            .ok()?
-            .root()
-            .get("components")
-            .and_then(|c| c.get("securitySchemes"));
+        let parsed = description::parse(text.as_bytes(), location.as_deref(), &options()).ok()?;
+        let root = parsed.root();
+        let schemes = if root.get("swagger").is_some() {
+            root.get("securityDefinitions")
+        } else {
+            root.get("components")
+                .and_then(|c| c.get("securitySchemes"))
+        };
         return Some(
             schemes
                 .iter()
@@ -337,10 +343,16 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
                 .collect(),
         );
     }
-    Some(
+    let schemes = if document.get("swagger").is_some() {
+        document.get("securityDefinitions")
+    } else {
         document
             .get("components")
-            .and_then(|c| c.get("securitySchemes")?.members())
+            .and_then(|c| c.get("securitySchemes"))
+    };
+    Some(
+        schemes
+            .and_then(|schemes| schemes.members())
             .into_iter()
             .flatten()
             .filter_map(|member| member.name.as_str().map(Cow::into_owned))
@@ -540,7 +552,14 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let explain = api.clone();
         let preflight = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
-        let querystring = edition == Edition::OpenApi32;
+        // The 2.0 preview takes no cookie or formData parameter.
+        let native = match edition {
+            Edition::OpenApi32 => {
+                "the native HTTP request: path, query, querystring, header, cookie and body"
+            }
+            Edition::Swagger20 => "the native HTTP request: path, query, header and body",
+            _ => "the native HTTP request: path, query, header, cookie and body",
+        };
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
@@ -580,12 +599,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_target_input(Rc::new(move |_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],
-                    what: if querystring {
-                        "the native HTTP request: path, query, querystring, header, cookie and body"
-                            .into()
-                    } else {
-                        "the native HTTP request: path, query, header, cookie and body".into()
-                    },
+                    what: native.into(),
                 })
             }))
             .with_explanation(Rc::new(move |end, hints| {

@@ -331,3 +331,76 @@ fn a_replaced_election_names_only_what_the_description_declares() {
     assert_eq!(said(&embedded, r#"{"security":["bearer"]}"#, &answer), None);
     assert_eq!(said(&embedded, r#"{"credentials":{}}"#, &answer), None);
 }
+
+/// Swagger 2.0 declares its schemes in securityDefinitions, in an embedded
+/// object or text alike, so a source with one may need credentials. A 3.x
+/// member it does not define names no scheme of its own.
+#[test]
+fn swagger_schemes_are_its_security_definitions() {
+    let parse = |text: &str| JsonValue::parse(text).unwrap();
+    let names = |data: &JsonValue| declared_schemes(data.view()).unwrap();
+    let key = BTreeSet::from(["key".to_owned()]);
+    let defined = r#"{"swagger":"2.0","info":{"title":"t","version":"1"},"paths":{},"securityDefinitions":{"key":{"type":"apiKey","name":"X-Key","in":"header"}}}"#;
+    assert_eq!(names(&parse(&format!(r#"{{"document":{defined}}}"#))), key);
+    assert_eq!(
+        names(&parse(&json!({ "document": defined }).to_string())),
+        key
+    );
+    let yaml = parse(
+        r#"{"document":"swagger: '2.0'\ninfo: {title: t, version: '1'}\npaths: {}\nsecurityDefinitions:\n  key: {type: basic}\n"}"#,
+    );
+    assert_eq!(names(&yaml), key);
+    let decoy = r#"{"document":{"swagger":"2.0","info":{"title":"t","version":"1"},"paths":{},"components":{"securitySchemes":{"key":{}}}}}"#;
+    assert!(names(&parse(decoy)).is_empty());
+    use crate::kinds::DescriptionReader;
+    let reader = description::Reader;
+    assert!(reader.may_require_credentials(parse(&format!(r#"{{"document":{defined}}}"#)).view()));
+    assert!(!reader.may_require_credentials(parse(decoy).view()));
+}
+
+/// Without a member map, the 2.0 preview's target takes the native request
+/// without cookie or formData, which it does not support; 3.x words stay.
+#[test]
+fn the_swagger_native_request_names_no_cookie_or_form_data() {
+    let mut registry = Registry::default();
+    register(&mut registry, answer);
+    let source = JsonValue::from_serializable(&json!({"document":{
+        "swagger":"2.0","info":{"title":"t","version":"1"},
+        "paths":{"/tasks/{id}":{"delete":{"responses":{"200":{"description":"Removed"}}}}}
+    }}))
+    .unwrap();
+    let data =
+        JsonValue::from_serializable(&json!({"path":"/tasks/{id}","method":"delete"})).unwrap();
+    let document =
+        JsonValue::from_serializable(&json!({"operations":{"op":{"input":{"type":"string"}}}}))
+            .unwrap();
+    let warning = |kind| {
+        registry
+            .get(kind)
+            .unwrap()
+            .input_mismatch(Some(&source), &data, document.view(), "op")
+            .map(|m| m.sentence("the target"))
+    };
+    let said = |what: &str| {
+        Some(format!(
+            "the target takes an object as its input ({what}), but operation op's input is a string, so no input satisfies both"
+        ))
+    };
+    let swagger = warning(KIND_20);
+    assert_eq!(
+        swagger,
+        said("the native HTTP request: path, query, header and body")
+    );
+    assert!(!swagger.as_deref().unwrap().contains("cookie"));
+    assert!(!swagger.as_deref().unwrap().contains("formData"));
+    for kind in [KIND_30, KIND_31] {
+        assert_eq!(
+            warning(kind),
+            said("the native HTTP request: path, query, header, cookie and body")
+        );
+    }
+    assert_eq!(
+        warning(KIND_32),
+        said("the native HTTP request: path, query, querystring, header, cookie and body")
+    );
+}
