@@ -22,6 +22,8 @@ ob validate tasks.obi.json --operation createTask --input @request.json &&
 
 Keep the OBI and request file unchanged between steps. Inspect the validation report for a missing schema or an inconclusive result. A failed output check cannot undo a request. A failed call may already have produced some outputs.
 
+`ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
+
 Ordinary validation and `--native-draft` use the same
 [0.2 rules](https://github.com/openbindings/spec/tree/7f9d9b6980325d4ad90e7696ff857af7a2d15cf2).
 Names can be any nonempty string. An identifier can repeat on one operation.
