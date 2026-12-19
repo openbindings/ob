@@ -1,6 +1,6 @@
 # OpenBindings CLI (`ob`)
 
-This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes three built-in previews, `local.openapi-3.2.r4`, `local.openapi-3.1.r3` and `local.openapi-3.0.r3`, for their respective OpenAPI descriptions and the HTTP APIs they describe, and can register other tools for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
+This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes four built-in previews, `local.openapi-3.2.r4`, `local.openapi-3.1.r3`, `local.openapi-3.0.r3` and `local.openapi-2.0.r3`, for their respective OpenAPI and Swagger 2.0 descriptions and the HTTP APIs they describe, and can register other tools for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
 
 ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 
@@ -21,6 +21,8 @@ ob validate tasks.obi.json --operation createTask --input @request.json &&
 ```
 
 Keep the OBI and request file unchanged between steps. Inspect the validation report for a missing schema or an inconclusive result. A failed output check cannot undo a request. A failed call may already have produced some outputs.
+
+`ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
 
 Ordinary validation and `--native-draft` use the same
 [0.2 rules](https://github.com/openbindings/spec/tree/7f9d9b6980325d4ad90e7696ff857af7a2d15cf2).
