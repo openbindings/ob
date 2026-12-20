@@ -949,6 +949,68 @@
             }
           ],
           "children": null
+        },
+        {
+          "path": "ob source receivers",
+          "id": "source-receivers",
+          "usage": "ob source receivers [options] <obi> <key>",
+          "summary": "List webhook and callback methods without invoking them",
+          "description": "Show the methods a provider may call, as described by an embedded\nOpenAPI 3.x source. The built-in reader uses only the supplied document.\nIt never fetches a URL, consults delegates or credentials, or edits files.\n\nA webhook names a receiver. A callback also names the operation that\ncan trigger it. Its address expression is shown as written and never\nevaluated. Numbers identify declarations and methods in this report only.\nDiscovery leaves value contracts and dependency proposals unassessed.\nA method listed here may be unavailable for invocation.\n\nA partial report lists the sites that could not be resolved. A complete\nempty report means the reader found no receiver methods. Source text,\nincluding callback expressions, can contain sensitive information.",
+          "examples": "  # Inspect receivers without changing the document\n  ob source receivers orders.obi.json orders -F json",
+          "exitStatus": "  0    discovery complete, including an empty result\n  2    bad arguments, unreadable file or missing source key\n  3    refused, including an unsupported kind or missing description\n  4    partial report, or a limit stopped discovery with no report\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "obi",
+              "required": true,
+              "repeated": false,
+              "help": "A local document, or - for standard input"
+            },
+            {
+              "name": "key",
+              "required": true,
+              "repeated": false,
+              "help": "The source's key"
+            }
+          ],
+          "flags": [
+            {
+              "name": "native-draft",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "native-file",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "native-absent",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
         }
       ]
     },

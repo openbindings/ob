@@ -397,7 +397,7 @@ fn every_stdout_report_schema_requires_the_runs_warnings() {
     }
     // source add's and source pull's are source-edit.json's, kind has three,
     // and merge has two.
-    assert_eq!(found.len(), 13);
+    assert_eq!(found.len(), 14);
     for report in found {
         assert_eq!(
             report["properties"]["warnings"],
@@ -603,6 +603,10 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
                 include_str!("../schemas/reports/1/common.json"),
             ),
             (
+                "source-receivers.json",
+                include_str!("../schemas/reports/1/source-receivers.json"),
+            ),
+            (
                 "source-edit.json",
                 include_str!("../schemas/reports/1/source-edit.json"),
             ),
@@ -625,6 +629,36 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
         set.prepare(&format!("{base}{file}"), &DefaultEvaluator::new())
             .unwrap()
     };
+    let receivers = schema("source-receivers.json");
+    for (hook, status) in [
+        (
+            json!({"post":{"callbacks":{"reply":{"{$url}":{"put":{}}}}}}),
+            0,
+        ),
+        (json!({"$ref":"#/components/pathItems/missing"}), 4),
+    ] {
+        let input = json!({"openbindings":"0.2.0","operations":{},"sources":{"svc":{
+            "kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","webhooks":{"event":hook}}}
+        }}});
+        let (out, _) = run(
+            &["source", "receivers", "-", "svc", "-F", "json"],
+            &input.to_string(),
+            status,
+        );
+        assert!(
+            matches!(
+                receivers.evaluate(&JsonValue::parse(&out).unwrap()),
+                ValueOutcome::Satisfies
+            ),
+            "{out}"
+        );
+        let mut invalid = parse(&out);
+        invalid["complete"] = json!(status != 0);
+        assert!(matches!(
+            receivers.evaluate(&JsonValue::from_serializable(&invalid).unwrap()),
+            ValueOutcome::Fails { .. }
+        ));
+    }
     let (pull, add) = (schema("source-pull.json"), schema("source-add.json"));
     for (args, change) in [
         (&["source", "pull", "-", "--check", "-F", "json"][..], None),

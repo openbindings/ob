@@ -14,6 +14,7 @@ pub(super) fn cmd_source() -> Command {
     )
     .subcommand(cmd_source_add())
     .subcommand(cmd_source_pull())
+    .subcommand(cmd_source_receivers())
 }
 const PAGE_SOURCE: &str = r####"Add sources and pull what they offer
 
@@ -53,6 +54,7 @@ it, invoke it with (ob help kind-support).
 Commands:
   add       Add a source, as its kind describes it
   pull      Pull what a source offers into the document
+  receivers  List webhook and callback methods without invoking them
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -301,4 +303,52 @@ Exit status:
   For example, OpenAPI can report an unmatched target-absent row for
   POST /notes while another Path Item is unread. For that row --check
   gives exit 4 and --keep gives exit 2.
+  See 'ob help exit-codes'."####;
+
+fn cmd_source_receivers() -> Command {
+    leaf(
+        "receivers",
+        "List webhook and callback methods without invoking them",
+        PAGE_SOURCE_RECEIVERS,
+        "ob source receivers [options] <obi> <key>",
+    )
+    .arg(positional("obi", true, false))
+    .arg(positional("key", true, false))
+    .arg(format(&["text", "json"]))
+}
+const PAGE_SOURCE_RECEIVERS: &str = r####"List webhook and callback methods without invoking them
+
+Usage: ob source receivers [options] <obi> <key>
+
+Show the methods a provider may call, as described by an embedded
+OpenAPI 3.x source. The built-in reader uses only the supplied document.
+It never fetches a URL, consults delegates or credentials, or edits files.
+
+A webhook names a receiver. A callback also names the operation that
+can trigger it. Its address expression is shown as written and never
+evaluated. Numbers identify declarations and methods in this report only.
+Discovery leaves value contracts and dependency proposals unassessed.
+A method listed here may be unavailable for invocation.
+
+A partial report lists the sites that could not be resolved. A complete
+empty report means the reader found no receiver methods. Source text,
+including callback expressions, can contain sensitive information.
+
+Arguments:
+  <obi>    A local document, or - for standard input
+  <key>    The source's key
+
+Options:
+  -F, --format <format>    text (default) or json
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # Inspect receivers without changing the document
+  ob source receivers orders.obi.json orders -F json
+
+Exit status:
+  0    discovery complete, including an empty result
+  2    bad arguments, unreadable file or missing source key
+  3    refused, including an unsupported kind or missing description
+  4    partial report, or a limit stopped discovery with no report
   See 'ob help exit-codes'."####;

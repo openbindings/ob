@@ -1,7 +1,7 @@
 {
   "sourceDesign": "design/ob-cli-surface-rethink-2026-10-22/surface in the openbindings-project container repository",
   "generator": "design/ob-cli-surface-rethink-2026-10-22/tools/gen_ob_surface.py",
-  "domainCommands": 17,
+  "domainCommands": 18,
   "sourceHashes": {
     "README.md": "d7214b059aa98a4763cf4dd646e3748442c9ae8bb52281de8a614ca187d37a93",
     "help/documents.md": "c9089fe7f54afcf7a7c5f557eaf7a170fc5affa71335e00179cb1de0c7372c67",
@@ -111,9 +111,9 @@
       "adopted": "2026-11-23"
     },
     "ob source": {
-      "source": "help/sources.md",
-      "pageSha256": "b3ac8f1429eeedb74acab8b14e426dc4c669942a1d7e0abdb68222a6658d67ab",
-      "adopted": "2026-11-23"
+      "source": "src/commands/sources.rs",
+      "pageSha256": "d10b6041076ee12b6d0fce5c068c73a98c02eda53101e4926fdcf5b1b649e112",
+      "adopted": "2026-12-20"
     },
     "ob source add": {
       "source": "help/sources.md",
@@ -154,6 +154,11 @@
       "source": "README.md section 4",
       "pageSha256": "f4a63c8880441cf319236601b2ac0a9bfbfaa24fec071dcf2156d3c7798aafd4",
       "adopted": "2026-11-23"
+    },
+    "ob source receivers": {
+      "source": "src/commands/sources.rs",
+      "pageSha256": "b4a8018c7f871ec16d6d149aa151ce826d6c3839dcf5d2f603c641e4c05451dc",
+      "adopted": "2026-12-20"
     }
   },
   "note": "Since the command audit of 2026-11-23 every page, the root help and the five topics are the draft's text as written, adopted by hand rather than generated; pageSha256 is the hash of each drafted text block."
