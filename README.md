@@ -63,6 +63,28 @@ To start a document, write it and check it, run
 ./target/release/ob show tasks.obi.json createTask
 ```
 
+## Explore a source with pull
+
+An OBI can be temporary. To explore a local OpenAPI description, start with
+a fresh file and inspect what the kind offers.
+
+```sh
+./target/release/ob init preview.obi.json
+./target/release/ob source add preview.obi.json api --from orders.json
+./target/release/ob source pull preview.obi.json api -F json
+./target/release/ob source pull preview.obi.json api --check -F json
+```
+
+The first pull adds callable bindings to the preview. Read its report for
+omitted items and information lost in projection. The check compares the
+result with the stored description without editing the file. Keep the
+preview or discard it after inspection.
+
+An API can also describe requests the provider sends. Importing that API
+as a client does not declare those callbacks or webhooks as dependencies
+of the client. Pull coverage alone cannot establish which receivers the
+provider needs.
+
 ## Command families
 
 | Area | Commands |
