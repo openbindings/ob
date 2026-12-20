@@ -1,13 +1,12 @@
 Pull reports, proposals and checks
 
-Pull reads the source data in the document. With the built-in OpenAPI
-kinds it reads the embedded description. If the entry holds only a URL,
-re-add the source with --from to embed the description. For another kind,
-ob kind <kind> shows what the kind uses.
+Pull reads the source data in the document. With the built-in OpenAPI kinds
+it uses the embedded description and fetches no external file or URL. If the
+entry holds only a URL, re-add the source with --from to embed the description.
+For another kind, ob kind <kind> shows what the kind uses.
 
 If a named source cannot be pulled, the run stops. Otherwise ob can skip a
 source, say why and continue, exiting 4 unless another exit takes precedence.
-
 Use --prefix with one source to store its prefix for later pulls and checks.
 
 What pull writes, and what it leaves to you:
@@ -80,7 +79,9 @@ keeps both. The report lists what the source offers that pull left out
 (omitted), with the reason: a conflict, in its row, or, in a warning after
 the closing line, a rule of the kind, invalid in the source, or not supported
 by this ob. Pulling again changes nothing. Data a pull writes that its kind's
-own schema rejects gets a warning, not a refusal.
+own schema rejects gets a warning, not a refusal. Pull is one way to author
+bindings. When it adds or proposes nothing for an operation, read the reasons
+it reports. You may still be able to bind an existing operation in your editor.
 
 Keeping a binding or schema
 
