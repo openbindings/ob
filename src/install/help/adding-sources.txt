@@ -1,24 +1,22 @@
 Source descriptions and replacement
 
 ob source add asks the kind for its source-data schema (what ob kind <kind>
-shows) and fills it: from --data, or at a terminal from what you enter for
-the schema's titled branches and members. It then has the kind check the
-entry and return the one the kind stands behind, completed as the kind
-defines (a description fetched and embedded, a server's name read, a
-default filled), and writes that. What the data means is the kind's; ob
-records what the kind returns, and warns when its data fails the kind's own
-schema.
+shows) and fills it from --data or, at a terminal, from what you enter for the
+schema's titled branches and members. It then has the kind check the entry and
+return the one the kind stands behind, completed as the kind defines (a
+description fetched and embedded, a server's name read, a default filled), and
+writes that. What the data means is the kind's. ob records what the kind
+returns, and warns when its data fails the kind's own schema.
 
---kind names the kind, and a name close to a supported kind, such as
-openapi, gets a did-you-mean; without it, at a terminal, ob lists the
-kinds it supports for check and asks, and Enter takes the only one.
---data gives the data as the schema describes it: JSON, @FILE, or - for
-standard input; --data null is the JSON value null. Without --data, at a
-terminal, ob prompts from the schema, where a JSON value may be given as
-@FILE. Without a terminal, give --kind and, if its sources carry data,
---data. A kind with no source-data schema takes no --data. ob records the
-description the kind's check derives, if any. Write a description of
-your own in your editor.
+--kind names the kind, and a name close to a supported kind, such as openapi,
+gets a did-you-mean. Without it, at a terminal, ob lists the kinds it supports
+for check and asks, and Enter takes the only one. --data gives the data as the
+schema describes it, as JSON, @FILE, or - for standard input. --data null is
+the JSON value null. Without --data, at a terminal, ob prompts from the schema,
+where a JSON value may be given as @FILE. Without a terminal, give --kind and,
+if its sources carry data, --data. A kind with no source-data schema takes no
+--data. ob records the description the kind's check derives, if any. Write a
+description of your own in your editor.
 
 --from reads a description from a URL, a file or standard input and adds it
 under the built-in kind that recognises it. For example, the built-in OpenAPI
@@ -35,18 +33,23 @@ after redirects. ob warns of a location with a query, which the document stores;
 of an operation whose servers are all relative in a source with no location,
 where calls ask for a base URL; and of files its Path Items come from, whose
 operations cannot be called. A pull can also report schemas it could not carry
-over because they refer to files the description does not hold. To supply the
-files, give a bundle or name each reviewed file with --resource URI=FILE. The
-URI is absolute or relative to --location, without query, fragment, @ or =.
-FILE names a regular local file from your working directory.
+over because they refer to files the description does not hold. --from loads
+the entry without following its references. To supply the files, give a bundle
+or add each reviewed file with --resource URI=FILE, which needs a local --from
+FILE and --location. The URI is absolute or relative to --location, without
+query, fragment, @ or =. FILE names a regular local file from your working
+directory. ob refuses --resource for some layouts, such as Swagger 2.0 or server
+declarations on referenced paths or operations, and asks for a reviewed bundle.
 
   ob source add api.obi.json s --from root.yaml \
     --location https://api.example/spec/root.yaml --resource item.json=part.json
 
-Each reference resolves from its own file. Repeat these options on refresh.
-Pull and invoke use the embedded copy. Check omissions and warnings.
-The description, checked source entry and resulting OBI share the document
-limits (ob help documents).
+For supported layouts and schema dialects, ob resolves each reference against
+its file's URI and copies only the objects references reach in supplied files
+into the entry's components. Pull and invoke use the embedded copy. A
+reference to a file you did not supply still names that file. Repeat these
+options on refresh. Check omissions and warnings. The description, checked
+source entry and resulting OBI share the document limits (ob help documents).
 
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its
@@ -61,22 +64,21 @@ acquires its own context (ob help delegation). Before a check that runs
 something, such as starting a server to read it, ob says what the kind's
 check does and asks; --yes answers for a script.
 
-A source already under <key> is replaced only when you confirm at a
-terminal or give --replace; one identical to what the kind writes, but
-for a description ob keeps, is no change, with or without --replace. A
-replaced source keeps a description you wrote. ob cannot tell one the kind
-derived from earlier data, such as an older version a URL served, from
-yours, so one that differs from what the kind derives now is kept with a
-warning naming both: remove it in your editor and add again to take the
-kind's. Replacing a source is how a document takes a newer API
-description: ob reads nothing behind an embedded document on its own, so
-bringing a new version in is your act, and ob source pull then pulls what
-it offers. Context stored for the source belongs to its exact entry, so a
-newer API description, which is new data, removes it, and the summary says
-so. Whoever calls through the source acquires it again. When the kind stays
-the same and guarantees that new data cannot redirect a stored credential
-from its bound destination, ob asks at a terminal whether to keep the
-record. --keep-context says yes in a script.
+A source already under <key> is replaced only when you confirm at a terminal
+or give --replace. One identical to what the kind writes, but for a description
+ob keeps, is no change, with or without --replace. A replaced source keeps a
+description you wrote. ob cannot tell one the kind derived from earlier data,
+such as an older version a URL served, from yours, so one that differs from
+what the kind derives now is kept with a warning naming both. Remove it in
+your editor and add again to take the kind's. Replacing a source is how a
+document takes a newer API description. ob reads nothing behind an embedded
+document on its own, so bringing a new version in is your act, and ob source
+pull then pulls what it offers. Context stored for the source belongs to its
+exact entry, so a newer API description, which is new data, removes it, and
+the summary says so. Whoever calls through the source acquires it again. When
+the kind stays the same and guarantees that new data cannot redirect a stored
+credential from its bound destination, ob asks at a terminal whether to keep
+the record. --keep-context says yes in a script.
 For example, the built-in OpenAPI kinds bind each credential to its origin.
 
 When a refresh changes source or binding data, the report names bindings whose
@@ -96,8 +98,8 @@ checks such a source against the API uses --replace --check to exit 1 if the
 source would change (ob source add --help). If you added a local bundle, the
 location may still serve the split description. In CI, bundle the location
 afresh and check it with --from <bundle> --replace --check, using the same
---location. Use that bundle to refresh the source. ob kind <kind> lists the
-kind's forms.
+--location. Use that bundle to refresh the source. With --resource, check with
+current reviewed copies of the files. ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
@@ -111,24 +113,21 @@ to one this ob supports keeps its did-you-mean. The built-in OpenAPI kinds
 are previews under private names. How their operations take input, report
 errors and use credentials may change. A changed kind takes a new name.
 
---pull runs ob source pull's plain pull of the source in the same write,
-once its check passes: additions are written, conflicts left out and
-reported, and proposals listed for ob source pull --apply. A refused pull
-writes nothing, not even the source, and a kind this ob cannot pull
-refuses --pull before anything runs. --dry-run shows both changes in one
-diff, --context and --yes serve both steps, and -F json adds the pull's
-report as pull.
+--pull runs ob source pull's plain pull of the source in the same write, once
+its check passes. Additions are written, conflicts left out and reported, and
+proposals listed for ob source pull --apply. A refused pull writes nothing,
+not even the source, and a kind this ob cannot pull refuses --pull before
+anything runs. --dry-run shows both changes in one diff, --context and --yes
+serve both steps, and -F json adds the pull's report as pull.
 
 To refresh a document whose operations you chose, give --replace without
---pull. Check the offers with ob source pull --check, then take the ones
-you want with --apply=<entry> or --add=<binding>.
-
-If another command changes the file while ob works, ob writes nothing
-(ERR_DOCUMENT_CHANGED). Run the command again.
+--pull. Check the offers with ob source pull --check, then take the ones you
+want with --apply=<entry> or --add=<binding>. Hold an adaptation of an eligible
+existing entry with --keep=<entry> (ob help pulling-sources). A later plain
+pull can add an operation you left out. Review each --check report for drift.
 
 When an incomplete pull prevents pruning, use ob source pull --check
 -F json for the complete list of omissions and missing resources.
-
 After replacing a description that omitted the received media type, run
 ob source pull --check. If it offers no binding proposal, check whether
 the binding's responseMedia matches the received type. If it does not,
@@ -137,14 +136,15 @@ edit responseMedia in the binding's data to select the received type.
 Like every command that changes a document, ob source add changes <obi> in
 place, or filters - to standard output, keeps the bytes it does not change,
 refuses a result that breaks a rule the document met, and warns about an
-example it makes fail (see 'ob help documents'). --dry-run runs the check
-and prints the change instead of writing it, with its summary (would
-replace source httpApi), including a changed kind or servers the kind can
-compare. It removes no stored context and warns about the
-context the change would remove. With -F json, the report adds the array
-added (the source's key), or replaced when a source was replaced, and
-locations (where the entry is); contextRemoved is true when stored context
-went with the replaced entry, or, with --dry-run, would go, and contextKept
-when it was kept for the new entry, or would be.
+example it makes fail (see 'ob help documents'). --dry-run runs the check and
+prints the change instead of writing it, with its summary (would replace
+source httpApi), including a changed kind or servers the kind can compare. It
+removes no stored context and warns about the context the change would
+remove. With -F json, the report adds the array added (the source's key), or
+replaced when a source was replaced, and locations (where the entry is).
+contextRemoved is true when stored context went with the replaced entry, or,
+with --dry-run, would go, and contextKept when it was kept for the new entry,
+or would be. If another command changes the file while ob works, ob writes
+nothing (ERR_DOCUMENT_CHANGED). Run the command again.
 
 See 'ob help pulling-sources' for pull reports.
