@@ -5208,3 +5208,177 @@ fn swagger_empty_query_values_are_sent_only_where_allow_empty_value_is_true() {
     }
     server.empty();
 }
+
+// ---- Swagger 2.0: a discriminator in a request body
+
+const PET_DOC: &str = "pets.obi.json";
+
+/// A Swagger 2.0 description whose POST of /v1/pets takes a Pet body. Pet
+/// names petType as its discriminator and lists `required`. Cat inherits
+/// Pet and marks its microchip readOnly.
+fn pet_swagger(scheme: &str, host: &str, required: &[&str]) -> Value {
+    json!({
+        "swagger":"2.0","info":{"title":"Pets","version":"1"},
+        "host":host,"basePath":"/v1","schemes":[scheme],"consumes":["application/json"],
+        "paths":{"/pets":{"post":{"operationId":"addPet",
+            "parameters":[{"name":"pet","in":"body","required":true,
+                "schema":{"$ref":"#/definitions/Pet"}}],
+            "responses":{"204":{"description":"Done"}}}}},
+        "definitions":{
+            "Pet":{"type":"object","discriminator":"petType","required":required,
+                "properties":{"name":{"type":"string"},"petType":{"type":"string"}}},
+            "Cat":{"allOf":[{"$ref":"#/definitions/Pet"},{"type":"object","properties":{
+                "indoor":{"type":"boolean"},
+                "microchip":{"type":"integer","readOnly":true}}}]}
+        }
+    })
+}
+
+/// A new PET_DOC with `spec` added from swagger.json and pulled, which
+/// binds the POST as addPet.api. Returns the output of the add.
+fn add_pet_source(work: &Work, spec: &Value) -> Output {
+    work.run(&["init", PET_DOC], 0);
+    work.file("swagger.json", spec.to_string());
+    let mut add = add_from(PET_DOC, "api", "swagger.json");
+    add.push("--pull".into());
+    run_owned(work, &add, 0)
+}
+
+/// A discriminator that Pet's required list leaves out, or that Pet gives
+/// no required list for, is a defect of the description (§6.4.18.1). The
+/// pull succeeds and warns of it in words that name petType. A repeat check
+/// finds addPet.api current, gives the same warning and leaves the document
+/// as it is. A description that lists the discriminator gives no such
+/// warning.
+#[test]
+fn a_swagger_pull_warns_of_a_discriminator_missing_from_required() {
+    let names = |words: &str| {
+        ["discriminator", "required", "petType"]
+            .iter()
+            .all(|w| words.contains(w))
+    };
+    for (required, warned) in [
+        (Some(&["name", "petType"][..]), false),
+        (Some(&["name"][..]), true),
+        (None, true),
+    ] {
+        let work = Work::new();
+        let mut spec = pet_swagger("https", "api.example.test", required.unwrap_or_default());
+        if required.is_none() {
+            spec["definitions"]["Pet"]
+                .as_object_mut()
+                .unwrap()
+                .remove("required");
+        }
+        let added = add_pet_source(&work, &spec);
+        let said = notes(&added);
+        // A warning, or a notice row under the binding the pull adds.
+        let warning = said.lines().any(|line| {
+            let line = line.trim_start();
+            (line.starts_with("warning:")
+                || (line.starts_with("notice") && line.contains("bindings/addPet.api:")))
+                && names(line)
+        });
+        assert_eq!(warning, warned, "{required:?}: {said}");
+        assert_eq!(
+            said.contains("discriminator"),
+            warned,
+            "{required:?}: {said}"
+        );
+        let before = work.read(PET_DOC);
+        let check = work.run(&["source", "pull", PET_DOC, "api", "--check", "-Fjson"], 0);
+        let checked = notes(&check);
+        let report: Value = serde_json::from_slice(&check.stdout)
+            .unwrap_or_else(|e| panic!("{required:?}: {e}: {checked}"));
+        let generated = report["sources"][0]["report"]["existing"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|e| e["binding"] == "addPet.api"))
+            .unwrap_or_else(|| panic!("{required:?}: {report}"));
+        assert_eq!(generated["status"], "current", "{required:?}: {generated}");
+        let notices = generated["notices"].as_array().into_iter().flatten();
+        let warnings = report["warnings"].as_array().into_iter().flatten();
+        let messages: Vec<&str> = notices
+            .chain(warnings)
+            .filter_map(|n| n["message"].as_str())
+            .filter(|&message| names(message))
+            .collect();
+        assert_eq!(!messages.is_empty(), warned, "{required:?}: {report}");
+        for message in messages {
+            assert!(said.contains(message), "{required:?}: {message}: {said}");
+        }
+        assert_eq!(work.read(PET_DOC), before, "{required:?}");
+    }
+}
+
+/// On a loopback service, a supplied discriminator naming Cat brings Cat's
+/// readOnly microchip into the request check, with or without petType in
+/// Pet's required list. A Cat body without a microchip is sent as given, as
+/// is a microchip under the discriminator Pet, which declares no such
+/// restriction. A Cat body with one is refused before any request. Where
+/// the list leaves petType out, a body without it is sent with nothing
+/// added.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_swagger_discriminator_selects_the_subtype_read_only_check_of_a_request() {
+    let server = Server::start(|_| (204, None));
+    let host = server.origin.strip_prefix("http://").unwrap();
+    for required in [&["name", "petType"][..], &["name"][..]] {
+        let work = Work::new();
+        add_pet_source(&work, &pet_swagger("http", host, required));
+        // The author's binding of the POST takes the native request.
+        let mut obi = written(&work, PET_DOC);
+        obi["operations"]["createPet"] = json!({});
+        obi["bindings"]["createPet.author"] = json!({"operation":"createPet","source":"api",
+            "data":{"path":"/pets","method":"post"}});
+        work.file(PET_DOC, obi.to_string());
+        let call = |body: &Value| {
+            let input = json!({"body":body}).to_string();
+            work.ob(&[
+                "invoke",
+                PET_DOC,
+                "createPet",
+                "--binding",
+                "createPet.author",
+                "--input",
+                &input,
+                "--timeout",
+                "8s",
+                "-Fjson",
+            ])
+            .output()
+            .unwrap()
+        };
+        let sent = |body: Value| {
+            expect(&call(&body), 0);
+            let request = server.request();
+            assert_eq!(request.line, "POST /v1/pets HTTP/1.1", "{required:?}");
+            let got: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(got, body, "{required:?}");
+        };
+        sent(json!({"petType":"Cat","name":"Tom","indoor":true}));
+        sent(json!({"petType":"Pet","name":"Tom","microchip":7}));
+        let refused = call(&json!({"petType":"Cat","name":"Tom","microchip":7}));
+        let said = notes(&refused);
+        assert!(!refused.status.success(), "{required:?}: {said}");
+        let report: Value = serde_json::from_str(said.lines().last().unwrap_or(""))
+            .unwrap_or_else(|e| panic!("{required:?}: {e}: {said}"));
+        assert_eq!(report["mayHaveTakenEffect"], false, "{required:?}: {said}");
+        assert_eq!(report["code"], "ERR_REFUSED", "{required:?}: {said}");
+        assert_eq!(
+            report["diagnostic"]["reason"], "openbindings.openapi.body-unsendable",
+            "{required:?}: {said}"
+        );
+        for words in [
+            "/body/microchip",
+            "/definitions/Cat/allOf/1/properties/microchip",
+            "declares readOnly",
+        ] {
+            assert!(said.contains(words), "{required:?}: {words}: {said}");
+        }
+        server.empty();
+        if !required.contains(&"petType") {
+            sent(json!({"name":"Tom"}));
+        }
+    }
+    server.empty();
+}
