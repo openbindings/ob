@@ -10,7 +10,6 @@ pub(crate) enum CommandId {
     Fmt,
     SourceAdd,
     SourcePull,
-    SourceReceivers,
     Invoke,
     ContextSet,
     ContextList,
@@ -21,7 +20,7 @@ pub(crate) enum CommandId {
     DelegateList,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 18] = [
+const COMMANDS: [(&str, CommandId); 17] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
@@ -31,7 +30,6 @@ const COMMANDS: [(&str, CommandId); 18] = [
     ("ob fmt", CommandId::Fmt),
     ("ob source add", CommandId::SourceAdd),
     ("ob source pull", CommandId::SourcePull),
-    ("ob source receivers", CommandId::SourceReceivers),
     ("ob invoke", CommandId::Invoke),
     ("ob context set", CommandId::ContextSet),
     ("ob context list", CommandId::ContextList),

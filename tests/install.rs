@@ -4310,9 +4310,7 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob completion ''", "bash fish powershell zsh"),
             // A positional's fixed values only at its place (e2e4-ci step 1).
             ("ob completion zsh ''", ""),
-            ("ob source ''", "add pull receivers"),
-            ("ob source receivers ''", files),
-            ("ob source receivers x.json ''", ""),
+            ("ob source ''", "add pull"),
             (
                 "ob show -",
                 "--effective --format --help --native-absent --native-draft --native-file --part-json -F -h",
@@ -4598,7 +4596,6 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "source-add.json",
             "source-edit.json",
             "source-pull.json",
-            "source-receivers.json",
             "validate.json",
         ]
     );

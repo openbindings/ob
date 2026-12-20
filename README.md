@@ -4,8 +4,6 @@ This Rust build checks, compares, pulls into and invokes OpenBindings interface 
 
 ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 
-Use `ob source receivers orders.obi.json orders -F json` to inspect provider-initiated callbacks and webhooks in an embedded OpenAPI 3.x description. The [report](schemas/reports/1/source-receivers.json) separates declarations, methods and unresolved sites. Its indices apply to this reading only. An exit status of 4 with a report means discovery is partial. References under webhook names beginning with `x-` can be deferred even when the target exists. The command never invokes, fetches or edits. It leaves schema compatibility and dependency proposals unassessed.
-
 The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
 A PATCH binding names its body's media type in `media` where the description leaves it open, such as a sole `*/*` or JSON Patch beside JSON Merge Patch. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
