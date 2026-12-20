@@ -212,7 +212,10 @@ pub(super) fn explain(
             }
         }
         SourceFinding::Pull { report, can_add } => {
-            explained.counted_binding_notice = Some("openbindings.openapi.wildcard-response-json");
+            explained.counted_binding_notices = &[
+                "openbindings.openapi.wildcard-request-json",
+                "openbindings.openapi.wildcard-response-json",
+            ];
             explained.obsolete_binding_notices = &[
                 "openbindings.openapi.response-media-unmatched",
                 "openbindings.openapi.request-media-excluded",

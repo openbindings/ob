@@ -80,6 +80,13 @@ declared request body to the input member payload. For example,
     --input '{"payload":{"title":"Plan the release"}}'
 To use a required object payload's own members as the operation's input,
 write "body": "*" in the binding's input map. Pull keeps this authored map.
+For a POST or PUT with an object body and */* as the only eligible range,
+the built-in kinds default to application/json unless the binding selects
+another admitted type. Pull reports the request choice separately from the
+response format. If a string could be sent as JSON or as plain text, choose an
+admitted format in the binding's media field, such as "media": "text/plain".
+An ambiguous PATCH format also needs media. Omitting an optional body
+requires no choice.
 Supply a concrete partMedia in the binding to send a range-only part.
 Pull can offer a binding if the part is optional and another part is sendable.
 Pull --check proposes input and output from the description.

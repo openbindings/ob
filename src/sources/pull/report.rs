@@ -1270,10 +1270,16 @@ fn entries(
 ) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
-    let grouped = explanation
-        .counted_binding_notice
-        .filter(|_| mode == Mode::Check)
-        .and_then(|code| counted_notices(&existing, code).map(|rows| (code, rows)));
+    let mut grouped = Vec::new();
+    let mut summaries = Vec::new();
+    if mode == Mode::Check {
+        for &code in explanation.counted_binding_notices {
+            if let Some(notices) = counted_notices(&existing, code) {
+                grouped.push(code);
+                summaries.extend(notices);
+            }
+        }
+    }
 
     for label in &p.applied {
         let verb = if mode.written() {
@@ -1310,7 +1316,7 @@ fn entries(
                 entry.notices(),
                 || proposal::target(entry),
                 "notice after apply",
-                None,
+                &[],
             );
         }
         if let Some(entry) = prior {
@@ -1332,7 +1338,7 @@ fn entries(
                 }),
                 || proposal::target(entry),
                 "notice",
-                None,
+                &[],
             );
         }
     }
@@ -1380,15 +1386,17 @@ fn entries(
                         entry.notices(),
                         || proposal::target(entry),
                         "notice",
-                        grouped.as_ref().map(|(code, _)| *code),
+                        &grouped,
                     );
                 }
             } else if !selective
                 && entry.notices().is_some_and(|mut notices| {
                     notices.any(|notice| {
-                        grouped
-                            .as_ref()
-                            .is_none_or(|(code, _)| notice.code().as_str().as_deref() != Some(code))
+                        notice
+                            .code()
+                            .as_str()
+                            .as_deref()
+                            .is_none_or(|code| !grouped.contains(&code))
                     })
                 })
             {
@@ -1408,9 +1416,7 @@ fn entries(
             format!("and {more} more current entries{notices}; -F json lists them all"),
         ));
     }
-    if let Some((_, notices)) = grouped {
-        rows.extend(notices);
-    }
+    rows.extend(summaries);
     let makes = if mode.written() { "added" } else { "would add" };
     let (selected, offers): (Vec<_>, Vec<_>) = added(p)
         .into_iter()
@@ -1470,7 +1476,7 @@ fn added_notices(rows: &mut Vec<Entry>, entry: &AddedEntry) {
         entry.notices(),
         || ("bindings", word(entry.binding())),
         "notice",
-        None,
+        &[],
     );
 }
 
@@ -1519,13 +1525,13 @@ fn entry_notices(
     notices: Option<impl Iterator<Item = openbindings_source_pull::PullNotice>>,
     target: impl FnOnce() -> (&'static str, String),
     label: &'static str,
-    counted: Option<&str>,
+    counted: &[&str],
 ) {
     let Some(notices) = notices else { return };
     let (map, key) = target();
     for notice in notices {
         let code = word(notice.code());
-        if map == "bindings" && counted == Some(&code) {
+        if map == "bindings" && counted.contains(&code.as_str()) {
             continue;
         }
         let message = word(notice.message());
