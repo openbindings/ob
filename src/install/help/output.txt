@@ -35,6 +35,12 @@ take it. Source failures name the source key when given. Invoke includes
 the binding and source when selected. Failed URL reads can include
 reason, status and retryAfter as in validate.
 
+With -F json, ob source receivers uses the same failure report when
+it stops before producing an inventory. A partial inventory goes to
+standard output with complete set to false and an exit status of 4.
+Each deferred site has a resource number, a JSON Pointer and a reason.
+See source-receivers.json under schemas/reports/1/.
+
 When present, diagnostic.request identifies a request ob dispatched.
 contextRejected means the binding asked again after receiving context.
 Read the kind's diagnostic.reason to distinguish a service rejection from

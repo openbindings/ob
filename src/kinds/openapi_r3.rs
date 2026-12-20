@@ -367,28 +367,30 @@ pub(crate) fn adapter() -> OpenApi {
     OpenApi::new(options()).expect("ob's OpenAPI options are within the adapter's own")
 }
 
-/// The format the description establishes for each named binding's PATCH
+/// The format the kind establishes for each named binding's POST, PUT or PATCH
 /// body when its data names no media, or whether it leaves the format of a
 /// required or optional body open. A call may still be unable to send the
 /// format. The source is read once, and only when one of the bindings is a
-/// PATCH without media. None when it cannot be read in full, as past a size
+/// POST, PUT or PATCH without media. None when it cannot be read in full, as past a size
 /// limit.
-fn elected_patch_media(
+fn elected_request_media(
     document: &openbindings::ConformantDocument,
     source: &str,
     bindings: &[&str],
 ) -> Option<Vec<Election>> {
-    let unnamed_patch = |key: &&str| {
+    use openbindings_openapi::RequestMediaElection;
+    let unnamed = |key: &&str| {
         let Some(binding) = document.binding(key) else {
             return false;
         };
         binding.data().is_some_and(|data| {
             data.get("media").is_none()
-                && description::binding_method(data.view())
-                    .is_some_and(|(_, method)| method == Method::Patch)
+                && description::binding_method(data.view()).is_some_and(|(_, method)| {
+                    matches!(method, Method::Post | Method::Put | Method::Patch)
+                })
         })
     };
-    if !bindings.iter().any(unnamed_patch) {
+    if !bindings.iter().any(unnamed) {
         return Some(vec![Election::NotCompared; bindings.len()]);
     }
     let source = document.source(source).filter(|s| supports(&s.kind()))?;
@@ -399,9 +401,9 @@ fn elected_patch_media(
     Some(
         bindings
             .iter()
-            .map(|key| match prepared.elected_patch_media(key) {
-                Some(format) => Election::Format(format),
-                None if prepared.patch_media_open(key) => Election::Open,
+            .map(|key| match prepared.implicit_request_media(key) {
+                Some(RequestMediaElection::Format(format)) => Election::Format(format),
+                Some(RequestMediaElection::Open) => Election::Open,
                 None => Election::NotCompared,
             })
             .collect(),
@@ -625,7 +627,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_local_preflight()
             .marked_own_errors()
             .with_input_credentials(keys::protect)
-            .with_elected_formats(elected_patch_media, "media")
+            .with_elected_formats(elected_request_media, "media")
             .with_input_coverage(coverage.clone())
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)

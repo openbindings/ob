@@ -1,4 +1,4 @@
-//! Source commands own document editing policy. Only add and pull execute under a kind.
+//! Source editing and read-only local receiver discovery.
 mod add;
 mod context;
 mod document;
@@ -6,6 +6,7 @@ mod edit;
 mod from;
 mod prompt;
 mod pull;
+mod receivers;
 mod refresh;
 use crate::kinds::{FindingExplanation, SourceFinding, SourceHints};
 
@@ -534,7 +535,7 @@ impl Output {
 }
 pub(crate) fn handles(id: CommandId) -> bool {
     use CommandId::*;
-    matches!(id, SourceAdd | SourcePull)
+    matches!(id, SourceAdd | SourcePull | SourceReceivers)
 }
 
 /// What gives the installed kinds once the document is read: for the
@@ -663,6 +664,10 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
+    // Inspection does not need edit ownership, a delegate or stored context.
+    if id == SourceReceivers {
+        return receivers::run(m, io, warnings);
+    }
     // A URL is refused in the sentence every command that changes a
     // document gives it (STYLE S4).
     if obi::is_url(arg) {
@@ -749,6 +754,7 @@ fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
 fn syntax(id: CommandId) -> String {
     let name = match id {
         CommandId::SourceAdd => "add",
+        CommandId::SourceReceivers => "receivers",
         _ => "pull",
     };
     format!("ob source {name} --help shows the syntax")

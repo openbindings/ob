@@ -30,7 +30,7 @@ Documents:
   fmt           Format documents
 
 Sources:
-  source        Add sources and pull what they offer
+  source        Add sources, pull operations and inspect receivers
 
 Using a service:
   invoke        Call an operation

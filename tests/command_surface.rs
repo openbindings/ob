@@ -519,7 +519,7 @@ fn usage_errors_are_obs_own_lines() {
         // A group with no command is a command left unfinished.
         (
             vec!["source"],
-            "error: ob source needs a command: add or pull\nhint: ob source --help shows the syntax\n",
+            "error: ob source needs a command: add, pull or receivers\nhint: ob source --help shows the syntax\n",
         ),
         (
             vec!["delegate"],

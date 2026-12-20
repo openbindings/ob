@@ -2431,6 +2431,66 @@ fn an_occupied_generated_binding_key_has_a_remedy_even_when_prune_refuses() {
 }
 
 #[test]
+fn wildcard_request_and_response_conventions_count_independently_and_preserve_the_choice() {
+    let work = Work::new();
+    work.run(&["init", "doc.obi"], 0);
+    let request = "openbindings.openapi.wildcard-request-json";
+    let response = "openbindings.openapi.wildcard-response-json";
+    let path = |id: &str, consumes: &str| {
+        json!({"post":{
+            "operationId":id,
+            "requestBody":{"required":true,"content":{(consumes):{"schema":{"type":"object"}}}},
+            "responses":{"200":{"description":"result","content":{"*/*":{"schema":{"type":"object"}}}}}
+        }})
+    };
+    let paths = json!({
+        "/a":path("a","*/*"), "/b":path("b","application/*"), "/c":path("c","application/json")
+    });
+    work.file(
+        "api.json",
+        api("3.1.2", "https://api.example", paths).to_string(),
+    );
+    let add = work.run(
+        &[
+            "source", "add", "doc.obi", "api", "--from", "api.json", "--pull",
+        ],
+        0,
+    );
+    assert!(notes(&add).contains(request), "{}", notes(&add));
+    let doc = written(&work, "doc.obi");
+    for id in ["a.api", "b.api"] {
+        assert!(doc["bindings"][id]["data"].get("media").is_none());
+    }
+    let args = ["source", "pull", "doc.obi", "--check"];
+    let text = String::from_utf8(work.run(&args, 0).stdout).unwrap();
+    for range in ["*/*", "application/*"] {
+        assert!(text.contains(range), "{text}");
+    }
+    for (code, count) in [(request, 2), (response, 3)] {
+        assert_eq!(text.matches(code).count(), 1, "{text}");
+        assert!(
+            text.contains(&format!("{count} bindings ({code})")),
+            "{text}"
+        );
+    }
+    let result = work.run(&[&args[..], &["-Fjson"]].concat(), 0);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let rows = report["sources"][0]["report"]["existing"]
+        .as_array()
+        .unwrap();
+    for name in ["a.api", "b.api", "c.api"] {
+        let row = rows.iter().find(|r| r["binding"] == name).unwrap();
+        let notices = row["notices"].as_array().unwrap();
+        assert!(notices.iter().any(|n| n["code"] == response));
+        assert_eq!(
+            notices.iter().any(|n| n["code"] == request),
+            name != "c.api"
+        );
+    }
+    assert_eq!(written(&work, "doc.obi"), doc);
+}
+
+#[test]
 fn check_groups_wildcard_json_notices_within_each_source() {
     let work = Work::new();
     work.run(&["init", "doc.obi"], 0);
@@ -4784,6 +4844,33 @@ fn automatic_patch_change_of_the_sole_format_is_named_by_the_refresh() {
     }
 }
 
+#[test]
+fn swagger_refresh_reports_a_post_body_that_now_needs_an_explicit_choice() {
+    let work = Work::new();
+    let mut source = patch_swagger("https", "api.example.test", &["*/*"]);
+    let path = source["paths"]["/items/{id}"].as_object_mut().unwrap();
+    let mut post = path.remove("patch").unwrap();
+    post["parameters"][1]["schema"] = json!({"type":"object"});
+    path.insert("post".to_owned(), post);
+    let doc = add_patch_source(&work, &source);
+    let bindings = bound_by(&doc, "post");
+    assert_eq!(bindings.len(), 1);
+    let key = &bindings[0];
+    assert!(doc["bindings"][key]["data"].get("media").is_none());
+    let before = work.read(PATCH_DOC);
+    source["paths"]["/items/{id}"]["post"]["parameters"][1]["schema"] = json!({"type":"string"});
+    work.file("swagger.json", source.to_string());
+    let mut dry = add_from(PATCH_DOC, "api", "swagger.json");
+    dry.extend(["--replace".into(), "--dry-run".into()]);
+    let dry = run_owned(&work, &dry, 0);
+    assert!(
+        names_format_change(&dry, key, "application/json", LEFT_OPEN),
+        "{}",
+        notes(&dry)
+    );
+    assert_eq!(work.read(PATCH_DOC), before);
+}
+
 /// Whether the replace in `output` names `binding` for a change of its
 /// automatic format from JSON Merge Patch to JSON Patch.
 fn merge_to_json_patch(output: &Output, binding: &str) -> bool {
@@ -4794,10 +4881,10 @@ fn merge_to_json_patch(output: &Output, binding: &str) -> bool {
 /// A dry run of a refresh that swaps the sole PATCH format says the format
 /// would change and writes nothing. Once the binding names its media, the
 /// same refresh reports the withdrawn media and names no change of format,
-/// and the media stays. A PUT whose sole format changes the same way is not
-/// named. Swagger 2.0 names the change of its sole consumes type as 3.x does.
+/// and the media stays. A PUT whose sole format changes the same way is
+/// named too. Swagger 2.0 names the change of its sole consumes type as 3.x does.
 #[test]
-fn a_refresh_names_only_the_automatic_patch_format_it_changes() {
+fn a_refresh_names_automatic_patch_and_put_format_changes() {
     for (_, version) in patch_editions() {
         let work = Work::new();
         let merge = patch_api(version, PATCH_ORIGIN, &[MERGE_PATCH], true);
@@ -4842,7 +4929,10 @@ fn a_refresh_names_only_the_automatic_patch_format_it_changes() {
         let swapped = put.replacen(MERGE_PATCH, JSON_PATCH, 1);
         let refreshed = refresh_patch_api(&work, &swapped, false);
         let said = notes(&refreshed);
-        assert!(!said.contains("request body format"), "{version}: {said}");
+        assert!(
+            merge_to_json_patch(&refreshed, "changeItem.author"),
+            "{version}: {said}"
+        );
     }
     let work = Work::new();
     add_patch_source(
@@ -4856,6 +4946,51 @@ fn a_refresh_names_only_the_automatic_patch_format_it_changes() {
         "{}",
         notes(&refreshed)
     );
+}
+
+#[test]
+fn a_refresh_compares_implicit_wildcard_choices_before_replacing_the_source() {
+    for (_, version) in patch_editions() {
+        let work = Work::new();
+        let post = patch_api(version, PATCH_ORIGIN, &["*/*"], false).replacen(
+            r#""patch":"#,
+            r#""post":"#,
+            1,
+        );
+        add_patch_api(&work, &post);
+        let mut obi = written(&work, PATCH_DOC);
+        obi["operations"]["changeItem"] = json!({});
+        obi["bindings"]["changeItem.author"] = json!({"operation":"changeItem","source":"api",
+            "data":{"path":"/items/{id}","method":"post"}});
+        work.file(PATCH_DOC, obi.to_string());
+        let before = work.read(PATCH_DOC);
+        for (source, expected) in [
+            (post.replace("*/*", "application/json"), None),
+            (
+                post.replace("*/*", "application/vnd.example+json"),
+                Some("application/vnd.example+json"),
+            ),
+            (
+                post.replace(r#""type":"object""#, r#""type":"string""#),
+                Some("no single format"),
+            ),
+        ] {
+            work.file("api.json", source);
+            let mut dry = add_from(PATCH_DOC, "api", "api.json");
+            dry.extend(["--replace".into(), "--dry-run".into()]);
+            let dry = run_owned(&work, &dry, 0);
+            let said = notes(&dry);
+            if let Some(now) = expected {
+                assert!(
+                    names_format_change(&dry, "changeItem.author", "application/json", now),
+                    "{version}: {said}"
+                );
+            } else {
+                assert!(!said.contains("request body format"), "{version}: {said}");
+            }
+            assert_eq!(work.read(PATCH_DOC), before);
+        }
+    }
 }
 
 /// Whether the replace in `output` names `binding` for a change of its
