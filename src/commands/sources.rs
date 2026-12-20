@@ -8,7 +8,7 @@ pub(super) fn commands() -> Vec<Command> {
 pub(super) fn cmd_source() -> Command {
     group(
         "source",
-        "Add sources and pull what they offer",
+        "Add sources, pull operations and inspect receivers",
         PAGE_SOURCE,
         "ob source <command> [options]",
     )
@@ -16,7 +16,7 @@ pub(super) fn cmd_source() -> Command {
     .subcommand(cmd_source_pull())
     .subcommand(cmd_source_receivers())
 }
-const PAGE_SOURCE: &str = r####"Add sources and pull what they offer
+const PAGE_SOURCE: &str = r####"Add sources, pull operations and inspect receivers
 
 Usage: ob source <command> [options]
 
@@ -351,4 +351,5 @@ Exit status:
   2    bad arguments, unreadable file or missing source key
   3    refused, including an unsupported kind or missing description
   4    partial report, or a limit stopped discovery with no report
+  130  cancelled
   See 'ob help exit-codes'."####;

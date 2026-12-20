@@ -112,7 +112,7 @@
     },
     "ob source": {
       "source": "src/commands/sources.rs",
-      "pageSha256": "d10b6041076ee12b6d0fce5c068c73a98c02eda53101e4926fdcf5b1b649e112",
+      "pageSha256": "4b5a3f009a0c5490d463223bf36d96e97f343024936d8a840d8cb88ea3bdccf7",
       "adopted": "2026-12-20"
     },
     "ob source add": {
@@ -126,9 +126,9 @@
       "adopted": "2026-11-23"
     },
     "ob (root help)": {
-      "source": "README.md section 2",
-      "pageSha256": "a6980962b76d8815e94633d2b53b289f61748b305c8c9c14389c17b42bfd5a80",
-      "adopted": "2026-11-23"
+      "source": "src/commands/help.rs",
+      "pageSha256": "c662c43a3ce02f4bdcc9b8caac784044d1dbfcc26c734bc75ce3989101fa0440",
+      "adopted": "2026-12-20"
     },
     "ob help obi": {
       "source": "README.md section 4",
@@ -141,23 +141,23 @@
       "adopted": "2026-11-23"
     },
     "ob help exit-codes": {
-      "source": "README.md section 4",
-      "pageSha256": "02e1380e062fc423138412881d5defebe86ab32f8afbd4f22c2033b96f306191",
-      "adopted": "2026-11-23"
+      "source": "src/install/help/exit-codes.txt",
+      "pageSha256": "0db6b2ef11d09c3a181b3e9644128255ea809d3066e2896402c3bb914cd46849",
+      "adopted": "2026-12-20"
     },
     "ob help output": {
-      "source": "README.md section 4",
-      "pageSha256": "260b68dee43309d05adf5f65cc8504b087b3b9c8a5699c5287f08a26d5ce0fcb",
-      "adopted": "2026-11-23"
+      "source": "src/install/help/output.txt",
+      "pageSha256": "b7fded152892ecd39cd290f1b8ec517c6f816dabfe247a09667f17e835805266",
+      "adopted": "2026-12-20"
     },
     "ob help interfaces": {
-      "source": "README.md section 4",
-      "pageSha256": "f4a63c8880441cf319236601b2ac0a9bfbfaa24fec071dcf2156d3c7798aafd4",
-      "adopted": "2026-11-23"
+      "source": "src/install/help/interfaces.txt",
+      "pageSha256": "aeae914614dbfc88eb34d8c2bf028b6673853f3f03ba6e01558422c0fd10954d",
+      "adopted": "2026-12-20"
     },
     "ob source receivers": {
       "source": "src/commands/sources.rs",
-      "pageSha256": "b4a8018c7f871ec16d6d149aa151ce826d6c3839dcf5d2f603c641e4c05451dc",
+      "pageSha256": "c6b55c6416db9762f344ba52f53b29349222f7e821bf0c382f1a61bc244ee910",
       "adopted": "2026-12-20"
     }
   },
