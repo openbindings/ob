@@ -1,9 +1,9 @@
 Pull reports, proposals and checks
 
-Pull reads the source data in the document. With the built-in OpenAPI kinds
-it uses the embedded description and fetches no external file or URL. If the
-entry holds only a URL, re-add the source with --from to embed the description.
-For another kind, ob kind <kind> shows what the kind uses.
+Built-in OpenAPI pulls read the embedded description and fetch nothing.
+For a URL alone, re-add with --from. For other kinds, see ob kind <kind>.
+Pull and --check may list callback and webhook methods in supplementaryNotices.
+A missing notice leaves discovery unknown. This creates no dependencies.
 
 If a named source cannot be pulled, the run stops. Otherwise ob can skip a
 source, say why and continue, exiting 4 unless another exit takes precedence.
@@ -146,12 +146,5 @@ Pull and --check show notices by row and count repeated omissions. kept
 lists matches, including the note "kept, not assessed" for observations.
 passedUnassessed lists bindings that pass with a note. missingTargets
 lists confirmed missing targets and why.
-
-To explore a description, pull into a temporary OBI. Built-in OpenAPI
-pulls can show webhook and callback methods in supplementaryNotices on
-each source. The same observations can appear on --check. A partial
-inventory leaves some sites unresolved. No notice means no evidence.
-Delegated notices remain in the provider's report. Discovery creates
-no dependencies or proposals and never calls a receiver.
 
 See 'ob help adding-sources' for refreshes and their contextChanges report.
