@@ -80,6 +80,14 @@ omitted items and information lost in projection. The check compares the
 result with the stored description without editing the file. Keep the
 preview or discard it after inspection.
 
+With built-in OpenAPI 3.x support, look under each source's
+`supplementaryNotices` for `openbindings.openapi.receiver-inventory`.
+Its `details` list webhook and callback declarations and their methods,
+even when the parent operation has no projected binding. A partial
+inventory lists unresolved sites in `deferred`. A missing notice leaves
+discovery unknown, including when the extra detail would exceed the
+available space. Delegated notices stay in the provider's `report`.
+
 An API can also describe requests the provider sends. Importing that API
 as a client does not declare those callbacks or webhooks as dependencies
 of the client. Pull coverage alone cannot establish which receivers the

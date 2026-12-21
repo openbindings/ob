@@ -147,4 +147,11 @@ lists matches, including the note "kept, not assessed" for observations.
 passedUnassessed lists bindings that pass with a note. missingTargets
 lists confirmed missing targets and why.
 
+To explore a description, pull into a temporary OBI. Built-in OpenAPI
+pulls can show webhook and callback methods in supplementaryNotices on
+each source. The same observations can appear on --check. A partial
+inventory leaves some sites unresolved. No notice means no evidence.
+Delegated notices remain in the provider's report. Discovery creates
+no dependencies or proposals and never calls a receiver.
+
 See 'ob help adding-sources' for refreshes and their contextChanges report.

@@ -593,6 +593,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
     let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
     for (edition, kind) in EDITIONS {
+        let notices = api.clone();
         let explain = api.clone();
         let preflight = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
@@ -607,6 +608,13 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let provider = Provider::new(kind, "built-in", api.clone())
             .with_checker(api.clone())
             .with_puller(api.clone(), 0)
+            .with_pull_notice(Rc::new(move |data, bytes, control| {
+                // A missing supplement leaves the checked result intact.
+                notices
+                    .receiver_notice(kind, data, bytes, control)
+                    .ok()
+                    .flatten()
+            }))
             .with_invoker(Rc::new(Observed(api.clone())), 0)
             .with_finding_explanation(findings::explain)
             .with_description_reader(reader.clone())
