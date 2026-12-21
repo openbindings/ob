@@ -1764,6 +1764,7 @@ struct Totals {
     stale: usize,
     kept_bindings: usize,
     kept_schemas: usize,
+    matched_observations: usize,
     kept_without_verdict: usize,
     kept_schema_without_verdict: bool,
     cleared: usize,
@@ -1858,7 +1859,10 @@ impl Totals {
                     self.unmatched_other |= map != "bindings";
                 }
                 ExistingStatus::Unassessed => match super::kept_match(p, &e) {
-                    Some(Comparison::Observation(true)) => self.count_kept(map == "schemas"),
+                    Some(Comparison::Observation(true)) => {
+                        self.matched_observations += 1;
+                        self.count_kept(map == "schemas");
+                    }
                     Some(Comparison::Observation(false)) => self.stale += 1,
                     _ => self.unassessed += 1,
                 },
@@ -1954,6 +1958,12 @@ impl Totals {
                 // A check that read no source found nothing out (STYLE S7).
                 parts.push(if self.read == 0 {
                     "checked nothing".to_owned()
+                } else if found.is_empty() && self.matched_observations > 0 {
+                    // A saved observation can itself describe a conflict.
+                    format!(
+                        "{} matched",
+                        count(self.matched_observations, "saved observation")
+                    )
                 } else if found.is_empty() {
                     "found nothing stale, unmatched or in conflict".to_owned()
                 } else {

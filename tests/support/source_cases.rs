@@ -1163,6 +1163,37 @@ fn a_check_that_reads_no_source_says_it_checked_nothing() {
     );
 }
 #[test]
+fn a_matching_delegated_observation_is_no_assurance_of_compatibility() {
+    let s = Session::new();
+    let entry = json!({"binding":"b","status":"unassessed","reasonCode":"delegate.mapping",
+        "message":"Mapping not assessed.","notices":[{"code":"openbindings.openapi.sequence-record-output-conflict",
+            "message":"Review the reported difference."}]});
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[entry]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["sources"]["s"]["kind"] = json!("delegate@1");
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(0);
+    let kept = s.doc();
+    let text = s.cmd(&["pull", "doc", "s", "--check"]).code(0).stdout;
+    assert!(text.contains("1 saved observation matched"), "{text}");
+    assert!(text.contains("Review the reported difference."), "{text}");
+    assert!(
+        !text.contains("nothing stale, unmatched or in conflict"),
+        "{text}"
+    );
+    let source = &s
+        .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+        .code(0)
+        .json()["sources"][0];
+    assert_eq!(source["provider"], "d_test");
+    assert_eq!(source["report"]["existing"][0], entry);
+    assert_eq!(s.doc(), kept);
+}
+
+#[test]
 fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
     let s = Session::new();
     for (assured, reason, exit) in [
