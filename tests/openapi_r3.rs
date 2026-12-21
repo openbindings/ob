@@ -5732,3 +5732,239 @@ fn a_swagger_body_outside_the_content_type_enum_is_unsent_and_its_omission_sent(
     assert!(sent.body.is_empty(), "{sent:?}");
     server.empty();
 }
+
+/// The author's binding of the POST that takes the native request.
+const NATIVE_NOTE: &str = "writeNote.author";
+/// The author's binding of the POST that maps the `Content-Type` header.
+const MAPPED_NOTE: &str = "tagNote.author";
+/// The refusal of an input member an input map places nowhere.
+const UNPLACED: &str = "openbindings.openapi.input-member-unplaced";
+
+/// The author's own bindings of the POST in NOTES_DOC: NATIVE_NOTE with no
+/// input map, and MAPPED_NOTE placing its contentType member in the
+/// `Content-Type` header parameter and its payload in the body, as a map
+/// written before pull stopped offering that header.
+fn author_notes(work: &Work) {
+    let mut obi = written(work, NOTES_DOC);
+    for (operation, binding, input) in [
+        ("writeNote", NATIVE_NOTE, None),
+        (
+            "tagNote",
+            MAPPED_NOTE,
+            Some(json!({"header":{"Content-Type":"contentType"},"body":"payload"})),
+        ),
+    ] {
+        let mut data = json!({"path":"/notes","method":"post"});
+        if let Some(input) = input {
+            data["input"] = input;
+        }
+        obi["operations"][operation] = json!({});
+        obi["bindings"][binding] = json!({"operation":operation,"source":"api","data":data});
+    }
+    work.file(NOTES_DOC, obi.to_string());
+}
+
+/// A call through `binding` with `input` was refused before any request:
+/// the binding is passed over or refuses the input, nothing may have taken
+/// effect, and no client cause is reported.
+fn notes_refused_unsent(output: &Output, binding: &str, input: &str) {
+    let said = notes(output);
+    assert!(
+        matches!(output.status.code(), Some(2 | 3)),
+        "{binding} {input}: {said}"
+    );
+    let report: Value = serde_json::from_str(said.lines().last().unwrap_or(""))
+        .unwrap_or_else(|e| panic!("{binding} {input}: {e}: {said}"));
+    assert!(
+        report["code"] == "ERR_REFUSED" || report["code"] == "ERR_BINDING_NOT_FOUND",
+        "{binding} {input}: {said}"
+    );
+    assert_eq!(
+        report["mayHaveTakenEffect"], false,
+        "{binding} {input}: {said}"
+    );
+    assert!(
+        report["diagnostic"]["clientCause"].is_null(),
+        "{binding} {input}: {said}"
+    );
+    assert!(said.contains(binding), "{binding} {input}: {said}");
+}
+
+/// A new pull offers no `Content-Type` header: neither the pulled binding's
+/// input map nor its operation's input names one, in any case. An author's
+/// map that places that header survives repeated checks, in either format,
+/// with the same report each time and the document left as it was, and the
+/// pulled binding stays current beside it.
+#[test]
+fn a_swagger_pull_offers_no_content_type_header_and_checks_keep_an_authored_one() {
+    let work = Work::new();
+    let (_, key) = pull_notes(&work, &notes_swagger("https", "notes.example.test"));
+    let names_header = |names: &Value| {
+        names.as_object().is_some_and(|names| {
+            names
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("content-type"))
+        })
+    };
+    let obi = written(&work, NOTES_DOC);
+    let pulled = &obi["bindings"][&key];
+    assert!(
+        !names_header(&pulled["data"]["input"]["header"]),
+        "{pulled}"
+    );
+    let operation = &obi["operations"][pulled["operation"].as_str().unwrap()];
+    assert!(
+        !names_header(&operation["input"]["properties"]),
+        "{operation}"
+    );
+    author_notes(&work);
+    let before = work.read(NOTES_DOC);
+    let check = |more: &[&str]| {
+        work.ob(&[&["source", "pull", NOTES_DOC, "api", "--check"][..], more].concat())
+            .output()
+            .unwrap()
+    };
+    let first = check(&["-Fjson"]);
+    assert!(
+        matches!(first.status.code(), Some(0 | 1)),
+        "{}",
+        notes(&first)
+    );
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let rows = report["sources"][0]["report"]["existing"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"));
+    for binding in [key.as_str(), NATIVE_NOTE, MAPPED_NOTE] {
+        assert!(
+            rows.iter().any(|row| row["binding"] == binding),
+            "{binding}: {report}"
+        );
+    }
+    let row = rows.iter().find(|row| row["binding"] == key.as_str());
+    assert_eq!(
+        row.map(|row| &row["status"]),
+        Some(&json!("current")),
+        "{report}"
+    );
+    let text = check(&[]);
+    assert_eq!(text.status.code(), first.status.code(), "{}", notes(&text));
+    assert_eq!(work.read(NOTES_DOC), before);
+    let again = check(&["-Fjson"]);
+    assert_eq!(
+        again.status.code(),
+        first.status.code(),
+        "{}",
+        notes(&again)
+    );
+    assert_eq!(again.stdout, first.stdout);
+    assert_eq!(work.read(NOTES_DOC), before);
+    assert_eq!(
+        written(&work, NOTES_DOC)["bindings"][MAPPED_NOTE]["data"]["input"]["header"],
+        json!({"Content-Type":"contentType"})
+    );
+}
+
+/// On a loopback service, a `Content-Type` the caller supplies while
+/// leaving the optional body out is refused before any request, whatever
+/// its case or value: in the native request, or through the author's map,
+/// including a mapped null, empty array or empty object. Through the pulled
+/// binding it is refused as a native header if pull wrote no map; if pull
+/// wrote one, a `Content-Type` member it maps nowhere is no header data but
+/// is refused unsent as an unplaced member (OA31-044), not as a reserved
+/// header. After each refusal, an ordinary
+/// omission through the pulled binding is the next request, a POST with no
+/// Content-Type and no body, as is one through the native binding.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_swagger_content_type_header_on_an_omitted_body_is_refused_unsent() {
+    let server = Server::start(|_| (204, None));
+    let host = server.origin.strip_prefix("http://").unwrap();
+    let work = Work::new();
+    let (_, key) = pull_notes(&work, &notes_swagger("http", host));
+    author_notes(&work);
+    let call = |binding: &str, input: &str| {
+        let operation = written(&work, NOTES_DOC)["bindings"][binding]["operation"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        work.ob(&[
+            "invoke",
+            NOTES_DOC,
+            &operation,
+            "--binding",
+            binding,
+            "--input",
+            input,
+            "--timeout",
+            "8s",
+            "-Fjson",
+        ])
+        .output()
+        .unwrap()
+    };
+    let omitted_with = |binding: &str, input: &str| {
+        expect(&call(binding, input), 0);
+        let sent = server.request();
+        assert_eq!(sent.line, "POST /notes HTTP/1.1", "{binding} {input}");
+        assert_eq!(
+            sent.field("content-type"),
+            None,
+            "{binding} {input}: {sent:?}"
+        );
+        assert!(sent.body.is_empty(), "{binding} {input}: {sent:?}");
+    };
+    let omitted = |binding: &str| omitted_with(binding, "{}");
+    omitted(key.as_str());
+    omitted(NATIVE_NOTE);
+    server.empty();
+    // Whether pull wrote an input map decides what explicit header data
+    // through the pulled binding is: with no map it takes the native request.
+    let pulled_map = written(&work, NOTES_DOC)["bindings"][&key]["data"]["input"].is_object();
+    let mut refused = vec![
+        (NATIVE_NOTE, json!({"header":{"Content-Type":TAR}})),
+        (NATIVE_NOTE, json!({"header":{"content-type":TAR}})),
+        (
+            NATIVE_NOTE,
+            json!({"header":{"Content-Type":"application/json"}}),
+        ),
+        (MAPPED_NOTE, json!({"contentType":TAR})),
+        (MAPPED_NOTE, json!({"contentType":null})),
+        (MAPPED_NOTE, json!({"contentType":[]})),
+        (MAPPED_NOTE, json!({"contentType":{}})),
+    ];
+    if !pulled_map {
+        refused.push((key.as_str(), json!({"header":{"Content-Type":TAR}})));
+    }
+    for (binding, input) in refused {
+        let input = input.to_string();
+        let output = call(binding, input.as_str());
+        notes_refused_unsent(&output, binding, &input);
+        // A reserved header, not a member left unplaced.
+        let said = notes(&output);
+        let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+        assert_ne!(
+            report["diagnostic"]["reason"], UNPLACED,
+            "{binding} {input}: {said}"
+        );
+        server.empty();
+        omitted(key.as_str());
+        server.empty();
+    }
+    // A member the pulled map places nowhere is no header data, and the map
+    // refuses it as unplaced before any request, whatever the operation's
+    // input schema accepts.
+    if pulled_map {
+        let input = json!({"Content-Type":TAR}).to_string();
+        let output = call(key.as_str(), &input);
+        notes_refused_unsent(&output, key.as_str(), &input);
+        assert_eq!(output.status.code(), Some(3), "{input}: {}", notes(&output));
+        let said = notes(&output);
+        let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_REFUSED", "{input}: {said}");
+        assert_eq!(report["diagnostic"]["reason"], UNPLACED, "{input}: {said}");
+        assert!(said.contains("OA31-044"), "{input}: {said}");
+        server.empty();
+        omitted(key.as_str());
+        server.empty();
+    }
+}
