@@ -10,7 +10,7 @@ use openbindings_kind_description::{
     CancellationToken, CheckFailure, CheckResult, CheckSourceRequest, DescribeKindRequest,
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
-use openbindings_source_pull::{PullFailure, PullOutcome, PullRequest, SourcePuller};
+use openbindings_source_pull::{PullFailure, PullNotice, PullOutcome, PullRequest, SourcePuller};
 use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
@@ -385,8 +385,12 @@ impl Unchecked {
     }
 }
 
+// Presentation only. The SDK has already checked the provider's answer.
+type PullNoticeReader = Rc<dyn Fn(&JsonValue, usize, &CancellationToken) -> Option<PullNotice>>;
+
 #[derive(Clone)]
 pub struct Provider {
+    pull_notice: Option<PullNoticeReader>,
     kind: String,
     origin: String,
     advertised: Option<KindSummary>,
@@ -532,6 +536,7 @@ impl Provider {
                 })
             }),
             check: None,
+            pull_notice: None,
             pull: None,
             invoke: None,
             preflight: None,
@@ -1074,6 +1079,7 @@ impl Provider {
     where
         P::Error: ProviderError,
     {
+        self.pull_notice = None;
         self.pull = Some((
             preference,
             Rc::new(move |req, control| {
@@ -1299,6 +1305,21 @@ impl Provider {
         &self,
     ) -> &(impl KindDescriptor<Error = io::Error> + SourceChecker<Error = io::Error>) {
         self
+    }
+    pub(super) fn with_pull_notice(mut self, read: PullNoticeReader) -> Self {
+        self.pull_notice = Some(read);
+        self
+    }
+    pub fn pull_notice(
+        &self,
+        data: &JsonValue,
+        bytes: usize,
+        control: &CancellationToken,
+    ) -> Option<PullNotice> {
+        if self.origin != "built-in" || self.pull.is_none() || bytes == 0 {
+            return None;
+        }
+        self.pull_notice.as_ref()?(data, bytes, control)
     }
     pub fn puller(&self) -> Option<&impl SourcePuller<Error = io::Error>> {
         self.pull.as_ref().map(|_| self)

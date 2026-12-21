@@ -1048,6 +1048,12 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         ("droppedAnnotations", Json::Array(dropped)),
         ("differs", Json::Array(differs.collect())),
     ];
+    if let Some(note) = &p.supplement {
+        fields.push((
+            "supplementaryNotices",
+            Json::Array(vec![Json::Laid(note.value().value().clone())]),
+        ));
+    }
     if !review.is_empty() {
         fields.push(("jointReview", Json::Array(review)));
     }
@@ -1272,6 +1278,12 @@ fn entries(
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
     let mut grouped = Vec::new();
     let mut summaries = Vec::new();
+    if !selective && let Some(note) = &p.supplement {
+        rows.push((
+            "notice",
+            format!("{} ({})", word(note.message()), word(note.code())),
+        ));
+    }
     if mode == Mode::Check {
         for &code in explanation.counted_binding_notices {
             if let Some(notices) = counted_notices(&existing, code) {
@@ -1401,6 +1413,17 @@ fn entries(
                 })
             {
                 hidden_with_notices += 1;
+                if matches!(
+                    entry.target(),
+                    openbindings_source_pull::ExistingTarget::Source(_)
+                ) {
+                    // One source per report. Do not expand arbitrary provider
+                    // notices or repeat the source key past the display cap.
+                    rows.push((
+                        "notice",
+                        "Source notices are available with -F json".to_owned(),
+                    ));
+                }
             }
         }
     }

@@ -2387,3 +2387,50 @@ fn deprecations_follow_visible_rows_and_named_apply_reports_its_selection() {
     assert_eq!(after["operations"]["read01"]["output"]["type"], "integer");
     j.finish();
 }
+
+#[test]
+fn optional_receiver_evidence_never_becomes_a_source_edit() {
+    let j = Journey::new("inspect callbacks and webhooks in a temporary interface", 0);
+    let mut paths = json!({});
+    for i in 0..12 {
+        paths[format!("/op{i:02}")] = json!({"get":empty(&format!("read{i:02}"))});
+    }
+    paths["/op00"]["get"]["callbacks"] = json!({"updated":{
+        "https://example.invalid/secret?key=HIDDEN_VALUE":{"post":empty("accept")}
+    }});
+    let mut spec = api("3.1.0", "https://example.org", paths);
+    spec["webhooks"] = json!({"created":{"post":empty("notice"),"put":empty("another")}});
+    j.file("orders.json", spec.to_string());
+    j.run(&["source", "add", DOC, "kiln", "--from", "orders.json"], 0);
+    let args = ["source", "pull", DOC, "kiln"];
+    let initial = j.run(&[&args[..], &["-Fjson"]].concat(), 0).json();
+    let source = &initial["sources"][0];
+    let note = &source["supplementaryNotices"][0];
+    assert_eq!(note["code"], "openbindings.openapi.receiver-inventory");
+    assert_eq!(note["details"]["methods"].as_array().unwrap().len(), 3);
+    assert!(!note.to_string().contains("HIDDEN_VALUE"));
+    assert_eq!(source["report"]["added"].as_array().unwrap().len(), 12);
+    assert_eq!(source["report"]["omitted"].as_array().unwrap().len(), 1);
+    assert!(j.obi().get("dependencies").is_none());
+    let before = std::fs::read(j.path(DOC)).unwrap();
+    let checked = j
+        .run(&[&args[..], &["--check", "-Fjson"]].concat(), 0)
+        .json();
+    assert_eq!(note, &checked["sources"][0]["supplementaryNotices"][0]);
+    assert_eq!(
+        checked["sources"][0]["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+    super::runner::check_report_schema(&initial, "source-pull.json");
+    super::runner::check_report_schema(&checked, "source-pull.json");
+    j.run(&[&args[..], &["--check"]].concat(), 0).says(&[
+        "Receiver discovery found 2 declarations and 3 methods",
+        "and 2 more current entries",
+    ]);
+    j.run(&[&args[..], &["--apply=sources/kiln"]].concat(), 2);
+    assert_eq!(std::fs::read(j.path(DOC)).unwrap(), before);
+    j.finish();
+}

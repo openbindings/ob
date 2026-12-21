@@ -33,6 +33,11 @@
                   "report": {
                     "$ref": "#/$defs/PullReport"
                   },
+                  "supplementaryNotices": {
+                    "description": "Optional local observations on the source. Absence does not imply that no receivers exist. These observations do not create edit targets.",
+                    "type": "array",
+                    "items": {"$ref": "#/$defs/PullNotice"}
+                  },
                   "passedUnassessed": {
                     "type": "array",
                     "items": {

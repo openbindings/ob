@@ -68,6 +68,9 @@ impl Row<'_> {
 }
 
 struct Pulled {
+    // Separate from report.existing so an observation cannot create an
+    // --apply target or affect the source's current count or drift verdict.
+    supplement: Option<openbindings_source_pull::PullNotice>,
     /// Original proposals with a keep record, by entry label and whether it matches.
     kept: BTreeMap<String, Comparison>,
     keep_problems: BTreeMap<String, KeepProblem>,
@@ -271,6 +274,40 @@ fn reserve(remaining: &mut usize, bytes: usize) -> Result<()> {
     Ok(())
 }
 
+// Spend only the space left after all mandatory source reads, checks and
+// edits. Keep at most one MiB of optional encoded notices across sources.
+fn supplement(rows: &mut [Row], remaining: usize, control: &CancellationToken) -> Result<()> {
+    let mut room = remaining.min(1 << 20);
+    for row in rows {
+        let (Some(p), Some(provider), Some(data)) = (&mut row.pulled, row.provider, &row.data)
+        else {
+            continue;
+        };
+        if control.is_cancelled() {
+            return Err(Error::cancelled(&row.kind, "source discovery"));
+        }
+        if room == 0 {
+            break;
+        }
+        // The evidence refers to the input snapshot. Do not present it for
+        // a different description after an edit.
+        if p.applied.iter().any(|key| key.starts_with("sources/")) {
+            continue;
+        }
+        let notice = provider.pull_notice(data, room, control);
+        if control.is_cancelled() {
+            return Err(Error::cancelled(&row.kind, "source discovery"));
+        }
+        if let Some(note) = notice
+            && let Some(left) = room.checked_sub(note.value().value().text().len())
+        {
+            room = left;
+            p.supplement = Some(note);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     loaded: &Loaded,
     doc: &Document,
@@ -283,7 +320,12 @@ pub(super) fn run(
     let all = !m.contains_id("key");
     let explicit = context::supplied(m)?;
     let mut result = Finish::new(vec![], String::new());
-    let Pulling { rows, plan, status } = pulling(
+    let Pulling {
+        mut rows,
+        plan,
+        status,
+        remaining,
+    } = pulling(
         Pull {
             loaded,
             keys,
@@ -300,6 +342,7 @@ pub(super) fn run(
     if flag(m, "quiet") {
         return Ok(status);
     }
+    supplement(&mut rows, remaining, &CancellationToken::new())?;
     // Buffer text until validation and publication succeed. The report is
     // the same text in every mode, on standard error as every edit's
     // summary is, or for --check, whose result it is, on standard output
@@ -379,6 +422,7 @@ struct Pull<'a> {
 /// What a pull made of the document: a row for each source, the plan with
 /// its changes, and the exit status.
 struct Pulling<'a> {
+    remaining: usize,
     rows: Vec<Row<'a>>,
     plan: Plan,
     status: Status,
@@ -577,7 +621,12 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             row.records.write(&mut plan, &row.key)?;
         }
     }
-    Ok(Pulling { rows, plan, status })
+    Ok(Pulling {
+        rows,
+        plan,
+        status,
+        remaining,
+    })
 }
 /// The plain pull ob source add --pull runs once source `key` is checked
 /// (Decision 8): of that one source, against `plan`'s document, the one the
@@ -805,6 +854,7 @@ fn stage(
     additions.find_unneeded(&report, full.document(), &proposals);
     let keep_problems = keep_problems(row, &report, &full, &pending.bindings, one(m, "obi"));
     let mut pull = Pulled {
+        supplement: None,
         kept: BTreeMap::new(),
         keep_problems,
         report,

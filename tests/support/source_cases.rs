@@ -6821,3 +6821,40 @@ fn one_mixed_proposal_must_respect_a_breaking_peer_on_a_new_output_reference() {
     s.cmd(&["pull", "doc", "--apply=bindings/c"]).code(0);
     assert_eq!(s.doc()["operations"]["read"]["input"]["type"], "number");
 }
+
+#[test]
+fn a_capped_delegated_source_notice_survives_without_an_extra_local_read() {
+    let s = Session::new();
+    let mut entries = Vec::new();
+    let mut bindings = json!({});
+    for i in 0..12 {
+        let key = format!("b{i}");
+        bindings[&key] = json!({"source":"s","operation":"op"});
+        entries.push(json!({"binding":key,"status":"current"}));
+    }
+    entries.push(json!({"source":"s","status":"current","notices":[{
+        "code":"delegate.fact","message":"Detail after the cap.","details":{"version":99}
+    }]}));
+    let report = json!({"exhaustive":true,"added":[],"existing":entries});
+    s.put_result(report.clone(), json!({}));
+    let mut doc = s.doc();
+    doc["bindings"] = bindings;
+    doc["sources"]["s"]["kind"] = json!("delegate@1");
+    let before = doc.to_string();
+    s.put("doc", &before);
+    let text = s.cmd(&["pull", "doc", "s", "--check"]).code(0).stdout;
+    assert_eq!(
+        text.matches("Source notices are available with -F json")
+            .count(),
+        1
+    );
+    assert!(!text.contains("Detail after the cap."));
+    let printed = s
+        .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+        .code(0)
+        .json();
+    let source = &printed["sources"][0];
+    assert_eq!(source["report"], report);
+    assert!(source.get("supplementaryNotices").is_none());
+    assert_eq!(before, s.text("doc"));
+}
