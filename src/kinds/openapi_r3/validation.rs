@@ -35,6 +35,14 @@ pub fn invocation_problem_message(problem: &BindingProblem) -> std::borrow::Cow<
     }
 }
 
+// A security choice is still open or a local limit prevented assessment.
+// Both leave the binding eligible for selection. Neither predicts readiness
+// or grants permission to send the request through an alternative binding.
+fn retain_for_selection(refusal: &openbindings_openapi::Refusal) -> bool {
+    refusal.code() == "security-selection-required"
+        || refusal.remedy().kind() == "implementationLimit"
+}
+
 pub(super) fn invocation_rule<T: 'static>(
     api: Rc<OpenApi<T>>,
     check: super::super::provider::BindingRule,
@@ -48,10 +56,7 @@ pub(super) fn invocation_rule<T: 'static>(
         let Ok(Preflight::Refused(refusal)) = api.preflight_details(&request, &control) else {
             return Checked(BindingCheck::Met);
         };
-        // A missing security choice is a per-call requirement, like a credential
-        // challenge. Keep this candidate in the selection. Only the selected
-        // binding sees the actual context and checks the choice before dispatch.
-        if refusal.code() == "security-selection-required" {
+        if retain_for_selection(&refusal) {
             return Checked(BindingCheck::Met);
         }
         if let Some(check) = binding_data_check(&refusal) {
@@ -84,10 +89,9 @@ pub(super) fn invocation_rule<T: 'static>(
                 Ok(Preflight::Ready | Preflight::Challenge(_)) => {
                     return Checked(BindingCheck::Met);
                 }
-                Ok(Preflight::Refused(reason))
-                    if reason.code() == "security-selection-required" =>
-                {
-                    // The server-only check deliberately omitted the security choice.
+                Ok(Preflight::Refused(reason)) if retain_for_selection(&reason) => {
+                    // A local limit can prevent checking the base at all. The
+                    // selected binding still checks the entire context before use.
                     return Checked(BindingCheck::Met);
                 }
                 Ok(Preflight::Refused(reason))

@@ -90,11 +90,20 @@
           "operation": {"type": "string"},
           "binding": {"type": "string"},
           "status": {"enum": ["newly-required", "unknown"]},
+          "currentContextRequired": {
+            "description": "On an unknown comparison, preflight currently asks for binding context. Absence does not establish readiness.",
+            "const": true
+          },
           "command": {"type": "string"}
         },
         "required": ["source", "operation", "binding", "status"],
         "if": {"properties": {"status": {"const": "newly-required"}}},
-        "then": {"required": ["command"]}
+        "then": {"required": ["command"]},
+        "dependentSchemas": {
+          "currentContextRequired": {
+            "properties": {"status": {"const": "unknown"}, "command": false}
+          }
+        }
       }
     },
     "contextRemoved": {

@@ -765,6 +765,80 @@ fn invocation_selects_an_unusable_server_only_with_a_caller_base() {
     assert_sent(&["invoke", "one.obi", "read", "--binding", "read.http"]);
 }
 
+/// The server-only check sees the caller base, never credentials. A local
+/// limit must not authorize a different destination, even when we cannot
+/// finish checking that base. The selected call still enforces the limit.
+#[test]
+fn a_local_limit_does_not_switch_bindings_or_forward_saved_context() {
+    let work = Work::new();
+    let server = Server::start(|_| (204, None));
+    let options = openbindings_cli::kinds::openapi_options();
+    let short_base = format!("{}/caller", server.origin);
+    let oversized = format!("{}/{}", server.origin, "b".repeat(options.context_bytes));
+    for (limit, base, path) in [
+        (
+            "limits.target_bytes",
+            short_base.as_str(),
+            format!(
+                "/{}",
+                "a".repeat(options.limits.target_bytes - short_base.len())
+            ),
+        ),
+        ("context_bytes", oversized.as_str(), "/read".to_owned()),
+    ] {
+        let mut fixture = document(
+            KIND_31,
+            json!({"document":api("3.1.1", "http://", json!({(path.clone()):{"get":get()}}))}),
+            json!({"method":"get","path":path}),
+        );
+        fixture["bindings"]["read.http"]["preference"] = json!(9);
+        fixture["sources"]["good"] = json!({"kind":KIND_31,"data":{
+            "document":api("3.1.1", &server.origin, json!({"/fallback":{"get":get()}}))
+        }});
+        fixture["bindings"]["fallback"] = json!({
+            "operation":"read","source":"good","data":{"method":"get","path":"/fallback"}
+        });
+        let doc = &format!("{limit}.obi");
+        let original = fixture.to_string();
+        work.file(doc, &original);
+        work.file(
+            "base.json",
+            json!({"server":{"baseUrl":base},
+            "credentials":{(server.origin.clone()):{"key":"local-marker"}}})
+            .to_string(),
+        );
+        work.run(&["context", "set", doc, "api", "@base.json"], 0);
+
+        for extra in [&["--preflight"][..], &[][..]] {
+            let args = ["invoke", doc, "read", "-Fjson"];
+            let auto = work.run(&[&args[..], extra].concat(), 3);
+            assert!(
+                notes(&auto).contains("ERR_BINDING_SELECTION_REQUIRED"),
+                "{}",
+                notes(&auto)
+            );
+            let ordered = ["--binding", "read.http", "--binding", "fallback"];
+            let output = work.run(&[&args[..], &ordered[..], extra].concat(), 3);
+            let text = notes(&output);
+            let failure: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(failure["code"], "ERR_REFUSED", "{text}");
+            assert_eq!(failure["binding"], "read.http");
+            assert_eq!(failure["source"], "api");
+            assert_eq!(failure["diagnostic"]["limit"], limit);
+            assert_eq!(failure["mayHaveTakenEffect"], false);
+            assert!(!text.contains("local-marker"));
+            server.empty();
+        }
+        // A deliberate change of selection uses the other source's own base.
+        work.run(&["invoke", doc, "read", "--binding", "fallback"], 0);
+        let sent = server.request();
+        assert_eq!(sent.line, "GET /fallback HTTP/1.1");
+        assert_eq!(sent.field("x-key"), None);
+        server.empty();
+        assert_eq!(work.read(doc), original);
+    }
+}
+
 /// The kind sees the source's data as ob would write it (S15). Its own
 /// check refuses an over-limit value even when the input fits compactly.
 #[test]
