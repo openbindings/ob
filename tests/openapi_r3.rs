@@ -2024,7 +2024,12 @@ fn refreshed_source_content_keywords_survive_every_pull_mode() {
         let pull = ["source", "pull", doc, "api"];
         work.run(&[&pull[..], &["--check"]].concat(), 1);
         work.run(&pull, 0);
-        work.run(&[&pull[..], &[&format!("--keep={entry}")]].concat(), 0);
+        work.run(&[&pull[..], &["--check"]].concat(), 1);
+        assert_eq!(
+            written(&work, doc),
+            serde_json::from_str::<Value>(&replaced).unwrap()
+        );
+        work.run(&[&pull[..], &[&format!("--apply={entry}")]].concat(), 0);
         work.run(&[&pull[..], &["--check"]].concat(), 0);
         work.file(doc, &replaced);
         work.run(&[&pull[..], &["--apply"]].concat(), 0);
@@ -2107,10 +2112,7 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
     for (args, status) in [
         (vec!["validate", name, "--kinds"], 1),
         (vec!["source", "pull", name, "api", "--check"], 1),
-        (
-            vec!["source", "pull", name, "api", "--keep=bindings/read.http"],
-            3,
-        ),
+        (vec!["source", "pull", name, "api", "--dry-run"], 0),
         (vec!["invoke", name, "read", "--no-input"], 2),
     ] {
         let result = work.run(&args, status);
@@ -2201,7 +2203,7 @@ fn forbidden_ordinary_headers_explain_the_openapi_rule() {
 }
 
 #[test]
-fn a_missing_target_refuses_keep_even_when_pull_cannot_repair_the_binding() {
+fn a_legacy_observation_cannot_hide_a_missing_target() {
     let work = Work::new();
     let mut read = get();
     read["parameters"] =
@@ -2242,21 +2244,22 @@ fn a_missing_target_refuses_keep_even_when_pull_cannot_repair_the_binding() {
         "bindings/read.http"
     );
     assert!(report["sources"][0].get("kept").is_none());
-    let keep = pull(&["--keep=bindings/read.http"], 3);
-    assert!(notes(&keep).contains("cannot keep bindings/read.http: the embedded OpenAPI document has no path /items/{itemId}; nothing was written (openbindings.openapi.target-absent)"), "{}", notes(&keep));
+    let removed = pull(&["--keep=bindings/read.http"], 2);
+    assert!(notes(&removed).contains("takes no --keep option"));
+    assert!(notes(&pull(&["--apply"], 3)).contains("--apply=<entry>"));
     assert_eq!(work.read("doc.obi"), before);
 
     // With no replacement target at all, the binding is unmatched.
     doc["sources"]["api"]["data"]["document"]["paths"] = json!({});
     work.file("doc.obi", doc.to_string());
-    pull(&["--keep=bindings/read.http"], 3);
     assert!(String::from_utf8_lossy(&pull(&["--check"], 1).stdout).contains("unmatched"));
     // The pull's missing-target reason still counts when the binding check
     // stops earlier because it cannot evaluate an expression.
     doc["bindings"]["read.http"]["data"]["input"] = json!("$");
     work.file("doc.obi", doc.to_string());
-    let refusal = pull(&["--keep=bindings/read.http"], 3);
-    assert!(notes(&refusal).contains("openbindings.openapi.target-absent"));
+    let check = pull(&["--check"], 1);
+    assert!(String::from_utf8_lossy(&check.stdout).contains("openbindings.openapi.target-absent"));
+    assert_eq!(written(&work, "doc.obi"), doc);
 }
 
 #[test]

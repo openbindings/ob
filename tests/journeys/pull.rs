@@ -543,8 +543,8 @@ fn invoke_unassessed_expression() {
     let check = j.run(&["source", "pull", DOC, "--check"], 1);
     check.says(&["member-map-unusable"]);
     assert!(!check.err.contains("--keep="));
-    j.run(&["source", "pull", DOC, "kiln", "--keep=read.kiln"], 3)
-        .says(&["member-map-unusable", "nothing was written"]);
+    j.run(&["source", "pull", DOC, "kiln", "--dry-run"], 0)
+        .says(&["member-map-unusable"]);
     assert_eq!(j.obi(), doc);
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
@@ -554,17 +554,12 @@ fn invoke_unassessed_expression() {
         Reply::new(204, ""),
     );
     call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
-    j.run(&["source", "pull", DOC, "kiln", "--check"], 4)
-        .says(&[
-            "--keep=bindings/read.kiln records the pull's observation for later checks",
-            "openbindings.openapi.input-not-mapped",
-        ]);
-    j.run(
-        &["source", "pull", DOC, "kiln", "--keep=bindings/read.kiln"],
-        0,
-    );
-    j.run(&["source", "pull", DOC, "kiln", "--check"], 0)
-        .says(&["kept, not assessed"]);
+    for _ in 0..2 {
+        let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 4);
+        check.says(&["unassessed", "openbindings.openapi.input-not-mapped"]);
+        assert!(!check.err.contains("--keep="));
+        assert_eq!(j.obi(), doc);
+    }
     host.expect(
         Wire::new("GET", "/read?native=4", "*/*"),
         Reply::new(204, ""),
@@ -620,7 +615,7 @@ fn review_a_proposal_that_switches_between_two_held_schema_names() {
 }
 
 #[test]
-fn kept_transform_tracks_its_declared_replies_without_rewriting_the_public_operation() {
+fn an_adapted_reply_remains_unassessed_across_replacements() {
     let j = Journey::new("review an adapted reply across source replacements", 0);
     let mut spec = api(
         "3.1.0",
@@ -664,50 +659,40 @@ fn kept_transform_tracks_its_declared_replies_without_rewriting_the_public_opera
             0,
         )
     };
-    pull("--keep=bindings/read.kiln", 0);
+    let review = |report: &Value| {
+        let source = &report["sources"][0];
+        assert!(source.get("kept").is_none());
+        assert!(
+            source["report"]["existing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["binding"] == "read.kiln"
+                    && row["status"] == "unassessed"
+                    && row.get("proposal").is_none()),
+            "{source}"
+        );
+    };
+    review(&pull("--check", 4).json());
     spec["paths"]["/other"] = json!({"get":empty("other")});
     spec["components"]["responses"]["Reply"]["description"] = json!("reworded");
     spec["components"]["schemas"]["Item"]["description"] = json!("reworded");
     replace(&spec, &[]);
-    assert_eq!(
-        pull("--check", 0).json()["sources"][0]["kept"][0]["matches"],
-        true
-    );
+    review(&pull("--check", 4).json());
     let before = j.obi();
     spec["components"]["schemas"]["Item"]["properties"]["name"] = json!({"type":"integer"});
     let preview = replace(&spec, &["--pull", "--dry-run"]).json();
     assert_eq!(j.obi(), before);
-    assert_eq!(preview["pull"]["sources"][0]["kept"][0]["matches"], false);
+    review(&preview["pull"]);
     replace(&spec, &[]);
-    let checked = pull("--check", 1).json();
-    assert!(checked["warnings"].as_array().unwrap().iter().any(|item| {
-        item["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("operations/read through bindings/read.kiln"))
-    }));
-    let source = &checked["sources"][0];
-    assert_eq!(source["kept"][0]["matches"], false);
-    assert!(
-        source["report"]["existing"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["binding"] == "read.kiln"
-                && row["status"] == "unassessed"
-                && row.get("proposal").is_none())
-    );
-    pull("--keep=bindings/read.kiln", 0);
-    pull("--check", 0);
+    review(&pull("--check", 4).json());
     let after = j.obi();
     assert_eq!(doc["bindings"], after["bindings"]);
     assert_eq!(doc["operations"], after["operations"]);
     let mut edited = after;
     edited["bindings"]["read.kiln"]["data"]["output"] = json!("$body.child.name");
     j.file(DOC, edited.to_string());
-    assert_eq!(
-        pull("--check", 1).json()["sources"][0]["kept"][0]["matches"],
-        false
-    );
+    review(&pull("--check", 4).json());
     assert_eq!(j.obi(), edited);
     j.finish();
 }
@@ -971,10 +956,8 @@ fn a_carriers_zone_is_outside_the_weather_bindings() {
     doc["bindings"]["getZone.nws"] = json!({"operation":"getZone","source":"nws",
         "data":{"path":"/zones","method":"get","input":{},"responseMedia":JSON}});
     j.file(DOC, doc.to_string());
-    j.run(&["source", "pull", DOC, "nws", "--check"], 1).says(&[
-        "stale       bindings/getZone.nws",
-        "--keep=bindings/getZone.nws",
-    ]);
+    j.run(&["source", "pull", DOC, "nws", "--check"], 1)
+        .says(&["stale       bindings/getZone.nws"]);
     j.run(
         &["source", "pull", DOC, "nws", "--apply=bindings/getZone.nws"],
         0,
@@ -1002,11 +985,8 @@ fn a_check_counts_only_the_weather_addition_outside_its_bindings() {
     bind_carrier_and_weather_alerts(&j);
     let before = j.obi();
     let check = ["source", "pull", DOC, "nws", "--check"];
-    j.run(&["source", "pull", DOC, "nws", "--keep=schemas/Zone"], 2)
-        .says(&[
-            r#"--keep found no existing schema named "Zone""#,
-            "run the pull with --check to choose an existing entry",
-        ]);
+    j.run(&["source", "pull", DOC, "nws", "--apply=schemas/Zone"], 2)
+        .says(&["no proposal named"]);
     let report = j.run(&[&check[..], &["-Fjson"]].concat(), 0).json();
     let row = &report["sources"][0];
     assert!(row.get("kept").is_none());
@@ -1210,10 +1190,7 @@ fn recover_a_binding_whose_operation_contract_is_shared() {
             .lines()
             .find_map(|line| line.strip_prefix(help))
             .unwrap();
-        assert!(
-            report.err.find(help).unwrap()
-                < report.err.find("--keep=bindings/getItem.orders").unwrap()
-        );
+        assert!(!report.err.contains("--keep="));
         let command = if twin {
             assert_eq!(command, format!("ob source pull {DOC} orders"));
             command.to_owned()
@@ -1736,20 +1713,19 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     assert_eq!(doc, j.obi());
-    j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 3)
-        .says(&[
-            "edit the path and method in the data of bindings/getItem.kiln",
-            &format!("ob source pull {DOC} kiln --check"),
-            &format!("ob source pull {DOC} kiln --dry-run --prune"),
-        ]);
-    assert_eq!(doc, j.obi());
     let checked = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    checked.says(&[
+        "update the target in bindings/getItem.kiln/data to keep your edits",
+        &format!("ob source pull {DOC} kiln --check"),
+        &format!("ob source pull {DOC} kiln --dry-run --prune"),
+    ]);
+    assert_eq!(doc, j.obi());
     let rename = checked
         .err
         .lines()
         .find(|line| line.contains("may have renamed"))
         .unwrap();
-    j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 3)
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
         .says(&[rename]);
 
     let bundled = spec.clone();
@@ -1768,13 +1744,12 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
         0,
     );
     let partial = j.obi();
-    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=getItem.kiln"], 2);
+    let refused = j.run(&["source", "pull", DOC, "kiln", "--check"], 4);
     refused.says(&[
-        "the binding is unmatched",
-        "edit the path and method",
+        "unmatched",
+        rename,
         "redocly bundle",
         &format!("ob source add {DOC} kiln --from '<file>' --replace --pull --location '<url>'"),
-        "or remove the binding in your editor",
     ]);
     assert!(!refused.err.contains("--prune"));
     assert_eq!(j.obi(), partial);
@@ -1800,7 +1775,7 @@ fn retarget_a_moved_binding_and_keep_its_authored_input() {
 }
 
 #[test]
-fn a_contested_kept_proposal_warns_again_when_it_changes() {
+fn contested_proposals_stay_visible_across_source_changes() {
     let j = Journey::new("check two hand-mapped bindings of one public operation", 0);
     let mut doc = j.obi();
     doc["operations"] = json!({"rate":{"output":{"type":"boolean"}}});
@@ -1813,23 +1788,19 @@ fn a_contested_kept_proposal_warns_again_when_it_changes() {
         doc["sources"][source] = json!({"kind":KIND31,"data":{"document":spec}});
         doc["bindings"][format!("rate.{source}")] = json!({"operation":"rate","source":source,"data":{"path":"/rate","method":"get","input":{},"responseMedia":JSON}});
     }
-    j.file(DOC, doc.to_string());
     for source in ["one", "two"] {
-        j.run(
-            &[
-                "source",
-                "pull",
-                DOC,
-                source,
-                &format!("--keep=rate.{source}"),
-            ],
-            0,
-        );
+        doc["sources"][source]["x-ob-pull"]["kept"][format!("rate.{source}")] = json!("legacy");
     }
-    let kept = j.run(&["source", "pull", DOC, "--check"], 0);
-    kept.says(&["2 kept entries"]);
-    assert!(!kept.err.contains("is contested"), "{}", kept.err);
-    doc = j.obi();
+    j.file(DOC, doc.to_string());
+    let contested = j.run(&["source", "pull", DOC, "--check"], 1);
+    contested.says(&[
+        "bindings/rate.one is contested",
+        "bindings/rate.two is contested",
+    ]);
+    assert!(!contested.out.contains("kept"));
+    j.run(&["source", "pull", DOC, "--apply"], 3)
+        .says(&["--apply=<entry>"]);
+    assert_eq!(j.obi(), doc);
     doc["sources"]["one"]["data"]["document"]["paths"]["/rate"]["get"]["responses"]["200"]["content"]
         [JSON]["schema"]["type"] = json!("object");
     j.file(DOC, doc.to_string());
@@ -1924,7 +1895,7 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
 
 #[test]
 fn check_names_an_unusable_unassessed_binding() {
-    let j = Journey::new("repair invalid binding data before keeping it", 0);
+    let j = Journey::new("identify invalid binding data during review", 0);
     let spec = api(
         "3.1.1",
         "https://kiln.example",
@@ -1950,18 +1921,14 @@ fn check_names_an_unusable_unassessed_binding() {
     );
     assert!(check["sources"][0].get("missingTargets").is_none());
 
-    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=read.kiln"], 3);
-    refused.says(&[
-        "cannot keep bindings/read.kiln",
-        &format!("run ob validate {DOC} --kinds"),
-    ]);
-    assert_eq!(refused.err.matches("binding-data-invalid").count(), 1);
+    let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    assert_eq!(check.out.matches("binding-data-invalid").count(), 1);
     assert_eq!(j.obi(), doc);
     j.finish();
 }
 
 #[test]
-fn keep_of_a_missing_target_offers_the_retargeting_proposal_first() {
+fn a_missing_target_can_be_repaired_by_named_acceptance() {
     let j = Journey::new("apply the target a pull found for a missing binding", 0);
     let spec = api(
         "3.1.1",
@@ -1973,14 +1940,13 @@ fn keep_of_a_missing_target_offers_the_retargeting_proposal_first() {
     doc["bindings"]["other.kiln"]["data"]["path"] = json!("/gone");
     j.file(DOC, doc.to_string());
 
-    let refused = j.run(&["source", "pull", DOC, "kiln", "--keep=other.kiln"], 3);
-    let proposed = format!(
-        "hint: apply the proposal with ob source pull {DOC} kiln --apply=bindings/other.kiln"
-    );
-    assert_eq!(
-        refused.err.lines().find(|line| line.starts_with("hint: ")),
-        Some(proposed.as_str())
-    );
+    let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 1);
+    check.says(&[
+        "bindings/other.kiln",
+        "openbindings.openapi.target-absent",
+        "proposal",
+    ]);
+    assert!(!check.err.contains("--keep"));
     assert_eq!(j.obi(), doc);
     j.run(
         &["source", "pull", DOC, "kiln", "--apply=bindings/other.kiln"],

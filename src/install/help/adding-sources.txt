@@ -122,9 +122,9 @@ serve both steps, and -F json adds the pull's report as pull.
 
 To refresh a document whose operations you chose, give --replace without
 --pull. Check the offers with ob source pull --check, then take the ones you
-want with --apply=<entry> or --add=<binding>. Hold an adaptation of an eligible
-existing entry with --keep=<entry> (ob help pulling-sources). A later plain
-pull can add an operation you left out. Review each --check report for drift.
+want with --apply=<entry> or --add=<binding>. A later plain pull can add
+an operation you left out. Each check reports present discrepancies.
+A difference alone does not identify which side changed.
 
 When an incomplete pull prevents pruning, use ob source pull --check
 -F json for the complete list of omissions and missing resources.

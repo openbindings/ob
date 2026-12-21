@@ -52,21 +52,6 @@ pub(super) fn explain(
     let location = stored_location.as_deref();
     let url = location.filter(|url| text::is_url(url));
     match finding {
-        SourceFinding::KeptObservation(entry) => {
-            if entry
-                .reason_code()
-                .and_then(|code| code.as_str())
-                .as_deref()
-                == Some("openbindings.openapi.output-adapted")
-                && let Some(message) = entry.message().and_then(|message| message.as_str())
-                && let Some(cause) =
-                    message.strip_suffix(" Review them and record a keep for this binding.")
-            {
-                explained.sentence = Some(format!(
-                    "{cause} The keep records the pull's observation for later checks."
-                ));
-            }
-        }
         SourceFinding::Check {
             code,
             message,

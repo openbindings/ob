@@ -2177,8 +2177,8 @@ fn split_resources_keep_exact_uris_and_share_one_public_label() {
 }
 
 #[test]
-fn a_kept_observation_changes_when_its_resource_selector_changes() {
-    let j = Journey::new("keep an observation of an unread resource", 0);
+fn unread_resource_selectors_stay_unassessed_on_each_check() {
+    let j = Journey::new("recheck the exact resource after its selector changes", 0);
     let mut doc = json!({
         "openbindings":"0.2.0",
         "operations":{"read":{}},
@@ -2192,13 +2192,23 @@ fn a_kept_observation_changes_when_its_resource_selector_changes() {
     j.file(DOC, doc.to_string());
     let pull = ["source", "pull", DOC, "api"];
     let check = [&pull[..], &["--check"]].concat();
-    j.run(&[&pull[..], &["--keep=bindings/read.api"]].concat(), 0);
-    j.run(&check, 0).says(&["kept, not assessed"]);
-    doc = j.obi();
-    doc["sources"]["api"]["data"]["document"]["paths"]["/read"]["$ref"] =
-        json!("parts.yaml?key=models#/Item");
-    j.file(DOC, doc.to_string());
-    j.run(&check, 1).says(&["the pull's observation differs"]);
+    for selector in ["routes", "models"] {
+        doc["sources"]["api"]["data"]["document"]["paths"]["/read"]["$ref"] =
+            json!(format!("parts.yaml?key={selector}#/Item"));
+        j.file(DOC, doc.to_string());
+        let checked = j.run(&check, 4);
+        checked.says(&[
+            "unassessed",
+            "openbindings.openapi.path-item-resource-missing",
+        ]);
+        assert!(!checked.err.contains("--keep"));
+        let report = j.run(&[&check[..], &["-Fjson"]].concat(), 4).json();
+        assert_eq!(
+            report["sources"][0]["report"]["limitation"]["details"]["inventory"]["requiredResources"],
+            json!([format!("http://127.0.0.1:19990/parts.yaml?key={selector}")])
+        );
+        assert_eq!(j.obi(), doc);
+    }
     j.finish();
 }
 
@@ -2280,11 +2290,8 @@ fn replacement_shows_absolute_servers_in_one_spelling() {
 }
 
 #[test]
-fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
-    let j = Journey::new(
-        "check and keep an absent method with an unread Path Item",
-        0,
-    );
+fn pull_help_explains_an_unmatched_binding_in_a_partial_inventory() {
+    let j = Journey::new("check an absent method with an unread Path Item", 0);
     let make_spec = |partial: bool| {
         let mut spec = api(
             "3.1.0",
@@ -2319,43 +2326,37 @@ fn pull_help_explains_the_unmatched_keep_in_a_partial_inventory() {
             "another unmatched entry in a complete pull",
             "unmatched target-absent row",
             "POST /notes",
-            "--check gives exit 4 and --keep gives exit 2",
+            "--check gives exit 4",
         ] {
             assert!(words.contains(phrase), "{phrase}: {}", help.out);
         }
     }
     let pull = ["source", "pull", DOC, "notes"];
     let check = [&pull[..], &["--check", "-Fjson"]].concat();
-    let keep = [&pull[..], &["--keep=bindings/postNotes.notes"]].concat();
     let partial = j.run(&check, 4).json();
     assert_eq!(partial["sources"][0]["report"]["exhaustive"], false);
     assert_eq!(
         partial["sources"][0]["report"]["existing"][0]["reasonCode"],
         "openbindings.openapi.target-absent"
     );
-    let refused = j.run(&keep, 2);
-    refused.says(&[
-        "binding is unmatched",
+    let checked = j.run(&[&pull[..], &["--check"]].concat(), 4);
+    checked.says(&[
+        "unmatched",
         r#"The path "/notes" has no operation for method post. It declares "get". Correct binding data at /method."#,
         "redocly bundle",
-        "remove the binding in your editor",
+        "edit the path and method in the data of bindings/postNotes.notes",
     ]);
-    assert!(
-        refused
-            .err
-            .lines()
-            .find(|line| line.starts_with("hint: "))
-            .unwrap()
-            .contains("edit the path and method in the data of bindings/postNotes.notes")
-    );
-    assert!(!refused.err.contains("See the resource list above"));
+    assert!(!checked.err.contains("--keep"));
+    assert_eq!(j.obi(), obi);
     obi["sources"]["notes"]["data"]["document"] = make_spec(false);
     j.file(DOC, obi.to_string());
-    j.run(&check, 1);
-    j.run(&keep, 3).says(&[
-        "the embedded OpenAPI document has no POST operation at /notes",
-        "ob source pull",
-    ]);
+    let complete = j.run(&check, 1).json();
+    assert_eq!(complete["sources"][0]["report"]["exhaustive"], true);
+    assert_eq!(
+        complete["sources"][0]["missingTargets"][0]["entry"],
+        "bindings/postNotes.notes"
+    );
+    assert_eq!(j.obi(), obi);
     j.finish();
 }
 

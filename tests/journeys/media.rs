@@ -589,7 +589,7 @@ fn selected_success_media() {
 
 #[test]
 #[ignore = "requires loopback to call the repaired binding"]
-fn an_unusable_response_media_cannot_be_kept() {
+fn legacy_settings_never_hide_an_unusable_response_media() {
     let j = Journey::new("repair a response selection that refuses every call", 1);
     let host = &j.servers[0];
     let declared = "application/json; charset=utf-8; profile=v1";
@@ -606,22 +606,20 @@ fn an_unusable_response_media_cannot_be_kept() {
     );
     let pull =
         |opts: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], opts].concat(), code);
-    let keep = "--keep=bindings/reading.kiln";
     let apply = "--apply=bindings/reading.kiln";
-    // Omitting the selector still allows calls. Record the proposal that
-    // restores it, so the later check has a genuinely matching keep record.
+    // The same proposal remains visible after an unusable selector is supplied.
     let mut doc = j.obi();
     doc["bindings"]["reading.kiln"]["data"]
         .as_object_mut()
         .unwrap()
         .remove("responseMedia");
     j.file(DOC, doc.to_string());
-    pull(&[keep], 0);
-    let kept = pull(&["--check", "-Fjson"], 0).json();
-    assert_eq!(kept["sources"][0]["kept"][0]["matches"], true);
-    let proposal = &kept["sources"][0]["report"]["existing"][0]["proposal"];
+    let stale = pull(&["--check", "-Fjson"], 1).json();
+    let proposal = &stale["sources"][0]["report"]["existing"][0]["proposal"];
     assert_eq!(proposal["data"]["responseMedia"], declared);
+    assert_eq!(j.obi(), doc);
     let mut saved = j.obi();
+    saved["sources"]["kiln"]["x-ob-pull"]["kept"]["reading.kiln"] = json!("legacy");
     saved["bindings"]["reading.kiln"]["data"]["responseMedia"] = json!(other_profile);
     for existing_record in [false, true] {
         let mut before = saved.clone();
@@ -661,14 +659,9 @@ fn an_unusable_response_media_cannot_be_kept() {
             source["unusableBindings"][0]["code"],
             "openbindings.openapi.response-media-unmatched"
         );
-        let refused = pull(&[keep], 3);
-        refused.says(&[
-            "cannot keep bindings/reading.kiln",
-            "OA31-105",
-            "nothing was written",
-            "openbindings.openapi.response-media-unmatched",
-            &format!("ob source pull {DOC} kiln {apply}"),
-        ]);
+        if existing_record {
+            pull(&["--apply"], 3).says(&["--apply=<entry>"]);
+        }
         assert_eq!(j.obi(), before);
     }
     for options in [&["-Fjson"][..], &["--preflight", "-Fjson"][..]] {
@@ -680,7 +673,10 @@ fn an_unusable_response_media_cannot_be_kept() {
         ]);
     }
     pull(&[apply], 0);
-    assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
+    assert_eq!(
+        j.obi()["sources"]["kiln"]["x-ob-pull"],
+        saved["sources"]["kiln"]["x-ob-pull"]
+    );
     let repaired = pull(&["--check", "-Fjson"], 0).json();
     assert_eq!(
         repaired["sources"][0]["report"]["existing"],
