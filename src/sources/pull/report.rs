@@ -341,7 +341,7 @@ pub(super) fn render(
             hint_document(one(m, "obi"))
         ));
     }
-    steps.write(&mut notes, m, replacement_preview, has_legacy_records(doc));
+    steps.write(&mut notes, m, replacement_preview);
     // With nothing to check, a check says no more than that.
     let mut summary = if rows.is_empty() && mode == Mode::Check {
         String::new()
@@ -1773,6 +1773,12 @@ struct Steps {
     /// A bulk command must preserve the set of sources that made an
     /// output hold necessary, even when one has no eligible changes.
     joint_review: bool,
+    /// Whether a plain --apply would refuse because a proposal it takes
+    /// changes what a legacy x-ob-pull record names (legacy.rs).
+    legacy: bool,
+    /// The label of each such proposal of a schema outside what the document
+    /// binds: a plain --apply still takes it, so the bulk command names it.
+    outside_legacy: Vec<String>,
     reviewed: Vec<usize>,
     proposals: Vec<String>,
     prune: Vec<String>,
@@ -1794,6 +1800,9 @@ struct Named {
     held: Option<(Risk, Vec<String>)>,
     /// The items left out until it is applied.
     waiting: Vec<String>,
+    /// What a legacy record names that it changes, for one a plain --apply
+    /// refuses to take unnamed.
+    legacy: Option<String>,
 }
 impl Named {
     /// What its command does, said after the command.
@@ -1810,9 +1819,18 @@ impl Named {
             "need"
         };
         match &self.held {
-            None => format!(
-                "applies the proposal {waiting} {need}; run a second pull for any additions{bulk}"
-            ),
+            None if self.waiting.is_empty() => {
+                let why = self.legacy.as_deref().unwrap_or_default();
+                format!("applies this proposal after review; it reaches {why}")
+            }
+            None => {
+                let why = (self.legacy.as_deref())
+                    .map(|why| format!(". It reaches {why}"))
+                    .unwrap_or_default();
+                format!(
+                    "applies the proposal {waiting} {need}; run a second pull for any additions{bulk}{why}"
+                )
+            }
             Some((risk, operations)) => {
                 let change = risk.does(operations);
                 if self.waiting.is_empty() {
@@ -1981,6 +1999,7 @@ impl Steps {
                 entry: entry.to_owned(),
                 held: None,
                 waiting: vec![],
+                legacy: None,
             });
             self.named.len() - 1
         });
@@ -2023,6 +2042,12 @@ impl Steps {
             self.joint_review |= item.joint.is_some();
             if p.outside(&item.label) && item.joint.is_none() {
                 self.held_back |= item.held().is_some();
+                if item.legacy.is_some() {
+                    self.legacy = true;
+                    if !self.outside_legacy.contains(&item.label) {
+                        self.outside_legacy.push(item.label.clone());
+                    }
+                }
                 continue;
             }
             if p.applied.contains(&item.label) {
@@ -2031,6 +2056,10 @@ impl Steps {
             }
             if let Some(held) = item.held() {
                 self.named(&key, &item.label).held = Some(held);
+            } else if let Some(why) = &item.legacy {
+                // A plain --apply refuses the whole run rather than leave it.
+                self.legacy = true;
+                self.named(&key, &item.label).legacy = Some(why.clone());
             } else {
                 left = true;
             }
@@ -2166,7 +2195,8 @@ impl Steps {
             .cloned()
             .collect()
     }
-    fn write(self, notes: &mut Notes, m: &ArgMatches, replacement_preview: bool, legacy: bool) {
+    fn write(self, notes: &mut Notes, m: &ArgMatches, replacement_preview: bool) {
+        let legacy = self.legacy;
         let doc = hint_document(one(m, "obi"));
         let command = |keys: &[String], option: &str| {
             let mut c = format!("ob source pull {doc}");
@@ -2239,7 +2269,48 @@ impl Steps {
             || self.named.iter().any(|step| step.held.is_some())
             || self.read.iter().any(|(_, sources)| !sources.is_empty());
         if legacy && !self.proposals.is_empty() {
-            notes.hint("use --apply=<entry> for each change you accept. Legacy x-ob-pull records prevent bulk application".into());
+            // The same sources, so the run traces what the records name as
+            // this one did, with each entry a plain --apply refuses named.
+            let keys: Vec<String> = many(m, "key").into_iter().map(str::to_owned).collect();
+            let options: Option<Vec<String>> = (self.named.iter())
+                .filter(|step| step.legacy.is_some())
+                .map(|step| &step.entry)
+                .chain(&self.outside_legacy)
+                .map(|entry| apply_option(entry))
+                .collect();
+            let options = options.map(|options| {
+                let mut unique = Vec::new();
+                for option in options {
+                    if !unique.contains(&option) {
+                        unique.push(option);
+                    }
+                }
+                unique
+            });
+            let sources = if keys.is_empty() {
+                "every source"
+            } else {
+                "the same sources"
+            };
+            let outside: Vec<String> = self
+                .outside_legacy
+                .iter()
+                .map(|label| text::visible(label).into_owned())
+                .collect();
+            let outside = match outside.len() {
+                0 => String::new(),
+                1 => format!(" {} is outside what the document binds.", outside[0]),
+                _ => format!(" {} are outside what the document binds.", few(&outside)),
+            };
+            notes.hint(match options {
+                Some(options) => format!(
+                    "{first}{} pulls {sources} again and applies eligible proposals and additions. Review the named entries before accepting them.{outside}",
+                    command(&keys, &format!("--apply {}", options.join(" ")))
+                ),
+                // No argument can name an entry with a NUL, so plain --apply
+                // refuses while it remains; named proposals still apply.
+                None => "plain --apply refuses because no --apply=<entry> can name an entry above that contains a NUL; use --apply=<entry> without plain --apply for each proposal you accept".into(),
+            });
         } else if !self.proposals.is_empty() {
             let keys = self.apply_to();
             let command = command(&keys, "--apply");

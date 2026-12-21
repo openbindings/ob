@@ -95,11 +95,16 @@ to preview the combined edit. Earlier additions can affect later sources.
 Leave authored entries untouched by declining a proposal. Use --apply=<entry>
 for each change you accept and --add for selected new bindings.
 
-The retired --keep option is a usage error. Checks report discrepancies
-each time. Old kept and keptSchemas fields in x-ob-pull remain in the
-document as opaque data. Bulk --apply refuses while either field exists.
-Use named applies or review and remove those fields in your editor.
-The prefix setting still controls the naming of additions.
+The retired --keep option is a usage error. Checks report discrepancies on
+every run. Old kept and keptSchemas fields in x-ob-pull stay as opaque data.
+ob reads only their entry names, never a digest. Plain --apply writes nothing
+and names each proposal that changes a named entry or what it relies on. That
+covers a kept binding's operation and references, what its data refers to as
+a pull of its source reports it (nothing for an unpulled source), and a kept
+schema's references. A field that is not an object of names refuses every
+proposal of its source. Name each accepted proposal with --apply=<entry>,
+with or without plain --apply. If no proposal is affected, plain --apply works
+as usual. The prefix setting still controls the naming of additions.
 
 --check writes nothing. Use -q for the exit status alone. Exit 1 means a
 stale entry in scope, a confirmed missing target in an exhaustive pull,

@@ -148,7 +148,6 @@ and is not kept.
 
 - Invocation help explains when a failed call may have taken effect.
 
-- `ob source pull --keep=schemas/<key>` keeps an adapted named schema against a specific source's proposal.
 - `ob source add --replace --check` exits 1 when the source would change. Use `-q` for the exit status alone.
 
 - OpenAPI pull explains when it reads a wildcard success response as JSON. On `--check`, one heading per source counts the affected bindings and lists them under the adapter's messages. JSON includes the notice on each binding.
@@ -205,13 +204,6 @@ and is not kept.
 - CI replays OpenAPI journeys against local recording services on Linux,
   macOS and Windows. The suite checks the CLI reports, requests and stored
   credential isolation. Set `OB_JOURNEYS_BIN` to replay a pinned binary.
-- `ob source pull --keep=<entry>` records the source's proposal for a binding
-  adapted by hand. Later checks pass that binding while its proposal matches.
-  Plain `--apply` leaves a kept binding in place even when its proposal changes.
-  Applying the named binding takes the proposal and clears the record.
-  For an unassessed binding, ob records what pull observed. An unchanged
-  observation passes with `kept, not assessed`. A changed observation or a
-  later proposal fails the check.
 - `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
   per-source key prefix for later pulls and checks. A pull that sets one
   names exactly one source. A conflict between two sources with the same
@@ -263,6 +255,17 @@ and is not kept.
   on its own line, with no POSIX loop.
 
 ### Changed
+
+- `ob source pull --check` reports every discrepancy on each run. Old `kept`
+  and `keptSchemas` fields in a source's `x-ob-pull` stay in the document as
+  author data. ob reads only the entry names in them, never a digest, and
+  keeps no state of its own about them. Plain `--apply` refuses, writing
+  nothing, only when a proposal it would take changes a named entry or what
+  that entry relies on. A field that is not an object of names is uncertain
+  and refuses every proposal it may cover. For a source the run does not
+  pull, ob cannot see what a kept binding's data refers to and guards only
+  the binding and its operation. The refusal names each proposal. Add
+  `--apply=<entry>` for each one you accept. Other writes go ahead.
 
 - The built-in OpenAPI kinds follow one rule for a PATCH body's media type in Swagger 2.0 and OpenAPI 3.0, 3.1 and 3.2. Where the description leaves the body open, the binding names the type in `media`. This covers a sole `*/*` or `application/*` without an established format, JSON Patch beside `text/plain`, and JSON Patch beside JSON Merge Patch. Pull writes no binding for such an operation and explains the choice. A call that supplies the body without a choice, or with a type a refresh withdrew, is refused before any request. A refresh keeps the chosen type. When it withdraws the type of a required body, the refresh, `ob validate --kinds` and preflight each report the binding. For an optional body, `ob source pull --check` reports the binding, which still works for calls that leave the body out. An omitted optional body is sent without `Content-Type`. A binding that relied on a wildcard body read as JSON needs `"media": "application/json"`. See [docs/patch-media.md](docs/patch-media.md).
 
@@ -389,7 +392,7 @@ and is not kept.
 
 - Source refresh hints include `--keep-context` when the kind can carry an existing context record safely.
 - A redirect warning names the recorded source location and how it is used for refreshes and any relative servers.
-- Source help explains how to check a bundled description in CI and why a shared named schema cannot be kept with `--keep`.
+- Source help explains how to check a bundled description in CI.
 - Pull hints distinguish a named apply from applying additions, group passing sources in one hint, and count affected bindings in grouped warnings.
 
 - The `ob show` overview includes the first line of each operation's
@@ -656,7 +659,7 @@ and is not kept.
 
 - Named source pull writes scope grouped loss warnings to what they select. JSON still contains every row's findings.
 
-- Source pull help explains which exit statuses depend on an exhaustive inventory, with an unmatched --keep example.
+- Source pull help explains which exit statuses depend on an exhaustive inventory, with an unmatched row as the example.
 
 - Source pull counts hidden resources and omission rows in overflow and points to notices on hidden current rows. An unmatched keep points to retargeting the binding first.
 
@@ -909,9 +912,9 @@ and is not kept.
 
 - Pull refuses to keep a binding that fails its kind check and reports the failure in `--check`.
 
-- `ob source pull --keep` refuses an OpenAPI binding whose selected response
-  media matches no successful response. The refusal names the repair proposal.
-  An existing keep record for that proposal no longer makes `--check` pass.
+- In earlier builds of this working draft, `ob source pull --keep` refused an
+  OpenAPI binding whose selected response media matched no successful
+  response and named the repair proposal. The option is now retired.
 
 - Grouped pull warnings include a count and a sentence in the heading, including OpenAPI form members that take Base64.
 
@@ -1075,6 +1078,9 @@ and is not kept.
 
 ### Removed
 
+- `ob source pull --keep`, which earlier builds of this working draft used to
+  record kept bindings and schemas. It is now a usage error, and no keep
+  record makes `--check` pass. Accept a proposal with `--apply=<entry>`.
 - Go runtime, modules, generated runtime descriptors, embedded browser bundles,
   legacy qualification tooling, and Go-only CI from the active branch.
 - The GoReleaser configuration and automatic Go release workflow. Publication

@@ -46,6 +46,9 @@ pub(super) struct ProposalEdit {
     pub compatibility: Vec<Judged>,
     /// A jointly affected output that requires named review, preferring a proven conflict.
     pub joint: Option<JointHold>,
+    /// What a legacy x-ob-pull record names that the proposal would change,
+    /// which makes a plain --apply refuse unless it is named (legacy.rs).
+    pub legacy: Option<String>,
     /// Indices of writes another source also proposes and calls breaking.
     /// A later edit can make one of them reachable from an output.
     breaking_peers: Vec<usize>,
@@ -281,6 +284,7 @@ impl ProposalEdit {
             carries: String::new(),
             compatibility: vec![],
             joint: None,
+            legacy: None,
             breaking_peers: Vec::new(),
         };
         match proposal {
@@ -1176,6 +1180,25 @@ impl Reach {
             })
     }
 
+    /// The first of `roots` that a change at `at` reaches: at or within it,
+    /// or through a schema or operation slot that refers to it.
+    pub fn reached<'r, T>(&self, at: &str, roots: &'r [(String, T)]) -> Option<&'r T> {
+        let hit = |pointer: &str| {
+            roots
+                .iter()
+                .find(|(root, _)| overlaps(root, pointer))
+                .map(|(_, why)| why)
+        };
+        let mut found = hit(at);
+        if found.is_none() {
+            self.walk(&[at], |_, pointer| {
+                found = hit(pointer);
+                found.is_some()
+            });
+        }
+        found
+    }
+
     fn walk(&self, written: &[&str], mut visit: impl FnMut(&Referrer, &str) -> bool) -> bool {
         let mut seen: BTreeSet<String> = written.iter().map(|w| (*w).to_owned()).collect();
         let mut queue: Vec<String> = seen.iter().cloned().collect();
@@ -1605,6 +1628,7 @@ mod tests {
             carries: String::new(),
             compatibility: vec![],
             joint: None,
+            legacy: None,
             breaking_peers: Vec::new(),
         };
         let mut budget = size_of::<String>() + 1;

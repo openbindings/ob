@@ -1798,8 +1798,11 @@ fn contested_proposals_stay_visible_across_source_changes() {
         "bindings/rate.two is contested",
     ]);
     assert!(!contested.out.contains("kept"));
-    j.run(&["source", "pull", DOC, "--apply"], 3)
-        .says(&["--apply=<entry>"]);
+    // Contested, neither proposal is an eligible write of a plain --apply,
+    // so the records have nothing to refuse: both stay reported, unwritten.
+    let applied = j.run(&["source", "pull", DOC, "--apply"], 0);
+    applied.says(&["bindings/rate.one is contested"]);
+    assert!(!applied.err.contains("legacy x-ob-pull"), "{}", applied.err);
     assert_eq!(j.obi(), doc);
     doc["sources"]["one"]["data"]["document"]["paths"]["/rate"]["get"]["responses"]["200"]["content"]
         [JSON]["schema"]["type"] = json!("object");
