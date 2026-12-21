@@ -3,7 +3,7 @@ How ob calls an operation
 The document must conform. See 'ob help documents'. The binding decides
 whether it can take a stream of values.
 
-Input: each --input is sent in order; then ob closes the input.
+ob offers --input values in order until input closes or values run out.
   --input VALUE   one value (JSON)
   --input @FILE   each JSON value in the file, parsed before
                   the call opens (a pipe or device is read as - is)
@@ -102,13 +102,13 @@ When a request could not reach the service, ob can suggest other usable
 bindings. Argument errors may have no code. ob names the chosen binding
 on standard error.
 
---frames prints every frame of the call on standard output instead of the
-output values, one JSON object per line, in the format the interfaces define:
-each output, the binding closing its input early, and one final complete
-or error frame.
-A failure before completion ends in an error frame even if no call opened.
-The frame carries the code and any data, such as a CONTEXT_REQUIRED
-challenge. Standard error describes the failure,
+With --frames, ob prints the call's frames instead of just its outputs,
+one JSON object per line on standard output. An input_closed frame means
+the binding accepts no more input values. Output frames can still follow.
+Read through the final complete or error frame. Neither input_closed nor
+complete proves the service received the entire request.
+An error frame carries the code and any data, such as a CONTEXT_REQUIRED
+challenge, even if no call opened. Standard error describes the failure,
 including a context store failure after completion.
 
 With -F json, a failure ends standard error with one JSON error object.
