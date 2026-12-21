@@ -5594,3 +5594,141 @@ fn a_swagger_discriminator_selects_the_subtype_read_only_check_of_a_request() {
     }
     server.empty();
 }
+
+// ---- Swagger 2.0: a Content-Type enum the written JSON body cannot satisfy
+
+const NOTES_DOC: &str = "notes.obi.json";
+/// A type no JSON body is, which the adapter never writes for one.
+const TAR: &str = "application/x-tar";
+/// The pull notice for a body whose written type the `Content-Type` enum excludes.
+const UNSATISFIABLE: &str = "openbindings.openapi.content-type-unsatisfiable";
+
+/// A Swagger 2.0 POST of /notes with an optional object body, consuming
+/// application/json alone, beside an optional `Content-Type` header whose
+/// enum lists tar alone.
+fn notes_swagger(scheme: &str, host: &str) -> Value {
+    json!({
+        "swagger":"2.0","info":{"title":"Notes","version":"1"},
+        "host":host,"schemes":[scheme],
+        "paths":{"/notes":{"post":{"operationId":"postNote","consumes":["application/json"],
+            "parameters":[
+                {"name":"note","in":"body","required":false,
+                    "schema":{"type":"object","properties":{"text":{"type":"string"}}}},
+                {"name":"Content-Type","in":"header","type":"string","enum":[TAR]}
+            ],
+            "responses":{"204":{"description":"Done"}}}}}
+    })
+}
+
+/// A new NOTES_DOC with `spec` added from swagger.json, then an ordinary
+/// pull. Returns the pull's output and the key of the POST's binding.
+fn pull_notes(work: &Work, spec: &Value) -> (Output, String) {
+    work.run(&["init", NOTES_DOC], 0);
+    work.file("swagger.json", spec.to_string());
+    run_owned(work, &add_from(NOTES_DOC, "api", "swagger.json"), 0);
+    let pulled = work.run(&["source", "pull", NOTES_DOC, "api"], 0);
+    let obi = written(work, NOTES_DOC);
+    let posts = bound_by(&obi, "post");
+    let [key] = &posts[..] else {
+        panic!("one POST binding: {obi}");
+    };
+    (pulled, key.clone())
+}
+
+/// openbindings/openapi#122: the POST stays discoverable. An ordinary pull
+/// binds it and warns that the enum excludes the JSON type the body is
+/// written with; each repeated check finds the binding current with the same
+/// notice and the same report, and leaves the document as it is. An
+/// optional body may be left out, so preflight is ready.
+#[test]
+fn a_swagger_pull_binds_and_warns_of_a_content_type_enum_excluding_json() {
+    let work = Work::new();
+    let (pulled, key) = pull_notes(&work, &notes_swagger("https", "notes.example.test"));
+    let before = work.read(NOTES_DOC);
+    let check = ["source", "pull", NOTES_DOC, "api", "--check", "-Fjson"];
+    let first = work.run(&check, 0);
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let row = report["sources"][0]["report"]["existing"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["binding"] == key.as_str()))
+        .unwrap_or_else(|| panic!("{key}: {report}"));
+    assert_eq!(row["status"], "current", "{row}");
+    let notice = row["notices"]
+        .as_array()
+        .and_then(|notes| notes.iter().find(|n| n["code"] == UNSATISFIABLE))
+        .unwrap_or_else(|| panic!("{UNSATISFIABLE}: {row}"));
+    // The ordinary pull said the same in its own words.
+    let message = notice["message"].as_str().unwrap();
+    assert!(
+        notes(&pulled).contains(message),
+        "{message}: {}",
+        notes(&pulled)
+    );
+    let again = work.run(&check, 0);
+    assert_eq!(again.stdout, first.stdout);
+    assert_eq!(work.read(NOTES_DOC), before);
+    let operation = written(&work, NOTES_DOC)["bindings"][&key]["operation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let preflight = [
+        "invoke",
+        NOTES_DOC,
+        &operation,
+        "--binding",
+        &key,
+        "--preflight",
+    ];
+    work.run(&preflight, 0);
+}
+
+/// On a loopback service, the pulled binding refuses a supplied body before
+/// any request, naming both types, and sends a call that leaves the body out
+/// as a POST with no Content-Type and no body.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_swagger_body_outside_the_content_type_enum_is_unsent_and_its_omission_sent() {
+    let server = Server::start(|_| (204, None));
+    let host = server.origin.strip_prefix("http://").unwrap();
+    let work = Work::new();
+    let (_, key) = pull_notes(&work, &notes_swagger("http", host));
+    let operation = written(&work, NOTES_DOC)["bindings"][&key]["operation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let call = |input: &str, code| {
+        work.run(
+            &[
+                "invoke",
+                NOTES_DOC,
+                &operation,
+                "--binding",
+                &key,
+                "--input",
+                input,
+                "--timeout",
+                "8s",
+                "-Fjson",
+            ],
+            code,
+        )
+    };
+    // The pulled binding's body member, as the adapter's pull test supplies it.
+    let refused = call(r#"{"payload":{"text":"t"}}"#, 3);
+    let said = notes(&refused);
+    let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_REFUSED", "{said}");
+    assert_eq!(report["mayHaveTakenEffect"], false, "{said}");
+    let lower = said.to_ascii_lowercase();
+    assert!(
+        lower.contains(TAR) && lower.contains("application/json"),
+        "{said}"
+    );
+    server.empty();
+    call("{}", 0);
+    let sent = server.request();
+    assert_eq!(sent.line, "POST /notes HTTP/1.1");
+    assert_eq!(sent.field("content-type"), None, "{sent:?}");
+    assert!(sent.body.is_empty(), "{sent:?}");
+    server.empty();
+}
