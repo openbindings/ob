@@ -3329,58 +3329,326 @@ fn replacement_check_warns_about_proposed_data_without_a_file_location() {
     assert_eq!(s.text("doc"), before);
 }
 
-#[test]
-fn legacy_binding_or_schema_records_require_named_apply_and_survive_it() {
-    let s = Session::new();
-    for legacy in [
-        json!({"kept":{"b":"original"}}),
-        json!({"keptSchemas":{"Item":"saved"}}),
-        json!({"kept":{"b":"original"},"keptSchemas":{"Item":"saved"}}),
-    ] {
-        s.put_result(json!({"added":[],"exhaustive":true,"existing":[
-            {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}},
-            {"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":true}}
-        ]}), json!({}));
-        let mut doc = s.doc();
-        doc["schemas"] = json!({"Item":{"type":"integer"}});
-        doc["sources"]["s"]["x-ob-pull"] = legacy.clone();
-        let original = doc.to_string();
-        s.put("doc", &original);
-        for flags in [&["--apply"][..], &["--apply", "--dry-run"][..]] {
-            let result = s.cmd(&[&["pull", "doc", "s"][..], flags].concat()).code(3);
+/// A test@1 source whose exhaustive pull reports these existing entries.
+fn reporting(existing: Value) -> Value {
+    json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":existing}}}})
+}
+
+/// A stale row for `entry` (`bindings/<key>` or `schemas/<key>`).
+fn proposing(entry: &str, proposal: Value) -> Value {
+    let (map, key) = entry.split_once('/').unwrap();
+    let noun = if map == "bindings" {
+        "binding"
+    } else {
+        "schema"
+    };
+    json!({(noun):key,"status":"stale","change":"non-breaking","proposal":proposal})
+}
+
+/// The document with each value set at its pointer.
+fn with_values(doc: &Value, values: &[(&str, Value)]) -> Value {
+    let mut doc = doc.clone();
+    for (pointer, value) in values {
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        doc.pointer_mut(parent).unwrap()[key] = value.clone();
+    }
+    doc
+}
+
+/// What a pull report says its run applied, or would apply, in every source.
+fn applied_entries(report: &Value) -> Vec<String> {
+    let mut entries: Vec<String> = (report["sources"].as_array().unwrap().iter())
+        .flat_map(|source| {
+            source["appliedProposals"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|entry| entry.as_str().unwrap().to_owned())
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// `apply` is refused whole, dry or not: it names the records, each entry
+/// of `named` and the named route, and leaves every byte.
+fn refuses_the_whole_write(s: &Session, apply: &[&str], named: &[&str]) {
+    let original = s.text("doc");
+    for extra in [&[][..], &["--dry-run"], &["--dry-run", "-F", "json"]] {
+        let r = s.cmd(&[apply, extra].concat()).code(3);
+        for part in [&["legacy x-ob-pull", "--apply=<entry>"][..], named].concat() {
             assert!(
-                result.stderr.contains("legacy x-ob-pull"),
-                "{}",
-                result.stderr
+                r.stderr.contains(part),
+                "{apply:?} {extra:?} {part}: {}",
+                r.stderr
             );
-            assert!(
-                result.stderr.contains("--apply=<entry>"),
-                "{}",
-                result.stderr
-            );
-            assert_eq!(s.text("doc"), original);
         }
-        for selected in ["--apply=bindings/b", "--apply=schemas/Item"] {
-            s.put("doc", &original);
-            let result = s
-                .cmd(&["pull", "doc", "s", selected, "-Fjson"])
+        assert_eq!(s.text("doc"), original, "{apply:?} {extra:?}");
+    }
+}
+
+/// Source a's pinned and source t's shared both realize held; t's
+/// neighbour realizes free, which nothing a record names reaches. a's own
+/// mine, reported current beside a's rows, realizes own, whose input is
+/// Item, so Item is within what a binds and no other source's.
+fn two_sources(a: Value, t: Value) -> Value {
+    let mut a = a;
+    a.as_array_mut().unwrap().push(current("mine"));
+    json!({"openbindings":"0.2.0",
+        "operations":{"held":{},"free":{},"own":{"input":{"$ref":"#/schemas/Item"}}},
+        "schemas":{"Item":{"type":"integer"}},
+        "sources":{"a":reporting(a),"t":reporting(t)},
+        "bindings":{"pinned":{"source":"a","operation":"held"},
+            "shared":{"source":"t","operation":"held"},
+            "neighbour":{"source":"t","operation":"free"},
+            "mine":{"source":"a","operation":"own"}}})
+}
+
+/// `pull doc`, then `keys`, then `rest`.
+fn pulling<'a>(keys: &[&'a str], rest: &[&'a str]) -> Vec<&'a str> {
+    [&["pull", "doc"][..], keys, rest].concat()
+}
+
+fn current(binding: &str) -> Value {
+    json!({"binding":binding,"status":"current"})
+}
+
+/// A legacy x-ob-pull record holds back only the bulk writes that meet what
+/// it names: the entry itself, or the operation a kept binding realizes,
+/// whichever source proposes it. A record naming nothing the run writes, or
+/// nothing the document has, lets plain --apply write, whichever sources
+/// it selects. A plain --apply that takes a protected proposal is refused
+/// whole; named, the proposal applies, with or beside it, and the record
+/// stays as written.
+#[test]
+fn a_legacy_record_holds_back_only_the_bulk_writes_that_meet_it() {
+    let s = Session::new();
+    let neighbour = proposing(
+        "bindings/neighbour",
+        json!({"data":{"v":2},"input":{"type":"string"}}),
+    );
+    let free = [
+        ("/bindings/neighbour/data", json!({"v":2})),
+        ("/operations/free/input", json!({"type":"string"})),
+    ];
+    let pinned = json!({"kept":{"pinned":"sha256:original"}});
+    let item = json!({"keptSchemas":{"Item":"saved"}});
+    for legacy in [
+        json!({}),
+        json!({"kept":{},"keptSchemas":{}}),
+        json!({"kept":{"renamed":"sha256:original"},"keptSchemas":{"Gone":"saved"}}),
+        pinned.clone(),
+        item.clone(),
+    ] {
+        let t = json!([current("shared"), neighbour.clone()]);
+        let mut doc = two_sources(json!([current("pinned")]), t);
+        doc["sources"]["a"]["x-ob-pull"] = legacy;
+        for run in [
+            &["pull", "doc", "--apply"][..],
+            &["pull", "doc", "t", "--apply"],
+            &["pull", "doc", "t", "a", "--apply"],
+        ] {
+            s.put("doc", &doc.to_string());
+            let dry = s
+                .cmd(&[run, &["--dry-run", "-F", "json"]].concat())
                 .code(0)
                 .json();
-            let row = &result["sources"][0];
-            assert!(row.get("kept").is_none());
             assert_eq!(
-                row["appliedProposals"],
-                json!([selected.strip_prefix("--apply=").unwrap()])
+                applied_entries(&dry),
+                ["bindings/neighbour"],
+                "{doc} {run:?}"
             );
-            let mut expected = doc.clone();
-            if selected == "--apply=bindings/b" {
-                expected["bindings"]["b"]["data"] = json!(1);
-            } else {
-                expected["schemas"]["Item"] = json!(true);
-            }
-            assert_eq!(s.doc(), expected);
+            let applied = s.cmd(run).code(0);
+            assert!(
+                !applied.stderr.contains("legacy x-ob-pull"),
+                "{}",
+                applied.stderr
+            );
+            assert_eq!(s.doc(), with_values(&doc, &free), "{doc} {run:?}");
         }
     }
+    let output = proposing("bindings/shared", json!({"output":{"type":"string"}}));
+    let both_orders: &[&[&str]] = &[&["a", "t"], &["t", "a"], &[]];
+    // Pulled too, a's current pinned contests t's change to held, so that
+    // case pulls t alone; a's record is read all the same.
+    let t_alone: &[&[&str]] = &[&["t"]];
+    for (legacy, a, t, runs, entry, write) in [
+        (
+            pinned.clone(),
+            json!([proposing("bindings/pinned", json!({"data":{"v":1}}))]),
+            json!([current("shared"), neighbour.clone()]),
+            both_orders,
+            "bindings/pinned",
+            ("/bindings/pinned/data", json!({"v":1})),
+        ),
+        (
+            item,
+            json!([
+                current("pinned"),
+                proposing("schemas/Item", json!({"schema":true}))
+            ]),
+            json!([current("shared"), neighbour.clone()]),
+            both_orders,
+            "schemas/Item",
+            ("/schemas/Item", json!(true)),
+        ),
+        (
+            pinned,
+            json!([current("pinned")]),
+            json!([output, neighbour]),
+            t_alone,
+            "bindings/shared",
+            ("/operations/held/output", json!({"type":"string"})),
+        ),
+    ] {
+        let control = two_sources(a, t);
+        let mut doc = control.clone();
+        doc["sources"]["a"]["x-ob-pull"] = legacy;
+        let both = [&[write.clone()][..], &free].concat();
+        let mut entries = vec![entry, "bindings/neighbour"];
+        entries.sort();
+        let run = runs[0];
+        // Without the record a plain --apply takes both proposals.
+        s.put("doc", &control.to_string());
+        let dry = s
+            .cmd(&pulling(run, &["--apply", "--dry-run", "-F", "json"]))
+            .code(0)
+            .json();
+        assert_eq!(applied_entries(&dry), entries, "{control}");
+        s.cmd(&pulling(run, &["--apply"])).code(0);
+        assert_eq!(s.doc(), with_values(&control, &both), "{control}");
+        // With it, the plan is refused whole in each source order, and
+        // the independent proposal is not named.
+        s.put("doc", &doc.to_string());
+        for keys in runs {
+            refuses_the_whole_write(&s, &pulling(keys, &["--apply"]), &[entry]);
+        }
+        let refused = s.cmd(&pulling(run, &["--apply"])).code(3);
+        assert!(
+            !refused.stderr.contains("bindings/neighbour"),
+            "{}",
+            refused.stderr
+        );
+        // Without a, its own proposal is not in the run.
+        if run.contains(&"a") {
+            s.cmd(&["pull", "doc", "t", "--apply"]).code(0);
+            assert_eq!(s.doc(), with_values(&doc, &free), "{entry}");
+        }
+        let named = format!("--apply={entry}");
+        let named = named.as_str();
+        for args in [
+            pulling(run, &["--apply", named]),
+            pulling(run, &[named, "--apply"]),
+        ] {
+            s.put("doc", &doc.to_string());
+            s.cmd(&args).code(0);
+            assert_eq!(s.doc(), with_values(&doc, &both), "{args:?}");
+        }
+        s.put("doc", &doc.to_string());
+        let alone = s.cmd(&pulling(run, &[named, "-F", "json"])).code(0).json();
+        assert_eq!(applied_entries(&alone), [entry]);
+        assert_eq!(s.doc(), with_values(&doc, &[write]), "{entry}");
+        // A check lists both. Without the record it offers plain --apply;
+        // with it, the same sources with the entry named, never plain --apply.
+        let shown: String = run.iter().map(|key| format!(" {key}")).collect();
+        for (text, bulk, hint) in [
+            (
+                &control,
+                true,
+                format!(
+                    "hint: ob source pull doc{shown} --apply applies every proposal, --apply=<entry> the named ones\n"
+                ),
+            ),
+            (
+                &doc,
+                false,
+                format!(
+                    "hint: ob source pull doc{shown} --apply {named} pulls the same sources again and applies eligible proposals and additions. Review the named entries before accepting them.\n"
+                ),
+            ),
+        ] {
+            let text = text.to_string();
+            s.put("doc", &text);
+            let check = s.cmd(&pulling(run, &["--check"])).code(1);
+            for listed in [entry, "bindings/neighbour"] {
+                assert!(check.stdout.contains(listed), "{listed}: {}", check.stdout);
+            }
+            assert!(check.stderr.contains(&hint), "{hint}{}", check.stderr);
+            assert_eq!(
+                check.stderr.contains("--apply applies"),
+                bulk,
+                "{}",
+                check.stderr
+            );
+            assert_eq!(s.text("doc"), text);
+        }
+    }
+}
+
+/// What a kept binding relies on is read before and after the bulk edits,
+/// across sources: a schema its operation's input refers to now, or will
+/// once another source's proposal points it there. A schema only an
+/// unrelated operation refers to is written beside them.
+#[test]
+fn a_legacy_record_follows_references_before_and_after_the_bulk_edits() {
+    let s = Session::new();
+    let widened = json!({"type":["integer","string"]});
+    let t = json!([
+        proposing("bindings/shared", json!({"input":{"$ref":"#/schemas/B"}})),
+        proposing("schemas/A", json!({"schema":widened.clone()})),
+        proposing("schemas/B", json!({"schema":widened.clone()})),
+        proposing("schemas/C", json!({"schema":widened.clone()})),
+        current("neighbour")
+    ]);
+    let mut control = two_sources(json!([current("pinned")]), t);
+    control["operations"]["held"]["input"] = json!({"$ref":"#/schemas/A"});
+    control["operations"]["free"]["input"] = json!({"$ref":"#/schemas/C"});
+    for schema in ["A", "B", "C"] {
+        control["schemas"][schema] = json!({"type":"integer"});
+    }
+    let related = [
+        ("/operations/held/input", json!({"$ref":"#/schemas/B"})),
+        ("/schemas/A", widened.clone()),
+        ("/schemas/B", widened.clone()),
+    ];
+    let all = [&related[..], &[("/schemas/C", widened)]].concat();
+    // Pulled too, a's current pinned would contest t's changes to held, so
+    // t is pulled alone; a's record is read all the same.
+    s.put("doc", &control.to_string());
+    s.cmd(&["pull", "doc", "t", "--apply"]).code(0);
+    assert_eq!(s.doc(), with_values(&control, &all));
+    let mut doc = control.clone();
+    doc["sources"]["a"]["x-ob-pull"] = json!({"kept":{"pinned":"sha256:original"}});
+    s.put("doc", &doc.to_string());
+    for (named, refused) in [
+        (&[][..], &["bindings/shared", "schemas/A", "schemas/B"][..]),
+        (
+            &["--apply=bindings/shared"][..],
+            &["schemas/A", "schemas/B"][..],
+        ),
+        // B is reached only once shared's proposal points held at it.
+        (
+            &["--apply=bindings/shared", "--apply=schemas/A"][..],
+            &["schemas/B"][..],
+        ),
+    ] {
+        let apply = [&["pull", "doc", "t", "--apply"][..], named].concat();
+        refuses_the_whole_write(&s, &apply, refused);
+        let r = s.cmd(&apply).code(3);
+        assert!(!r.stderr.contains("schemas/C"), "{}", r.stderr);
+    }
+    // Named alone they apply and leave C; beside plain --apply, C too.
+    let every = [
+        "--apply=bindings/shared",
+        "--apply=schemas/A",
+        "--apply=schemas/B",
+    ];
+    s.cmd(&[&["pull", "doc", "t"][..], &every].concat()).code(0);
+    assert_eq!(s.doc(), with_values(&doc, &related));
+    s.put("doc", &doc.to_string());
+    s.cmd(&[&["pull", "doc", "t", "--apply"][..], &every].concat())
+        .code(0);
+    assert_eq!(s.doc(), with_values(&doc, &all));
 }
 
 #[test]
@@ -7082,4 +7350,75 @@ fn a_capped_delegated_source_notice_survives_without_an_extra_local_read() {
     assert_eq!(source["report"], report);
     assert!(source.get("supplementaryNotices").is_none());
     assert_eq!(before, s.text("doc"));
+}
+
+/// A plain --apply takes a stale schema outside what the document binds,
+/// so when a legacy record names it, the bulk command a check gives names
+/// it too, beside the source's ordinary proposal, and that command applies.
+/// The check still reports the schema as outside and gives it no step of
+/// its own.
+#[test]
+fn a_legacy_bulk_hint_names_a_protected_schema_outside_what_the_document_binds() {
+    let s = Session::new();
+    let t = json!([
+        current("shared"),
+        proposing(
+            "bindings/neighbour",
+            json!({"data":{"v":2},"input":{"type":"string"}})
+        ),
+        proposing("schemas/Loose", json!({"schema":true})),
+    ]);
+    // Loose is a schema no operation of t's bindings reaches.
+    let mut control = two_sources(json!([current("pinned")]), t);
+    control["schemas"]["Loose"] = json!({"type":"integer"});
+    let mut doc = control.clone();
+    doc["sources"]["a"]["x-ob-pull"] = json!({"keptSchemas":{"Loose":"saved"}});
+    let writes = [
+        ("/bindings/neighbour/data", json!({"v":2})),
+        ("/operations/free/input", json!({"type":"string"})),
+        ("/schemas/Loose", json!(true)),
+    ];
+    let both = |doc: &Value| with_values(doc, &writes);
+    let outside = "  stale       schemas/Loose";
+    // Without the record a plain --apply takes both proposals.
+    s.put("doc", &control.to_string());
+    let dry = s
+        .cmd(&["pull", "doc", "t", "--apply", "--dry-run", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        applied_entries(&dry),
+        ["bindings/neighbour", "schemas/Loose"]
+    );
+    let check = s.cmd(&["pull", "doc", "t", "--check"]).code(1);
+    assert!(check.stderr.contains("hint: ob source pull doc t --apply applies every proposal, --apply=<entry> the named ones\n"), "{}", check.stderr);
+    s.cmd(&["pull", "doc", "t", "--apply"]).code(0);
+    assert_eq!(s.doc(), both(&control));
+    // With it, plain --apply is refused whole, and the check's bulk command
+    // names the outside schema without making it a step or in scope.
+    s.put("doc", &doc.to_string());
+    refuses_the_whole_write(&s, &["pull", "doc", "t", "--apply"], &["schemas/Loose"]);
+    let check = s.cmd(&["pull", "doc", "t", "--check"]).code(1);
+    let row = check.stdout.lines().find(|line| line.starts_with(outside));
+    assert!(
+        row.is_some_and(|row| row.ends_with("; outside what the document binds")),
+        "{}",
+        check.stdout
+    );
+    let hint = "hint: ob source pull doc t --apply --apply=schemas/Loose pulls the same sources again and applies eligible proposals and additions. Review the named entries before accepting them. schemas/Loose is outside what the document binds.\n";
+    assert!(check.stderr.contains(hint), "{}", check.stderr);
+    assert!(
+        !check.stderr.contains("--apply applies"),
+        "{}",
+        check.stderr
+    );
+    assert!(
+        !check.stderr.contains("applies this proposal"),
+        "{}",
+        check.stderr
+    );
+    assert_eq!(s.text("doc"), doc.to_string());
+    s.cmd(&["pull", "doc", "t", "--apply", "--apply=schemas/Loose"])
+        .code(0);
+    assert_eq!(s.doc(), both(&doc));
 }

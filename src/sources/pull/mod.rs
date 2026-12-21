@@ -14,6 +14,7 @@ use std::{
 mod additions;
 mod data;
 mod describe;
+mod legacy;
 mod proposal;
 mod report;
 mod unreferenced;
@@ -431,12 +432,6 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         warnings,
     } = pull;
     let doc = plan.doc.clone();
-    // Legacy records are opaque author data. Never let retiring their old
-    // suppression rule turn a bulk apply into an unexpected overwrite.
-    if many(m, "apply").contains(&"") && has_legacy_records(&doc) {
-        return Err(Error::refuse("cannot bulk apply with legacy x-ob-pull acknowledgements")
-            .hint("review the current proposals with --check and use --apply=<entry> for each change you accept"));
-    }
     // The delegates a warning has said --context is not sent to.
     let mut unsent = HashSet::new();
     let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
@@ -569,6 +564,10 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             many(m, "apply"),
             &mut remaining,
         )?;
+        // Legacy records are opaque author data. Never let retiring their
+        // old suppression rule turn a plain --apply into an overwrite. Its
+        // bulk plan is hypothetical, so it charges nothing a later step needs.
+        legacy::guard(&mut rows, &doc, &plan.doc, &original, graph, m, remaining)?;
     }
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
@@ -709,14 +708,6 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
     Ok(selected)
 }
 const PULL_SETTINGS: &str = "x-ob-pull";
-
-fn has_legacy_records(doc: &Document) -> bool {
-    entries(doc.value().view(), "sources").any(|(_, source)| {
-        source.get(PULL_SETTINGS).is_some_and(|settings| {
-            settings.get("kept").is_some() || settings.get("keptSchemas").is_some()
-        })
-    })
-}
 
 fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<Cow<'a, str>>> {
     let Some(settings) = source.get(PULL_SETTINGS) else {

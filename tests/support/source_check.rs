@@ -674,7 +674,15 @@ fn legacy_decisions_neither_hide_a_proposal_nor_allow_an_implicit_write() {
     assert_eq!(s.json("doc")["sources"]["stockroom"]["x-ob-pull"], legacy);
     assert_ne!(check(), clean);
     let before = s.text("doc");
-    run(&["--apply"]).code(3);
+    let refused = run(&["--apply"]).code(3);
+    // The record names the binding; the unmatched keptSchemas names nothing.
+    for part in [
+        "legacy x-ob-pull",
+        "bindings/browseLocation.stockroom",
+        "--apply=<entry>",
+    ] {
+        assert!(refused.stderr.contains(part), "{part}: {}", refused.stderr);
+    }
     assert_eq!(s.text("doc"), before);
     run(&["--apply=bindings/browseLocation.stockroom"]).code(0);
     assert_ne!(s.text("doc"), before);
@@ -720,14 +728,52 @@ fn opaque_legacy_fields_are_preserved_but_never_read_as_verdicts() {
     for namespace in ["kept", "keptSchemas"] {
         let s = Session::new();
         let mut doc = browse_location();
-        doc["sources"]["stockroom"]["x-ob-pull"] =
-            json!({(namespace):["unrecognized"],"x-author":1});
+        let legacy = json!({(namespace):["unrecognized"],"x-author":1});
+        doc["sources"]["stockroom"]["x-ob-pull"] = legacy.clone();
         s.put_json("doc", &doc);
-        for (args, expected) in [(vec!["--check"], 1), (vec!["--apply"], 3), (vec![], 0)] {
+        for (args, expected) in [(vec!["--check"], 1), (vec![], 0)] {
             s.ob(&[&["source", "pull", "doc", "stockroom"][..], &args].concat())
                 .code(expected);
             assert_eq!(s.json("doc"), doc);
         }
+        // Neither can be read as names, so ob cannot rule out that it names
+        // what the source's proposal changes: a plain --apply is refused.
+        let refused = s
+            .ob(&["source", "pull", "doc", "stockroom", "--apply"])
+            .code(3);
+        for part in [
+            "legacy x-ob-pull",
+            "bindings/browseLocation.stockroom",
+            "--apply=<entry>",
+        ] {
+            assert!(
+                refused.stderr.contains(part),
+                "{namespace} {part}: {}",
+                refused.stderr
+            );
+        }
+        assert_eq!(s.json("doc"), doc);
+        // Named, the proposal applies and the record stays as written.
+        s.ob(&[
+            "source",
+            "pull",
+            "doc",
+            "stockroom",
+            "--apply=bindings/browseLocation.stockroom",
+        ])
+        .code(0);
+        let applied = s.json("doc");
+        // The allowed write is to /operations/browseLocation alone.
+        let operation = &applied["operations"]["browseLocation"];
+        assert_ne!(
+            *operation, doc["operations"]["browseLocation"],
+            "{namespace}"
+        );
+        let mut rest = applied.clone();
+        rest["operations"]["browseLocation"] = doc["operations"]["browseLocation"].clone();
+        assert_eq!(rest, doc, "{namespace}");
+        assert_eq!(applied["bindings"], doc["bindings"], "{namespace}");
+        assert_eq!(applied["sources"]["stockroom"]["x-ob-pull"], legacy);
     }
 }
 #[test]

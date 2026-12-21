@@ -2320,7 +2320,19 @@ fn a_legacy_observation_cannot_hide_a_missing_target() {
     assert!(report["sources"][0].get("kept").is_none());
     let removed = pull(&["--keep=bindings/read.http"], 2);
     assert!(notes(&removed).contains("takes no --keep option"));
-    assert!(notes(&pull(&["--apply"], 3)).contains("--apply=<entry>"));
+    // The row has no proposal, so a plain --apply has nothing to write and
+    // nothing the record could protect: it reports the row and leaves it.
+    let applied = pull(&["--apply"], 0);
+    let said = notes(&applied);
+    for part in [
+        "unassessed",
+        "bindings/read.http",
+        "openbindings.openapi.target-absent",
+        "no change; 1 unassessed entry left as it was",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("legacy x-ob-pull"), "{said}");
     assert_eq!(work.read("doc.obi"), before);
 
     // With no replacement target at all, the binding is unmatched.

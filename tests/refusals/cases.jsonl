@@ -437,6 +437,15 @@
 {"name": "kept-context", "args": ["source", "add", "a.obi", "api", "--from", "next.json", "--replace", "--keep-context"], "setup": [["context", "set", "a.obi", "api", "@ctx.json"]], "files": {"a.obi": "copy-kind/in.obi", "next.json": "kept-context/next.json", "ctx.json": "keep-kind-change/ctx.json"}}
 {"name": "kept-map", "args": ["source", "pull", "a.obi", "api", "--apply"], "files": {"a.obi": "kept-map/a.obi"}}
 {"name": "kept-value", "args": ["source", "pull", "a.obi", "api", "--apply"], "files": {"a.obi": "kept-value/a.obi"}}
+{"name": "legacy-own-bulk", "args": ["source", "pull", "doc.obi", "api", "--apply"], "files": {"doc.obi": "legacy-own-bulk/doc.obi"}, "after": [["source", "pull", "doc.obi", "api", "--check"]]}
+{"name": "legacy-own-dry-run", "args": ["source", "pull", "doc.obi", "api", "--apply", "--dry-run"], "files": {"doc.obi": "legacy-own-bulk/doc.obi"}}
+{"name": "legacy-own-named", "args": ["source", "pull", "doc.obi", "api", "--apply", "--apply=bindings/read.api"], "files": {"doc.obi": "legacy-own-bulk/doc.obi"}}
+{"name": "legacy-own-check", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "legacy-own-bulk/doc.obi"}}
+{"name": "legacy-malformed", "args": ["source", "pull", "doc.obi", "api", "--apply"], "files": {"doc.obi": "legacy-malformed/doc.obi"}}
+{"name": "legacy-unpulled-kept", "args": ["source", "pull", "doc.obi", "api", "--apply"], "files": {"doc.obi": "legacy-elsewhere/doc.obi"}}
+{"name": "legacy-unpulled-shared", "args": ["source", "pull", "doc.obi", "api", "--apply"], "files": {"doc.obi": "legacy-unpulled-shared/doc.obi"}}
+{"name": "legacy-pulled-elsewhere","args": ["source", "pull", "doc.obi", "--apply"], "files": {"doc.obi": "legacy-elsewhere/doc.obi"}}
+{"name": "legacy-shared-schema", "args": ["source", "pull", "doc.obi", "--apply"], "files": {"doc.obi": "legacy-shared-schema/doc.obi"}}
 {"name": "kind-invalid", "args": ["validate", "a.obi", "--kinds"], "files": {"a.obi": "kind-invalid/a.obi"}}
 {"name": "merge-guard", "args": ["merge", "a.obi", "b.obi"], "files": {"a.obi": "merge-guard/a.obi", "b.obi": "merge-guard/b.obi"}}
 {"name": "merge-identity", "args": ["merge", "a.obi", "b.obi"], "files": {"a.obi": "merge-guard/a.obi", "b.obi": "merge-identity/b.obi"}}
