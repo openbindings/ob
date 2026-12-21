@@ -706,11 +706,11 @@ impl ProposalEdit {
         operations.extend(held.map(|(_, operation)| operation));
         Some((risk, operations))
     }
-    pub fn selected(&self, flags: &[&str], kept: &BTreeMap<String, Comparison>) -> bool {
+    pub fn selected(&self, flags: &[&str]) -> bool {
         !self.outside_conflict
             && self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
-                || flags.contains(&"") && !kept.contains_key(&self.label) && self.held().is_none())
+                || flags.contains(&"") && self.held().is_none())
     }
     /// Use the same selective additions, annotations and application order
     /// in the combined check and in the planned write.
@@ -1249,7 +1249,7 @@ fn vouched(pull: &Pulled, doc: &Document, source: &str, check: Option<&Reach>) -
         }
         match target(&e) {
             ("schemas", key) => {
-                if check.is_none_or(|reach| bindings.reaches(&format!("schemas/{key}"), reach)) {
+                if check.is_none_or(|reach| bindings.reaches_schema(&key, reach)) {
                     v.schemas.insert(key);
                 }
             }
@@ -1300,7 +1300,7 @@ pub(super) fn guard_combinations(
         if assess_selection(rows, doc, original, before, flags, remaining, true).is_err() {
             for pull in rows.iter_mut().filter_map(|row| row.pulled.as_mut()) {
                 for proposal in &mut pull.proposals {
-                    if proposal.selected(&[""], &pull.kept) {
+                    if proposal.selected(&[""]) {
                         proposal.joint = Some(JointHold::PreviewUnavailable);
                     }
                 }
@@ -1331,7 +1331,7 @@ fn assess_selection(
         for (i, row) in rows.iter().enumerate() {
             let Some(p) = &row.pulled else { continue };
             for (j, q) in p.proposals.iter().enumerate() {
-                if q.selected(&flags, &p.kept) {
+                if q.selected(&flags) {
                     selected.push((i, j));
                 }
             }

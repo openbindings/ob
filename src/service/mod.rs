@@ -4,7 +4,6 @@ pub(crate) mod context;
 mod credentials;
 mod declaration;
 mod entry;
-pub(crate) use entry::proposal_digest;
 mod fetch;
 mod input;
 mod invoke;

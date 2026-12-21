@@ -595,17 +595,9 @@ fn draft_apply_edits_one_slot_and_repulls_without_rewriting_names() {
     let case = Case::new(original);
     let pull = ["source", "pull", "root", "api", "--native-draft", "-Fjson"];
     case.run(0, &pull);
-    let held = case.run(0, &[&pull[..], &["--keep=bindings/b/key"]].concat());
-    let kept: Value = serde_json::from_slice(&held.stdout).unwrap();
-    assert_eq!(kept["applied"], true);
-    let saved: Value =
-        serde_json::from_slice(&fs::read(case.0.path().join("root")).unwrap()).unwrap();
-    assert!(
-        saved["sources"]["api"]["x-ob-pull"]["kept"]["b/key"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:")
-    );
+    let before = fs::read(case.0.path().join("root")).unwrap();
+    case.run(2, &[&pull[..], &["--keep=bindings/b/key"]].concat());
+    assert_eq!(fs::read(case.0.path().join("root")).unwrap(), before);
     let result = case.run(0, &[&pull[..], &["--apply=bindings/b/key"]].concat());
     let patch: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(patch["patch"][0]["path"], "/bindings/b~1key/data");

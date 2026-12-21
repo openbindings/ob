@@ -201,7 +201,6 @@ fn formatted(text: &str) -> String {
 // Others rely on createTask, so a plain --apply leaves the proposal, and the
 // row gives each reason (choice 77).
 const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp and carries the alias acme.tasks.createTask)\n";
-const KEEP_TASKS: &str = "hint: if you adapted the binding by hand, ob source pull tasks.obi.json httpApi --keep=bindings/<key> keeps it as it is\n";
 const APPLY_CREATE: &str = "hint: ob source pull tasks.obi.json httpApi --apply=bindings/createTask.http applies this incompatible change to createTask\n";
 const APPLY_OTHERS: &str = "hint: ob source pull tasks.obi.json httpApi --apply applies the other proposals, --apply=<entry> the named ones\n";
 const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done (proposal, non-breaking)\n";
@@ -222,7 +221,7 @@ fn j11_check_drift() {
         )
     );
     let hints = format!(
-        "{KEEP_TASKS}hint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
     );
     assert_eq!(r.stderr, hints);
     // With -F json, the JSON report is the result, in the text report's
@@ -437,7 +436,7 @@ fn j16_partial_apply_all_and_repull() {
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
-            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\nadded 1 operation and 1 binding; 2 proposals left as they are\n{KEEP_TASKS}{APPLY_CREATE}{APPLY_OTHERS}"
+            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\nadded 1 operation and 1 binding; 2 proposals left as they are\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     // An applied row says what it changed, as its proposal row did.
@@ -1163,7 +1162,7 @@ fn a_check_that_reads_no_source_says_it_checked_nothing() {
     );
 }
 #[test]
-fn a_matching_delegated_observation_is_no_assurance_of_compatibility() {
+fn legacy_data_cannot_clear_an_unassessed_delegated_observation() {
     let s = Session::new();
     let entry = json!({"binding":"b","status":"unassessed","reasonCode":"delegate.mapping",
         "message":"Mapping not assessed.","notices":[{"code":"openbindings.openapi.sequence-record-output-conflict",
@@ -1174,11 +1173,10 @@ fn a_matching_delegated_observation_is_no_assurance_of_compatibility() {
     );
     let mut doc = s.doc();
     doc["sources"]["s"]["kind"] = json!("delegate@1");
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"sha256:original"}});
     s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(0);
-    let kept = s.doc();
-    let text = s.cmd(&["pull", "doc", "s", "--check"]).code(0).stdout;
-    assert!(text.contains("1 saved observation matched"), "{text}");
+    let text = s.cmd(&["pull", "doc", "s", "--check"]).code(4).stdout;
+    assert!(!text.contains("saved observation"), "{text}");
     assert!(text.contains("Review the reported difference."), "{text}");
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),
@@ -1186,11 +1184,12 @@ fn a_matching_delegated_observation_is_no_assurance_of_compatibility() {
     );
     let source = &s
         .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
-        .code(0)
+        .code(4)
         .json()["sources"][0];
     assert_eq!(source["provider"], "d_test");
     assert_eq!(source["report"]["existing"][0], entry);
-    assert_eq!(s.doc(), kept);
+    assert!(source.get("kept").is_none());
+    assert_eq!(s.doc(), doc);
 }
 
 #[test]
@@ -1217,7 +1216,7 @@ fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
             output.stdout.contains("check passes for this binding"),
             assured
         );
-        assert_eq!(output.stderr.contains("ob source pull doc s --keep=bindings/b records the pull's observation for later checks"), !assured);
+        assert!(!output.stderr.contains("--keep="));
         let json = s
             .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
             .code(exit)
@@ -1233,38 +1232,51 @@ fn check_reads_the_delegates_assurance_on_an_unassessed_binding() {
 }
 
 #[test]
-fn a_writing_pull_preserves_the_keep_of_a_current_but_unusable_binding() {
+fn current_bindings_are_checked_the_same_with_or_without_legacy_data() {
     let s = Session::new();
     s.put_result(
         json!({"exhaustive":true,"added":[],"existing":[{"binding":"b","status":"current"}]}),
         json!({}),
     );
     let mut doc = s.doc();
-    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"sha256:original"}});
-    doc["bindings"]["b"]["x-unusable"] = json!(true);
-    s.put("doc", &doc.to_string());
-
     let check = || {
+        s.cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+            .code(0)
+            .json()
+    };
+    let clean = check();
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"sha256:original"}});
+    s.put("doc", &doc.to_string());
+    assert_eq!(check(), clean);
+    s.cmd(&["pull", "doc", "s"]).code(0);
+    assert_eq!(s.doc(), doc);
+}
+
+#[test]
+fn legacy_data_cannot_mask_a_kind_refusal_on_an_unassessed_binding() {
+    let s = Session::new();
+    s.put_result(
+        json!({"exhaustive":true,"added":[],"existing":[{
+            "binding":"b","status":"unassessed","judgedPartsCurrent":true,
+            "reasonCode":"test.opaque","message":"One member is opaque."
+        }]}),
+        json!({}),
+    );
+    let mut doc = s.doc();
+    doc["bindings"]["b"]["x-unusable"] = json!(true);
+    for legacy in [false, true] {
+        if legacy {
+            doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"old"}});
+        }
+        s.put("doc", &doc.to_string());
         let check = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
         assert!(
             check.stdout.contains("found 1 unusable binding"),
             "{}",
             check.stdout
         );
-        assert!(!check.stderr.contains("A writing pull clears it"));
-    };
-    check();
-    s.cmd(&["pull", "doc", "s"]).code(0);
-    assert_eq!(s.doc(), doc);
-    check();
-
-    doc["bindings"]["b"]
-        .as_object_mut()
-        .unwrap()
-        .remove("x-unusable");
-    s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "s"]).code(0);
-    assert!(s.doc()["sources"]["s"]["x-ob-pull"].get("kept").is_none());
+        assert_eq!(s.doc(), doc);
+    }
 }
 
 #[test]
@@ -1404,15 +1416,15 @@ fn a_sentence_counts_its_unlabelled_items_beside_its_named_targets() {
 }
 
 #[test]
-fn changed_observations_fail_a_kept_binding() {
+fn changed_observations_preserve_the_current_judged_parts_assurance() {
     let s = Session::new();
     let entry = json!({"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read","judgedPartsCurrent":true});
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[entry]}),
         json!({}),
     );
-    s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
     let mut original = s.doc();
+    original["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"sha256:old"}});
     original["schemas"] = json!({"Known":{"type":"string"}});
     for (field, value) in [
         ("message", json!("other")),
@@ -1423,12 +1435,18 @@ fn changed_observations_fail_a_kept_binding() {
         let mut doc = original.clone();
         doc["sources"]["s"]["data"]["result"]["report"]["existing"][0][field] = value;
         s.put("doc", &doc.to_string());
-        assert!(
-            s.cmd(&["pull", "doc", "s", "--check"])
-                .code(1)
-                .stdout
-                .contains("the pull's observation differs")
+        let check = s
+            .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+            .code(0)
+            .json();
+        let source = &check["sources"][0];
+        assert_eq!(source["passedUnassessed"], json!(["bindings/b"]));
+        assert_eq!(
+            source["report"]["existing"],
+            doc["sources"]["s"]["data"]["result"]["report"]["existing"]
         );
+        assert!(source.get("kept").is_none());
+        assert_eq!(s.doc(), doc);
     }
 }
 
@@ -3029,7 +3047,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     assert_eq!(
         merged,
         format!(
-            "httpApi     fixture.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\n{KEEP_TASKS}hint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
+            "httpApi     fixture.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     let merged = s.merged(&["pull", "tasks.obi.json", "httpApi", "--dry-run"]);
@@ -3097,7 +3115,105 @@ fn a_non_openapi_check_gets_the_data_as_written_and_can_shrink_it() {
 }
 
 #[test]
-fn shared_schema_records_belong_to_each_source_and_preserve_binding_records() {
+fn raw_schema_names_and_escaped_conflict_pointers_have_the_same_reach() {
+    let s = Session::new();
+    for (key, token, unrelated) in [("K/Def", "K~1Def", "K"), ("K~1Def", "K~01Def", "K~1Def")] {
+        let stale = json!({"schema":key,"status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}});
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":[
+                {"binding":"b","status":"current"}, stale
+            ]}),
+            json!({}),
+        );
+        let mut doc = s.doc();
+        doc["schemas"] = json!({"K":true,"K/Def":{"type":"integer"},"K~1Def":{"type":"integer"}});
+        doc["sources"]["s"]["x-ob-pull"]["keptSchemas"] = json!({(key):"legacy"});
+        let reference = |token: &str| json!({"$ref":format!("#/schemas/{token}")});
+        doc["operations"]["op"]["input"] = reference(unrelated);
+        s.put("doc", &doc.to_string());
+        s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+        doc["operations"]["op"]["input"] = reference(token);
+        s.put("doc", &doc.to_string());
+        s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+
+        // A second source only contests this proposal if its binding reads the same schema.
+        doc["operations"]["other"] = json!({"input":reference(token)});
+        doc["bindings"]["peer"] = json!({"source":"t","operation":"other"});
+        doc["sources"]["t"] = json!({"kind":"test@1","data":{"result":{"additions":{},
+        "report":{"added":[],"exhaustive":true,"existing":[
+            {"binding":"peer","status":"current"},{"schema":key,"status":"current"}
+        ]}}}});
+        for (read, contests) in [(token, true), (unrelated, false)] {
+            doc["operations"]["other"]["input"] = reference(read);
+            s.put("doc", &doc.to_string());
+            let r = s.cmd(&["pull", "doc", "--check"]).code(1);
+            assert_eq!(r.stderr.contains("is contested"), contests, "{}", r.stderr);
+        }
+
+        doc["sources"]["s"]["data"]["result"]["report"]["omitted"] = json!([{
+            "status":"conflict","item":"operations/new","existing":format!("schemas/{token}"),
+            "offered":{"type":"string"},"reasonCode":"c","message":"another shape"
+        }]);
+        s.put("doc", &doc.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--add", "new.s"]).code(2);
+        let option = format!("--apply=schemas/{key}");
+        assert!(
+            r.stderr
+                .contains(&format!("until {} settles", crate::text::shell(&option))),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(s.doc(), doc);
+    }
+}
+
+#[test]
+fn a_named_apply_hint_quotes_the_entire_argument_and_applies_the_raw_key() {
+    let s = Session::new();
+    for key in ["customer's notes", "customer\0notes"] {
+        let doc = json!({"openbindings":"0.2.0",
+            "operations":{"read":{"output":{"type":"string"}}},
+            "bindings":{(key):{"source":"s","operation":"read"}},
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":{
+                "added":[],"exhaustive":true,"existing":[{"binding":key,"status":"stale",
+                    "change":"breaking","proposal":{"output":{"type":"integer"}}}]
+            }}}}}
+        });
+        s.put("doc", &doc.to_string());
+        let checked = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+        assert_eq!(s.doc(), doc);
+        if key.contains('\0') {
+            assert!(
+                checked.stderr.contains("in your editor"),
+                "{}",
+                checked.stderr
+            );
+            assert!(!checked.stderr.contains("--apply=bindings/customer"));
+            continue;
+        }
+        let quoted = if cfg!(windows) {
+            "'--apply=bindings/customer''s notes'"
+        } else {
+            r"'--apply=bindings/customer'\''s notes'"
+        };
+        assert!(
+            checked
+                .stderr
+                .contains(&format!("ob source pull doc s {quoted} ")),
+            "{}",
+            checked.stderr
+        );
+        s.cmd(&["pull", "doc", "s", &format!("--apply=bindings/{key}")])
+            .code(0);
+        assert_eq!(
+            s.doc()["operations"]["read"]["output"],
+            json!({"type":"integer"})
+        );
+    }
+}
+
+#[test]
+fn shared_schema_legacy_records_stay_with_each_source_and_do_not_hide_drift() {
     let s = Session::new();
     let source = |value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":value}}]}}}});
     let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{"input":{"$ref":"#/schemas/Item"}}},"bindings":{"schemas":{"operation":"op","source":"a"},"other":{"operation":"op","source":"b"}},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
@@ -3108,21 +3224,29 @@ fn shared_schema_records_belong_to_each_source_and_preserve_binding_records() {
         .as_array_mut()
         .unwrap()
         .push(json!({"binding":"other","status":"current"}));
+    doc["sources"]["a"]["x-ob-pull"] =
+        json!({"kept":{"schemas":"original"},"keptSchemas":{"Item":"first"}});
+    doc["sources"]["b"]["x-ob-pull"] = json!({"keptSchemas":{"Item":"second"}});
     s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "a", "--keep=bindings/schemas"])
+    let check = s.cmd(&["pull", "doc", "--check", "-Fjson"]).code(1).json();
+    for (i, key) in ["a", "b"].iter().copied().enumerate() {
+        let row = &check["sources"][i];
+        assert_eq!(row["source"], key);
+        assert_eq!(
+            row["report"]["existing"],
+            doc["sources"][key]["data"]["result"]["report"]["existing"]
+        );
+        assert!(row.get("kept").is_none());
+    }
+    s.cmd(&["pull", "doc", "a", "--apply=bindings/schemas"])
         .code(0);
-    let binding_record = s.doc()["sources"]["a"]["x-ob-pull"]["kept"]["schemas"].clone();
-    assert!(binding_record.is_string());
-    s.cmd(&["pull", "doc", "a", "--keep=schemas/Item"]).code(0);
-    s.cmd(&["pull", "doc", "--check"]).code(1);
-    s.cmd(&["pull", "doc", "--keep=schemas/Item"]).code(0);
-    s.cmd(&["pull", "doc", "--check"]).code(0);
     let saved = s.doc();
-    let a = &saved["sources"]["a"]["x-ob-pull"];
-    let b = &saved["sources"]["b"]["x-ob-pull"];
-    assert_eq!(a["kept"]["schemas"], binding_record);
-    assert!(a["keptSchemas"]["Item"].is_string() && b["keptSchemas"]["Item"].is_string());
-    assert_ne!(a["keptSchemas"], b["keptSchemas"]);
+    assert_eq!(saved["sources"], doc["sources"]);
+    assert_eq!(saved["schemas"], doc["schemas"]);
+    assert_eq!(
+        saved["bindings"]["schemas"]["data"],
+        json!({"changed":true})
+    );
 }
 
 const PREFIX_HINT: &str = "\n    ob source pull doc s --prefix '<prefix>'\n  with --dry-run it lists the prefixed keys. With --add '<binding>' it takes only the additions you name\n";
@@ -3206,54 +3330,61 @@ fn replacement_check_warns_about_proposed_data_without_a_file_location() {
 }
 
 #[test]
-fn plain_apply_counts_kept_bindings_and_schemas() {
+fn legacy_binding_or_schema_records_require_named_apply_and_survive_it() {
     let s = Session::new();
-    for (binding, schema, selectors, kept) in [
-        (
-            json!({"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}}),
-            json!({"schema":"Item","status":"current"}),
-            &["--keep=bindings/b"][..],
-            "1 binding",
-        ),
-        (
-            json!({"binding":"b","status":"current"}),
-            json!({"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":true}}),
-            &["--keep=schemas/Item"][..],
-            "1 schema",
-        ),
-        (
-            json!({"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}}),
-            json!({"schema":"Item","status":"unassessed","reasonCode":"unknown","message":"Cannot assess Item."}),
-            &["--keep=bindings/b", "--keep=schemas/Item"][..],
-            "1 binding and 1 schema",
-        ),
+    for legacy in [
+        json!({"kept":{"b":"original"}}),
+        json!({"keptSchemas":{"Item":"saved"}}),
+        json!({"kept":{"b":"original"},"keptSchemas":{"Item":"saved"}}),
     ] {
-        s.put_result(
-            json!({"added":[],"exhaustive":true,"existing":[binding,schema]}),
-            json!({}),
-        );
+        s.put_result(json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}},
+            {"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":true}}
+        ]}), json!({}));
         let mut doc = s.doc();
         doc["schemas"] = json!({"Item":{"type":"integer"}});
-        s.put("doc", &doc.to_string());
-        s.cmd(&[&["pull", "doc", "s"][..], selectors].concat())
-            .code(0);
-        for (flags, verb) in [
-            (&["--apply"][..], "left"),
-            (&["--apply", "--dry-run"][..], "would leave"),
-        ] {
-            let result = s.cmd(&[&["pull", "doc", "s"][..], flags].concat()).code(0);
-            let closing = format!("{verb} {kept} as kept");
+        doc["sources"]["s"]["x-ob-pull"] = legacy.clone();
+        let original = doc.to_string();
+        s.put("doc", &original);
+        for flags in [&["--apply"][..], &["--apply", "--dry-run"][..]] {
+            let result = s.cmd(&[&["pull", "doc", "s"][..], flags].concat()).code(3);
             assert!(
-                result.stderr.lines().any(|line| line == closing),
+                result.stderr.contains("legacy x-ob-pull"),
                 "{}",
                 result.stderr
             );
+            assert!(
+                result.stderr.contains("--apply=<entry>"),
+                "{}",
+                result.stderr
+            );
+            assert_eq!(s.text("doc"), original);
+        }
+        for selected in ["--apply=bindings/b", "--apply=schemas/Item"] {
+            s.put("doc", &original);
+            let result = s
+                .cmd(&["pull", "doc", "s", selected, "-Fjson"])
+                .code(0)
+                .json();
+            let row = &result["sources"][0];
+            assert!(row.get("kept").is_none());
+            assert_eq!(
+                row["appliedProposals"],
+                json!([selected.strip_prefix("--apply=").unwrap()])
+            );
+            let mut expected = doc.clone();
+            if selected == "--apply=bindings/b" {
+                expected["bindings"]["b"]["data"] = json!(1);
+            } else {
+                expected["schemas"]["Item"] = json!(true);
+            }
+            assert_eq!(s.doc(), expected);
         }
     }
 }
 
 #[test]
-fn a_kept_binding_has_no_verdict_when_its_proposed_schema_is_ambiguous() {
+fn a_stale_binding_and_an_ambiguous_proposed_schema_are_both_reported() {
     let s = Session::new();
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[
@@ -3264,9 +3395,9 @@ fn a_kept_binding_has_no_verdict_when_its_proposed_schema_is_ambiguous() {
     );
     let mut doc = s.doc();
     doc["schemas"]["S"] = json!({"type":"integer"});
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"original"}});
     s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(0);
-    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    s.cmd(&["pull", "doc", "s", "--check"]).code(1);
 
     let mut ambiguous = s.doc();
     ambiguous["sources"]["s"]["data"]["result"]["report"]["existing"][1] = json!({
@@ -3276,30 +3407,31 @@ fn a_kept_binding_has_no_verdict_when_its_proposed_schema_is_ambiguous() {
     s.put("doc", &ambiguous.to_string());
     let check = s
         .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
-        .code(4)
+        .code(1)
         .json();
-    let kept = &check["sources"][0]["kept"][0];
-    assert_eq!(kept["entry"], "bindings/b");
-    assert!(kept.get("matches").is_none());
-    let reason = kept["reason"].as_str().unwrap();
-    assert!(reason.contains("schemas/S is unassessed"), "{reason}");
-    assert!(
-        reason.contains("openbindings.openapi.schema-reference-ambiguous"),
-        "{reason}"
+    let source = &check["sources"][0];
+    assert!(source.get("kept").is_none());
+    assert_eq!(
+        source["report"]["existing"],
+        ambiguous["sources"]["s"]["data"]["result"]["report"]["existing"]
     );
-    let note = s.cmd(&["pull", "doc", "s", "--check"]).code(4);
+    let note = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(
-        note.stdout.lines().any(|line| line.contains("bindings/b")
-            && line.contains("no verdict on the kept proposal: schemas/S is unassessed")),
+        note.stdout.contains("stale        bindings/b"),
         "{}",
         note.stdout
     );
-    s.cmd(&["pull", "doc", "s", "--keep=bindings/b"]).code(4);
+    assert!(
+        note.stdout
+            .contains("openbindings.openapi.schema-reference-ambiguous"),
+        "{}",
+        note.stdout
+    );
     assert_eq!(s.doc(), ambiguous);
 }
 
 #[test]
-fn unmatched_schema_refusal_names_the_source_and_writes_no_keeps() {
+fn retired_keep_selectors_are_rejected_without_writing_either_source() {
     let s = Session::new();
     let source = |row| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[row]}}}});
     let doc = json!({"openbindings":"0.2.0","operations":{},"schemas":{"Item":{"type":"integer"}},"sources":{
@@ -3307,19 +3439,15 @@ fn unmatched_schema_refusal_names_the_source_and_writes_no_keeps() {
         "b":source(json!({"schema":"Item","status":"unmatched"}))
     }}).to_string();
     s.put("doc", &doc);
-    let refused = s.cmd(&["pull", "doc", "--keep=schemas/Item"]).code(2);
-    assert!(
-        refused
-            .stderr
-            .contains("--keep cannot keep schemas/Item for source b: the schema is unmatched"),
-        "{}",
-        refused.stderr
-    );
+    for flag in ["--keep=schemas/Item", "--keep=bindings/b"] {
+        let refused = s.cmd(&["pull", "doc", flag]).code(2);
+        assert!(refused.stderr.contains("--keep"), "{}", refused.stderr);
+    }
     assert_eq!(s.text("doc"), doc);
 }
 
 #[test]
-fn an_incomplete_pull_preserves_a_schema_keep_missing_from_its_report() {
+fn an_incomplete_pull_preserves_legacy_schema_data_missing_from_its_report() {
     let s = Session::new();
     let incomplete = json!({"added":[],"exhaustive":false,"limitation":{"code":"limited","message":"Only part of the source was read."},"existing":[{"binding":"b","status":"current"}]});
     s.put_result(incomplete, json!({}));
@@ -3345,7 +3473,7 @@ fn report_lines_name_entries_and_say_what_is_left() {
     s.put("doc", &d.to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "s"]).code(0).stderr,
-        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  current     schemas/S\nno change; 1 proposal left as it is\nhint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/b keeps it as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  current     schemas/S\nno change; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     let report = json!({"added":[],"exhaustive":true,
         "existing":[{"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"}],
@@ -3814,7 +3942,7 @@ fn proposal_only_doc() -> Value {
 }
 
 #[test]
-fn keep_hints_group_unrecorded_bindings_by_source_and_apply_takes_the_rest() {
+fn named_apply_updates_only_the_selected_binding_without_suppressing_future_drift() {
     let s = Session::new();
     let mut doc = json!({"openbindings":"0.2.0","operations":{},"sources":{},"bindings":{}});
     for (source, keys) in [("one", &["a", "b"][..]), ("two", &["c"][..])] {
@@ -3832,27 +3960,17 @@ fn keep_hints_group_unrecorded_bindings_by_source_and_apply_takes_the_rest() {
         }}});
     }
     s.put("doc", &doc.to_string());
-    let hint_lines = |args: &[&str]| {
-        s.cmd(args)
-            .code(1)
-            .stderr
-            .lines()
-            .filter(|line| line.contains("--keep="))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        hint_lines(&["pull", "doc", "--check"]),
-        [
-            "hint: if you adapted the binding by hand, ob source pull doc one --keep=bindings/<key> keeps it as it is",
-            "hint: if you adapted the binding by hand, ob source pull doc two --keep=bindings/c keeps it as it is",
-        ]
+    let check = s.cmd(&["pull", "doc", "--check"]).code(1);
+    assert!(
+        check.stdout.contains("found 3 stale entries"),
+        "{}",
+        check.stdout
     );
-    let apply = ["pull", "doc", "one", "--apply", "--keep=bindings/a"];
+    assert!(!check.stderr.contains("--keep="));
+    let apply = ["pull", "doc", "one", "--apply=bindings/b"];
     let dry = s.cmd(&[&apply[..], &["--dry-run"]].concat()).code(0);
     assert!(
-        dry.stderr
-            .contains("would apply 1 proposal; would leave 1 binding as kept"),
+        dry.stderr.contains("would apply 1 proposal"),
         "{}",
         dry.stderr
     );
@@ -3862,15 +3980,12 @@ fn keep_hints_group_unrecorded_bindings_by_source_and_apply_takes_the_rest() {
         .code(0)
         .json()["sources"][0];
     assert_eq!(source["appliedProposals"], json!(["bindings/b"]));
-    assert_eq!(
-        source["kept"],
-        json!([{"entry":"bindings/a","matches":true}])
-    );
+    assert!(source.get("kept").is_none());
     let mut stored = s.doc();
     assert_eq!(stored["bindings"]["a"], doc["bindings"]["a"]);
     assert_eq!(stored["bindings"]["b"]["data"], json!({"version":2}));
-    assert!(stored["sources"]["one"]["x-ob-pull"]["kept"]["a"].is_string());
-    // The next release proposes new data for both bindings. Only b lacks a record.
+    assert_eq!(stored["sources"], doc["sources"]);
+    // The next release proposes new data for both bindings.
     for entry in stored["sources"]["one"]["data"]["result"]["report"]["existing"]
         .as_array_mut()
         .unwrap()
@@ -3878,16 +3993,17 @@ fn keep_hints_group_unrecorded_bindings_by_source_and_apply_takes_the_rest() {
         entry["proposal"]["data"]["version"] = json!(3);
     }
     s.put("doc", &stored.to_string());
-    assert_eq!(
-        hint_lines(&["pull", "doc", "one", "--check"]),
-        [
-            "hint: if you adapted the binding by hand, ob source pull doc one --keep=bindings/b keeps it as it is",
-        ]
+    let check = s.cmd(&["pull", "doc", "one", "--check"]).code(1);
+    assert!(
+        check.stdout.contains("found 2 stale entries"),
+        "{}",
+        check.stdout
     );
+    assert!(!check.stderr.contains("--keep="));
 }
 
 #[test]
-fn matching_proposals_can_have_independent_conflict_notices() {
+fn stale_proposals_can_have_independent_conflict_notices() {
     for mixed in [false, true] {
         let s = Session::new();
         let mut doc = proposal_only_doc();
@@ -3899,19 +4015,13 @@ fn matching_proposals_can_have_independent_conflict_notices() {
                 "binding":"pending","status":"unassessed","reasonCode":"delegate.unresolved","message":"No assessment available."
             }));
         }
-        s.put("doc", &doc.to_string());
-        s.cmd(&["pull", "doc", "s", "--keep=bindings/existing"])
-            .code(0);
-        if mixed {
-            s.cmd(&["pull", "doc", "s", "--keep=bindings/pending"])
-                .code(0);
-        }
-        let mut saved = s.doc();
+        doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"existing":"old","pending":"old"}});
+        let mut saved = doc;
         let notices = json!([{"code":"delegate.conflict","message":"The response conflicts with the output."}]);
         saved["sources"]["s"]["data"]["result"]["report"]["existing"][0]["notices"] =
             notices.clone();
         s.put("doc", &saved.to_string());
-        let text = s.cmd(&["pull", "doc", "s", "--check"]).code(0).stdout;
+        let text = s.cmd(&["pull", "doc", "s", "--check"]).code(1).stdout;
         assert!(
             text.contains("The response conflicts with the output."),
             "{text}"
@@ -3920,12 +4030,22 @@ fn matching_proposals_can_have_independent_conflict_notices() {
             !text.contains("nothing stale, unmatched or in conflict"),
             "{text}"
         );
-        assert!(text.contains("1 saved proposal"), "{text}");
-        assert_eq!(text.contains("1 saved observation"), mixed, "{text}");
+        let expected = if mixed {
+            "stale        bindings/existing"
+        } else {
+            "stale       bindings/existing"
+        };
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(
+            text.contains("unassessed   bindings/pending"),
+            mixed,
+            "{text}"
+        );
         let result = s
             .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
-            .code(0)
+            .code(1)
             .json();
+        assert!(result["sources"][0].get("kept").is_none());
         assert_eq!(
             result["sources"][0]["report"]["existing"][0]["notices"],
             notices
@@ -3934,17 +4054,17 @@ fn matching_proposals_can_have_independent_conflict_notices() {
     }
 }
 #[test]
-fn kept_digest_covers_only_the_proposal_and_the_additions_it_needs() {
+fn legacy_data_cannot_suppress_changed_proposals_and_their_required_additions() {
     let s = Session::new();
     let mut doc = proposal_only_doc();
     let result = &mut doc["sources"]["s"]["data"]["result"];
     result["report"]["existing"][0]["proposal"]["data"] = json!({"x":125,"y":true});
     result["additions"]["schemas"]["Only"] = json!({"$ref":"#/schemas/Leaf"});
     result["additions"]["schemas"]["Leaf"] = json!({"type":"integer"});
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"existing":"old"}});
     s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "s", "--keep=existing"]).code(0);
-    doc = s.doc();
-    assert!(doc.get("schemas").is_none());
+    s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(s.doc().get("schemas").is_none());
     let result = &mut doc["sources"]["s"]["data"]["result"];
     result["report"]["existing"][0]["message"] = json!("New wording");
     result["report"]["existing"][0]["change"] = json!("dangerous");
@@ -3954,24 +4074,30 @@ fn kept_digest_covers_only_the_proposal_and_the_additions_it_needs() {
         .replace(r#""x":125,"y":true"#, r#""y":true,"x":1.25e2"#);
     assert_ne!(spelled, doc.to_string());
     s.put("doc", &spelled);
-    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert_eq!(s.text("doc"), spelled);
     doc["sources"]["s"]["data"]["result"]["additions"]["schemas"]["Leaf"]["type"] = json!("string");
     s.put("doc", &doc.to_string());
     s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
-    assert_eq!(
-        s.doc()["sources"]["s"]["x-ob-pull"],
-        doc["sources"]["s"]["x-ob-pull"]
-    );
-    assert!(s.doc()["schemas"].get("Only").is_none());
+    s.cmd(&["pull", "doc", "s", "--apply"]).code(3);
+    assert_eq!(s.doc(), doc);
     // Replay the same offers for an explicit apply.
     s.put("doc", &doc.to_string());
     s.cmd(&["pull", "doc", "s", "--apply=bindings/existing"])
         .code(0);
-    assert!(s.doc()["sources"]["s"].get("x-ob-pull").is_none());
+    let applied = s.doc();
+    assert_eq!(
+        applied["sources"]["s"]["x-ob-pull"],
+        doc["sources"]["s"]["x-ob-pull"]
+    );
+    assert_eq!(applied["schemas"]["Leaf"]["type"], "string");
+    assert_eq!(applied["schemas"]["Only"]["$ref"], "#/schemas/Leaf");
+    assert_eq!(
+        applied["bindings"]["existing"]["data"],
+        json!({"x":125,"y":true})
+    );
     s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "s", "--apply", "--keep=bindings/existing"])
-        .code(0);
+    s.cmd(&["pull", "doc", "s"]).code(0);
     let written = s.doc();
     assert_eq!(written["bindings"]["existing"], doc["bindings"]["existing"]);
     assert!(written["bindings"]["b"].is_object());
@@ -3982,7 +4108,10 @@ fn kept_digest_covers_only_the_proposal_and_the_additions_it_needs() {
     s.cmd(&["pull", "doc", "s", "--check"]).code(0);
     assert_eq!(s.doc(), doc);
     s.cmd(&["pull", "doc", "s"]).code(0);
-    assert!(s.doc()["sources"]["s"].get("x-ob-pull").is_none());
+    assert_eq!(
+        s.doc()["sources"]["s"]["x-ob-pull"],
+        doc["sources"]["s"]["x-ob-pull"]
+    );
 }
 
 #[test]
@@ -3995,7 +4124,7 @@ fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
     let r = s.cmd(&["pull", "doc", "s"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/existing: declares old's output (proposal, non-breaking)\n  added       operations/new, bindings/b\n  added       schemas/Public\nadded 1 operation, 1 schema and 1 binding; 1 proposal left as it is\nhint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/existing keeps it as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  stale       bindings/existing: declares old's output (proposal, non-breaking)\n  added       operations/new, bindings/b\n  added       schemas/Public\nadded 1 operation, 1 schema and 1 binding; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     let schemas: Vec<_> = s.doc()["schemas"]
         .as_object()
@@ -4558,7 +4687,7 @@ fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     // name the command to run, not this one again (STYLE S6).
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: if the target moved, edit the data of bindings/gone to name its new target, then run ob source pull doc s --check\nhint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/b keeps it as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --dry-run --prune previews removal of 1 unmatched binding\n"
+        "s   test@1   read in full\n  stale       bindings/b: new binding data (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: if the target moved, edit the data of bindings/gone to name its new target, then run ob source pull doc s --check\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --dry-run --prune previews removal of 1 unmatched binding\n"
     );
     assert_eq!(r.stdout, "");
     // e2e6-provider C5: the label column is three spaces past the longest
@@ -4652,7 +4781,7 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     );
     assert_eq!(
         r.stderr,
-        "hint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/<key> keeps it as it is\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     // A dry run leaves the proposal it names in the document, where the plain
     // --apply it hints would hold it back; a run that applies it does not
@@ -4698,7 +4827,7 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "hint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/<key> keeps it as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
@@ -5282,14 +5411,13 @@ fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_s
     );
     s.put("doc", &before.to_string());
     let row = "bindings/b: a small change (proposal, non-breaking; compat: incompatible with the current report; report is consumed by cons and carries the alias acme.report)\n";
-    let keep_hints = "hint: if you adapted the binding by hand, ob source pull doc s --keep=bindings/<key> keeps it as it is\n";
     let hint = "hint: ob source pull doc s --apply=bindings/b applies this incompatible change to report\n";
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(r.stdout.contains(row), "{}", r.stdout);
     assert_eq!(
         r.stderr,
         format!(
-            "{keep_hints}{hint}hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
+            "{hint}hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
         )
     );
     let r = s
@@ -5542,7 +5670,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: schemas/Item is contested by a, b; pull a or b with --apply=schemas/Item, which leaves the other stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "warning: schemas/Item is contested by a, b; pull a or b with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -5565,7 +5693,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     s.put("doc", &three.to_string());
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
-        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull a or b or c with --apply=schemas/Item, which leaves each that differs stale\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc a --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc b --keep=schemas/Item keeps it as it is\nhint: if you adapted the schema by hand, ob source pull doc c --keep=schemas/Item keeps it as it is\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull a or b or c with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
         "{}",
         r.stderr
     );
@@ -5615,7 +5743,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     s.put("doc", &doc.to_string());
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
-        r.stderr.ends_with("\nno change; 1 proposal left as it is\nhint: if you adapted the binding by hand, ob source pull doc a --keep=bindings/ba keeps it as it is\nhint: ob source pull doc a --apply applies every proposal, --apply=<entry> the named ones\n"),
+        r.stderr.ends_with("\nno change; 1 proposal left as it is\nhint: ob source pull doc a --apply applies every proposal, --apply=<entry> the named ones\n"),
         "{}",
         r.stderr
     );
@@ -5646,7 +5774,7 @@ fn one_command_is_hinted_once_whatever_asks_for_it() {
     assert_eq!(
         r.stderr,
         format!(
-            "hint: if you adapted the schema by hand, ob source pull doc s --keep=schemas/<key> keeps it as it is\nhint: a pull with --prefix writes every remaining addition of source s under prefixed keys (9 operations and the schemas they need):{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
+            "hint: a pull with --prefix writes every remaining addition of source s under prefixed keys (9 operations and the schemas they need):{PREFIX_HINT}hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
          hint: ob source pull doc s --apply=schemas/Free applies the proposal operations/p and operations/q need; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)\n\
          hint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n\
          hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
@@ -6327,7 +6455,7 @@ fn a_source_of_a_kind_close_to_a_supported_one_gets_its_did_you_mean() {
 }
 
 #[test]
-fn kept_digest_follows_the_offered_schema_and_unchanged_binding_data() {
+fn check_reports_offered_schema_and_declared_references_after_local_edits() {
     let s = Session::new();
     let mut doc = proposal_only_doc();
     let result = &mut doc["sources"]["s"]["data"]["result"];
@@ -6341,63 +6469,82 @@ fn kept_digest_follows_the_offered_schema_and_unchanged_binding_data() {
     // The held and proposed S reach different schemas. The other schemas have
     // no existing row. They are identified by schema references or by the kind.
     doc["schemas"] = json!({"S":{"$ref":"#/schemas/Held"},"Held":{},"Offered":{},"FromData":{}});
-    s.put("doc", &doc.to_string());
-    s.cmd(&["pull", "doc", "s", "--keep=existing"]).code(0);
-    let saved = s.doc();
-    for (key, matches) in [("Held", true), ("Offered", false), ("FromData", false)] {
-        let mut changed = saved.clone();
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"existing":"old"}});
+    for key in ["Held", "Offered", "FromData"] {
+        let mut changed = doc.clone();
         changed["schemas"][key]["title"] = json!("edited");
         s.put("doc", &changed.to_string());
-        // The bound operation does not reach S in the held document.
+        let check = s
+            .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+            .code(1)
+            .json();
+        let row = &check["sources"][0];
+        assert!(row.get("kept").is_none());
         assert_eq!(
-            s.cmd(&["pull", "doc", "s", "--check", "-F", "json"])
-                .code(i32::from(!matches))
-                .json()["sources"][0]["kept"][0]["matches"],
-            matches
+            row["report"]["existing"],
+            doc["sources"]["s"]["data"]["result"]["report"]["existing"]
         );
+        assert_eq!(s.doc(), changed);
     }
 }
 
 #[test]
-fn kept_replacement_data_follows_declared_uses_and_held_references() {
+fn replacement_data_uses_the_current_additions_and_preserves_held_references() {
     let s = Session::new();
-    let doc = json!({"openbindings":"0.2.0","operations":{"old":{}},
+    let mut doc = json!({"openbindings":"0.2.0","operations":{"old":{}},
         "bindings":{"b":{"operation":"old","source":"s","data":"before"}},
         "schemas":{"Existing":{},"Unrelated":{}},
         "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{"schemas":{"Added":{}}},
             "report":{"exhaustive":true,"added":[],"existing":[{"binding":"b","status":"stale",
                 "change":"dangerous","references":["schemas/Existing"],
                 "proposal":{"data":"after","uses":["schemas/Added"]}}]}}}}}});
-    s.put("doc", &doc.to_string());
-    let check = |code| {
-        s.cmd(&["pull", "doc", "s", "--check", "-F", "json"])
-            .code(code)
-            .json()["sources"][0]["kept"][0]["matches"]
-            .clone()
-    };
-    s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
-    let saved = s.doc();
-    assert_eq!(check(0), true);
-    for (path, matches) in [
-        ("/schemas/Unrelated", true),
-        ("/schemas/Existing", false),
-        ("/sources/s/data/result/additions/schemas/Added", false),
-    ] {
-        let mut changed = saved.clone();
-        *changed.pointer_mut(path).unwrap() = json!({"type":"integer"});
+    doc["sources"]["s"]["x-ob-pull"] = json!({"kept":{"b":"old"}});
+    let apply = |changed: &Value| {
         s.put("doc", &changed.to_string());
-        assert_eq!(check(i32::from(!matches)), matches, "{path}");
+        let check = s
+            .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+            .code(1)
+            .json();
+        let row = &check["sources"][0];
+        assert!(row.get("kept").is_none());
+        assert_eq!(
+            row["report"]["existing"],
+            changed["sources"]["s"]["data"]["result"]["report"]["existing"]
+        );
+        s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+        let written = s.doc();
+        assert_eq!(written["sources"], changed["sources"]);
+        assert_eq!(
+            written["schemas"]["Existing"],
+            changed["schemas"]["Existing"]
+        );
+        assert_eq!(
+            written["schemas"]["Unrelated"],
+            changed["schemas"]["Unrelated"]
+        );
+        written
+    };
+    for path in [
+        "/schemas/Unrelated",
+        "/schemas/Existing",
+        "/sources/s/data/result/additions/schemas/Added",
+    ] {
+        let mut changed = doc.clone();
+        *changed.pointer_mut(path).unwrap() = json!({"type":"integer"});
+        let written = apply(&changed);
+        assert_eq!(written["bindings"]["b"]["data"], "after");
+        assert_eq!(
+            written["schemas"]["Added"],
+            changed["sources"]["s"]["data"]["result"]["additions"]["schemas"]["Added"]
+        );
     }
-
-    let mut removed = saved;
-    removed["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"] =
+    doc["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"] =
         json!({"remove":["data"]});
-    s.put("doc", &removed.to_string());
-    s.cmd(&["pull", "doc", "s", "--keep=b"]).code(0);
-    removed = s.doc();
-    removed["schemas"]["Existing"] = json!({"type":"integer"});
-    s.put("doc", &removed.to_string());
-    assert_eq!(check(0), true);
+    doc["sources"]["s"]["data"]["result"]["additions"] = json!({});
+    doc["schemas"]["Existing"] = json!({"type":"integer"});
+    let removed = apply(&doc);
+    assert!(removed["bindings"]["b"].get("data").is_none());
+    assert_eq!(removed["schemas"], doc["schemas"]);
 }
 
 #[test]

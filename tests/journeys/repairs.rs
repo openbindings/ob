@@ -1112,10 +1112,9 @@ fn a_nullable_reference_repair_keeps_the_schema_at_its_use() {
         "anyOf":[{"$ref":"#/schemas/Planet"},{"type":"null"}]
     });
     j.file(DOC, doc.to_string());
-    j.run(
-        &["source", "pull", DOC, "kiln", "--keep=schemas/Satellite"],
-        0,
-    );
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+        .says(&["schemas/Satellite"]);
+    assert_eq!(j.obi(), doc);
     host.expect(wire(), json_reply(&value));
     let repaired = call(&j, "read", &[], 0);
     assert_eq!(repaired.json(), value);
@@ -1229,7 +1228,6 @@ fn a_reference_to_a_container_does_not_explain_its_members() {
         let report = call(&j, op, &[], 0);
         assert_eq!(report.json(), value);
         assert!(!report.err.contains("warning:"));
-        let keep = format!("--keep=schemas/{schema}");
         j.run(
             &[
                 "validate",
@@ -1246,7 +1244,9 @@ fn a_reference_to_a_container_does_not_explain_its_members() {
         let admitted = if wrong_type { "integer" } else { "null" };
         repaired["schemas"][schema]["properties"][member]["type"] = json!(["string", admitted]);
         j.file(DOC, repaired.to_string());
-        j.run(&["source", "pull", DOC, "kiln", &keep], 0);
+        j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+            .says(&[&format!("schemas/{schema}")]);
+        assert_eq!(j.obi(), repaired);
         host.expect(wire(), json_reply(&value));
         let after = call(&j, op, &[], 0);
         assert_eq!(after.json(), value);

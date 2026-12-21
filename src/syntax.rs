@@ -226,30 +226,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("--add requires exactly one source key");
             }
             let apply = values(m, "apply");
-            for entry in values(m, "keep") {
-                if on(m, "check") {
-                    return usage("--keep cannot be used with --check");
-                }
-                let schema = entry.strip_prefix("schemas/");
-                let key =
-                    schema.unwrap_or_else(|| entry.strip_prefix("bindings/").unwrap_or(entry));
-                if !openbindings::is_valid_name(key) {
-                    return usage(
-                        "--keep takes a binding key (with or without bindings/) or schemas/<key>",
-                    );
-                }
-                if schema.is_some() && apply.contains(&entry) {
-                    return usage("--keep cannot name the same schema as --apply");
-                }
-                if schema.is_none()
-                    && apply
-                        .iter()
-                        .chain(values(m, "add").iter())
-                        .any(|v| v.strip_prefix("bindings/").unwrap_or(v) == key)
-                {
-                    return usage("--keep cannot name the same binding as --apply or --add");
-                }
-            }
             if on(m, "check")
                 && (!apply.is_empty() || present(m, "add") || on(m, "prune") || on(m, "dry-run"))
             {

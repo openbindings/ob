@@ -99,7 +99,7 @@ are in ob's source repository (https://github.com/openbindings/ob),
 under schemas/reports/1.
 
 Members copied from a document keep their original presence. Each report
-schema says which fields are required. Optional lists such as kept and
+schema says which fields are required. Optional lists such as
 passedUnassessed in a pull report are omitted when empty. In a document
 that does not conform, an entry whose shape is wrong appears with
 unreadable: true and its location, in place of the facts ob cannot read.

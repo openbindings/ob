@@ -949,7 +949,7 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     let add = page_text(&["source", "add"]);
     assert!(add.contains("--replace --check &&\n"));
     assert!(help::rows(&add).iter().any(|row| row.0 == "--check"));
-    assert!(pull.contains("--check shows what a pull would do without writing"));
+    assert!(pull.contains("Use --dry-run to preview the combined edit in source order"));
     for page in ["exit-codes", "pulling-sources"] {
         let prose = topic(page)
             .unwrap()

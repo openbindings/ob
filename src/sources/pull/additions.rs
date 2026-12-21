@@ -72,10 +72,8 @@ impl Additions {
                 .position(|prefix| id.starts_with(prefix));
             (map, order.get(id).copied().unwrap_or(usize::MAX))
         });
-        let take_all = selected.is_empty()
-            && (many(m, "keep").is_empty() || apply.contains(&""))
-            && !flag(m, "prune")
-            && apply.iter().all(|entry| entry.is_empty());
+        let take_all =
+            selected.is_empty() && !flag(m, "prune") && apply.iter().all(|entry| entry.is_empty());
         let mut found = BTreeSet::new();
         // A binding the pull finds current is what --add asks for, already
         // there, so naming it adds nothing and is no error (R5). Any other
@@ -381,10 +379,11 @@ fn held_back(
         let bindings = SourceBindings::new(report, operations);
         let reach = Reach::of(full).ok();
         proposals.retain(|p| {
-            !p.label.starts_with("schemas/")
-                || reach
+            p.label.strip_prefix("schemas/").is_none_or(|key| {
+                reach
                     .as_ref()
-                    .is_some_and(|r| bindings.reaches(&p.label, r))
+                    .is_some_and(|r| bindings.reaches_schema(key, r))
+            })
         });
     }
     let mut groups: Vec<(Option<&str>, Vec<String>)> = Vec::new();
@@ -418,9 +417,9 @@ fn held_back(
                 ("conflicts hold", "them", "their bindings")
             };
             let held = report::few(&held);
-            match entry {
-                Some(entry) => format!(
-                    "{subject} back {held} until --apply={entry} settles {it}; --add {its} in a second run"
+            match entry.and_then(apply_option) {
+                Some(option) => format!(
+                    "{subject} back {held} until {option} settles {it}; --add {its} in a second run"
                 ),
                 None => format!(
                     "{subject} back {held}, which {} shows how to settle; --add {its} in a second run",
@@ -484,13 +483,11 @@ fn prefixed_add(
             }
         }
     }
-    for option in ["apply", "keep"] {
-        for name in many(m, option) {
-            options.push_str(&format!(" --{option}"));
-            if !name.is_empty() {
-                options.push('=');
-                options.push_str(&text::shell(name));
-            }
+    for name in many(m, "apply") {
+        options.push_str(" --apply");
+        if !name.is_empty() {
+            options.push('=');
+            options.push_str(&text::shell(name));
         }
     }
     for option in ["prune", "check", "dry-run", "yes", "quiet"] {

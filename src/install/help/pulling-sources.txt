@@ -22,7 +22,7 @@ What pull writes, and what it leaves to you:
     --add applies only the addition it names, by binding key, with or without
     bindings/ (createTask.httpApi), with the operation and schemas it needs, and
     lists the rest as what a pull would add; it takes one <key>. With
-    --apply=<entry>, --prune, or --keep without plain --apply, additions wait
+    --apply=<entry> or --prune without plain --apply, additions wait
     unless --add names them or an applied proposal needs them. Once --apply
     settles a conflict, a second run can name its binding with --add. A
     schema the source offers only for a proposal comes with it, and an
@@ -37,7 +37,7 @@ What pull writes, and what it leaves to you:
     breaking (a caller that satisfied the old input or relied on the old
     output may fail), dangerous (a caller may fail depending on how it was
     written, or the kind cannot classify the change) or non-breaking.
-    Plain --apply skips kept entries and source data. Use --apply=<entry>
+    Plain --apply skips source data. Use --apply=<entry>
     for a breaking output change, removal or incompatible output. If ob
     cannot verify output compatibility, review the change and name it too.
     Shared operations also require this for breaking or dangerous proposals,
@@ -83,41 +83,37 @@ own schema rejects gets a warning, not a refusal. Pull is one way to author
 bindings. When it adds or proposes nothing for an operation, read the reasons
 it reports. You may still be able to bind an existing operation in your editor.
 
-Keeping a binding or schema
+Reviewing a pull
 
-If the publisher's description of an output is wrong, edit the operation's
-output and use --keep=bindings/<key> or --keep=<key>. For an adapted named
-schema, use --keep=schemas/<key> for each source whose proposal you keep.
-The source's x-ob-pull has kept for bindings and keptSchemas for schemas.
-An observation match says "kept, not assessed". For OpenAPI maps, changed
-request or reply declarations or an older keep can reopen review.
-The --keep option exits 3 for a target confirmed missing in
-an exhaustive pull or a binding through which the kind refuses every call.
-Use --apply=bindings/<key> to take a repair. --keep exits 4 when it cannot
-trace the proposed schemas. An unmatched or missing entry, including an
-unmatched entry in a partial pull, gives exit 2, as do invalid names and
---keep with --check. Use --keep, --apply=<entry> or --add once per entry.
+Pull compares the current document with the supplied descriptions. A URL
+does not establish that two descriptions represent the same service. A
+difference alone cannot tell you which side changed. A reused operation
+may have been added earlier in this command. Review the proposed mapping.
 
-Plain --apply leaves a kept entry in place even when its proposal changes.
-Current entries need no record. Preview a keep with --dry-run.
-Use --apply=<entry> to take it and clear its record. A writing pull clears
-keeps of current entries, pruned bindings and entries a check warns about:
-missing entries, moved bindings and schemas absent from a complete pull.
+Use --check to assess each source against the input document. Use --dry-run
+to preview the combined edit. Earlier additions can affect later sources.
+Leave authored entries untouched by declining a proposal. Use --apply=<entry>
+for each change you accept and --add for selected new bindings.
 
---check writes nothing. Use -q for the exit status alone. Exit 1 means a stale
-entry without a matching keep record, a confirmed missing target in an
-exhaustive pull, another unmatched entry in a complete pull, an unusable
-binding, or a conflict over what the source's bindings reach. A complete pull is
-exhaustive, with no implementation-unsupported omission and no unassessed entry.
-Review changed proposals and observations before keeping again, including after
-an upgrade. Additions and stale schemas outside the bindings' reach pass.
+The retired --keep option is a usage error. Checks report discrepancies
+each time. Old kept and keptSchemas fields in x-ob-pull remain in the
+document as opaque data. Bulk --apply refuses while either field exists.
+Use named applies or review and remove those fields in your editor.
+The prefix setting still controls the naming of additions.
+
+--check writes nothing. Use -q for the exit status alone. Exit 1 means a
+stale entry in scope, a confirmed missing target in an exhaustive pull,
+another unmatched entry in a complete pull, an unusable binding, or a
+conflict over what the source's bindings reach. A complete pull is exhaustive,
+with no implementation-unsupported omission and no unassessed entry.
+Additions and stale schemas outside the bindings' reach pass.
 
 A binding passes with a note if every assessed part is current
 (judgedPartsCurrent). OpenAPI can judge around an unread schema. Other
-unassessed entries without a keep and unmatched entries in a partial pull
+unassessed entries and unmatched entries in a partial pull
 give exit 4. For example, OpenAPI can report an unmatched target-absent row
 for POST /notes while another Path Item is unread. For that row --check
-gives exit 4 and --keep gives exit 2. Any failure takes precedence (exit 1).
+gives exit 4. Any failure takes precedence (exit 1).
 
 --check compares operations, schemas and binding data using the stored
 source data. To preview a newer description, run the re-add command the
@@ -142,8 +138,7 @@ reportAfterApply (the pull after --apply) and skipped with its code.
 compatibility assesses each proposal alone. For bulk holds, jointReview
 names the entry, reason and operation when known. A failed preview gives
 preview-unavailable. requiredResources and remedy.target keep exact URIs.
-Pull and --check show notices by row and count repeated omissions. kept
-lists matches, including the note "kept, not assessed" for observations.
+Pull and --check show notices by row and count repeated omissions.
 passedUnassessed lists bindings that pass with a note. missingTargets
 lists confirmed missing targets and why.
 

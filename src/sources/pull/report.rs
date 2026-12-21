@@ -104,18 +104,7 @@ pub(super) fn render(
                 },
                 &hints,
             );
-            let entries = entries(
-                p,
-                mode,
-                bare_apply,
-                selected_adds,
-                selective,
-                &explained,
-                |entry| {
-                    row.explain(SourceFinding::KeptObservation(entry), &hints)
-                        .sentence
-                },
-            );
+            let entries = entries(p, mode, selected_adds, selective, &explained);
             Some((entries, hints, explained))
         })
         .collect();
@@ -157,8 +146,7 @@ pub(super) fn render(
         refresh: prior.is_none(),
         ..Steps::default()
     };
-    // Offer the operation repair before any source's keep hints, and say how
-    // to retarget a binding before any hint that prunes it.
+    // Offer retargeting before pruning.
     for (row, rendered) in rows.iter().zip(&reports) {
         let (Some(p), Some((_, commands, _))) = (&row.pulled, rendered) else {
             continue;
@@ -187,43 +175,6 @@ pub(super) fn render(
     }
     let mut prefix_reach = None;
     for (row, report_rows) in rows.iter().zip(reports) {
-        for (entry, key) in &row.records.orphaned {
-            if mode.written()
-                && doc
-                    .value()
-                    .get("sources")
-                    .and_then(|s| s.get(&row.key))
-                    .and_then(|s| s.get(PULL_SETTINGS)?.get(entry.namespace())?.get(key))
-                    .is_none()
-            {
-                continue;
-            }
-            let missing = match entry {
-                kept::Entry::Binding => "no binding of that source",
-                kept::Entry::Schema => "no schema in the document",
-            };
-            notes.warn(format!(
-                "source {} has a kept record for {}, which is {missing}; a writing pull clears the record",
-                text::visible(&row.key),
-                text::visible(key)
-            ));
-        }
-        if !mode.written() {
-            for key in &row.records.unreported_schemas {
-                notes.warn(format!(
-                    "source {} no longer reports schemas/{}; a writing pull clears its kept record",
-                    text::visible(&row.key),
-                    text::visible(key)
-                ));
-            }
-            for (entry, key) in &row.records.current {
-                notes.warn(format!(
-                    "{}/{} is current. Its kept record for source {} is no longer needed. A writing pull clears it",
-                    entry.map(), text::visible(key), text::visible(&row.key)
-                ));
-            }
-        }
-        totals.cleared += row.records.cleared;
         let mut fields = vec![
             ("source", Json::string(&row.key)),
             ("kind", Json::string(&row.kind)),
@@ -282,7 +233,7 @@ pub(super) fn render(
                     text::visible(detail)
                 )?;
             }
-            totals.add(p, mode, bare_apply);
+            totals.add(p, mode);
             if mode == Mode::Check {
                 let repairs = prefixed_binding_hints(
                     doc,
@@ -304,20 +255,6 @@ pub(super) fn render(
                 }
             }
             let has_bundle = explained.warning.is_some();
-            for (label, comparison) in &p.kept {
-                if matches!(comparison, Comparison::Observation(false))
-                    && let Some(name) = label.strip_prefix("bindings/")
-                    && let Some(operation) = doc
-                        .value()
-                        .get("bindings")
-                        .and_then(|b| b.get(name)?.get("operation")?.as_str())
-                {
-                    notes.warn(format!(
-                        "review operations/{} through {}. The observation differs from the one kept. Pull cannot assess this binding or verify its mapping",
-                        text::visible(&operation), text::visible(label)
-                    ));
-                }
-            }
             warnings(
                 &mut notes,
                 row,
@@ -335,92 +272,6 @@ pub(super) fn render(
                 notes.hint(hint);
             }
             steps.collect(doc, row, p, m, mode, has_bundle);
-            if many(m, "apply").is_empty() && many(m, "add").is_empty() && !flag(m, "prune") {
-                let mut bindings = p
-                    .proposals
-                    .iter()
-                    .map(|q| q.label.as_str())
-                    .filter(|label| {
-                        label.starts_with("bindings/")
-                            && !p.kept.contains_key(*label)
-                            && !p.keep_problems.contains_key(*label)
-                    });
-                if let Some(first) = bindings.next() {
-                    let entry = if bindings.next().is_some() {
-                        "bindings/<key>"
-                    } else {
-                        first
-                    };
-                    notes.hint(format!(
-                        "if you adapted the binding by hand, ob source pull {} {} --keep={entry} keeps it as it is",
-                        hint_document(one(m, "obi")),
-                        text::shell(&row.key),
-                    ));
-                }
-                let mut schemas = p
-                    .proposals
-                    .iter()
-                    .map(|q| q.label.as_str())
-                    .filter(|label| {
-                        label.starts_with("schemas/")
-                            && (mode != Mode::Check || !p.outside(label))
-                            && !p.kept.contains_key(*label)
-                    });
-                if let Some(first) = schemas.next() {
-                    let entry = if schemas.next().is_some() {
-                        "schemas/<key>"
-                    } else {
-                        first
-                    };
-                    notes.hint(format!(
-                        "if you adapted the schema by hand, ob source pull {} {} --keep={entry} keeps it as it is",
-                        hint_document(one(m, "obi")),
-                        text::shell(&row.key),
-                    ));
-                }
-                let unassessed: Vec<_> = p
-                    .report
-                    .existing()
-                    .into_iter()
-                    .flatten()
-                    .filter(|e| e.status() == ExistingStatus::Unassessed)
-                    .filter_map(|e| {
-                        let (map, key) = proposal::target(&e);
-                        let needs_review = match kept_match(p, &e) {
-                            Some(Comparison::Observation(matches)) => !matches,
-                            _ => !binding_judged_parts_current(&e),
-                        };
-                        if !matches!(map, "bindings" | "schemas")
-                            || keep_problem(p, &e).is_some()
-                            || !needs_review
-                        {
-                            return None;
-                        }
-                        Some((map, key))
-                    })
-                    .collect();
-                for map in ["bindings", "schemas"] {
-                    let mut names = unassessed.iter().filter(|(kind, _)| *kind == map);
-                    let Some((_, first)) = names.next() else {
-                        continue;
-                    };
-                    let key = if names.next().is_some() {
-                        "<key>"
-                    } else {
-                        first
-                    };
-                    let entry = format!("{map}/{key}");
-                    let command = hints.pull(&format!(" --keep={entry}"));
-                    let noun = if map == "bindings" {
-                        "binding"
-                    } else {
-                        "schema"
-                    };
-                    notes.hint(format!(
-                        "after reviewing an unassessed {noun}, {command} records the pull's observation for later checks"
-                    ));
-                }
-            }
             let mut key_collision = false;
             let mut shown_remedies = BTreeSet::new();
             for loss in latest(p).omitted().into_iter().flatten() {
@@ -490,7 +341,7 @@ pub(super) fn render(
             hint_document(one(m, "obi"))
         ));
     }
-    steps.write(&mut notes, m, replacement_preview);
+    steps.write(&mut notes, m, replacement_preview, has_legacy_records(doc));
     // With nothing to check, a check says no more than that.
     let mut summary = if rows.is_empty() && mode == Mode::Check {
         String::new()
@@ -912,14 +763,18 @@ impl Contest {
             [source] => format!("{label} is contested by another proposal of {source}"),
             _ => format!("{label} is contested by {}", sources.join(", ")),
         };
-        if sources.len() == 1 {
+        let Some(option) = apply_option(label).filter(|_| sources.len() > 1) else {
             return format!("{warning}; make the change you choose in your editor");
-        }
+        };
         let route = if label.starts_with("schemas/") {
             if self.apply.is_empty() {
                 return warning;
             }
-            self.apply.into_iter().collect::<Vec<_>>().join(" or ")
+            self.apply
+                .iter()
+                .map(|key| text::shell(key))
+                .collect::<Vec<_>>()
+                .join(" or ")
         } else {
             "one source".to_owned()
         };
@@ -929,7 +784,7 @@ impl Contest {
             "each that differs"
         };
         warning.push_str(&format!(
-            "; pull {route} with --apply={label}, which leaves {stale} stale"
+            "; pull {route} with {option}, which leaves {stale} stale"
         ));
         warning
     }
@@ -941,9 +796,7 @@ fn contests(rows: &[Row]) -> BTreeMap<String, Contest> {
     for row in rows {
         let Some(p) = &row.pulled else { continue };
         for item in &p.proposals {
-            if item.contested.is_empty()
-                || matches!(p.kept.get(&item.label), Some(Comparison::Known(true)))
-            {
+            if item.contested.is_empty() {
                 continue;
             }
             let contest = contests.entry(item.label.clone()).or_default();
@@ -1063,11 +916,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             .existing()
             .into_iter()
             .flatten()
-            .filter(|e| {
-                binding_judged_parts_current(e)
-                    && kept_match(p, e).is_none()
-                    && keep_problem(p, e).is_none()
-            })
+            .filter(|e| binding_judged_parts_current(e) && binding_problem(p, e).is_none())
             .map(|entry| format!("bindings/{}", proposal::target(&entry).1))
             .collect();
         if !passed.is_empty() {
@@ -1102,7 +951,7 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             continue;
         }
         let problems: Vec<_> = p
-            .keep_problems
+            .binding_problems
             .iter()
             .filter(|(_, problem)| problem.missing_target() == missing_target)
             .map(|(entry, problem)| {
@@ -1117,24 +966,6 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             fields.push((member, Json::Array(problems)));
         }
     }
-    let kept: Vec<_> = kept_proposals(p)
-        .map(|(label, matches)| {
-            let mut fields = vec![("entry", Json::string(label))];
-            fields.push(match matches {
-                Comparison::Known(value) | Comparison::Observation(value) => {
-                    ("matches", Json::Bool(*value))
-                }
-                Comparison::Unknown(reason) => ("reason", Json::string(reason)),
-            });
-            if let Comparison::Observation(true) = matches {
-                fields.push(("note", Json::string("kept, not assessed")));
-            }
-            Json::Object(fields)
-        })
-        .collect();
-    if !kept.is_empty() {
-        fields.push(("kept", Json::Array(kept)));
-    }
     if let Some(after) = &p.after {
         fields.push((
             "reportAfterApply",
@@ -1142,12 +973,6 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
         ));
     }
     fields
-}
-/// The keep records still in force after any named proposals were applied.
-fn kept_proposals(p: &Pulled) -> impl Iterator<Item = (&String, &Comparison)> {
-    p.kept
-        .iter()
-        .filter(|(label, _)| !p.applied.contains(label))
 }
 pub(super) fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static str {
     use openbindings_schema_comparison::Verdict;
@@ -1268,11 +1093,9 @@ fn label_width<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> usize {
 fn entries(
     p: &Pulled,
     mode: Mode,
-    bare_apply: bool,
     selective_add: bool,
     selective: bool,
     explanation: &FindingExplanation,
-    kept_observation: impl Fn(&ExistingEntry) -> Option<String>,
 ) -> Vec<Entry> {
     let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
@@ -1383,7 +1206,7 @@ fn entries(
         for entry in existing.iter().filter(|e| e.status() == status) {
             // Applied entries already have a row above. Their old notices
             // describe the binding before the change.
-            let Some(row) = existing_entry(p, entry, mode, bare_apply, &kept_observation) else {
+            let Some(row) = existing_entry(p, entry, mode) else {
                 continue;
             };
             if row.0 == "current" {
@@ -1574,13 +1397,7 @@ fn what_changed(p: &Pulled, e: &ExistingEntry, label: &str) -> String {
         .unwrap_or_default()
 }
 /// Each entry is named by its label, `<map>/<key>`, the name --apply takes.
-fn existing_entry(
-    p: &Pulled,
-    e: &ExistingEntry,
-    mode: Mode,
-    bare_apply: bool,
-    kept_observation: impl FnOnce(&ExistingEntry) -> Option<String>,
-) -> Option<Entry> {
+fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
     if p.applied.contains(&label) {
@@ -1594,18 +1411,11 @@ fn existing_entry(
         };
         return Some((verb, label));
     }
-    if e.status() == ExistingStatus::Current && keep_problem(p, e).is_none() {
+    if e.status() == ExistingStatus::Current && binding_problem(p, e).is_none() {
         return Some(("current", label));
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
-    let kept = p.kept.get(&label);
-    let change = if matches!(kept, Some(Comparison::Observation(true)))
-        && let Some(message) = kept_observation(e)
-    {
-        format!(": {}", text::visible(&message))
-    } else {
-        what_changed(p, e, &label)
-    };
+    let change = what_changed(p, e, &label);
     let mut detail = format!("{label}{change}");
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!(" (proposal, {judged}"));
@@ -1615,8 +1425,10 @@ fn existing_entry(
         }
         // A source entry's proposal waits for its own --apply=<entry>
         // whatever its class, and its row says so (choice 79).
-        if let Some((Risk::Source { .. }, _)) = proposal.and_then(ProposalEdit::held) {
-            detail.push_str(&format!("; only --apply={label} applies it"));
+        if let Some((Risk::Source { .. }, _)) = proposal.and_then(ProposalEdit::held)
+            && let Some(option) = apply_option(&label)
+        {
+            detail.push_str(&format!("; only {option} applies it"));
         }
         detail.push(')');
     }
@@ -1631,7 +1443,7 @@ fn existing_entry(
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    if let Some(problem) = p.keep_problems.get(&label) {
+    if let Some(problem) = p.binding_problems.get(&label) {
         if e.reason_code().and_then(|code| code.as_str()).as_deref() != Some(&problem.code)
             && !e
                 .notices()
@@ -1644,45 +1456,10 @@ fn existing_entry(
         if !problem.missing_target() {
             return Some(("unusable", detail));
         }
-    } else if mode == Mode::Check && binding_judged_parts_current(e) && !p.kept.contains_key(&label)
-    {
+    } else if mode == Mode::Check && binding_judged_parts_current(e) {
         detail.push_str("; check passes for this binding");
     }
-    let Some(matches) = kept else {
-        return Some((e.status().as_str(), detail));
-    };
-    let status = match matches {
-        Comparison::Observation(true) => return Some(("kept, not assessed", detail)),
-        Comparison::Observation(false) => {
-            detail.push_str("; the pull's observation differs from the one kept");
-            return Some(("stale", detail));
-        }
-        Comparison::Known(true) => {
-            detail.push_str("; the proposal matches the one kept");
-            "kept"
-        }
-        Comparison::Known(false) => {
-            let noun = if map == "bindings" {
-                "binding"
-            } else {
-                "schema"
-            };
-            detail.push_str(&format!(
-                "; the source proposes something else since the {noun} was kept"
-            ));
-            "stale"
-        }
-        Comparison::Unknown(reason) => {
-            detail.push_str(&format!("; no verdict on the kept proposal: {reason}"));
-            "no verdict"
-        }
-    };
-    let status = match (bare_apply, mode) {
-        (true, Mode::Dry) => "would leave as kept",
-        (true, _) => "left as kept",
-        _ => status,
-    };
-    Some((status, detail))
+    Some((e.status().as_str(), detail))
 }
 /// The kind's class for a proposal and, when ob compat's profile finds an
 /// operation it changes incompatible, that verdict beside it, so the two
@@ -1762,12 +1539,6 @@ struct Totals {
     /// Proposals not applied.
     left: usize,
     stale: usize,
-    kept_bindings: usize,
-    kept_schemas: usize,
-    matched_observations: usize,
-    kept_without_verdict: usize,
-    kept_schema_without_verdict: bool,
-    cleared: usize,
     unmatched: usize,
     /// Whether an unmatched entry is something other than a binding.
     unmatched_other: bool,
@@ -1786,15 +1557,7 @@ struct Totals {
     skipped: usize,
 }
 impl Totals {
-    fn count_kept(&mut self, schema: bool) {
-        if schema {
-            self.kept_schemas += 1;
-        } else {
-            self.kept_bindings += 1;
-        }
-    }
-
-    fn add(&mut self, p: &Pulled, mode: Mode, bare_apply: bool) {
+    fn add(&mut self, p: &Pulled, mode: Mode) {
         self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
             *total += n;
@@ -1810,21 +1573,11 @@ impl Totals {
             }
         }
         self.pruned += p.pruned.len();
-        let mut kept = 0;
-        for (label, matches) in kept_proposals(p) {
-            if (mode != Mode::Check || !p.outside(label))
-                && !matches!(matches, Comparison::Observation(_))
-                && (bare_apply || matches!(matches, Comparison::Known(true)))
-            {
-                self.count_kept(label.starts_with("schemas/"));
-                kept += 1;
-            }
-        }
-        self.left += p.proposals.len() - p.applied.len() - kept;
+        self.left += p.proposals.len() - p.applied.len();
         self.outside_schemas += p.outside_schemas.len();
         for e in p.report.existing().into_iter().flatten() {
             let (map, key) = proposal::target(&e);
-            if let Some(problem) = keep_problem(p, &e) {
+            if let Some(problem) = binding_problem(p, &e) {
                 if !problem.missing_target() {
                     if !p.pruned.contains(&key) && !p.applied.contains(&format!("bindings/{key}")) {
                         self.unusable += 1;
@@ -1846,26 +1599,12 @@ impl Totals {
                     if mode == Mode::Check
                         && map == "schemas"
                         && p.outside_schemas.contains(&key) => {}
-                ExistingStatus::Stale => match super::kept_match(p, &e) {
-                    Some(Comparison::Known(true)) => {}
-                    Some(Comparison::Unknown(_)) => {
-                        self.kept_without_verdict += 1;
-                        self.kept_schema_without_verdict |= map == "schemas";
-                    }
-                    _ => self.stale += 1,
-                },
+                ExistingStatus::Stale => self.stale += 1,
                 ExistingStatus::Unmatched if !(map == "bindings" && p.pruned.contains(&key)) => {
                     self.unmatched += 1;
                     self.unmatched_other |= map != "bindings";
                 }
-                ExistingStatus::Unassessed => match super::kept_match(p, &e) {
-                    Some(Comparison::Observation(true)) => {
-                        self.matched_observations += 1;
-                        self.count_kept(map == "schemas");
-                    }
-                    Some(Comparison::Observation(false)) => self.stale += 1,
-                    _ => self.unassessed += 1,
-                },
+                ExistingStatus::Unassessed => self.unassessed += 1,
                 _ => {}
             }
         }
@@ -1886,7 +1625,6 @@ impl Totals {
     /// pull would add.
     fn line(&self, mode: Mode, bare_apply: bool) -> String {
         let count = crate::documents::count;
-        let kept = self.kept_bindings + self.kept_schemas;
         let mut left = Vec::new();
         if mode != Mode::Check && self.left > 0 {
             let why = match self.left {
@@ -1927,17 +1665,6 @@ impl Totals {
         let unassessed = (self.unassessed > 0).then(|| entries(self.unassessed, "unassessed"));
         let conflicts = (self.conflicts > 0).then(|| count(self.conflicts, "conflict"));
         if mode == Mode::Check {
-            if self.kept_without_verdict > 0 {
-                let noun = if self.kept_schema_without_verdict {
-                    "kept entry"
-                } else {
-                    "kept binding"
-                };
-                found.push(format!(
-                    "{} without a verdict",
-                    count(self.kept_without_verdict, noun)
-                ));
-            }
             found.extend(unmatched.into_iter().chain(unassessed).chain(conflicts));
         } else {
             left.extend(unmatched.map(|u| format!("{u} left")));
@@ -1958,16 +1685,6 @@ impl Totals {
                 // A check that read no source found nothing out (STYLE S7).
                 parts.push(if self.read == 0 {
                     "checked nothing".to_owned()
-                } else if found.is_empty() && kept > 0 {
-                    // A matching proposal or observation can still carry a conflict notice.
-                    let mut matched = Vec::new();
-                    if self.matched_observations > 0 {
-                        matched.push(count(self.matched_observations, "saved observation"));
-                    }
-                    if kept > self.matched_observations {
-                        matched.push(count(kept - self.matched_observations, "saved proposal"));
-                    }
-                    format!("{} matched", series(&matched))
                 } else if found.is_empty() {
                     "found nothing stale, unmatched or in conflict".to_owned()
                 } else {
@@ -2016,35 +1733,11 @@ impl Totals {
                         count(self.pruned, "binding")
                     ));
                 }
-                if parts.is_empty() && kept == 0 && self.cleared == 0 {
+                if parts.is_empty() {
                     parts.push("no change".into());
                 }
                 parts.extend(left);
             }
-        }
-        if kept > 0 {
-            parts.push(if bare_apply {
-                let verb = Tense::of(!mode.written()).verb(("leave", "left"));
-                let kinds: Vec<_> = [
-                    (self.kept_bindings, "binding"),
-                    (self.kept_schemas, "schema"),
-                ]
-                .into_iter()
-                .filter(|(n, _)| *n > 0)
-                .map(|(n, noun)| count(n, noun))
-                .collect();
-                format!("{verb} {} as kept", series(&kinds))
-            } else {
-                entries(kept, "kept")
-            });
-        }
-        if self.cleared > 0 {
-            let tense = Tense::of(!mode.written());
-            parts.push(format!(
-                "{} {}",
-                tense.verb(("clear", "cleared")),
-                count(self.cleared, "kept record")
-            ));
         }
         if self.omitted > 0 {
             parts.push(format!("{} omitted", self.omitted));
@@ -2075,7 +1768,7 @@ struct Steps {
     offered: Vec<(String, bool)>,
     additions: Vec<String>,
     contested: Contested,
-    /// Whether a plain --apply would leave a kept proposal or one named in a dry run.
+    /// Whether a plain --apply would leave a proposal named in a dry run.
     held_back: bool,
     /// A bulk command must preserve the set of sources that made an
     /// output hold necessary, even when one has no eligible changes.
@@ -2104,7 +1797,12 @@ struct Named {
 }
 impl Named {
     /// What its command does, said after the command.
-    fn does(&self) -> String {
+    fn does(&self, legacy: bool) -> String {
+        let bulk = if legacy {
+            ""
+        } else {
+            " (plain --apply applies eligible proposals and additions in one run)"
+        };
         let waiting = few(&self.waiting);
         let need = if self.waiting.len() == 1 {
             "needs"
@@ -2113,7 +1811,7 @@ impl Named {
         };
         match &self.held {
             None => format!(
-                "applies the proposal {waiting} {need}; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)"
+                "applies the proposal {waiting} {need}; run a second pull for any additions{bulk}"
             ),
             Some((risk, operations)) => {
                 let change = risk.does(operations);
@@ -2121,7 +1819,7 @@ impl Named {
                     change
                 } else {
                     format!(
-                        "{change}, which {waiting} {need}; run a second pull for any additions (plain --apply applies eligible proposals and additions in one run)"
+                        "{change}, which {waiting} {need}; run a second pull for any additions{bulk}"
                     )
                 }
             }
@@ -2324,19 +2022,16 @@ impl Steps {
             }
             self.joint_review |= item.joint.is_some();
             if p.outside(&item.label) && item.joint.is_none() {
-                self.held_back |= p.kept.contains_key(&item.label) || item.held().is_some();
+                self.held_back |= item.held().is_some();
                 continue;
             }
             if p.applied.contains(&item.label) {
-                self.held_back |= mode == Mode::Dry
-                    && (p.kept.contains_key(&item.label) || item.held().is_some());
+                self.held_back |= mode == Mode::Dry && (item.held().is_some());
                 continue;
             }
-            let kept = p.kept.contains_key(&item.label);
-            self.held_back |= kept;
             if let Some(held) = item.held() {
                 self.named(&key, &item.label).held = Some(held);
-            } else if !kept {
+            } else {
                 left = true;
             }
         }
@@ -2471,7 +2166,7 @@ impl Steps {
             .cloned()
             .collect()
     }
-    fn write(self, notes: &mut Notes, m: &ArgMatches, replacement_preview: bool) {
+    fn write(self, notes: &mut Notes, m: &ArgMatches, replacement_preview: bool, legacy: bool) {
         let doc = hint_document(one(m, "obi"));
         let command = |keys: &[String], option: &str| {
             let mut c = format!("ob source pull {doc}");
@@ -2493,14 +2188,21 @@ impl Steps {
         };
         let apply = |step: &Named| {
             let keys = std::slice::from_ref(&step.source);
-            let command = command(keys, &format!("--apply={}", step.entry));
+            let Some(option) = apply_option(&step.entry).filter(|_| !step.source.contains('\0'))
+            else {
+                return format!(
+                    "review {} in your editor because a name contains a NUL",
+                    text::visible(&step.entry)
+                );
+            };
+            let command = command(keys, &option);
             if replacement_preview {
                 format!(
                     "write the replacement first, then run {command}. It {}",
-                    step.does()
+                    step.does(legacy)
                 )
             } else {
-                format!("{command} {}", step.does())
+                format!("{command} {}", step.does(legacy))
             }
         };
         let (waited, held): (Vec<_>, Vec<_>) =
@@ -2536,7 +2238,9 @@ impl Steps {
         let leaves = self.held_back
             || self.named.iter().any(|step| step.held.is_some())
             || self.read.iter().any(|(_, sources)| !sources.is_empty());
-        if !self.proposals.is_empty() {
+        if legacy && !self.proposals.is_empty() {
+            notes.hint("use --apply=<entry> for each change you accept. Legacy x-ob-pull records prevent bulk application".into());
+        } else if !self.proposals.is_empty() {
             let keys = self.apply_to();
             let command = command(&keys, "--apply");
             let proposals =
@@ -2614,7 +2318,7 @@ fn moved(p: &Pulled) -> impl Iterator<Item = String> {
         .filter(move |e| {
             (offered || whole)
                 && candidates(e).is_empty()
-                && keep_problem(p, e).is_none_or(KeepProblem::missing_target)
+                && binding_problem(p, e).is_none_or(BindingProblem::missing_target)
         })
         .map(|e| proposal::target(&e).1)
 }

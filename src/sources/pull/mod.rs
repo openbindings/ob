@@ -14,18 +14,22 @@ use std::{
 mod additions;
 mod data;
 mod describe;
-mod kept;
 mod proposal;
 mod report;
 mod unreferenced;
 use additions::Additions;
-use kept::Comparison;
 use proposal::{Dropped, ProposalEdit, Reach, Reliance, Risk};
 
 fn word(s: JsonStringRef<'_>) -> String {
     s.as_str()
         .map(Cow::into_owned)
         .unwrap_or_else(|| s.json().text().into_owned())
+}
+
+/// Apply takes the raw entry label as one argument. A NUL cannot be
+/// represented in argv, even by a shell that accepts it inside quotes.
+fn apply_option(entry: &str) -> Option<String> {
+    (!entry.contains('\0')).then(|| text::shell(&format!("--apply={entry}")).into_owned())
 }
 struct Row<'a> {
     key: String,
@@ -37,7 +41,6 @@ struct Row<'a> {
     file_options: std::cell::OnceCell<&'static str>,
     pulled: Option<Pulled>,
     prefix_changed: bool,
-    records: kept::Records,
     skipped: Option<(&'static str, Error)>,
 }
 impl Row<'_> {
@@ -71,9 +74,7 @@ struct Pulled {
     // Separate from report.existing so an observation cannot create an
     // --apply target or affect the source's current count or drift verdict.
     supplement: Option<openbindings_source_pull::PullNotice>,
-    /// Original proposals with a keep record, by entry label and whether it matches.
-    kept: BTreeMap<String, Comparison>,
-    keep_problems: BTreeMap<String, KeepProblem>,
+    binding_problems: BTreeMap<String, BindingProblem>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
     additions: Additions,
@@ -119,17 +120,17 @@ impl Pulled {
     }
 }
 
-struct KeepProblem {
+struct BindingProblem {
     code: String,
     message: String,
-    cause: KeepCause,
+    cause: BindingCause,
 }
-enum KeepCause {
-    MissingTarget { hints: Vec<String> },
-    UnusableBinding { hint: String },
+enum BindingCause {
+    MissingTarget,
+    UnusableBinding,
 }
-impl KeepProblem {
-    fn new(code: String, mut message: String, cause: KeepCause) -> Self {
+impl BindingProblem {
+    fn new(code: String, mut message: String, cause: BindingCause) -> Self {
         // The report supplies the code separately. Some kinds also end their
         // check message with the code, or its unqualified part.
         if let Some((text, suffix)) = message.strip_suffix(')').and_then(|m| m.rsplit_once(" ("))
@@ -147,18 +148,7 @@ impl KeepProblem {
     }
 
     fn missing_target(&self) -> bool {
-        matches!(self.cause, KeepCause::MissingTarget { .. })
-    }
-    fn refusal(&self, label: &str) -> Error {
-        let error = Error::refuse(format!(
-            "cannot keep {label}: {}; nothing was written",
-            text::visible(self.message.trim_end_matches('.'))
-        ))
-        .coded(self.code.clone());
-        match &self.cause {
-            KeepCause::MissingTarget { hints } => hints.iter().cloned().fold(error, Error::hint),
-            KeepCause::UnusableBinding { hint } => error.hint(hint.clone()),
-        }
+        matches!(self.cause, BindingCause::MissingTarget)
     }
 }
 /// A titled alternative of the kind's source-data schema: its title, as
@@ -441,17 +431,11 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         warnings,
     } = pull;
     let doc = plan.doc.clone();
-    let mut pending = kept::Requests::default();
-    for value in many(m, "keep") {
-        let (entry, name) = kept::Entry::parse(value);
-        match entry {
-            kept::Entry::Binding => {
-                pending.bindings.insert(name.into());
-            }
-            kept::Entry::Schema => {
-                pending.schemas.insert(name.into(), false);
-            }
-        }
+    // Legacy records are opaque author data. Never let retiring their old
+    // suppression rule turn a bulk apply into an unexpected overwrite.
+    if many(m, "apply").contains(&"") && has_legacy_records(&doc) {
+        return Err(Error::refuse("cannot bulk apply with legacy x-ob-pull acknowledgements")
+            .hint("review the current proposals with --check and use --apply=<entry> for each change you accept"));
     }
     // The delegates a warning has said --context is not sent to.
     let mut unsent = HashSet::new();
@@ -492,7 +476,6 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             pulled: None,
             skipped: None,
             prefix_changed: false,
-            records: kept::Records::read(source, key, &doc)?,
         };
         if explicit.is_some()
             && let Some(id) = row
@@ -505,7 +488,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         }
         match command.observe(&kind, key, &proof, Run::First(explicit)) {
             Ok(observed) => {
-                let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining, &mut pending)?;
+                let mut pulled = stage(&mut row, observed, m, &rows, &mut remaining)?;
                 if !check {
                     if let Some(value) = requested.filter(|value| Some(*value) != stored.as_deref())
                     {
@@ -528,25 +511,6 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             Err(skip) => return Err(skip.error()),
         }
         rows.push(row);
-    }
-    if let Some((entry, name)) = pending
-        .bindings
-        .first()
-        .map(|name| (kept::Entry::Binding, name))
-        .or_else(|| {
-            pending
-                .schemas
-                .iter()
-                .find(|(_, matched)| !**matched)
-                .map(|(name, _)| (kept::Entry::Schema, name))
-        })
-    {
-        return Err(Error::usage(format!(
-            "--keep found no existing {} named {} in the pulled sources",
-            entry.noun(),
-            json::quoted(name)
-        ))
-        .hint("run the pull with --check to choose an existing entry"));
     }
     // A later source may have added another realizer of an earlier proposal's
     // operation, or another operation that reaches what a proposal writes.
@@ -608,17 +572,9 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     }
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
-    for row in &mut rows {
-        if let Some(p) = &row.pulled {
-            row.records.clear_unreported(report::latest(p));
-            if check {
-                status = status.and(verdict(p));
-            } else {
-                row.records.clear_resolved(p);
-            }
-        }
-        if !check {
-            row.records.write(&mut plan, &row.key)?;
+    if check {
+        for pull in rows.iter().filter_map(|row| row.pulled.as_ref()) {
+            status = status.and(verdict(pull));
         }
     }
     Ok(Pulling {
@@ -754,6 +710,14 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
 }
 const PULL_SETTINGS: &str = "x-ob-pull";
 
+fn has_legacy_records(doc: &Document) -> bool {
+    entries(doc.value().view(), "sources").any(|(_, source)| {
+        source.get(PULL_SETTINGS).is_some_and(|settings| {
+            settings.get("kept").is_some() || settings.get("keptSchemas").is_some()
+        })
+    })
+}
+
 fn prefix<'a>(source: JsonRef<'a>, key: &str) -> Result<Option<Cow<'a, str>>> {
     let Some(settings) = source.get(PULL_SETTINGS) else {
         return Ok(None);
@@ -809,7 +773,6 @@ fn stage(
     m: &ArgMatches,
     prior: &[Row],
     remaining: &mut usize,
-    pending: &mut kept::Requests,
 ) -> Result<Pulled> {
     let Observed {
         result,
@@ -852,11 +815,10 @@ fn stage(
     let mut additions = Additions::select(&result, full.document(), m)?;
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
-    let keep_problems = keep_problems(row, &report, &full, &pending.bindings, one(m, "obi"));
+    let binding_problems = binding_problems(row, &report, &full, one(m, "obi"));
     let mut pull = Pulled {
         supplement: None,
-        kept: BTreeMap::new(),
-        keep_problems,
+        binding_problems,
         report,
         selective_snapshot: None,
         additions,
@@ -875,7 +837,6 @@ fn stage(
         dropped: vec![],
         pruned: vec![],
     };
-    pull.kept = row.compare_kept(pending, &pull, full.document(), m)?;
     if !pull.proposals.is_empty() && !many(m, "apply").is_empty() && pull.additions.has_unselected()
     {
         reserve(remaining, full.document().as_bytes().len())?;
@@ -886,13 +847,12 @@ fn stage(
 
 /// A kind can identify a binding that refuses every call even in a partial
 /// inventory. Confirming a missing target still requires an exhaustive pull.
-fn keep_problems(
+fn binding_problems(
     row: &Row,
     report: &PullReport,
     document: &ConformantDocument,
-    pending: &BTreeSet<String>,
     path: &str,
-) -> BTreeMap<String, KeepProblem> {
+) -> BTreeMap<String, BindingProblem> {
     let Some(provider) = row.provider else {
         return BTreeMap::new();
     };
@@ -916,42 +876,17 @@ fn keep_problems(
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
-            let check_only_coverage = entry.status() == ExistingStatus::Current
-                && !pending.contains(&key)
-                && !row.records.contains(&key);
+            let check_only_coverage = entry.status() == ExistingStatus::Current;
             let label = format!("bindings/{key}");
-            let apply = || {
-                entry.proposal().map(|_| {
-                    let command = hints.pull(&format!(" --apply={}", text::shell(&label)));
-                    format!("apply the proposal with {command}")
-                })
-            };
-            let missing = || {
-                let mut remedies: Vec<_> = apply().into_iter().collect();
-                remedies.extend(report::retarget_hints(row, &key, &hints));
-                if entry.status() == ExistingStatus::Unmatched
-                    && can_prune(report, document.document())
-                {
-                    remedies.push(format!(
-                        "to preview removal of all unmatched bindings of this source, run {}",
-                        hints.pull(" --dry-run --prune")
-                    ));
-                }
-                KeepCause::MissingTarget { hints: remedies }
-            };
-            let unusable = || KeepCause::UnusableBinding {
-                hint: apply().unwrap_or_else(|| {
-                    format!(
-                        "run ob validate {} --kinds to check the binding's data",
-                        hint_document(path)
-                    )
-                }),
-            };
             if check_only_coverage {
                 let problem = provider.current_input_problem(document, &key)?;
                 return Some((
                     label.clone(),
-                    KeepProblem::new(problem.code, problem.message, unusable()),
+                    BindingProblem::new(
+                        problem.code,
+                        problem.message,
+                        BindingCause::UnusableBinding,
+                    ),
                 ));
             }
             let notice = entry.notices().into_iter().flatten().find_map(|notice| {
@@ -961,7 +896,7 @@ fn keep_problems(
                 Some((word(notice.code()), message))
             });
             let (code, message, cause) = if let Some((code, message)) = notice {
-                (code, message, unusable())
+                (code, message, BindingCause::UnusableBinding)
             } else if let crate::kinds::BindingCheck::Problem(problem) =
                 provider.check_binding(document, &key)
             {
@@ -969,9 +904,9 @@ fn keep_problems(
                     if !report.exhaustive() {
                         return None;
                     }
-                    missing()
+                    BindingCause::MissingTarget
                 } else {
-                    unusable()
+                    BindingCause::UnusableBinding
                 };
                 (problem.code, problem.message, cause)
             } else {
@@ -980,15 +915,15 @@ fn keep_problems(
                 if !report.exhaustive() || !absent(&code, &message) {
                     return None;
                 }
-                (code, message, missing())
+                (code, message, BindingCause::MissingTarget)
             };
-            Some((label, KeepProblem::new(code, message, cause)))
+            Some((label, BindingProblem::new(code, message, cause)))
         })
         .collect()
 }
 
 #[test]
-fn kind_check_only_visits_noncurrent_or_kept_bindings() {
+fn legacy_records_do_not_change_kind_checks() {
     use std::{cell::RefCell, rc::Rc};
 
     let doc = Document::parse(
@@ -1023,16 +958,14 @@ fn kind_check_only_visits_noncurrent_or_kept_bindings() {
         key: "s".into(),
         kind: "test@1".into(),
         provider: Some(&provider),
-        records: kept::Records::read(doc.value().at("/sources/s").unwrap(), "s", &doc).unwrap(),
         data: None,
         file_options: Default::default(),
         pulled: None,
         prefix_changed: false,
         skipped: None,
     };
-    let pending = BTreeSet::from(["named".to_owned()]);
-    keep_problems(&row, &report, &conformant(&doc).unwrap(), &pending, "doc");
-    assert_eq!(*checked.borrow(), ["named", "saved", "gone"]);
+    binding_problems(&row, &report, &conformant(&doc).unwrap(), "doc");
+    assert_eq!(*checked.borrow(), ["gone"]);
 }
 
 /// For each entry `report` omits, in its order, which schemas of the
@@ -1917,7 +1850,6 @@ fn prune_keeps_other_remedies_after_the_omission_cap() {
         file_options: Default::default(),
         pulled: None,
         prefix_changed: false,
-        records: Default::default(),
         skipped: None,
     };
     let error = prune_refusal(
@@ -1942,21 +1874,14 @@ fn prune_keeps_other_remedies_after_the_omission_cap() {
     );
 }
 
-fn kept_match<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a Comparison> {
-    if pull.kept.is_empty() {
-        return None;
-    }
-    let (map, key) = proposal::target(e);
-    pull.kept.get(&format!("{map}/{key}"))
-}
-fn keep_problem<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a KeepProblem> {
-    if pull.keep_problems.is_empty() {
+fn binding_problem<'a>(pull: &'a Pulled, e: &ExistingEntry) -> Option<&'a BindingProblem> {
+    if pull.binding_problems.is_empty() {
         return None;
     }
     let openbindings_source_pull::ExistingTarget::Binding(key) = e.target() else {
         return None;
     };
-    pull.keep_problems
+    pull.binding_problems
         .get(&format!("bindings/{}", key.as_str()?))
 }
 fn binding_judged_parts_current(entry: &ExistingEntry) -> bool {
@@ -1966,7 +1891,7 @@ fn binding_judged_parts_current(entry: &ExistingEntry) -> bool {
             openbindings_source_pull::ExistingTarget::Binding(_)
         )
 }
-/// What --check answers for one source: a stale entry without a matching record, an unmatched one in
+/// What --check answers for one source: a stale entry, an unmatched one in
 /// a complete pull, or an item left out as a conflict that meets what the
 /// document binds from the source (`meets`) is a definite no. Such a
 /// conflict is drift too: the source offers, against what the document's
@@ -1981,23 +1906,15 @@ fn verdict(pull: &Pulled) -> Status {
     report.existing().into_iter().flatten().fold(
         if conflict { Status::No } else { Status::Done },
         |status, row| {
-            if keep_problem(pull, &row).is_some() {
+            if binding_problem(pull, &row).is_some() {
                 return status.and(Status::No);
             }
             status.and(match row.status() {
                 ExistingStatus::Stale if pull.outside_entry(&row) => Status::Done,
-                ExistingStatus::Stale => match kept_match(pull, &row) {
-                    Some(Comparison::Known(true)) => Status::Done,
-                    Some(Comparison::Unknown(_)) => Status::NoVerdict,
-                    _ => Status::No,
-                },
+                ExistingStatus::Stale => Status::No,
                 ExistingStatus::Unmatched if complete => Status::No,
-                ExistingStatus::Unassessed => match kept_match(pull, &row) {
-                    Some(Comparison::Observation(true)) => Status::Done,
-                    Some(Comparison::Observation(false)) => Status::No,
-                    _ if binding_judged_parts_current(&row) => Status::Done,
-                    _ => Status::NoVerdict,
-                },
+                ExistingStatus::Unassessed if binding_judged_parts_current(&row) => Status::Done,
+                ExistingStatus::Unassessed => Status::NoVerdict,
                 ExistingStatus::Unmatched => Status::NoVerdict,
                 ExistingStatus::Current => Status::Done,
             })
@@ -2044,7 +1961,13 @@ impl<'a> SourceBindings<'a> {
             references,
         }
     }
-    fn reaches(&self, label: &str, reach: &Reach) -> bool {
+    /// Proposals and existing entries carry raw schema keys. Only conflict
+    /// labels arrive with their JSON Pointer tokens already escaped.
+    fn reaches_schema(&self, key: &str, reach: &Reach) -> bool {
+        !self.operations.is_empty()
+            && reach.bound(&label("schemas", key), &self.operations, &self.references)
+    }
+    fn reaches_conflict(&self, label: &str, reach: &Reach) -> bool {
         if self.operations.is_empty() {
             return false;
         }
@@ -2068,7 +1991,7 @@ impl<'a> SourceBindings<'a> {
 fn scope_entries(pull: &mut Pulled, bindings: &SourceBindings<'_>, reach: &Reach, check: bool) {
     for p in &pull.proposals {
         if let Some(key) = p.label.strip_prefix("schemas/")
-            && !bindings.reaches(&p.label, reach)
+            && !bindings.reaches_schema(key, reach)
         {
             pull.outside_schemas.insert(key.to_owned());
         }
@@ -2089,7 +2012,7 @@ fn scope_entries(pull: &mut Pulled, bindings: &SourceBindings<'_>, reach: &Reach
                     .into_iter()
                     .chain(o.also_identifies().into_iter().flatten().map(word))
                     .chain(o.through().into_iter().flatten().map(word));
-                labels.any(|label| bindings.reaches(&label, reach))
+                labels.any(|label| bindings.reaches_conflict(&label, reach))
             }
         })
         .collect();
@@ -2187,7 +2110,7 @@ fn apply(
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };
         for proposal in &p.proposals {
-            if !proposal.selected(&flags, &p.kept) {
+            if !proposal.selected(&flags) {
                 continue;
             }
             if proposal.label.starts_with("sources/")

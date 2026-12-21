@@ -61,30 +61,6 @@
                     "type": "array",
                     "items": {"$ref": "#/$defs/BindingProblem"}
                   },
-                  "kept": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "entry": {
-                          "type": "string"
-                        },
-                        "note": {"const": "kept, not assessed"},
-                        "matches": {
-                          "type": "boolean"
-                        },
-                        "reason": {
-                          "type": "string",
-                          "description": "Why ob could not compare this proposal with its kept record."
-                        }
-                      },
-                      "required": ["entry"],
-                      "oneOf": [
-                        {"required": ["matches"]},
-                        {"required": ["reason"]}
-                      ]
-                    }
-                  },
                   "appliedProposals": {
                     "type": "array",
                     "items": {

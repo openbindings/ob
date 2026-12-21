@@ -62,8 +62,8 @@ struct Edits {
     /// The bindings the result holds as <from> has them for an incoming
     /// operation, brought in or already identical: <from> vouches for them.
     from_bindings: BTreeSet<String>,
-    /// Sources with keep records need the complete set of incoming bindings.
-    source_bindings: BTreeMap<String, BTreeSet<String>>,
+    /// Compare each incoming source only once, even for many bindings.
+    compared_sources: BTreeSet<String>,
     /// The operation of <from> that identified each one skipped as already
     /// compatible, by the skipped operation's key.
     matched: BTreeMap<String, String>,
@@ -845,10 +845,6 @@ impl Merge<'_> {
             }
             self.plan_op(e, row, affected.contains(&row.required))?;
         }
-        for (key, bindings) in std::mem::take(&mut e.source_bindings) {
-            let source = self.from.doc.source(&key).expect("incoming binding source");
-            self.source(e, &source, &bindings)?;
-        }
         // Two incoming operations may each match the same local operation.
         // A replacement must not silently replace the contract just used
         // to attach the other one's bindings.
@@ -1305,31 +1301,16 @@ impl Merge<'_> {
                 existing.as_ref().map(Binding::value),
             );
             let source = binding.source();
-            let prior = self.ours.doc.source(source.key());
-            if std::iter::once(&source).chain(prior.as_ref()).any(|s| {
-                s.value()
-                    .get("x-ob-pull")
-                    .and_then(|settings| settings.get("kept"))
-                    .is_some()
-            }) {
-                e.source_bindings
-                    .entry(source.key().into())
-                    .or_default()
-                    .insert(binding.key().into());
-            } else {
-                self.source(e, &source, &BTreeSet::new())?;
+            if e.compared_sources.insert(source.key().to_owned()) {
+                self.source(e, &source)?;
             }
         }
         Ok(())
     }
-    fn source(&self, e: &mut Edits, source: &Source, bindings: &BTreeSet<String>) -> Result<()> {
+    fn source(&self, e: &mut Edits, source: &Source) -> Result<()> {
         let key = source.key();
         let existing = self.ours.doc.source(key);
-        let new = edit::source_records(
-            source.value(),
-            existing.as_ref().map(Source::value),
-            bindings,
-        )?;
+        let new = source.value().to_owned();
         if let Some(old) = &existing {
             if old.value().to_owned().semantic_eq(&new) == Some(true) {
                 return Ok(());

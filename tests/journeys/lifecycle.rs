@@ -87,7 +87,7 @@ fn replace(j: &Journey, spec: &Value, extra: &[&str]) -> super::runner::Report {
 }
 
 #[test]
-#[ignore = "requires a loopback socket to check the kept and applied Accept headers"]
+#[ignore = "requires a loopback socket to check authored and applied Accept headers"]
 fn narrowed_response_media() {
     for version in ["3.0.3", "3.1.1"] {
         let j = Journey::new(
@@ -125,9 +125,10 @@ fn narrowed_response_media() {
         widened.as_object_mut().unwrap().remove("responseMedia");
         assert_eq!(row["proposal"]["data"], widened);
 
-        pull(&["--keep=bindings/getItem.kiln"], 0);
-        assert_eq!(j.obi()["bindings"][binding]["data"]["responseMedia"], JSON);
-        pull(&["--check"], 0).says(&["the proposal matches the one kept", "1 kept entry"]);
+        let before = j.obi();
+        pull(&[], 0);
+        assert_eq!(j.obi(), before);
+        pull(&["--check"], 1).says(&["stale       bindings/getItem.kiln"]);
         host.expect(Wire::new("GET", "/item", JSON), json_reply(&json!(8)));
         assert_eq!(call(&j, "getItem", &[], 0).json(), 8);
 
@@ -144,8 +145,8 @@ fn narrowed_response_media() {
 }
 
 #[test]
-fn a_complete_pull_clears_a_keep_for_a_schema_it_no_longer_reports() {
-    let j = Journey::new("clear the keep of a schema the source no longer reaches", 0);
+fn an_unreachable_schema_and_legacy_settings_survive_a_complete_pull() {
+    let j = Journey::new("preserve a schema the source no longer reaches", 0);
     let mut spec = api(
         "3.1.1",
         "https://api.example.test",
@@ -158,8 +159,11 @@ fn a_complete_pull_clears_a_keep_for_a_schema_it_no_longer_reports() {
     add(&j, &spec);
     let mut doc = j.obi();
     doc["schemas"]["Tile"]["minimum"] = json!(5);
+    doc["sources"]["kiln"]["x-ob-pull"]["keptSchemas"]["Tile"] = json!("legacy");
     j.file(DOC, doc.to_string());
-    j.run(&["source", "pull", DOC, "kiln", "--keep=schemas/Tile"], 0);
+    j.run(&["source", "pull", DOC, "kiln", "--check"], 1)
+        .says(&["schemas/Tile"]);
+    assert_eq!(j.obi(), doc);
 
     // Keep the named schema in the document while both the source and the
     // OBI lose their only operation that references it.
@@ -184,27 +188,18 @@ fn a_complete_pull_clears_a_keep_for_a_schema_it_no_longer_reports() {
             .iter()
             .all(|row| row.get("schema").is_none())
     );
-    checked.says(&[
-        "source kiln no longer reports schemas/Tile",
-        "a writing pull clears its kept record",
-    ]);
-    j.run(&["source", "pull", DOC, "kiln", "--dry-run"], 0)
-        .says(&[
-            "would clear 1 kept record",
-            "source kiln no longer reports schemas/Tile",
-        ]);
-    assert_eq!(j.obi(), before);
-    j.run(&["source", "pull", DOC, "kiln"], 0)
-        .says(&["cleared 1 kept record"]);
-    let after = j.obi();
-    assert!(after["sources"]["kiln"].get("x-ob-pull").is_none());
-    assert_eq!(after["schemas"]["Tile"], before["schemas"]["Tile"]);
+    assert!(report["sources"][0].get("kept").is_none());
+    for mode in [&["--dry-run"][..], &[][..]] {
+        let pull = j.run(&[&["source", "pull", DOC, "kiln"][..], mode].concat(), 0);
+        assert!(!pull.err.contains("kept record"), "{}", pull.err);
+        assert_eq!(j.obi(), before);
+    }
     j.finish();
 }
 
 #[test]
 #[ignore = "requires two loopback origins for a service replacement"]
-fn keep_apply_prune_and_replace() {
+fn review_apply_prune_and_replace() {
     let j = Journey::new(
         "keep an author's narrower binding across two kiln releases",
         2,
@@ -230,10 +225,11 @@ fn keep_apply_prune_and_replace() {
     );
     let pull =
         |args: &[&str], code| j.run(&[&["source", "pull", DOC, "kiln"][..], args].concat(), code);
-    pull(&["--check"], 1).says(&["--keep=bindings/list.kiln"]);
-    pull(&["--keep=list.kiln"], 0);
-    let check = pull(&["--check", "-F", "json"], 0).json();
-    assert_eq!(check["sources"][0]["kept"][0]["matches"], true);
+    pull(&["--check"], 1).says(&["bindings/list.kiln"]);
+    pull(&[], 0);
+    let check = pull(&["--check", "-F", "json"], 1).json();
+    assert!(check["sources"][0].get("kept").is_none());
+    assert_eq!(j.obi(), doc);
     old.expect(
         Wire::new("GET", "/list?clay=ochre", "*/*"),
         Reply::new(204, ""),
@@ -256,12 +252,12 @@ fn keep_apply_prune_and_replace() {
     );
     replace(&j, &spec, &[]).says(&[&format!("server changed from {}/ to {}/", old.url, new.url)]);
     let report = pull(&["--check", "-F", "json"], 1).json();
-    assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
+    assert!(report["sources"][0].get("kept").is_none());
     pull(&["--prune"], 0).says(&["retire.kiln"]);
     assert!(j.obi()["bindings"].get("retire.kiln").is_none());
     assert!(j.obi()["operations"].get("newest").is_none());
     assert!(j.obi()["operations"].get("retire").is_some());
-    pull(&["--apply"], 0).says(&["left as kept"]);
+    pull(&["--dry-run", "--apply"], 0);
     assert_eq!(j.obi()["operations"]["list"], curated);
     pull(&["--apply=bindings/list.kiln"], 0);
     pull(&["--check"], 0);
@@ -327,25 +323,18 @@ fn rename_a_shared_schema() {
     j.file(DOC, doc.to_string());
     j.run(&["source", "pull", DOC, "--check"], 1)
         .says(&["schemas/Earthenware: The proposed schema removes"]);
-    j.run(
-        &["source", "pull", DOC, "kiln", "--keep=schemas/Earthenware"],
-        0,
-    );
     let help = j.run(&["help", "pulling-sources"], 0);
-    assert!(help.out.contains("--keep=schemas/<key>"));
-    j.run(&["source", "pull", DOC, "--check"], 0).says(&[
-        "kept",
-        "schemas/Earthenware",
-        "the proposal matches the one kept",
-    ]);
+    assert!(!help.out.contains("--keep="));
+    j.run(&["source", "pull", DOC, "--check"], 1)
+        .says(&["schemas/Earthenware"]);
     j.run(&["source", "pull", DOC, "--apply", "--prune"], 0)
-        .says(&["left as kept", "schemas/Earthenware"]);
+        .says(&["schemas/Earthenware"]);
     assert_eq!(j.obi()["schemas"]["Earthenware"]["minimum"], 5);
 
     spec["components"]["schemas"]["Tile"]["minimum"] = json!(2);
     replace(&j, &spec, &[]);
     j.run(&["source", "pull", DOC, "--check"], 1)
-        .says(&["Earthenware", "since the schema was kept"]);
+        .says(&["schemas/Earthenware"]);
     j.run(&["source", "pull", DOC, "--apply=schemas/Earthenware"], 0);
     j.run(&["source", "pull", DOC, "--check"], 0);
     let doc = j.obi();
@@ -513,7 +502,7 @@ fn renamed_operation_alias() {
     let recheck = format!("ob source pull {DOC} kiln --check");
     check_hints(&report, &recheck);
     assert!(!report.err.contains("target moved"), "{}", report.err);
-    check_hints(&pull(&["--keep=bindings/count.kiln"], 3), &recheck);
+    check_hints(&pull(&["--check"], 1), &recheck);
     let apply = pull(&["--apply=bindings/count.kiln"], 2);
     apply.says(&["no proposal named", "edit the path and method"]);
     check_hints(&apply, &recheck);
@@ -882,8 +871,8 @@ fn no_retarget_hint_points_at_a_target_the_binding_cannot_use() {
 }
 
 #[test]
-fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
-    let j = Journey::new("carry keep records through a selective merge", 0);
+fn merge_and_pull_preserve_opaque_legacy_settings() {
+    let j = Journey::new("merge legacy source settings as a single extension", 0);
     let mut source = j.obi();
     source["operations"] = json!({"one":{},"two":{},"three":{}});
     source["sources"] = json!({"shop":{"kind":"local.test","x-ob-pull":{
@@ -906,11 +895,23 @@ fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
     let mut merged = j.obi();
     assert_eq!(
         merged["sources"]["shop"]["x-ob-pull"],
-        json!({"prefix":"shop.","kept":{"a":"keep-a","b":"keep-b"}})
+        source["sources"]["shop"]["x-ob-pull"]
     );
-    // Choosing the incoming source settings still preserves local keep records for unrelated bindings.
+    // Each choice applies to the entire extension, even for a selective merge.
     merged["sources"]["shop"]["x-ob-pull"]["kept"]["a"] = json!("local-record");
     j.file(DOC, merged.to_string());
+    j.run(
+        &[
+            "merge",
+            DOC,
+            "incoming.obi",
+            "--operation",
+            "three",
+            "--ours",
+        ],
+        0,
+    );
+    assert_eq!(j.obi()["sources"]["shop"], merged["sources"]["shop"]);
     j.run(
         &[
             "merge",
@@ -924,7 +925,7 @@ fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
     );
     assert_eq!(
         j.obi()["sources"]["shop"]["x-ob-pull"]["kept"],
-        json!({"a":"local-record","b":"keep-b","c":"keep-c"})
+        source["sources"]["shop"]["x-ob-pull"]["kept"]
     );
     source["sources"]["shop"]["x-ob-pull"]["prefix"] = json!("new.");
     j.file("incoming.obi", source.to_string());
@@ -947,7 +948,7 @@ fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
         json!(["x-ob-pull"])
     );
     assert_eq!(j.obi(), unchanged);
-    // Use a supported puller to check the clear on an actual writing pull.
+    // A writing pull has no authority to prune opaque source extensions.
     let spec = api(
         "3.1.1",
         "http://127.0.0.1",
@@ -959,19 +960,13 @@ fn merge_only_selected_keep_records_and_clear_orphans_on_write() {
         json!({"kept":{"gone":"orphan","ping.kiln":"old-proposal"}});
     j.file(DOC, doc.to_string());
     for mode in ["--check", "--dry-run"] {
-        j.run(&["source", "pull", DOC, "kiln", mode], 0).says(&[
-            "kept record for gone",
-            "bindings/ping.kiln is current",
-            "no longer needed",
-            "A writing pull clears it",
-        ]);
+        let report = j.run(&["source", "pull", DOC, "kiln", mode], 0);
+        assert!(!report.err.contains("kept record"), "{}", report.err);
         assert_eq!(j.obi(), doc);
     }
     let written = j.run(&["source", "pull", DOC, "kiln"], 0);
-    written.says(&["cleared 2 kept records"]);
-    assert!(!written.err.contains("kept record for gone"));
-    assert!(!written.err.contains("no longer needed"));
-    assert!(j.obi()["sources"]["kiln"].get("x-ob-pull").is_none());
+    assert!(!written.err.contains("kept record"));
+    assert_eq!(j.obi(), doc);
     j.finish();
 }
 

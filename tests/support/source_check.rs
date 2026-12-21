@@ -44,9 +44,11 @@ fn pull_keeps_a_binding_when_its_path_item_cannot_be_read() {
         binding["details"]["remedy"],
         json!({"kind":"resource","target":"common.yaml"})
     );
+    let before = s.text("doc");
     s.ob(&["source", "pull", "doc", "api", "--keep=bindings/read.api"])
-        .code(0);
-    assert!(s.json("doc")["sources"]["api"]["x-ob-pull"]["kept"]["read.api"].is_string());
+        .code(2);
+    s.ob(&["source", "pull", "doc", "api", "--check"]).code(4);
+    assert_eq!(s.text("doc"), before);
 }
 
 #[test]
@@ -362,7 +364,7 @@ fn context_given_to_replace_does_not_supply_a_future_call() {
 }
 
 #[test]
-fn kept_input_body_reopens_review_when_its_unassessed_schema_changes() {
+fn an_unassessed_input_remains_visible_across_replacement() {
     // OpenAPI refusal replay 133 (wildcard) and 136 (selected part media).
     for multipart in [false, true] {
         let s = Session::new();
@@ -405,9 +407,11 @@ fn kept_input_body_reopens_review_when_its_unassessed_schema_changes() {
                 .code(code);
             serde_json::from_str::<Value>(&r.stdout).unwrap()
         };
-        let keep = "--keep=bindings/target";
-        pull(keep, 0);
-        assert_eq!(pull("--check", 0)["sources"][0]["kept"][0]["matches"], true);
+        let initial = pull("--check", 4);
+        assert_eq!(
+            initial["sources"][0]["report"]["existing"][0]["status"],
+            "unassessed"
+        );
         let before = s.json("doc");
         *api["paths"]["/x"]["post"]["requestBody"]["content"]
             .pointer_mut(changed)
@@ -425,24 +429,19 @@ fn kept_input_body_reopens_review_when_its_unassessed_schema_changes() {
         s.ob(&[&add[..], &["--check"]].concat()).code(1);
         assert_eq!(s.json("doc"), before);
         s.ob(&add).code(0);
-        let checked = pull("--check", 1);
+        let checked = pull("--check", 4);
         let source = &checked["sources"][0];
         let entry = &source["report"]["existing"][0];
         assert_eq!(entry["status"], "unassessed");
         assert!(entry.get("proposal").is_none());
-        assert_eq!(source["kept"][0]["matches"], false);
+        assert!(source.get("kept").is_none());
         pull("--apply", 0);
-        pull("--check", 1);
-        pull(keep, 0);
-        let accepted = s.json("doc");
-        assert_eq!(accepted["operations"], doc["operations"]);
-        assert_eq!(accepted["bindings"], doc["bindings"]);
         assert_eq!(
-            pull("--check", 0)["sources"][0]["kept"][0]["note"],
-            "kept, not assessed"
+            pull("--check", 4)["sources"][0]["report"]["existing"][0],
+            *entry
         );
-        pull(keep, 0);
-        assert_eq!(s.json("doc"), accepted);
+        assert_eq!(s.json("doc")["operations"], doc["operations"]);
+        assert_eq!(s.json("doc")["bindings"], doc["bindings"]);
     }
 }
 
@@ -470,20 +469,21 @@ fn matching_proposals_do_not_settle_record_conflicts() {
     let entry = &first["sources"][0]["report"]["existing"][0];
     assert_eq!(entry["status"], "stale", "{entry}");
     assert!(entry.get("proposal").is_some(), "{entry}");
-    pull(&["--keep=bindings/items.api"]).code(0);
-    let kept = s.json("doc");
-    let text = pull(&["--check"]).code(0).stdout;
+    let mut legacy = doc.clone();
+    legacy["sources"]["api"]["x-ob-pull"] = json!({"kept":{"items.api":"legacy"}});
+    s.put_json("doc", &legacy);
+    let text = pull(&["--check"]).code(1).stdout;
     assert!(text.contains("requires at least 2 items"), "{text}");
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),
         "{text}"
     );
-    assert!(text.contains("1 saved proposal matched"), "{text}");
-    assert_eq!(s.json("doc"), kept);
+    assert!(!text.contains("saved proposal"));
+    assert_eq!(s.json("doc"), legacy);
 }
 
 #[test]
-fn keeping_a_record_conflict_does_not_make_the_output_compatible() {
+fn an_unassessed_record_conflict_remains_visible() {
     let s = Session::new();
     let mut api = description(
         "3.2.1",
@@ -508,16 +508,15 @@ fn keeping_a_record_conflict_does_not_make_the_output_compatible() {
         entry["reasonCode"],
         "openbindings.openapi.sequence-record-output-conflict"
     );
-    pull(&["--keep=bindings/items.api"]).code(0);
     let kept = s.json("doc");
-    let text = pull(&["--check"]).code(0).stdout;
+    let text = pull(&["--check"]).code(4).stdout;
     assert!(text.contains("requires at least 2 items"), "{text}");
-    assert!(text.contains("1 saved observation matched"), "{text}");
+    assert!(!text.contains("saved observation"));
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),
         "{text}"
     );
-    let after = pull(&["--check", "-Fjson"]).code(0);
+    let after = pull(&["--check", "-Fjson"]).code(4);
     let report: Value = serde_json::from_str(&after.stdout).unwrap();
     assert_eq!(report["sources"][0]["report"]["existing"][0], *entry);
     assert_eq!(kept["operations"], doc["operations"]);
@@ -525,7 +524,7 @@ fn keeping_a_record_conflict_does_not_make_the_output_compatible() {
 }
 
 #[test]
-fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
+fn assess_failure_outputs_freshly_on_each_pull() {
     let s = Session::new();
     let responses = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"type":"array"}}}},
                            "404":{"description":"absent","content":{"application/json":{"schema":{"type":"object"}}}}});
@@ -539,19 +538,9 @@ fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
                                    "output":{"anyOf":[{"type":"array"},{"type":"object"}]}}}});
     s.put_json("doc", &doc);
     let pull = |args: &[&str]| s.ob(&[&["source", "pull", "doc", "api"][..], args].concat());
-    pull(&["--keep=listThings.api"]).code(0);
-    let checked = pull(&["--check", "-F", "json"]).code(0);
+    let checked = pull(&["--check", "-Fjson"]).code(4);
     let report: Value = serde_json::from_str(&checked.stdout).unwrap();
-    assert_eq!(
-        report["sources"][0]["kept"][0],
-        json!({"entry":"bindings/listThings.api","matches":true,"note":"kept, not assessed"})
-    );
-    assert!(
-        pull(&["--check"])
-            .code(0)
-            .stdout
-            .contains("kept, not assessed")
-    );
+    assert!(report["sources"][0].get("kept").is_none());
     pull(&["--prune"]).code(0);
     let mut changed = s.json("doc");
     for status in ["200", "404"] {
@@ -559,7 +548,7 @@ fn keep_an_unassessed_failure_output_until_a_judged_member_changes() {
         drift["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["responses"][status]
             ["content"]["application/json"]["schema"] = json!({"type":"integer"});
         s.put_json("doc", &drift);
-        pull(&["--check"]).code(1);
+        pull(&["--check"]).code(4);
         assert_eq!(s.json("doc"), drift);
     }
     changed["sources"]["api"]["data"]["document"]["paths"]["/list"]["get"]["parameters"] =
@@ -587,63 +576,30 @@ fn browse_location() -> Value {
 }
 
 #[test]
-fn keep_a_mapped_hand_narrowed_binding_until_its_source_proposal_changes() {
+fn legacy_decisions_neither_hide_a_proposal_nor_allow_an_implicit_write() {
     let s = Session::new();
     let mut doc = browse_location();
     s.put_json("doc", &doc);
     let run = |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "stockroom"][..], flags].concat());
-    let keep = "--keep=bindings/browseLocation.stockroom";
-    let missing = run(&["--check"]).code(1);
-    assert!(missing.stderr.contains(keep), "{}", missing.stderr);
+    let check =
+        || serde_json::from_str::<Value>(&run(&["--check", "-Fjson"]).code(1).stdout).unwrap();
+    let clean = check();
     let before = s.text("doc");
-    assert!(run(&[keep, "--dry-run"]).code(0).stdout.contains("sha256:"));
+    run(&["--keep=bindings/browseLocation.stockroom"]).code(2);
     assert_eq!(s.text("doc"), before);
-    run(&[keep, "--keep=browseLocation.stockroom"]).code(0);
-    let stored = s.json("doc");
-    let record = &stored["sources"]["stockroom"]["x-ob-pull"]["kept"]["browseLocation.stockroom"];
-    let digest = record.as_str().unwrap().strip_prefix("sha256:").unwrap();
-    assert_eq!(digest.len(), 64);
-    assert!(digest.bytes().all(|c| c.is_ascii_hexdigit()));
-    doc["sources"]["stockroom"]["x-ob-pull"] = stored["sources"]["stockroom"]["x-ob-pull"].clone();
-    assert_eq!(stored, doc);
-    let matching = run(&["--apply"]).code(0);
-    assert!(
-        matching
-            .stderr
-            .lines()
-            .any(|line| line.trim_start().starts_with("left as kept")
-                && line.contains("bindings/browseLocation.stockroom")
-                && line.contains("proposal matches the one kept")),
-        "{}",
-        matching.stderr
-    );
-    assert!(
-        matching
-            .stderr
-            .lines()
-            .any(|line| line == "left 1 binding as kept"),
-        "{}",
-        matching.stderr
-    );
-    assert_eq!(s.json("doc"), stored);
-    let note = run(&["--check"]).code(0);
-    assert!(
-        note.stdout.contains("(proposal,") && note.stdout.contains("1 kept entry"),
-        "{}",
-        note.stdout
-    );
-    assert!(run(&[]).code(0).stderr.contains("matches the one kept"));
-    let report: Value =
-        serde_json::from_str(&run(&["--check", "-F", "json"]).code(0).stdout).unwrap();
-    assert_eq!(
-        report["sources"][0]["kept"],
-        json!([{"entry":"bindings/browseLocation.stockroom","matches":true}])
-    );
-    assert_eq!(
-        report["sources"][0]["report"]["existing"][0]["status"],
-        "stale"
-    );
-
+    let legacy = json!({"kept":{"browseLocation.stockroom":"sha256:legacy"},"keptSchemas":{"Item":"opaque"},"x-author":{"enabled":true}});
+    doc["sources"]["stockroom"]["x-ob-pull"] = legacy.clone();
+    s.put_json("doc", &doc);
+    assert_eq!(check(), clean);
+    let prior = s.text("doc");
+    run(&["--apply"]).code(3);
+    assert_eq!(s.text("doc"), prior);
+    let fresh = Session::new();
+    fresh.put("doc", &prior);
+    let other = fresh
+        .ob(&["source", "pull", "doc", "stockroom", "--check", "-Fjson"])
+        .code(1);
+    assert_eq!(serde_json::from_str::<Value>(&other.stdout).unwrap(), clean);
     let mut changed = doc["sources"]["stockroom"]["data"]["document"].clone();
     changed["paths"]["/items"]["get"]["parameters"][0]["schema"]["minLength"] = json!(2);
     s.put_json("new.json", &changed);
@@ -657,61 +613,18 @@ fn keep_a_mapped_hand_narrowed_binding_until_its_source_proposal_changes() {
         "--replace",
     ])
     .code(0);
-    assert_eq!(
-        &s.json("doc")["sources"]["stockroom"]["x-ob-pull"]["kept"]["browseLocation.stockroom"],
-        record
-    );
-    let different = run(&["--check"]).code(1);
-    assert!(
-        different
-            .stdout
-            .contains("source proposes something else since the binding was kept"),
-        "{}",
-        different.stdout
-    );
-    let report: Value =
-        serde_json::from_str(&run(&["--check", "-F", "json"]).code(1).stdout).unwrap();
-    assert_eq!(report["sources"][0]["kept"][0]["matches"], false);
+    assert_eq!(s.json("doc")["sources"]["stockroom"]["x-ob-pull"], legacy);
+    assert_ne!(check(), clean);
     let before = s.text("doc");
-    let changed = run(&["--apply", "-F", "json"]).code(0);
-    assert!(
-        changed
-            .stderr
-            .lines()
-            .any(|line| line.trim_start().starts_with("left as kept")
-                && line.contains("source proposes something else since the binding was kept")),
-        "{}",
-        changed.stderr
-    );
-    assert!(
-        changed
-            .stderr
-            .lines()
-            .any(|line| line == "left 1 binding as kept"),
-        "{}",
-        changed.stderr
-    );
-    let report: Value = serde_json::from_str(&changed.stdout).unwrap();
-    assert_eq!(report["sources"][0]["appliedProposals"], json!([]));
-    assert_eq!(
-        report["sources"][0]["kept"],
-        json!([{"entry":"bindings/browseLocation.stockroom","matches":false}])
-    );
+    run(&["--apply"]).code(3);
     assert_eq!(s.text("doc"), before);
-    run(&["--check"]).code(1);
     run(&["--apply=bindings/browseLocation.stockroom"]).code(0);
-    assert!(
-        s.json("doc")["sources"]["stockroom"]
-            .get("x-ob-pull")
-            .is_none()
-    );
-    let before = s.text("doc");
-    run(&[keep]).code(0);
-    assert_eq!(s.text("doc"), before);
+    assert_ne!(s.text("doc"), before);
+    assert_eq!(s.json("doc")["sources"]["stockroom"]["x-ob-pull"], legacy);
 }
 
 #[test]
-fn keep_one_of_two_sources_realizing_get_pet_by_id() {
+fn assess_both_sources_realizing_get_pet_by_id() {
     let s = Session::new();
     let param = json!({"type":"integer","exclusiveMinimum":1});
     let mut doc = json!({"openbindings":"0.2.0","operations":{"getPetById":{
@@ -739,76 +652,26 @@ fn keep_one_of_two_sources_realizing_get_pet_by_id() {
     s.put_json("doc", &doc);
     let pull = |flags: &[&str]| s.ob(&[&["source", "pull", "doc"][..], flags].concat());
     pull(&["--check"]).code(1);
-    pull(&["--keep=getPetById.petstore30"]).code(0);
-    let report = pull(&["--check"]).code(0);
-    assert!(
-        report.stdout.contains("1 kept entry") && report.stdout.contains("current"),
-        "{}",
-        report.stdout
-    );
+    let report = pull(&["--check"]).code(1);
+    assert!(report.stdout.contains("current") && report.stdout.contains("stale"));
     assert_eq!(s.json("doc")["operations"], doc["operations"]);
 }
 
 #[test]
-fn invalid_keeps_and_orphaned_records_are_located_and_atomic() {
-    let s = Session::new();
-    let pull =
-        |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "stockroom"][..], flags].concat());
-    let mut doc = browse_location();
-    s.put_json("doc", &doc);
-    let keep = "--keep=browseLocation.stockroom";
-    let before = s.text("doc");
-    for flags in [
-        vec![keep, "--check"],
-        vec![keep, "--apply=bindings/browseLocation.stockroom"],
-        vec![keep, "--add", "bindings/browseLocation.stockroom"],
-        vec!["--keep=schemas/Missing"],
-        vec![keep, "--keep=unoffered"],
-    ] {
-        assert!(pull(&flags).code(2).stderr.contains("--keep"));
-        assert_eq!(s.text("doc"), before);
-    }
-    doc["sources"]["stockroom"]["x-ob-pull"] =
-        json!({"prefix":"w_","kept":{"gone":"sha256:old"},"x-other":true});
-    s.put_json("doc", &doc);
-    let before = s.text("doc");
-    assert!(pull(&["--check"]).stderr.contains("kept record for gone"));
-    assert_eq!(s.text("doc"), before);
-    pull(&[]).code(0);
-    assert_eq!(
-        s.json("doc")["sources"]["stockroom"]["x-ob-pull"],
-        json!({"prefix":"w_","x-other":true})
-    );
-    for (value, at) in [(json!(false), "/kept"), (json!({"x":1}), "/kept/x")] {
-        doc["sources"]["stockroom"]["x-ob-pull"]["kept"] = value;
+fn opaque_legacy_fields_are_preserved_but_never_read_as_verdicts() {
+    for namespace in ["kept", "keptSchemas"] {
+        let s = Session::new();
+        let mut doc = browse_location();
+        doc["sources"]["stockroom"]["x-ob-pull"] =
+            json!({(namespace):["unrecognized"],"x-author":1});
         s.put_json("doc", &doc);
-        assert!(
-            pull(&["--check"])
-                .code(2)
-                .stderr
-                .contains(&format!("/sources/stockroom/x-ob-pull{at}"))
-        );
+        for (args, expected) in [(vec!["--check"], 1), (vec!["--apply"], 3), (vec![], 0)] {
+            s.ob(&[&["source", "pull", "doc", "stockroom"][..], &args].concat())
+                .code(expected);
+            assert_eq!(s.json("doc"), doc);
+        }
     }
-    doc["sources"]["stockroom"]
-        .as_object_mut()
-        .unwrap()
-        .remove("x-ob-pull");
-    doc["sources"]["stockroom"]["data"]["document"]["paths"] = json!({});
-    s.put_json("doc", &doc);
-    assert!(pull(&[keep]).code(3).stderr.contains("target-absent"));
-    doc["sources"]["stockroom"]["x-ob-pull"] =
-        json!({"kept":{"browseLocation.stockroom":"previous"}});
-    s.put_json("doc", &doc);
-    pull(&[]).code(0);
-    assert!(s.json("doc")["sources"]["stockroom"]["x-ob-pull"]["kept"].is_object());
-    pull(&["--prune"]).code(0);
-    assert!(
-        s.json("doc")["sources"]["stockroom"]
-            .get("x-ob-pull")
-            .is_none()
-    );
 }
-
 #[test]
 fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output() {
     let s = Session::new();
@@ -898,12 +761,12 @@ fn check_distinguishes_direct_and_indirect_references_to_a_whole_external_output
             .stdout
             .contains("check passes for this binding")
     );
-    run(&["--keep=getFacets.catalog"]).code(0);
+    run(&["--keep=getFacets.catalog"]).code(2);
     assert!(
         run(&["--check"])
             .code(0)
             .stdout
-            .contains("kept, not assessed")
+            .contains("check passes for this binding")
     );
     let kept = s.text("doc");
     assert!(run(&["--prune"]).code(3).stderr.contains("read in part"));
@@ -1005,7 +868,7 @@ fn check_judges_each_binding_under_its_selected_request_media() {
     assert_eq!(s.json("doc"), doc);
 }
 
-fn kept_pair() -> Session {
+fn shared_pair() -> Session {
     let s = Session::new();
     let path = |id| {
         json!({"get":{"operationId":id,"responses":{"200":{"description":"OK",
@@ -1018,7 +881,6 @@ fn kept_pair() -> Session {
         "operations":{"A":{"input":{"type":"object","properties":{},"additionalProperties":false},
                           "output":{"type":"boolean"}}},
         "bindings":{"A.api":{"operation":"A","source":"api","data":{"path":"/a","method":"get","responseMedia":"application/json","input":{}}}}}));
-    pair_pull(&s, &["--keep=A.api"]).code(0);
     s
 }
 
@@ -1033,7 +895,7 @@ fn checked_pair(s: &Session, code: i32) -> Value {
 }
 
 #[test]
-fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
+fn hand_adapted_map_remains_visible_with_unrelated_entries_and_a_shared_schema() {
     for (kind, version) in [("local.openapi-3.0.r3", "3.0.3"), (KIND, "3.1.0")] {
         let s = Session::new();
         let mut doc = browse_location();
@@ -1076,10 +938,8 @@ fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
             json!([{"binding":"listRecent.stockroom","operation":"listRecent"}])
         );
 
-        run(&["--keep=browseLocation.stockroom"]).code(0);
         assert!(s.json("doc")["schemas"].get("Item").is_none());
-        let kept = json!([{"entry":"bindings/browseLocation.stockroom","matches":true}]);
-        assert_eq!(check(0)["kept"], kept);
+        assert_eq!(check(1), before);
         run(&["--add=listRecent.stockroom"]).code(0);
         let mut held = s.json("doc");
         assert_eq!(
@@ -1087,65 +947,63 @@ fn kept_hand_adapted_map_passes_with_unrelated_entries_and_a_shared_schema() {
             json!({"type":"string","minLength":1})
         );
         assert_eq!(held["bindings"][binding], doc["bindings"][binding]);
-        assert_eq!(check(0)["kept"], kept);
+        assert!(check(1).get("kept").is_none());
 
         let mut unusable = held.clone();
         unusable["sources"]["stockroom"]["data"]["document"]["paths"]["/items"]["get"]["parameters"]
             [1]["required"] = json!(true);
         s.put_json("doc", &unusable);
         assert!(check(1).get("kept").is_none());
-        run(&["--keep=browseLocation.stockroom"]).code(3);
         assert_eq!(s.json("doc"), unusable);
 
         held["sources"]["stockroom"]["data"]["document"]["components"]["schemas"]["Item"]["minLength"] =
             json!(2);
         s.put_json("doc", &held);
-        assert_eq!(
-            check(1)["kept"],
-            json!([{"entry":"bindings/browseLocation.stockroom","matches":false}])
-        );
+        assert!(check(1).get("kept").is_none());
     }
 }
 
 #[test]
-fn kept_schema_moves_between_additions_and_the_document() {
-    let s = kept_pair();
+fn schema_moves_between_additions_and_the_document() {
+    let s = shared_pair();
     let absent = s.json("doc");
-    let check = |code, matches| {
-        assert_eq!(
-            checked_pair(&s, code)["kept"],
-            json!([{"entry":"bindings/A.api","matches":matches}])
-        )
+    let check = || {
+        let source = checked_pair(&s, 1);
+        assert!(
+            source["report"]["existing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["binding"] == "A.api" && row["status"] == "stale")
+        );
     };
-    check(0, true);
+    check();
     pair_pull(&s, &["--add=B.api"]).code(0);
     let held = s.json("doc");
     assert_eq!(
         held["schemas"]["S"],
         json!({"title":"First","type":"string"})
     );
-    check(0, true);
-
-    for (doc, title_changes_digest) in [(&absent, true), (&held, false)] {
+    check();
+    for doc in [&absent, &held] {
         let mut changed = doc.clone();
         let offered =
             &mut changed["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"];
         offered["type"] = json!("integer");
         s.put_json("doc", &changed);
-        check(1, false);
+        check();
         let mut annotated = doc.clone();
         annotated["sources"]["api"]["data"]["document"]["components"]["schemas"]["S"]["title"] =
             json!("Second");
         s.put_json("doc", &annotated);
-        check(i32::from(title_changes_digest), !title_changes_digest);
+        check();
     }
 
     let mut edited = held.clone();
     edited["schemas"]["S"]["title"] = json!("Locally documented");
     s.put_json("doc", &edited);
-    check(1, false);
+    check();
     s.put_json("doc", &held);
-    pair_pull(&s, &["--keep=A.api"]).code(0);
     let mut removed = s.json("doc");
     assert_eq!(
         removed["sources"]["api"]["x-ob-pull"],
@@ -1155,12 +1013,12 @@ fn kept_schema_moves_between_additions_and_the_document() {
     removed["operations"].as_object_mut().unwrap().remove("B");
     removed["bindings"].as_object_mut().unwrap().remove("B.api");
     s.put_json("doc", &removed);
-    check(0, true);
+    check();
 }
 
 #[test]
-fn a_kept_binding_follows_the_proposed_schema_name() {
-    let s = kept_pair();
+fn a_proposal_follows_the_current_schema_name() {
+    let s = shared_pair();
     pair_pull(&s, &["--add=B.api"]).code(0);
     let held = s.json("doc");
     let mut renamed = held.clone();
@@ -1169,7 +1027,7 @@ fn a_kept_binding_follows_the_proposed_schema_name() {
     // at the name shown by the references (row 67).
     renamed["schemas"]["S"]["type"] = json!("integer");
     s.put_json("doc", &renamed);
-    assert_eq!(checked_pair(&s, 1)["kept"][0]["matches"], true);
+    assert!(checked_pair(&s, 1).get("kept").is_none());
     renamed["schemas"]["Other"] = renamed["schemas"]
         .as_object_mut()
         .unwrap()
@@ -1180,7 +1038,7 @@ fn a_kept_binding_follows_the_proposed_schema_name() {
     }
     s.put_json("doc", &renamed);
     let r = checked_pair(&s, 1);
-    assert_eq!(r["kept"][0]["matches"], false);
+    assert!(r.get("kept").is_none());
     assert!(
         r["report"]["existing"]
             .as_array()
@@ -1204,10 +1062,7 @@ fn a_kept_binding_follows_the_proposed_schema_name() {
             json!({"type":t});
         s.put_json("doc", &competing);
         let source = checked_pair(&s, 1);
-        assert_eq!(
-            source["kept"],
-            json!([{"entry":"bindings/A.api","matches":false}])
-        );
+        assert!(source.get("kept").is_none());
         let entries = source["report"]["existing"].as_array().unwrap();
         let proposed = entries
             .iter()

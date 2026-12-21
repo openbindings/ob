@@ -197,7 +197,6 @@ pub(super) fn cmd_source_pull() -> Command {
     .arg(repeated("add").value_name("binding"))
     .arg(boolean("yes"))
     .arg(optional_value("apply", "entry"))
-    .arg(repeated("keep").value_name("entry").require_equals(true))
     .arg(boolean("prune"))
     .arg(boolean("check"))
     .arg(boolean("quiet").short('q'))
@@ -221,14 +220,12 @@ Use --apply=<entry> for breaking or unverified output changes.
   unmatched    the source no longer offers a match for the entry
   unassessed   the source could not judge the entry
 
-Use --keep=bindings/<key> or --keep=schemas/<key> to keep an adapted entry.
-For an entry the source cannot assess, ob records the pull's observation.
-The check passes with "kept, not assessed" while that observation matches.
-A missing target fails --check and --keep in an exhaustive pull. Both
-also fail if the kind reports that every call through a binding is refused.
-
---check shows what a pull would do without writing. A check can pass when
-you bind only part of a source. See 'ob help pulling-sources' for its verdicts.
+Each pull compares the supplied sources with the current document. Review
+the proposals and leave an adapted entry alone or name a change to apply.
+Use --dry-run to preview the combined edit in source order. With --check
+each source sees the original document. An offer outside the bindings'
+reach can be omitted without failing the check.
+See 'ob help pulling-sources' for verdicts and legacy settings.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
@@ -241,8 +238,6 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
-      --keep=<entry>           Keep an adapted or unassessed binding or
-                               schema (repeatable)
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
@@ -282,23 +277,18 @@ Examples:
 
 Exit status:
   0    pulled or no change; with --check, the check passed
-  1    with --check: a stale entry without a matching record (for a schema,
+  1    with --check: a stale entry (for a schema,
        only if the source's bindings reach it), a confirmed missing target
        in an exhaustive pull, another unmatched entry in a complete pull,
        a binding through which the kind refuses every call, or a conflict
        over what the source's bindings reach
-  2    bad arguments, an unknown source or entry, unreadable input, or
-       --keep names an unmatched entry in a partial pull
+  2    bad arguments, an unknown source or entry, or unreadable input
   3    refused, nothing written: the document cannot be changed, a named
-       source cannot be pulled, --keep names a binding whose target is
-       confirmed missing in an exhaustive pull or through which the kind
-       refuses every call, or pruning needs an exhaustive pull that can read
-       every operation an unmatched binding may have moved to
-  4    no failure, but a source was skipped, --keep could not establish
-       the proposal, or --check found an unassessed entry without a
-       passing note or an unmatched entry in an incomplete pull
+       source cannot be pulled, or pruning requires a more complete pull
+  4    no failure, but a source was skipped or --check found an unassessed
+       entry without a passing note or an unmatched entry in a partial pull
 
   For example, OpenAPI can report an unmatched target-absent row for
   POST /notes while another Path Item is unread. For that row --check
-  gives exit 4 and --keep gives exit 2.
+  gives exit 4.
   See 'ob help exit-codes'."####;
