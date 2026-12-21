@@ -172,7 +172,7 @@ fn leaf(
     if !usage.starts_with("ob source add ")
         && !matches!(
             name,
-            "validate" | "show" | "compat" | "merge" | "pull" | "receivers" | "invoke"
+            "validate" | "show" | "compat" | "merge" | "pull" | "invoke"
         )
     {
         return command;

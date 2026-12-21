@@ -4,8 +4,6 @@ This Rust build checks, compares, pulls into and invokes OpenBindings interface 
 
 ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 
-Use `ob source receivers orders.obi.json orders -F json` to inspect provider-initiated callbacks and webhooks in an embedded OpenAPI 3.x description. The [report](schemas/reports/1/source-receivers.json) separates declarations, methods and unresolved sites. Its indices apply to this reading only. An exit status of 4 with a report means discovery is partial. References under webhook names beginning with `x-` can be deferred even when the target exists. The command never invokes, fetches or edits. It leaves schema compatibility and dependency proposals unassessed.
-
 The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
 A PATCH binding names its body's media type in `media` where the description leaves it open, such as a sole `*/*` or JSON Patch beside JSON Merge Patch. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
@@ -64,6 +62,28 @@ To start a document, write it and check it, run
 ./target/release/ob validate tasks.obi.json
 ./target/release/ob show tasks.obi.json createTask
 ```
+
+## Explore a source with pull
+
+An OBI can be temporary. To explore a local OpenAPI description, start with
+a fresh file and inspect what the kind offers.
+
+```sh
+./target/release/ob init preview.obi.json
+./target/release/ob source add preview.obi.json api --from orders.json
+./target/release/ob source pull preview.obi.json api -F json
+./target/release/ob source pull preview.obi.json api --check -F json
+```
+
+The first pull adds callable bindings to the preview. Read its report for
+omitted items and information lost in projection. The check compares the
+result with the stored description without editing the file. Keep the
+preview or discard it after inspection.
+
+An API can also describe requests the provider sends. Importing that API
+as a client does not declare those callbacks or webhooks as dependencies
+of the client. Pull coverage alone cannot establish which receivers the
+provider needs.
 
 ## Command families
 
