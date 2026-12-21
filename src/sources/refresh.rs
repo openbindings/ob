@@ -125,6 +125,7 @@ pub(super) fn report(
     let source_entries = edited.value().get("sources");
     let path = one(m, "obi");
     let mut changes = Vec::new();
+    let mut known_without_comparison = 0usize;
     for (source, mut bindings) in sources {
         let source: &str = &source;
         // A delegate acquires its own context. A refresh never asks it to preflight.
@@ -207,6 +208,8 @@ pub(super) fn report(
                 ("binding", Json::string(binding)),
                 ("operation", Json::string(op)),
             ];
+            let current_only =
+                !added && was.is_none() && matches!(&now, Some(ContextNeed::Required { .. }));
             match (was, now) {
                 (
                     prior @ (None | Some(ContextNeed::NoChallenge)),
@@ -252,7 +255,14 @@ pub(super) fn report(
                 // whatever was known of it before. One preflight cannot judge, such
                 // as a binding whose target moved, stays unknown.
                 (_, Some(ContextNeed::NoChallenge)) => continue,
+                // The latest prediction is known even if a comparison is not.
+                // Keep it out of new-need counts and supply commands. Preserve
+                // existing per-binding details where these were already shown.
                 (None, _) | (_, None) => {
+                    if current_only {
+                        known_without_comparison += 1;
+                        fields.push(("currentContextRequired", Json::Bool(true)));
+                    }
                     if !added && *report_unknown {
                         writeln!(
                             details.err(),
@@ -424,6 +434,16 @@ pub(super) fn report(
             )?;
             new_commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
         }
+    }
+    if known_without_comparison > 0 {
+        // Emit one bounded advisory without copying more identifiers or
+        // challenge content into the human report.
+        let verb = if preview(m) { "would ask" } else { "asks" };
+        writeln!(
+            io.err(),
+            "Preflight {verb} for binding context for {}. We could not determine whether that is new.",
+            crate::documents::count(known_without_comparison, "binding")
+        )?;
     }
     if !changes.is_empty() {
         result.fields.push(("contextChanges", Json::Array(changes)));

@@ -169,6 +169,64 @@ fn built_in_pull_and_check_report_source_deprecation_without_editing() {
     }
 }
 
+/// A refusal at the old target cannot prove the key requirement is new.
+/// A challenge from the new preflight does not prove that the target fits.
+#[test]
+fn refresh_reports_current_challenges_even_when_the_old_target_exceeds_the_limit() {
+    let s = Session::new();
+    let origin = "https://example.test";
+    let max = openbindings_cli::kinds::openapi_options()
+        .limits
+        .target_bytes;
+    let path = format!("/{}", "a".repeat(max - origin.len() - "/longpath".len()));
+    let mut api = description(
+        "3.1.2",
+        json!({(path):{"get":{
+            "operationId":"read","responses":{"204":{"description":"Done"}}
+        }}}),
+    );
+    api["servers"] =
+        json!([{"url":format!("{origin}/{{p}}"),"variables":{"p":{"default":"longpath"}}}]);
+    s.put("doc", BASE);
+    s.put_json("api.json", &api);
+    let add = [
+        "source", "add", "doc", "api", "--from", "api.json", "-Fjson",
+    ];
+    s.ob(&[&add[..], &["--pull"]].concat()).code(0);
+    let before = s.text("doc");
+    for value in ["longpath", "x"] {
+        let mut replacement = api.clone();
+        replacement["servers"][0]["variables"]["p"]["default"] = json!(value);
+        replacement["security"] = json!([{"key":[]}]);
+        replacement["components"]["securitySchemes"]["key"] =
+            json!({"in":"header","name":"X-Secret","type":"apiKey"});
+        s.put_json("api.json", &replacement);
+        for extra in [&[][..], &["--pull"][..]] {
+            let reply = s
+                .ob(&[&add[..], &["--replace", "--dry-run"], extra].concat())
+                .code(0);
+            let report: Value = serde_json::from_str(&reply.stdout).unwrap();
+            assert_eq!(
+                report["contextChanges"],
+                json!([{
+                    "source":"api","binding":"read.api","operation":"read",
+                    "status":"unknown","currentContextRequired":true
+                }])
+            );
+            assert!(
+                reply
+                    .stderr
+                    .contains("would ask for binding context for 1 binding"),
+                "{}",
+                reply.stderr
+            );
+            assert!(!reply.stderr.contains("ob context set"));
+            assert!(!reply.stderr.contains("X-Secret"));
+            assert_eq!(s.text("doc"), before);
+        }
+    }
+}
+
 #[test]
 fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
     let s = Session::new();
@@ -241,7 +299,7 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
     let moved: Value = serde_json::from_str(&moved.stdout).unwrap();
     assert_eq!(
         moved["contextChanges"],
-        json!([{"source":"api","operation":"moved","binding":"moved.api","status":"unknown"}])
+        json!([{"source":"api","operation":"moved","binding":"moved.api","status":"unknown","currentContextRequired":true}])
     );
 
     // A call to choose or moved can borrow read's unique applicable choice.
