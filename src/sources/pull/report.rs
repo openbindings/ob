@@ -1958,12 +1958,16 @@ impl Totals {
                 // A check that read no source found nothing out (STYLE S7).
                 parts.push(if self.read == 0 {
                     "checked nothing".to_owned()
-                } else if found.is_empty() && self.matched_observations > 0 {
-                    // A saved observation can itself describe a conflict.
-                    format!(
-                        "{} matched",
-                        count(self.matched_observations, "saved observation")
-                    )
+                } else if found.is_empty() && kept > 0 {
+                    // A matching proposal or observation can still carry a conflict notice.
+                    let mut matched = Vec::new();
+                    if self.matched_observations > 0 {
+                        matched.push(count(self.matched_observations, "saved observation"));
+                    }
+                    if kept > self.matched_observations {
+                        matched.push(count(kept - self.matched_observations, "saved proposal"));
+                    }
+                    format!("{} matched", series(&matched))
                 } else if found.is_empty() {
                     "found nothing stale, unmatched or in conflict".to_owned()
                 } else {

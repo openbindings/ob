@@ -3887,6 +3887,53 @@ fn keep_hints_group_unrecorded_bindings_by_source_and_apply_takes_the_rest() {
 }
 
 #[test]
+fn matching_proposals_can_have_independent_conflict_notices() {
+    for mixed in [false, true] {
+        let s = Session::new();
+        let mut doc = proposal_only_doc();
+        doc["sources"]["s"]["kind"] = json!("delegate@1");
+        if mixed {
+            doc["operations"]["other"] = json!({});
+            doc["bindings"]["pending"] = json!({"operation":"other","source":"s"});
+            doc["sources"]["s"]["data"]["result"]["report"]["existing"].as_array_mut().unwrap().push(json!({
+                "binding":"pending","status":"unassessed","reasonCode":"delegate.unresolved","message":"No assessment available."
+            }));
+        }
+        s.put("doc", &doc.to_string());
+        s.cmd(&["pull", "doc", "s", "--keep=bindings/existing"])
+            .code(0);
+        if mixed {
+            s.cmd(&["pull", "doc", "s", "--keep=bindings/pending"])
+                .code(0);
+        }
+        let mut saved = s.doc();
+        let notices = json!([{"code":"delegate.conflict","message":"The response conflicts with the output."}]);
+        saved["sources"]["s"]["data"]["result"]["report"]["existing"][0]["notices"] =
+            notices.clone();
+        s.put("doc", &saved.to_string());
+        let text = s.cmd(&["pull", "doc", "s", "--check"]).code(0).stdout;
+        assert!(
+            text.contains("The response conflicts with the output."),
+            "{text}"
+        );
+        assert!(
+            !text.contains("nothing stale, unmatched or in conflict"),
+            "{text}"
+        );
+        assert!(text.contains("1 saved proposal"), "{text}");
+        assert_eq!(text.contains("1 saved observation"), mixed, "{text}");
+        let result = s
+            .cmd(&["pull", "doc", "s", "--check", "-Fjson"])
+            .code(0)
+            .json();
+        assert_eq!(
+            result["sources"][0]["report"]["existing"][0]["notices"],
+            notices
+        );
+        assert_eq!(s.doc(), saved);
+    }
+}
+#[test]
 fn kept_digest_covers_only_the_proposal_and_the_additions_it_needs() {
     let s = Session::new();
     let mut doc = proposal_only_doc();

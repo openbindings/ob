@@ -447,6 +447,42 @@ fn kept_input_body_reopens_review_when_its_unassessed_schema_changes() {
 }
 
 #[test]
+fn matching_proposals_do_not_settle_record_conflicts() {
+    let s = Session::new();
+    let mut api = description(
+        "3.2.1",
+        json!({"/items":{"get":{
+            "operationId":"items","responses":{"200":{"description":"Stream",
+            "content":{"application/x-ndjson":{"itemSchema":{"type":"integer"}}}}}
+        }}}),
+    );
+    api["servers"] = json!([{"url":"https://items.example"}]);
+    let doc = json!({"openbindings":"0.2.0",
+        "sources":{"api":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "operations":{"items":{"input":{"type":"object","properties":{},"additionalProperties":false},
+                    "output":{"type":"array","items":{"type":"integer"},"minItems":2}}},
+        "bindings":{"items.api":{"operation":"items","source":"api",
+            "data":{"path":"/items","method":"get","input":{}}}}});
+    s.put_json("doc", &doc);
+    let pull = |args: &[&str]| s.ob(&[&["source", "pull", "doc", "api"][..], args].concat());
+    let before = pull(&["--check", "-Fjson"]).code(1);
+    let first: Value = serde_json::from_str(&before.stdout).unwrap();
+    let entry = &first["sources"][0]["report"]["existing"][0];
+    assert_eq!(entry["status"], "stale", "{entry}");
+    assert!(entry.get("proposal").is_some(), "{entry}");
+    pull(&["--keep=bindings/items.api"]).code(0);
+    let kept = s.json("doc");
+    let text = pull(&["--check"]).code(0).stdout;
+    assert!(text.contains("requires at least 2 items"), "{text}");
+    assert!(
+        !text.contains("nothing stale, unmatched or in conflict"),
+        "{text}"
+    );
+    assert!(text.contains("1 saved proposal matched"), "{text}");
+    assert_eq!(s.json("doc"), kept);
+}
+
+#[test]
 fn keeping_a_record_conflict_does_not_make_the_output_compatible() {
     let s = Session::new();
     let mut api = description(
