@@ -1,0 +1,34 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,6 +5,8 @@
+ mod error;
+ mod exit;
+ mod findings;
++#[cfg(ob_host_trial)]
++mod host_trial;
+ mod install;
+ #[cfg(test)]
+ #[path = "../tests/support/install_kind.rs"]
+@@ -21,6 +23,11 @@
+ #[cfg(all(unix, test))]
+ #[path = "../tests/support/oauth_renewal.rs"]
+ mod oauth_renewal;
++// The trial's only: the crate is a dependency of ob's tests, not of ob.
++#[cfg(ob_host_trial)]
++#[allow(dead_code)]
++#[path = "../crates/validate-host/src/lib.rs"]
++mod ob_validate_host;
+ mod obi;
+ mod openapi_transport;
+ mod output;
+@@ -314,6 +321,10 @@
+ }
+
+ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
++    #[cfg(ob_host_trial)]
++    if let Some(status) = host_trial::run(&args) {
++        return status;
++    }
+     let args = syntax::end_of_help_options(args);
+     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
+     let words: Vec<_> = args
