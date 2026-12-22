@@ -1,13 +1,15 @@
-//! What ob decides of the SDK's schema comparisons, short of reading,
-//! wording and exit status: the limits of every comparison it makes, what a
-//! slot's comparison decides, and whether a candidate serves a dependency
-//! another document declares ([dependency]). ob links it on its compare
-//! path (`openbindings_cli::comparison`, `src/compare`), and so does an
+//! What ob decides of two documents, short of reading, wording and exit
+//! status: the limits of every schema comparison it makes, what a slot's
+//! comparison decides, whether a candidate serves a dependency another
+//! document declares ([dependency]), and what differs between two documents
+//! ([changes]). ob links it on its compare path
+//! (`openbindings_cli::comparison`, `src/compare`), and so does an
 //! in-process consumer (crates/compat-host).
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 use openbindings_schema_comparison::{Comparison, ComparisonFailure, ComparisonLimits, Verdict};
 
+pub mod changes;
 pub mod dependency;
 
 /// The work one comparison may do, a count and not a time, so documents get
