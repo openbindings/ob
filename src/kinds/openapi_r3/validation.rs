@@ -43,6 +43,13 @@ fn retain_for_selection(refusal: &openbindings_openapi::Refusal) -> bool {
         || refusal.remedy().kind() == "implementationLimit"
 }
 
+// A refusal whose remedy is the binding's `media`. No base URL a caller
+// supplies changes it, unlike a refusal of the server choice.
+fn binding_media(refusal: &openbindings_openapi::Refusal) -> bool {
+    let remedy = refusal.remedy();
+    remedy.kind() == "bindingData" && remedy.target() == "/media"
+}
+
 pub(super) fn invocation_rule<T: 'static>(
     api: Rc<OpenApi<T>>,
     check: super::super::provider::BindingRule,
@@ -93,6 +100,14 @@ pub(super) fn invocation_rule<T: 'static>(
                     // A local limit can prevent checking the base at all. The
                     // selected binding still checks the entire context before use.
                     return Checked(BindingCheck::Met);
+                }
+                Ok(Preflight::Refused(reason)) if binding_media(&reason) => {
+                    // No server answers the binding's own media choice. Weigh it
+                    // as the check without context weighs it.
+                    return profile_refusal(&reason).map_or_else(
+                        || Checked(bound_refusal(&reason)),
+                        InvocationBindingCheck::Refused,
+                    );
                 }
                 Ok(Preflight::Refused(reason))
                     if !matches!(reason.code(), "base-url-invalid" | "context-server-invalid") =>
@@ -245,6 +260,35 @@ fn binding_data_check(refusal: &openbindings_openapi::Refusal) -> Option<Binding
     })
 }
 
+/// How a refusal of the bound binding weighs once its target is found, with or
+/// without the context a recheck adds.
+fn bound_refusal(refusal: &openbindings_openapi::Refusal) -> BindingCheck {
+    if let Some(check) = binding_data_check(refusal) {
+        return check;
+    }
+    let code = refusal.code();
+    let problem = |at, message| {
+        BindingCheck::Problem(BindingProblem {
+            at,
+            message,
+            code: qualified(code),
+            hint: None,
+            explanation: None,
+        })
+    };
+    match code {
+        "media-unmatched" => problem(
+            "/media",
+            "the target does not use the binding's request media".into(),
+        ),
+        "response-media-unmatched" => {
+            problem("/responseMedia", refusal.message().unwrap_or(code).into())
+        }
+        "member-map-unusable" => problem("/input", refusal.message().unwrap_or(code).into()),
+        _ => BindingCheck::Met,
+    }
+}
+
 #[derive(Default)]
 struct Checks {
     document: Option<ConformantDocument>,
@@ -349,39 +393,22 @@ impl Checks {
         let Ok(Preflight::Refused(refusal)) = result else {
             return BindingCheck::Met;
         };
-        let code = refusal.code();
-        if let Some(check) = binding_data_check(&refusal) {
-            return check;
+        if refusal.code() != "target-absent" {
+            return bound_refusal(&refusal);
         }
-        let problem = |at, message| {
-            BindingCheck::Problem(BindingProblem {
-                at,
-                message,
-                code: qualified(code),
-                hint: None,
-                explanation: None,
-            })
-        };
-        match code {
-            "target-absent" => {
-                let (at, message) = held.absent(
-                    source.data().as_ref(),
-                    binding
-                        .value()
-                        .get("data")
-                        .expect("preflight read the binding data"),
-                );
-                problem(at, message)
-            }
-            "media-unmatched" => problem(
-                "/media",
-                "the target does not use the binding's request media".into(),
-            ),
-            "response-media-unmatched" => {
-                problem("/responseMedia", refusal.message().unwrap_or(code).into())
-            }
-            "member-map-unusable" => problem("/input", refusal.message().unwrap_or(code).into()),
-            _ => BindingCheck::Met,
-        }
+        let (at, message) = held.absent(
+            source.data().as_ref(),
+            binding
+                .value()
+                .get("data")
+                .expect("preflight read the binding data"),
+        );
+        BindingCheck::Problem(BindingProblem {
+            at,
+            message,
+            code: qualified(refusal.code()),
+            hint: None,
+            explanation: None,
+        })
     }
 }
