@@ -1,11 +1,17 @@
 use super::*;
+use crate::kind_data::KindSchema;
 use crate::kinds::{BindingCheck, Registry, SourceFinding, Unchecked};
 use crate::sources::SourceCommands;
-use openbindings::{JsonRef, ValueOutcome, ValueProblem};
+use ob_validate::kind_data::{
+    Described, Entry, Failing, Judgement, NoVerdict as Unjudged, Prepared,
+};
+use openbindings::{JsonRef, JsonValue, ValueOutcome, ValueProblem};
 use openbindings_kind_description::{
     CancellationToken, DESCRIBE_KIND, DescribeKindRequest, KindDescriptorExt,
 };
-use std::collections::HashMap;
+
+#[cfg(test)]
+mod supply;
 
 /// Why data of a kind gets no verdict: the reason, one of section 5's, and
 /// ob's sentence.
@@ -28,108 +34,104 @@ impl NoVerdict {
         self
     }
 }
-type Schema = Result<Option<crate::kind_data::KindSchema>, NoVerdict>;
-struct Schemas {
-    origin: Option<String>,
-    source: Schema,
-    binding: Schema,
+/// A kind's schemas of each part, as ob's one walk keeps them. Whose they
+/// are is not kept: it is the provider [Registry::get] selects, which the
+/// walk and --kinds' wording both ask of the same registry.
+type Schemas = Described<KindSchema, NoVerdict>;
+
+/// Only a problem counts: data this ob cannot call, or that the kind left
+/// unchecked, holds (choice 74). The kinds module owns the rule
+/// ([BindingCheck::breaks]), so an embedder taking this count asks the same.
+fn breaks(check: &BindingCheck) -> bool {
+    check.breaks()
 }
 
-impl Schemas {
-    fn unavailable(origin: Option<&str>, why: NoVerdict) -> Self {
-        Self {
-            origin: origin.map(str::to_owned),
-            source: Err(why.clone()),
-            binding: Err(why),
-        }
+/// Both parts unavailable, for the one reason.
+fn unavailable(why: NoVerdict) -> Schemas {
+    Described {
+        source: Err(why.clone()),
+        binding: Err(why),
     }
+}
 
-    /// What the kind's provider describes, and a warning when the provider
-    /// is a delegate that could not describe it.
-    fn load(
-        kind: &str,
-        registry: &Registry,
-        runtime: &tokio::runtime::Runtime,
-        warnings: &mut Vec<Warning>,
-    ) -> Self {
-        let shown = text::visible(kind);
-        let unsupported = || {
-            NoVerdict::new(
-                "kind-unsupported",
+/// What the kind's provider describes, and a warning when the provider is a
+/// delegate that could not describe it.
+async fn load(kind: &str, registry: &Registry, warnings: &mut Vec<Warning>) -> Schemas {
+    let shown = text::visible(kind);
+    let unsupported = || {
+        NoVerdict::new(
+            "kind-unsupported",
+            format!(
+                "no provider describes {shown}"
+            ),
+        ).hint("run ob kind to list available kinds or register a delegate for it with ob delegate add")
+    };
+    let Some(provider) = registry.get(kind) else {
+        let ids: Vec<_> = registry
+            .unasked()
+            .into_iter()
+            .map(|id| text::visible(id).into_owned())
+            .collect();
+        // The warning about each says why it could not be asked.
+        let why = match ids.len() {
+            0 => unsupported(),
+            n => NoVerdict::new(
+                "delegate-unavailable",
                 format!(
-                    "no provider describes {shown}"
+                    "nothing that could be asked describes {shown}; {} {} could not be asked",
+                    if n == 1 { "delegate" } else { "delegates" },
+                    text::series(&ids, "and")
                 ),
-            ).hint("run ob kind to list available kinds or register a delegate for it with ob delegate add")
+            )
+            .hint("restore the delegate and retry ob validate --kinds"),
         };
-        let Some(provider) = registry.get(kind) else {
-            let ids: Vec<_> = registry
-                .unasked()
-                .into_iter()
-                .map(|id| text::visible(id).into_owned())
-                .collect();
-            // The warning about each says why it could not be asked.
-            let why = match ids.len() {
-                0 => unsupported(),
-                n => NoVerdict::new(
-                    "delegate-unavailable",
-                    format!(
-                        "nothing that could be asked describes {shown}; {} {} could not be asked",
-                        if n == 1 { "delegate" } else { "delegates" },
-                        text::series(&ids, "and")
-                    ),
-                )
-                .hint("restore the delegate and retry ob validate --kinds"),
-            };
-            return Self::unavailable(None, why);
-        };
-        let origin = provider.origin();
-        let Ok(request) = DescribeKindRequest::new(kind) else {
-            return Self::unavailable(Some(origin), unsupported());
-        };
-        let described = runtime.block_on(
-            provider
-                .descriptor()
-                .describe_kind(request, CancellationToken::new()),
-        );
-        let desc = match described {
-            Ok(desc) => desc,
-            Err(error) => {
-                use crate::install::bridge;
-                let (warning, hint) = bridge::undescribed(origin, kind, &error);
-                warnings.push(Warning::new(warning).hints(vec![hint]));
-                let why = NoVerdict::new(
-                    "delegate-unavailable",
-                    format!(
-                        "delegate {} could not describe it: {}",
-                        text::visible(origin),
-                        bridge::unanswered(DESCRIBE_KIND, &error)
-                    ),
-                );
-                return Self::unavailable(Some(origin), why);
-            }
-        };
-        let prepare = |part: &str, schema: Option<openbindings::JsonValue>| {
-            schema
-                .map(crate::kind_data::prepare)
-                .transpose()
-                .map_err(|why| {
-                    let giver = match origin {
-                        "built-in" => "ob".into(),
-                        id => format!("delegate {}", text::visible(id)),
-                    };
-                    NoVerdict::new(
-                        "schema-undetermined",
-                        format!(
-                            "the {part}-data schema {giver} gives for {shown} is not one ob can use: {why}"
-                        ),
-                    ).hint("ask its owner to correct that schema in describeKind")
-                })
-        };
-        Self {
-            origin: Some(origin.to_owned()),
-            source: prepare("source", desc.source_data()),
-            binding: prepare("binding", desc.binding_data()),
+        return unavailable(why);
+    };
+    let origin = provider.origin();
+    let Ok(request) = DescribeKindRequest::new(kind) else {
+        return unavailable(unsupported());
+    };
+    let described = provider
+        .descriptor()
+        .describe_kind(request, CancellationToken::new())
+        .await;
+    let desc = match described {
+        Ok(desc) => desc,
+        Err(error) => {
+            use crate::install::bridge;
+            let (warning, hint) = bridge::undescribed(origin, kind, &error);
+            warnings.push(Warning::new(warning).hints(vec![hint]));
+            let why = NoVerdict::new(
+                "delegate-unavailable",
+                format!(
+                    "delegate {} could not describe it: {}",
+                    text::visible(origin),
+                    bridge::unanswered(DESCRIBE_KIND, &error)
+                ),
+            );
+            return unavailable(why);
         }
+    };
+    let prepare = |part: &str, schema: Option<JsonValue>| {
+        schema
+            .map(crate::kind_data::prepare)
+            .transpose()
+            .map_err(|why| {
+                let giver = match origin {
+                    "built-in" => "ob".into(),
+                    id => format!("delegate {}", text::visible(id)),
+                };
+                NoVerdict::new(
+                    "schema-undetermined",
+                    format!(
+                        "the {part}-data schema {giver} gives for {shown} is not one ob can use: {why}"
+                    ),
+                ).hint("ask its owner to correct that schema in describeKind")
+            })
+    };
+    Described {
+        source: prepare("source", desc.source_data()),
+        binding: prepare("binding", desc.binding_data()),
     }
 }
 
@@ -152,9 +154,76 @@ pub(super) struct Checks {
 }
 
 impl Checks {
-    /// --kinds: checks each entry's data with what `registry` provides,
-    /// printing its findings as it goes; its warnings wait for
-    /// [`Checks::notes`].
+    /// Plain validate (choice 74): the same check of each entry whose kind
+    /// this ob supports built in, asking no delegate, which reads only the
+    /// document, so nothing is fetched. It prints nothing, not even the
+    /// warnings --kinds gives: it counts what fails, for
+    /// [`Checks::failing`].
+    pub(super) fn built_in(
+        _argument: &str,
+        doc: &ConformantDocument,
+        _loaded: &Loaded,
+    ) -> io::Result<Self> {
+        Self::plain(doc, &crate::installed_kinds::builtins())
+    }
+
+    /// The plain count: [Checks::walk] with the SDK's cheap verdict, the
+    /// describe warnings and each judged entry unshown.
+    fn plain(doc: &ConformantDocument, registry: &Registry) -> io::Result<Self> {
+        let cheap = |valid: &KindSchema, data: &JsonValue| {
+            // Qualified, not imported: `supply` takes `super::*`, and an
+            // imported `Borrow` would shadow its `RefCell` borrows.
+            let valid = <KindSchema as std::borrow::Borrow<Prepared>>::borrow(valid);
+            valid.evaluate(data)
+        };
+        let failing = Self::walk(doc, registry, cheap, &mut Vec::new(), |_, _, _| {})?;
+        Ok(Self {
+            failed: failing.sources + failing.bindings,
+            failed_sources: failing.sources,
+            ..Self::default()
+        })
+    }
+
+    /// ob's one walk of kind data ([ob_validate::kind_data::walk]) with what
+    /// `registry` provides, awaited on this ob's runtime, for plain validate
+    /// and --kinds alike: each kind's schemas as the provider
+    /// [Registry::get] selects describes them ([load]), with its describe
+    /// warnings put in `warnings`, and that provider's rule beyond them, of
+    /// which only a problem counts ([breaks]). Never stopped: this ob takes
+    /// no caller's token. `judged` is handed each entry, in document order,
+    /// after every kind is described. The rule and `judged` run inside this
+    /// runtime, so neither may start one of its own.
+    fn walk(
+        doc: &ConformantDocument,
+        registry: &Registry,
+        evaluate: impl FnMut(&KindSchema, &JsonValue) -> ValueOutcome,
+        warnings: &mut Vec<Warning>,
+        judged: impl FnMut(&Entry, Judgement<'_, NoVerdict, BindingCheck>, bool),
+    ) -> io::Result<Failing> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(runtime.block_on(ob_validate::kind_data::walk(
+            doc,
+            async |kind: &str| load(kind, registry, warnings).await,
+            evaluate,
+            |entry: &Entry, _: &KindSchema| {
+                let provider = registry.get(&entry.kind())?;
+                Some(provider.check_binding(doc, entry.key()))
+            },
+            breaks,
+            || None,
+            judged,
+        )))
+    }
+
+    /// --kinds: plain validate's walk and count ([Checks::walk]), with the
+    /// explained evaluation, printing each judged entry's findings as it is
+    /// handed over; its warnings wait for [`Checks::notes`], the describe
+    /// warnings first, as each kind is first met at a source, which warns of
+    /// nothing. Once a line cannot be written, no later entry is worded and
+    /// the error is returned; the walk, which this ob never stops, still
+    /// judges them.
     pub(super) fn run(
         argument: &str,
         doc: &ConformantDocument,
@@ -162,111 +231,66 @@ impl Checks {
         output: &Output<'_>,
         registry: &Registry,
     ) -> io::Result<Self> {
-        Self::check(argument, doc, loaded, Some(output), registry)
-    }
-
-    /// Plain validate (choice 74): the same check of each entry whose kind
-    /// this ob supports built in, asking no delegate, which reads only the
-    /// document, so nothing is fetched. It prints nothing, not even the
-    /// warnings --kinds gives: it counts what fails, for
-    /// [`Checks::failing`].
-    pub(super) fn built_in(
-        argument: &str,
-        doc: &ConformantDocument,
-        loaded: &Loaded,
-    ) -> io::Result<Self> {
-        Self::check(
-            argument,
-            doc,
-            loaded,
-            None,
-            &crate::installed_kinds::builtins(),
-        )
-    }
-
-    /// The check, listing each result on `listing` when given.
-    fn check(
-        argument: &str,
-        doc: &ConformantDocument,
-        loaded: &Loaded,
-        listing: Option<&Output<'_>>,
-        registry: &Registry,
-    ) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        // In document order, as every list ob prints (the SDK's are sorted).
-        let sources: Vec<_> = keys(doc, "sources")
-            .filter_map(|key| doc.source(&key))
-            .collect();
-        let bindings: Vec<_> = keys(doc, "bindings")
-            .filter_map(|key| doc.binding(&key))
-            .collect();
-        let entries = sources
-            .iter()
-            .map(|s| ("source", s.key(), s.kind().into_owned(), s.value(), None))
-            .chain(bindings.iter().map(|b| {
-                let source = b.source();
-                (
-                    "binding",
-                    b.key(),
-                    source.kind().into_owned(),
-                    b.value(),
-                    Some((source.key().to_owned(), source.data())),
-                )
-            }));
-        let mut cache = HashMap::new();
+        let explain = |valid: &KindSchema, data: &JsonValue| valid.explain(data);
+        let mut noted = Vec::new();
+        let mut written: io::Result<()> = Ok(());
         let mut checks = Self::default();
         let mut unread: Vec<Unread> = Vec::new();
-        for (part, key, kind, entry, source_data) in entries {
-            let schemas = cache
-                .entry(kind.clone())
-                .or_insert_with(|| Schemas::load(&kind, registry, &runtime, &mut checks.warnings));
-            let schema = if part == "source" {
-                &schemas.source
-            } else {
-                &schemas.binding
-            };
-            let value = entry.get("data");
-            let mut issues = Vec::new();
-            let mut warnings = Vec::new();
-            let mut reason = None;
-            let provider = registry.get(&kind);
-            if listing.is_some()
-                && source_data.is_some()
-                && let (Some(provider), Some(data)) = (provider, value)
-            {
-                for (node, message) in provider.binding_notes(data) {
-                    let place = loaded.place(&node.location());
-                    let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-                    checks.warnings.push(Warning::new(format!(
-                        "{}: {} (at {pointer})",
-                        loaded.shown(),
-                        text::visible(&message)
-                    )));
-                    warnings.push(LocatedFinding::new(node, message));
+        let failing = Self::walk(
+            doc,
+            registry,
+            explain,
+            &mut noted,
+            |item, judgement, fails| {
+                if written.is_err() {
+                    return;
                 }
-            }
-            match (schema, value) {
-                (Err(why), _) => reason = Some(why.clone()),
-                (Ok(None), None) => {}
-                (Ok(None), Some(data)) => issues.push(LocatedFinding::new(
-                    data,
-                    format!("{part} entries of this kind carry no data"),
-                )),
-                (Ok(Some(_)), None) => issues.push(LocatedFinding::new(entry, missing(part))),
-                (Ok(Some(valid)), Some(data)) => match if listing.is_some() {
-                    valid.explain(&data.to_owned())
-                } else {
-                    valid.evaluate(&data.to_owned())
-                } {
-                    // The kind's rule beyond its schema, such as a target the
-                    // source's embedded document must hold.
-                    ValueOutcome::Satisfies => {
-                        let check = match (provider, &source_data) {
-                            (Some(provider), Some(_)) => provider.check_binding(doc, key),
-                            _ => BindingCheck::Met,
-                        };
+                let (part, entry, source_data) = match item {
+                    Entry::Source(s) => ("source", s.value(), None),
+                    Entry::Binding(b) => {
+                        let source = b.source();
+                        (
+                            "binding",
+                            b.value(),
+                            Some((source.key().to_owned(), source.data())),
+                        )
+                    }
+                };
+                let (key, kind) = (item.key(), item.kind());
+                // Whether the kind's schema of the part was had: nothing stops
+                // this walk, so only its want leaves an entry undescribed.
+                let had = !matches!(judgement, Judgement::NoVerdict(Unjudged::Undescribed(_)));
+                let value = entry.get("data");
+                let mut issues = Vec::new();
+                let mut warnings = Vec::new();
+                let mut reason = None;
+                let provider = registry.get(&kind);
+                if source_data.is_some()
+                    && let (Some(provider), Some(data)) = (provider, value)
+                {
+                    for (node, message) in provider.binding_notes(data) {
+                        let place = loaded.place(&node.location());
+                        let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+                        checks.warnings.push(Warning::new(format!(
+                            "{}: {} (at {pointer})",
+                            loaded.shown(),
+                            text::visible(&message)
+                        )));
+                        warnings.push(LocatedFinding::new(node, message));
+                    }
+                }
+                // The walk has asked the kind's rule beyond its schema, such as
+                // a target the source's embedded document must hold, and counted.
+                match judgement {
+                    Judgement::NoVerdict(Unjudged::Undescribed(why)) => reason = Some(why.clone()),
+                    Judgement::Empty => {}
+                    Judgement::Unexpected(data) => issues.push(LocatedFinding::new(
+                        data,
+                        format!("{part} entries of this kind carry no data"),
+                    )),
+                    Judgement::Missing => issues.push(LocatedFinding::new(entry, missing(part))),
+                    Judgement::Satisfies(data, check) => {
+                        let check = check.unwrap_or(BindingCheck::Met);
                         let at = |pointer: &str| {
                             let at = pointer.parse::<openbindings::Pointer>().ok();
                             at.and_then(|at| data.at_pointer(&at)).unwrap_or(data)
@@ -277,8 +301,7 @@ impl Checks {
                         if let BindingCheck::Problem(problem) = check {
                             let node = at(problem.at());
                             let mut message = problem.message().to_owned();
-                            if listing.is_some()
-                                && loaded.within.is_none()
+                            if loaded.within.is_none()
                                 && let (Some(provider), Some((source, held))) =
                                     (provider, &source_data)
                             {
@@ -301,9 +324,7 @@ impl Checks {
                                 }
                             }
                             issues.push(LocatedFinding::kind(node, message, &problem));
-                        } else if listing.is_some()
-                            && let BindingCheck::Uncallable(uncallable) = &check
-                        {
+                        } else if let BindingCheck::Uncallable(uncallable) = &check {
                             // Satisfies the kind, which allows the data; that
                             // this ob cannot call it is a warning, as another
                             // implementation may.
@@ -373,13 +394,12 @@ impl Checks {
                                 checks
                                     .warnings
                                     .push(Warning::new(text::visible(&warning)).hints(vec![
-                                        "use a supported binding mapping or choose another invoker"
-                                            .into(),
-                                    ]));
+                                    "use a supported binding mapping or choose another invoker"
+                                        .into(),
+                                ]));
                             }
-                        } else if listing.is_some()
-                            && let (BindingCheck::NotChecked(unchecked), Some((source, held))) =
-                                (check, &source_data)
+                        } else if let (BindingCheck::NotChecked(unchecked), Some((source, held))) =
+                            (check, &source_data)
                         {
                             // Satisfies, as far as the kind could check: one
                             // warning per source names what it left unchecked.
@@ -428,17 +448,15 @@ impl Checks {
                                     bindings: vec![(key.to_owned(), pointer)],
                                 }),
                             }
-                        } else if listing.is_some()
-                            && let Some(mismatch) = source_data.and_then(|(_, source)| {
-                                let operation = entry.get("operation")?.as_str()?;
-                                provider?.input_mismatch(
-                                    source.as_ref(),
-                                    &data.to_owned(),
-                                    doc.document().value().view(),
-                                    &operation,
-                                )
-                            })
-                        {
+                        } else if let Some(mismatch) = source_data.and_then(|(_, source)| {
+                            let operation = entry.get("operation")?.as_str()?;
+                            provider?.input_mismatch(
+                                source.as_ref(),
+                                &data.to_owned(),
+                                doc.document().value().view(),
+                                &operation,
+                            )
+                        }) {
                             // No call can succeed, but the data satisfies
                             // the kind: a warning, as the kind's input
                             // mapping may change.
@@ -448,18 +466,13 @@ impl Checks {
                                 mismatch.sentence(&format!("binding {key}'s target")),
                             );
                             checks.warnings.push(Warning::new(text::visible(&warning)).hints(vec![
-                                format!("correct the binding input mapping or the operation input schema. ob kind {} shows the input mapping", text::shell(&kind)),
-                            ]));
+                            format!("correct the binding input mapping or the operation input schema. ob kind {} shows the input mapping", text::shell(&kind)),
+                        ]));
                             warnings
                                 .push(LocatedFinding::new(data, mismatch.sentence("the target")));
                         }
                     }
-                    ValueOutcome::Fails { problems, .. } => {
-                        if listing.is_none() {
-                            checks.failed += 1;
-                            checks.failed_sources += usize::from(part == "source");
-                            continue;
-                        }
+                    Judgement::Fails(data, problems) => {
                         issues.extend(
                             failures(data, &problems)
                                 .into_iter()
@@ -467,8 +480,7 @@ impl Checks {
                         );
                         // A descriptor can reject the data before the kind's check runs.
                         // Prefer the kind's explanation at the same invalid member.
-                        if listing.is_some()
-                            && source_data.is_some()
+                        if source_data.is_some()
                             && let Some(provider) = provider
                             && let BindingCheck::Problem(problem) = provider.check_binding(doc, key)
                             && problem.remedy().is_some()
@@ -482,7 +494,7 @@ impl Checks {
                             );
                         }
                     }
-                    outcome => {
+                    Judgement::NoVerdict(Unjudged::Undecided(outcome)) => {
                         let (cause, location) = match &outcome {
                             ValueOutcome::NoVerdict { detail, .. } => {
                                 (detail.message.as_ref(), detail.location.as_ref())
@@ -496,107 +508,106 @@ impl Checks {
                             .map(|l| format!(" at {}", text::at(&l.pointer)))
                             .unwrap_or_default();
                         reason = Some(NoVerdict::new(
-                            "schema-undetermined",
-                            format!(
-                                "the descriptor schema for {kind} could not decide{at}: {}",
-                                text::visible(cause)
-                            ),
-                        ).hint("ask the provider to correct the schema or supply the referenced resource"));
+                        "schema-undetermined",
+                        format!(
+                            "the descriptor schema for {kind} could not decide{at}: {}",
+                            text::visible(cause)
+                        ),
+                    ).hint("ask the provider to correct the schema or supply the referenced resource"));
                     }
-                },
-            }
-            if listing.is_some()
-                && loaded.within.is_none()
-                && issues.iter().any(|issue| issue.remedy.is_some())
-                && let Some(source) = entry.get("source").and_then(JsonRef::as_str)
-            {
-                let hint = crate::sources::check_source_hint(argument, &source);
-                if !checks.hints.contains(&hint) {
-                    checks.hints.push(hint);
                 }
-            }
-            if listing.is_none() {
-                if reason.is_none() && !issues.is_empty() {
-                    checks.failed += 1;
-                    checks.failed_sources += usize::from(part == "source");
-                }
-                continue;
-            }
-            let mut fields = vec![
-                ("part", Json::string(part)),
-                ("key", Json::string(key)),
-                ("kind", Json::string(&kind)),
-            ];
-            if let Some(id) = &schemas.origin {
-                fields.push(("provider", Json::string(id)));
-            }
-            // A delegate's schema judged the entry when ob could use it; a
-            // no verdict for want of one says whose in its message.
-            let judge = schemas
-                .origin
-                .as_deref()
-                .filter(|id| *id != "built-in" && schema.is_ok());
-            let data = match judge {
-                Some(id) => format!("{part} data, checked by delegate {}", text::visible(id)),
-                None => format!("{part} data"),
-            };
-            if let Some(id) = judge {
-                match checks.delegated.iter_mut().find(|(d, _)| d == id) {
-                    Some((_, kinds)) if kinds.contains(&kind) => {}
-                    Some((_, kinds)) => kinds.push(kind.clone()),
-                    None => checks.delegated.push((id.to_owned(), vec![kind.clone()])),
-                }
-            }
-            // Members in section 5's order: outcome, then what explains it.
-            if let Some(NoVerdict {
-                reason,
-                message,
-                hint,
-            }) = reason
-            {
-                checks.unchecked += 1;
-                if let Some(hint) = hint
-                    && !checks.hints.iter().any(|held| held == hint)
+                if loaded.within.is_none()
+                    && issues.iter().any(|issue| issue.remedy.is_some())
+                    && let Some(source) = entry.get("source").and_then(JsonRef::as_str)
                 {
-                    checks.hints.push(hint.into());
+                    let hint = crate::sources::check_source_hint(argument, &source);
+                    if !checks.hints.contains(&hint) {
+                        checks.hints.push(hint);
+                    }
                 }
-                // The finding shape (R7), so every --kinds line locates its
-                // entry: no verdict in prose, its reason in parentheses.
-                let at = loaded.place(&entry.location());
-                if let Some(output) = listing {
+                let mut fields = vec![
+                    ("part", Json::string(part)),
+                    ("key", Json::string(key)),
+                    ("kind", Json::string(&kind)),
+                ];
+                // The provider that described the kind, the one load asked.
+                let origin = provider.map(|provider| provider.origin());
+                if let Some(id) = origin {
+                    fields.push(("provider", Json::string(id)));
+                }
+                // A delegate's schema judged the entry when ob could use it; a
+                // no verdict for want of one says whose in its message.
+                let judge = origin.filter(|id| *id != "built-in" && had);
+                let data = match judge {
+                    Some(id) => format!("{part} data, checked by delegate {}", text::visible(id)),
+                    None => format!("{part} data"),
+                };
+                if let Some(id) = judge {
+                    match checks.delegated.iter_mut().find(|(d, _)| d == id) {
+                        Some((_, kinds)) if kinds.contains(&kind) => {}
+                        Some((_, kinds)) => kinds.push(kind.clone()),
+                        None => checks.delegated.push((id.to_owned(), vec![kind.clone()])),
+                    }
+                }
+                // Members in section 5's order: outcome, then what explains it.
+                if let Some(NoVerdict {
+                    reason,
+                    message,
+                    hint,
+                }) = reason
+                {
+                    checks.unchecked += 1;
+                    if let Some(hint) = hint
+                        && !checks.hints.iter().any(|held| held == hint)
+                    {
+                        checks.hints.push(hint.into());
+                    }
+                    // The finding shape (R7), so every --kinds line locates its
+                    // entry: no verdict in prose, its reason in parentheses.
+                    let at = loaded.place(&entry.location());
                     let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-                    output.line(&format!(
+                    let line = output.line(&format!(
                         "{}:{}:{}: {kind}: {data}: no verdict ({reason}): {message} (at {pointer})",
                         text::name(&loaded.name),
                         at.line,
                         at.column
-                    ))?;
-                }
-                fields.push(("outcome", Json::string("no-verdict")));
-                fields.push(("reason", Json::string(reason)));
-                fields.push(("message", Json::string(message)));
-                // The entry's place, as its line gives it (choice 79).
-                fields.push(("location", location(&at)));
-            } else if issues.is_empty() {
-                fields.push(("outcome", Json::string("satisfies")));
-            } else {
-                checks.failed += 1;
-                if part == "source" {
-                    checks.failed_sources += 1;
-                }
-                if let Some(output) = listing {
-                    let problems = report_problems(loaded, output, &data, &kind, issues)?;
+                    ));
+                    if let Err(error) = line {
+                        written = Err(error);
+                        return;
+                    }
+                    fields.push(("outcome", Json::string("no-verdict")));
+                    fields.push(("reason", Json::string(reason)));
+                    fields.push(("message", Json::string(message)));
+                    // The entry's place, as its line gives it (choice 79).
+                    fields.push(("location", location(&at)));
+                } else if !fails {
+                    fields.push(("outcome", Json::string("satisfies")));
+                } else {
+                    let problems = match report_problems(loaded, output, &data, &kind, issues) {
+                        Ok(problems) => problems,
+                        Err(error) => {
+                            written = Err(error);
+                            return;
+                        }
+                    };
                     fields.push(("outcome", Json::string("fails")));
                     fields.push(("problems", problems));
                 }
-            }
-            if !warnings.is_empty() {
-                fields.push(("warnings", located(loaded, warnings)));
-            }
-            if listing.is_some_and(|output| output.report.is_some()) {
-                checks.rows.push(Json::Object(fields));
-            }
-        }
+                if !warnings.is_empty() {
+                    fields.push(("warnings", located(loaded, warnings)));
+                }
+                if output.report.is_some() {
+                    checks.rows.push(Json::Object(fields));
+                }
+            },
+        )?;
+        written?;
+        checks.failed = failing.sources + failing.bindings;
+        checks.failed_sources = failing.sources;
+        // Every kind was described before any entry was worded.
+        noted.append(&mut checks.warnings);
+        checks.warnings = noted;
         for group in unread {
             checks
                 .warnings
@@ -821,20 +832,6 @@ fn failures<'a>(data: JsonRef<'a>, problems: &[ValueProblem]) -> Vec<(JsonRef<'a
             (at, crate::kind_data::detail(p))
         })
         .collect()
-}
-
-/// The keys of one of the document's maps, in document order.
-fn keys<'a>(
-    doc: &'a ConformantDocument,
-    map: &str,
-) -> impl Iterator<Item = std::borrow::Cow<'a, str>> {
-    doc.document()
-        .value()
-        .get(map)
-        .and_then(|v| v.members())
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m.name.as_str())
 }
 
 /// A located kind check or descriptor schema finding.

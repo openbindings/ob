@@ -1,0 +1,15 @@
+{
+  "openbindings": "0.2.0",
+  "name": "In-process validation (AC-14 experiment)",
+  "version": "0.1.0",
+  "description": "The operation names the ob-validate-host crate serves for an in-process consumer of plain ob validate. It authorizes names only: the host applies no input or output schema, so none is declared, and it chooses no wire shape for the outcome, which in process is a typed value.",
+  "operations": {
+    "validateDocument": {
+      "description": "Judge one OpenBindings document's bytes as plain ob validate does: under ob's admission limits, with the SDK's report unchanged, and for a conformant document the schemas it references but does not contain and the example values that fail their schemas. Kind data is not checked. Malformed bytes are judged, not refused.",
+      "aliases": ["validate"]
+    },
+    "formatDocument": {
+      "description": "Declared so a host can decline it: the experiment serves no implementation of it."
+    }
+  }
+}

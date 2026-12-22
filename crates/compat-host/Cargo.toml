@@ -1,0 +1,16 @@
+[package]
+name = "ob-compat-host"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "An in-process, nonterminal consumer of ob compat --dependency (AC-14 experiment)"
+license = "Apache-2.0"
+publish = false
+
+# The SDK, ob's admission limits and ob's shared compat decisions, and
+# nothing of ob's argument parsing, terminal, network or runtime.
+[dependencies]
+ob-compat = { path = "../compat" }
+ob-validate = { path = "../validate" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }

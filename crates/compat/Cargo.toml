@@ -1,0 +1,14 @@
+[package]
+name = "ob-compat"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "What ob compat --dependency decides, shared in the ob workspace (AC-14 experiment)"
+license = "Apache-2.0"
+publish = false
+
+# The SDK alone, at the rev ob links: nothing of ob's argument parsing,
+# terminal, network or runtime.
+[dependencies]
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }

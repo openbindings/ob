@@ -1145,6 +1145,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-compat"
+version = "0.0.0"
+dependencies = [
+ "openbindings",
+ "openbindings-schema-comparison",
+]
+
+[[package]]
+name = "ob-compat-host"
+version = "0.0.0"
+dependencies = [
+ "ob-compat",
+ "ob-validate",
+ "openbindings",
+ "openbindings-schema-comparison",
+]
+
+[[package]]
+name = "ob-validate"
+version = "0.0.0"
+dependencies = [
+ "openbindings",
+ "openbindings-json-schema-evaluator",
+]
+
+[[package]]
+name = "ob-validate-host"
+version = "0.0.0"
+dependencies = [
+ "ob-validate",
+ "openbindings",
+ "openbindings-kind-description",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1183,6 +1218,10 @@ dependencies = [
  "http",
  "hyper-util",
  "libc",
+ "ob-compat",
+ "ob-compat-host",
+ "ob-validate",
+ "ob-validate-host",
  "openbindings",
  "openbindings-context",
  "openbindings-http-discovery",

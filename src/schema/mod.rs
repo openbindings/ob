@@ -4,8 +4,6 @@
 mod bundle;
 mod display;
 mod edit;
-mod embedding;
-pub(crate) use embedding::inspect_embedding;
 mod guard;
 mod inventory;
 pub(crate) mod resource;

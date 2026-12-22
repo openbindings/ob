@@ -1,6 +1,7 @@
 //! Adapt SDK slot outcomes to the report. No schema is compared by ob.
 use super::*;
-use openbindings::{JsonRef, ReferenceReport, ReferenceResolution};
+use ob_compat::dependency::Checked;
+use openbindings::{Dependency, JsonRef, ReferenceReport, ReferenceResolution};
 use openbindings_schema_comparison as sdk;
 pub(super) use sdk::{
     ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, PROFILE_VERSION,
@@ -356,9 +357,12 @@ impl Row {
         pair: &Pair<'_>,
         role: Role,
     ) {
-        let (verdict, issue) = match result {
-            Ok(c) if c.verdict() == Verdict::Compatible => return,
-            Ok(c) => (c.verdict(), issue(slot, c, pair, role)),
+        // What the slot decides is ob's one rule (ob_compat), which a
+        // dependency's answer takes too; what follows is its words.
+        let verdict = ob_compat::verdict([result]);
+        let issue = match result {
+            Ok(_) if verdict == Verdict::Compatible => return,
+            Ok(c) => issue(slot, c, pair, role),
             Err(error) => {
                 self.error = true;
                 let side = failing(error, pair, role);
@@ -390,18 +394,15 @@ impl Row {
                     .and_then(|(side, o)| Location::new(side, &o.pointer.to_string()))
                     .into_iter()
                     .collect();
-                (
-                    Verdict::Indeterminate,
-                    Issue {
-                        kind: "comparison-error",
-                        keyword: None,
-                        slot: Some(slot),
-                        pointer: None,
-                        role: Some(role),
-                        detail,
-                        locations,
-                    },
-                )
+                Issue {
+                    kind: "comparison-error",
+                    keyword: None,
+                    slot: Some(slot),
+                    pointer: None,
+                    role: Some(role),
+                    detail,
+                    locations,
+                }
             }
         };
         self.verdict = Verdict::collapse([self.verdict, verdict]);
@@ -440,12 +441,16 @@ impl Pair<'_> {
     }
 }
 
+/// Every operation of `required` that `keys` selects (all of them when it
+/// is empty), each match checked as `roles` says. The last argument is
+/// unused: it was the dependency's role switch, now [dependency_interface]'s
+/// alone, and stays only so merge's call (`merge/mod.rs`) is unchanged.
 pub(super) fn interface(
     required: &Side,
     provided: &Side,
     keys: &BTreeSet<String>,
     roles: &Roles,
-    dependency: bool,
+    _: bool,
 ) -> Result<Vec<Row>> {
     let answer = sdk::check_interface(
         &required.doc,
@@ -453,34 +458,51 @@ pub(super) fn interface(
         &required.context,
         &provided.context,
         &|op| keys.is_empty() || keys.contains(op.key()),
-        &|_, matched| {
-            Some(if dependency {
-                Role::Realized
-            } else {
-                roles.get(matched)
-            })
-        },
+        &|_, matched| Some(roles.get(matched)),
         &limits(),
     )
-    .map_err(|e| {
-        if (required.doc.is_native_draft() || provided.doc.is_native_draft())
-            && e.kind() == sdk::ComparisonFailureKind::UnsupportedCapability
-        {
-            let (side, doc) = if e.side() == Some(sdk::ComparisonSide::Required) {
-                ("shared-contract", required)
-            } else {
-                ("obi", provided)
-            };
-            return Error::Draft(
-                side,
-                Box::new(crate::native::unsupported(format!(
-                    "compat cannot compare multiple operation schema environments in {}",
-                    text::name(&doc.name)
-                ))),
-            );
-        }
-        interface_failure(&e, &required.name, &provided.name)
-    })?;
+    .map_err(|e| failure(&e, required, provided))?;
+    Ok(rows(required, provided, &answer))
+}
+
+/// `dependency`, which `required` declares, checked against `provided` as
+/// `ob_compat` checks it for compat and an in-process consumer alike, and
+/// the rows that word the SDK's records of it.
+pub(super) fn dependency_interface(
+    required: &Side,
+    provided: &Side,
+    dependency: &Dependency,
+) -> Result<(Checked, Vec<Row>)> {
+    let checked = ob_compat::dependency::check(dependency, &provided.doc)
+        .map_err(|e| failure(&e, required, provided))?;
+    let rows = rows(required, provided, checked.interface());
+    Ok((checked, rows))
+}
+
+/// A comparison that compared no operation.
+fn failure(e: &sdk::ComparisonFailure, required: &Side, provided: &Side) -> Error {
+    if (required.doc.is_native_draft() || provided.doc.is_native_draft())
+        && e.kind() == sdk::ComparisonFailureKind::UnsupportedCapability
+    {
+        let (side, doc) = if e.side() == Some(sdk::ComparisonSide::Required) {
+            ("shared-contract", required)
+        } else {
+            ("obi", provided)
+        };
+        return Error::Draft(
+            side,
+            Box::new(crate::native::unsupported(format!(
+                "compat cannot compare multiple operation schema environments in {}",
+                text::name(&doc.name)
+            ))),
+        );
+    }
+    interface_failure(e, &required.name, &provided.name)
+}
+
+/// The SDK's records, one row per correspondence, in the required
+/// document's order.
+fn rows(required: &Side, provided: &Side, answer: &sdk::InterfaceComparison) -> Vec<Row> {
     let mut rows = Vec::<Row>::new();
     for checked in answer.operations() {
         let (key, provided_key) = (checked.required(), checked.provided());
@@ -580,7 +602,7 @@ pub(super) fn interface(
             r.provided.as_ref().and_then(|key| ours.get(key)).copied(),
         )
     });
-    Ok(rows)
+    rows
 }
 
 /// What a realized check of one operation against another found, in the

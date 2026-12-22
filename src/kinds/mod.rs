@@ -32,6 +32,8 @@
 //! ([Provider::check_binding]), what a binding's target takes as input, the
 //! kind's explanation of an ended call ([Provider::explain]) or a source finding
 //! ([Provider::explain_finding]), and a reader for descriptions the kind recognises.
+//! [BindingCheck::breaks] is whether plain ob validate's count of failing kind
+//! data takes that rule's answer against the binding.
 
 mod description;
 pub use description::*;
@@ -173,6 +175,17 @@ pub fn registry_with_openapi<T: openbindings_openapi::Transport + 'static>(
     let mut registry = Registry::default();
     openapi_r3::register(&mut registry, transport);
     registry
+}
+
+impl BindingCheck {
+    /// Whether this answer of a kind's rule beyond its schema counts the
+    /// binding as failing its kind's check: only a problem does. Data this ob
+    /// cannot call, or that the kind left unchecked, holds (choice 74). Plain
+    /// ob validate and --kinds take this, and so does an embedder that takes
+    /// the same count with ob's built-in kinds.
+    pub fn breaks(&self) -> bool {
+        matches!(self, Self::Problem(_))
+    }
 }
 
 impl Registry {

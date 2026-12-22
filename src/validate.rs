@@ -13,7 +13,9 @@ use crate::{
     values::{self, Outcome, Side},
 };
 use clap::ArgMatches;
+pub(crate) use externals::external;
 pub(crate) use kind_checks::rejected;
+use ob_validate::externals;
 use openbindings::{Conformance, ConformantDocument, Evidence, Operation, ValidationReport};
 use std::{
     borrow::Cow,
@@ -297,7 +299,7 @@ fn check_loaded(
         let mut entry = document_entry(argument, loaded, &[]);
         entry.push((
             "externalSchemas",
-            Json::Array(external.iter().map(ExternalSchema::json).collect()),
+            Json::Array(external.iter().map(external_json).collect()),
         ));
         if let Some(failing) = failing {
             entry.push(("failingExampleValues", Json::Number(failing)));
@@ -410,144 +412,55 @@ fn check_rules(
     })
 }
 
-/// A schema a conformant document references but does not contain, with
-/// each reference to it, in document order (choice 66).
-struct ExternalSchema {
-    resource: String,
-    /// Each reference: the URI it names, and where it is.
-    references: Vec<(String, Place)>,
-}
-
-impl ExternalSchema {
-    fn json(&self) -> Json {
-        Json::Object(vec![
-            ("uri", Json::string(&self.resource)),
-            (
-                "references",
-                Json::Array(self.references.iter().map(|(_, at)| location(at)).collect()),
+/// An external schema's entry in a conformant document's report.
+fn external_json(schema: &externals::ExternalSchema<Place>) -> Json {
+    Json::Object(vec![
+        ("uri", Json::string(&schema.resource)),
+        (
+            "references",
+            Json::Array(
+                schema
+                    .references
+                    .iter()
+                    .map(|(_, at)| location(at))
+                    .collect(),
             ),
-        ])
-    }
+        ),
+    ])
 }
 
-/// A reference to a schema neither the document nor ob holds: one that,
-/// resolved against any enclosing `$id`, names a resource no schema of the
-/// document declares, which the SDK leaves unresolved for want of that
-/// resource and ob never fetches for a check (choice 33). A JSON Schema
-/// meta-schema the evaluator carries resolves, so a reference to one is not
-/// external. This is ob's one reading of an external reference: ob validate
-/// warns of each (choice 66) and ob bundle embeds each and no other (choice 72).
-pub(crate) struct External<'a> {
-    /// The resource, which ob bundle embeds under its `$id`.
-    pub(crate) resource: &'a str,
-    /// What the reference names: the resource, with its fragment.
-    pub(crate) uri: String,
-}
-
-pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'_>> {
-    if reference.location.retrieval_uri.is_some() {
-        return None;
-    }
-    let openbindings::ReferenceResolution::Unresolved { detail } = &reference.resolution else {
-        return None;
-    };
-    let resource = detail.resource_uri()?;
-    let fragment = reference
-        .spelling
-        .as_deref()
-        .and_then(|s| s.find('#').map(|i| &s[i..]))
-        .unwrap_or("");
-    Some(External {
-        resource,
-        uri: format!("{resource}{fragment}"),
-    })
-}
-
-/// The external schemas a conformant document references, each once, in
-/// the order of its first reference.
+/// The external schemas a conformant document references ([externals::of]),
+/// each reference placed as ob shows it ([Loaded::place]), after the warning
+/// that the list may be short. Where ob's reference limits stop the SDK's
+/// reference report, which schemas are external is unknown: ob lists none
+/// then and warns of nothing.
 fn external_schemas(
     document: &ConformantDocument,
     loaded: &Loaded,
     warnings: &Warnings,
-) -> Vec<ExternalSchema> {
-    let openbindings::ReferenceReport::Complete { references } = document
-        .document()
-        .references_with_limits(crate::document_limits::references())
+) -> Vec<externals::ExternalSchema<Place>> {
+    let Ok(externals::Externals {
+        schemas,
+        incomplete,
+    }) = externals::of(document)
     else {
         return vec![];
     };
-    let mut sites: Vec<_> = references
-        .iter()
-        .filter_map(|reference| {
-            let found = external(reference)?;
-            let at = document.locate(&reference.location)?;
-            Some((found.resource.to_owned(), found.uri, loaded.place(&at)))
-        })
-        .collect();
-    if document.uses_native_references() {
-        use std::collections::HashSet;
-        let mut seen = HashSet::new();
-        let mut retained = crate::document_limits::references().max_report_bytes;
-        let mut remaining = openbindings::native_draft::Limits::default().max_work_bytes;
-        let mut incomplete = false;
-        for op in document.operations() {
-            if !document
-                .native_chain(openbindings::native_draft::Entry::Operation(op.key()))
-                .is_some_and(|path| path.sites().len() > 1)
-            {
-                continue;
-            }
-            for slot in [op.input(), op.output()].into_iter().flatten() {
-                if !seen.insert(slot.json().location().byte_offset) {
-                    continue;
-                }
-                let answer = crate::schema::inspect_embedding(
-                    &slot,
-                    &mut remaining,
-                    || (),
-                    |_, resource, spelling, value| {
-                        let fragment = spelling.find('#').map_or("", |at| &spelling[at..]);
-                        let location = value.location();
-                        let pointer_bytes = location
-                            .pointer
-                            .as_ref()
-                            .and_then(|p| p.as_str())
-                            .ok_or(())?
-                            .len();
-                        retained = retained
-                            .checked_sub(resource.len() * 2 + fragment.len() + pointer_bytes)
-                            .ok_or(())?;
-                        sites.push((
-                            resource.to_owned(),
-                            format!("{resource}{fragment}"),
-                            loaded.place(&location),
-                        ));
-                        Ok(())
-                    },
-                );
-                incomplete |= answer.is_err();
-            }
-        }
-        if incomplete {
-            warnings.warn(Warning::new(format!(
-                "{}: could not inspect every referenced operation schema",
-                loaded.shown()
-            )));
-        }
-    }
-    sites.sort_by_key(|(_, _, at)| at.offset);
-    sites.dedup_by(|a, b| a.2.offset == b.2.offset && a.0 == b.0 && a.1 == b.1);
-    let mut schemas: Vec<ExternalSchema> = Vec::new();
-    for (resource, uri, at) in sites {
-        match schemas.iter_mut().find(|s| s.resource == resource) {
-            Some(schema) => schema.references.push((uri, at)),
-            None => schemas.push(ExternalSchema {
-                resource,
-                references: vec![(uri, at)],
-            }),
-        }
+    if incomplete {
+        warnings.warn(Warning::new(format!(
+            "{}: could not inspect every referenced operation schema",
+            loaded.shown()
+        )));
     }
     schemas
+        .into_iter()
+        .map(|schema| externals::ExternalSchema {
+            resource: schema.resource,
+            references: (schema.references.into_iter())
+                .map(|(uri, at)| (uri, loaded.place(&at)))
+                .collect(),
+        })
+        .collect()
 }
 
 /// One warning for each external schema, naming it and its references,
@@ -558,7 +471,7 @@ fn external_schemas(
 fn warn_about_external_schemas(
     argument: &str,
     loaded: &Loaded,
-    schemas: &[ExternalSchema],
+    schemas: &[externals::ExternalSchema<Place>],
     output: &Output<'_>,
 ) -> io::Result<()> {
     for schema in schemas {

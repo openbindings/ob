@@ -1,0 +1,19 @@
+{
+  "openbindings": "0.2.0",
+  "name": "In-process validation and kind data assessment (AC-14 selection trial)",
+  "version": "0.1.0",
+  "description": "A trial OBI for the ob-validate-host ac14_select tests alone. It is independent of validate.obi.json, which is unchanged. It authorizes names only: the trial host applies no input or output schema, so none is declared.",
+  "operations": {
+    "validateDocument": {
+      "description": "Judge one OpenBindings document's bytes as plain ob validate does. Kind data is not checked.",
+      "aliases": ["validate"]
+    },
+    "assessDocument": {
+      "description": "Judge one OpenBindings document's bytes as validateDocument does and, for a conformant document, count its sources and bindings whose data fails its kind's schemas, each kind described by the Kind Descriptor implementation the embedder supplies.",
+      "aliases": ["assess"]
+    },
+    "formatDocument": {
+      "description": "Declared so the host can decline it: the trial serves no implementation of it."
+    }
+  }
+}

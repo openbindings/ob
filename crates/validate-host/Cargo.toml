@@ -1,0 +1,16 @@
+[package]
+name = "ob-validate-host"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "An in-process, nonterminal consumer of plain ob validate (AC-14 experiment)"
+license = "Apache-2.0"
+publish = false
+
+# The SDK and ob's shared validation decisions, and nothing of ob's argument
+# parsing, terminal, network or runtime. The Kind Descriptor companion is the
+# role a supplied implementation plays; ob already links it at this rev.
+[dependencies]
+ob-validate = { path = "../validate" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }

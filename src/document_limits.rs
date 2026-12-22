@@ -1,37 +1,13 @@
-//! Admission of OBIs, source descriptions and schemas read by ob.
-use openbindings::{
-    Document, DocumentValidation, InputError, JsonLimits, JsonValue, VersionRefusal,
-};
-
-pub const BYTES: usize = 72 << 20;
-
-pub fn json() -> JsonLimits {
-    let mut limits = JsonLimits::default();
-    limits.max_bytes = BYTES;
-    limits.max_nodes = 3_000_000;
-    limits
-}
-
-pub fn preparation() -> openbindings::PreparationLimits {
-    let mut limits = openbindings::PreparationLimits::default();
-    limits.max_schema_nodes = 140_000;
-    limits
-}
-
-pub fn references() -> openbindings::ReferenceLimits {
-    let mut limits = openbindings::ReferenceLimits::default();
-    limits.max_schema_nodes = preparation().max_schema_nodes;
-    limits
-}
+//! Admission of OBIs, source descriptions and schemas read by ob. The limits
+//! plain `ob validate` judges and walks a document under are `ob_validate`'s,
+//! re-exported unchanged, so ob and an in-process consumer admit alike.
+pub use ob_validate::document_limits::{BYTES, json, preparation, references, validate};
+use openbindings::{Document, InputError, JsonValue};
 
 pub fn configure_graph(options: &mut openbindings_openapi::Options) {
     options.graph_limits.original_bytes = BYTES;
     options.graph_limits.nodes = json().max_nodes;
     options.graph_limits.retained_bytes = 288 << 20;
-}
-
-pub fn validate(bytes: &[u8]) -> Result<DocumentValidation, VersionRefusal> {
-    openbindings::validate_document_with_limits(bytes, json())
 }
 
 pub fn document(bytes: impl AsRef<[u8]>) -> Result<Document, InputError> {

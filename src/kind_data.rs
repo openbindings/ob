@@ -1,4 +1,5 @@
 //! Descriptor data schemas are independent JSON Schema resources.
+use ob_validate::kind_data::{BASE, Unprepared};
 use openbindings::{
     ExternalSchema, ExternalSchemas, JsonKind, JsonRef, JsonValue, Pointer, PreparedSchema,
     ValueOutcome, ValueProblem, ValueProblemDetails,
@@ -13,7 +14,13 @@ pub(crate) struct KindSchema {
     schema: JsonValue,
 }
 
-const BASE: &str = "urn:openbindings:kind-data";
+/// The prepared schema alone, whose SDK verdict plain ob validate's count
+/// ([ob_validate::kind_data::failing]) takes.
+impl std::borrow::Borrow<PreparedSchema<DefaultValidator>> for KindSchema {
+    fn borrow(&self) -> &PreparedSchema<DefaultValidator> {
+        &self.prepared
+    }
+}
 
 /// Why a kind's data schema is not one ob can use: the SDK's reason, a
 /// limit in ob's words, as a value's check gives it (choice 79).
@@ -34,14 +41,10 @@ fn unadmitted(error: &openbindings::ExternalSchemaError) -> String {
 }
 
 pub(crate) fn prepare(schema: JsonValue) -> Result<KindSchema, String> {
-    let resources = ExternalSchemas::new([ExternalSchema {
-        uri: BASE.into(),
-        document: schema.clone(),
-    }])
-    .map_err(|e| unadmitted(&e))?;
-    let prepared = resources
-        .prepare(BASE, &DefaultEvaluator::new())
-        .map_err(|e| unusable(&e))?;
+    let prepared = ob_validate::kind_data::prepare(schema.clone()).map_err(|why| match why {
+        Unprepared::Admission(error) => unadmitted(&error),
+        Unprepared::Preparation(failure) => unusable(&failure),
+    })?;
     Ok(KindSchema { prepared, schema })
 }
 
@@ -76,11 +79,6 @@ pub(crate) fn prepare_at(schema: &JsonValue, at: &str) -> Result<KindSchema, Str
 const FORM_DEPTH: usize = 4;
 
 impl KindSchema {
-    /// The SDK's verdict alone, for validation summaries.
-    pub(crate) fn evaluate(&self, value: &JsonValue) -> ValueOutcome {
-        self.prepared.evaluate(value)
-    }
-
     /// The SDK's verdict, with each problem's message in plain words naming
     /// what the schema expects. A failure of a set of forms that the value
     /// aims at one of, by having its required members, is explained as that
