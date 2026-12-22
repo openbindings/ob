@@ -1,0 +1,34 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Tasks",
+  "version": "1.0.0",
+  "operations": {
+    "createTask": {
+      "description": "Create a task.",
+      "aliases": ["tasks.create"],
+      "input": { "$ref": "#/schemas/NewTask" },
+      "output": { "$ref": "#/schemas/Task" }
+    },
+    "listTasks": {
+      "output": { "type": "array", "items": { "$ref": "#/schemas/Task" } }
+    }
+  },
+  "sources": {
+    "api": { "kind": "example.http" }
+  },
+  "bindings": {
+    "createTask.api": { "operation": "createTask", "source": "api" }
+  },
+  "schemas": {
+    "NewTask": {
+      "type": "object",
+      "required": ["title"],
+      "properties": { "title": { "type": "string" } }
+    },
+    "Task": {
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": { "id": { "type": "string" }, "title": { "type": "string" } }
+    }
+  }
+}

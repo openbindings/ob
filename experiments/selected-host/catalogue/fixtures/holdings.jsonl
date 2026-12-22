@@ -1,0 +1,8 @@
+{"id": "MAIN-001", "title": "Bleak House", "author": "Charles Dickens", "year": 1853, "branch": "Main", "subjects": ["fiction", "law", "london"], "copies": [{"branch": "Main", "status": "on-shelf"}, {"branch": "Main", "status": "on-loan"}]}
+{"id": "MAIN-002", "title": "Great Expectations", "author": "Charles Dickens", "year": 1861, "branch": "Main", "subjects": ["fiction", "bildungsroman"], "copies": [{"branch": "Main", "status": "on-loan"}]}
+{"id": "MAIN-003", "title": "A Tale of Two Cities", "author": "Charles Dickens", "year": 1859, "branch": "Main", "subjects": ["fiction", "french revolution"], "copies": [{"branch": "Main", "status": "on-shelf"}]}
+{"id": "MAIN-004", "title": "Moby-Dick", "author": "Herman Melville", "year": 1851, "branch": "Main", "subjects": ["fiction", "whaling", "sea"], "copies": [{"branch": "Main", "status": "on-shelf"}, {"branch": "Main", "status": "in-transit"}]}
+{"id": "MAIN-005", "title": "Pride and Prejudice", "author": "Jane Austen", "year": 1813, "branch": "Main", "subjects": ["fiction", "courtship"], "copies": [{"branch": "Main", "status": "on-loan"}]}
+{"id": "MAIN-006", "title": "Frankenstein", "author": "Mary Shelley", "year": 1818, "branch": "Main", "subjects": ["fiction", "gothic", "science fiction"], "copies": [{"branch": "Main", "status": "on-shelf"}]}
+{"id": "MAIN-007", "title": "Middlemarch", "author": "George Eliot", "year": 1871, "branch": "Main", "subjects": ["fiction", "provincial life"], "copies": []}
+{"id": "MAIN-008", "title": "On the Origin of Species", "author": "Charles Darwin", "year": 1859, "branch": "Main", "subjects": ["natural history", "evolution"], "copies": [{"branch": "Main", "status": "on-shelf"}]}

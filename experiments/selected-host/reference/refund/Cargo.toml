@@ -1,0 +1,26 @@
+[package]
+name = "refund-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Comparative host-wiring experiment: direct SDK wiring versus a small reusable host"
+
+# Standalone: not part of any workspace.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "refund-direct"
+path = "src/bin/refund-direct.rs"
+
+[[bin]]
+name = "refund-reusable"
+path = "src/bin/refund-reusable.rs"
+
+[dependencies]
+# Same git pin as ob's own Cargo.toml at 8fbbb86.
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+# Already a dependency of openbindings; used only to encode responses.
+serde_json = "1.0.151"

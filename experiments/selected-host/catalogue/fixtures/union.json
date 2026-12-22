@@ -1,0 +1,13 @@
+{
+  "branches": {
+    "Eastside": [
+      {"id": "U-EAS-20", "title": "Bleak House", "author": "Charles Dickens", "year": 1853, "subjects": ["fiction", "law", "london"]},
+      {"id": "U-EAS-21", "title": "Emma", "author": "Jane Austen", "year": 1815, "subjects": ["fiction", "matchmaking"]},
+      {"id": "U-EAS-22", "title": "The Voyage of the Beagle", "author": "Charles Darwin", "year": 1839, "subjects": ["natural history", "travel"]}
+    ],
+    "Central": [
+      {"id": "U-CEN-11", "title": "David Copperfield", "author": "Charles Dickens", "year": 1850, "subjects": ["fiction", "bildungsroman"]},
+      {"id": "U-CEN-10", "title": "Oliver Twist", "author": "Charles Dickens", "year": 1838, "subjects": ["fiction", "london", "workhouse"]}
+    ]
+  }
+}

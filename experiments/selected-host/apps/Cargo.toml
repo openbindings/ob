@@ -1,0 +1,26 @@
+[package]
+name = "apps13"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Experiment: validation and refund suppliers behind a generic pipe host, with their integration tests"
+
+# Standalone: not a member of any enclosing workspace.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "validate13"
+path = "src/bin/validate13.rs"
+
+[[bin]]
+name = "refund13"
+path = "src/bin/refund13.rs"
+
+[dependencies]
+# The native implementations; both pin the same SDK (66da8938).
+ob-host-trial = { path = "../reference/validate" }
+refund-trial = { path = "../reference/refund" }
+serde_json = "1.0.151"

@@ -1,0 +1,4 @@
+{"id": "MAIN-001", "title": "Bleak House", "author": "Charles Dickens", "year": 1853, "branch": "Main", "subjects": ["fiction", "law", "london"], "copies": [{"branch": "Main", "status": "on-shelf"}, {"branch": "Main", "status": "on-loan"}]}
+{"id": "MAIN-002", "title": "Great Expectations", "author": "Charles Dickens", "year": 1861, "branch": "Main", "subjects": ["fiction", "bildungsroman"], "copies": [{"branch": "Main", "status": "on-loan"}]}
+{"id": "MAIN-003", "title": "A Tale of Two Cit
+{"id": "MAIN-004", "title": "Moby-Dick", "author": "Herman Melville", "year": 1851, "branch": "Main", "subjects": ["fiction", "whaling", "sea"], "copies": [{"branch": "Main", "status": "on-shelf"}, {"branch": "Main", "status": "in-transit"}]}

@@ -1,0 +1,99 @@
+{
+  "openbindings": "0.2.0",
+  "name": "OBI validation trial",
+  "version": "0.1.0",
+  "description": "The application interface both trial designs serve. It names what the application does, not how a terminal or HTTP caller spells a request.",
+  "operations": {
+    "validateDocument": {
+      "description": "Judge one OpenBindings document, given as the bytes it was read as, by the document rules OBI-01 to OBI-16 under the host's admission limits. The input value is a JSON string holding those bytes in canonical standard Base64 (RFC 4648 section 4 alphabet, with padding, no line breaks, zero pad bits). The bytes are arbitrary: they need not be UTF-8 or JSON, and malformed ones are judged, not refused. Under section 5 the value need not travel as JSON text; a binding may carry the bytes directly, as a native byte slice, a file or an octet-stream body, with no Base64. The output is the outcome alone; how the document was named, read and shown belongs to the caller.",
+      "aliases": ["validate"],
+      "input": { "$ref": "#/schemas/Document" },
+      "output": { "$ref": "#/schemas/Outcome" }
+    }
+  },
+  "schemas": {
+    "Document": {
+      "description": "The document's bytes, exactly as read, in canonical standard Base64.",
+      "type": "string",
+      "contentEncoding": "base64"
+    },
+    "Outcome": {
+      "oneOf": [
+        { "$ref": "#/schemas/Judged" },
+        { "$ref": "#/schemas/NotChecked" }
+      ]
+    },
+    "Judged": {
+      "type": "object",
+      "required": ["specification", "conclusion", "rules", "findings", "findingsTruncated"],
+      "properties": {
+        "specification": {
+          "type": "object",
+          "required": ["release", "revision"],
+          "properties": {
+            "release": { "type": "string" },
+            "revision": { "type": "string" }
+          }
+        },
+        "conclusion": { "enum": ["conformant", "non-conformant", "undetermined"] },
+        "rules": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/schemas/Evidence" }
+        },
+        "findings": { "type": "array", "items": { "$ref": "#/schemas/Finding" } },
+        "observations": { "type": "array", "items": { "$ref": "#/schemas/Finding" } },
+        "findingsTruncated": { "type": "boolean" }
+      }
+    },
+    "Evidence": { "enum": ["met", "violated", "inconclusive", "not-applicable"] },
+    "Finding": {
+      "type": "object",
+      "required": ["status", "code", "message"],
+      "properties": {
+        "rule": { "type": "string" },
+        "status": { "$ref": "#/schemas/Evidence" },
+        "code": { "type": "string" },
+        "location": { "$ref": "#/schemas/Location" },
+        "message": { "type": "string" },
+        "parts": { "type": "array", "items": { "$ref": "#/schemas/Part" } }
+      }
+    },
+    "Part": {
+      "description": "One of the SDK findings a finding groups, present when it groups several.",
+      "type": "object",
+      "required": ["rule", "message"],
+      "properties": {
+        "rule": { "type": "string" },
+        "message": { "type": "string" },
+        "keyword": { "type": "string" },
+        "details": { "type": "object" }
+      }
+    },
+    "Location": {
+      "type": "object",
+      "required": ["line", "column", "offset"],
+      "properties": {
+        "pointer": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "NotChecked": {
+      "type": "object",
+      "required": ["conclusion", "error"],
+      "properties": {
+        "conclusion": { "const": "not-checked" },
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string" },
+            "message": { "type": "string" },
+            "details": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    }
+  }
+}

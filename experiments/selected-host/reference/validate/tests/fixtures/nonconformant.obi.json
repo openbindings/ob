@@ -1,0 +1,18 @@
+{
+  "openbindings": "0.2.0",
+  "operations": {
+    "createTask": {
+      "summary": "Create a task",
+      "output": { "$ref": "#/schemas/Tasks" }
+    }
+  },
+  "sources": {
+    "api": { "kind": "example.http" }
+  },
+  "bindings": {
+    "createTask.api": { "operation": "createTsk", "source": "api" }
+  },
+  "schemas": {
+    "Task": { "type": "object" }
+  }
+}

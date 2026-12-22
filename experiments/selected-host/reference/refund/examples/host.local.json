@@ -1,0 +1,13 @@
+{
+  "stateDir": "../target/example-state-v2",
+  "deadlineMs": 2000,
+  "ioTimeoutMs": 1000,
+  "callers": {
+    "tok-clerk": {"id": "clerk-1", "mayRefund": true},
+    "tok-viewer": {"id": "viewer-1", "mayRefund": false}
+  },
+  "orders": {
+    "ord-1": {"capturedCents": 5000, "recipient": "card-4242"}
+  },
+  "approval": {"local": {"maxAutoApproveCents": 3000}}
+}

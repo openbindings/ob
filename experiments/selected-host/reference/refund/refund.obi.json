@@ -1,0 +1,81 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Merchant refunds (trial)",
+  "version": "trial-1",
+  "description": "Refunds a captured order through one payment provider after a replaceable approval. Caller authority and the refund recipient are host state, not caller-facing values.",
+  "operations": {
+    "refundOrder": {
+      "description": "Refund part or all of a captured order to the order's original payment instrument, at most once per idempotency key.",
+      "aliases": ["example.merchant.refundOrder"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "orderId": {"$ref": "#/schemas/Token"},
+          "amountCents": {"type": "integer", "minimum": 1},
+          "idempotencyKey": {"$ref": "#/schemas/Token"}
+        },
+        "required": ["orderId", "amountCents", "idempotencyKey"],
+        "additionalProperties": false
+      },
+      "output": {
+        "anyOf": [
+          {"$ref": "#/schemas/Refunded"},
+          {"$ref": "#/schemas/Problem"}
+        ]
+      }
+    },
+    "approveRefund": {
+      "description": "Decide whether a refund may proceed. Deciding has no payment effect.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "orderId": {"$ref": "#/schemas/Token"},
+          "amountCents": {"type": "integer", "minimum": 1},
+          "callerId": {"type": "string", "minLength": 1},
+          "recipient": {"type": "string", "minLength": 1}
+        },
+        "required": ["orderId", "amountCents", "callerId", "recipient"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "approved": {"type": "boolean"},
+          "reason": {"type": "string"}
+        },
+        "required": ["approved"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "dependencies": {
+    "refundApproval": {
+      "operation": "approveRefund",
+      "description": "Approval consumed before any refund effect. The host supplies its realization."
+    }
+  },
+  "schemas": {
+    "Token": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "Refunded": {
+      "type": "object",
+      "properties": {
+        "refundId": {"type": "string"},
+        "orderId": {"type": "string"},
+        "amountCents": {"type": "integer"},
+        "recipient": {"type": "string"},
+        "duplicate": {"type": "boolean"}
+      },
+      "required": ["refundId", "orderId", "amountCents", "recipient", "duplicate"],
+      "additionalProperties": false
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "problem": {"type": "string"},
+        "detail": {"type": "string"}
+      },
+      "required": ["problem"],
+      "additionalProperties": false
+    }
+  }
+}

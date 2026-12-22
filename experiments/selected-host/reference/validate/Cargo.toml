@@ -1,0 +1,29 @@
+[package]
+name = "ob-host-trial"
+version = "0.0.0"
+edition = "2024"
+description = "Comparative experiment: direct SDK wiring versus a small reusable layer for one native OBI validation operation"
+publish = false
+
+# Standalone: not a member of any enclosing workspace.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "trial-a"
+path = "src/bin/trial-a.rs"
+
+[[bin]]
+name = "trial-b"
+path = "src/bin/trial-b.rs"
+
+[[bin]]
+name = "differential"
+path = "src/bin/differential.rs"
+
+[dependencies]
+# The same pin as ob's own Cargo.toml at 8fbbb86.
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+serde_json = "1.0.151"

@@ -1,0 +1,120 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Library Catalogue",
+  "version": "2",
+  "description": "Synthetic local library catalogue. Over the catalogue13 pipe kind each input value is one newline-terminated JSON text and so is each output value.",
+  "operations": {
+    "catalogue.search": {
+      "description": "Find holdings whose title, author or subjects contain every query term (case-insensitive). For each request the realization returns zero or more hit values, then one end value, or one problem value instead.",
+      "aliases": ["lib.catalogue.search"],
+      "input": {"$ref": "#/schemas/SearchRequest"},
+      "output": {
+        "anyOf": [
+          {"$ref": "#/schemas/Hit"},
+          {"$ref": "#/schemas/End"},
+          {"$ref": "#/schemas/Problem"}
+        ]
+      },
+      "examples": {
+        "whaling": {
+          "input": {"query": "whaling"},
+          "output": {"type": "hit", "request": 1, "id": "MAIN-004", "title": "Moby-Dick", "author": "Herman Melville", "year": 1851, "branch": "Main"}
+        }
+      }
+    },
+    "catalogue.availability": {
+      "description": "Report the copies of one holding and their circulation status. Exactly one value answers each request.",
+      "aliases": ["lib.catalogue.availability"],
+      "input": {"$ref": "#/schemas/AvailabilityRequest"},
+      "output": {
+        "anyOf": [
+          {"$ref": "#/schemas/Availability"},
+          {"$ref": "#/schemas/Problem"}
+        ]
+      }
+    }
+  },
+  "sources": {
+    "catalogueProcess": {
+      "kind": "catalogue13.ndjson-pipe@1",
+      "description": "A local process exchanging newline-delimited JSON. Which process runs is decided by the host's trusted configuration, not by this document."
+    }
+  },
+  "bindings": {
+    "catalogue.search.pipe": {"operation": "catalogue.search", "source": "catalogueProcess"},
+    "catalogue.availability.pipe": {"operation": "catalogue.availability", "source": "catalogueProcess"}
+  },
+  "schemas": {
+    "SearchRequest": {
+      "type": "object",
+      "properties": {
+        "query": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    },
+    "Hit": {
+      "type": "object",
+      "properties": {
+        "type": {"const": "hit"},
+        "request": {"type": "integer", "minimum": 1},
+        "id": {"type": "string"},
+        "title": {"type": "string"},
+        "author": {"type": "string"},
+        "year": {"type": "integer"},
+        "branch": {"type": "string"}
+      },
+      "required": ["type", "request", "id", "title", "author", "year", "branch"],
+      "additionalProperties": false
+    },
+    "End": {
+      "type": "object",
+      "properties": {
+        "type": {"const": "end"},
+        "request": {"type": "integer", "minimum": 1},
+        "count": {"type": "integer", "minimum": 0}
+      },
+      "required": ["type", "request", "count"],
+      "additionalProperties": false
+    },
+    "AvailabilityRequest": {
+      "type": "object",
+      "properties": {"id": {"type": "string", "minLength": 1}},
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "Availability": {
+      "type": "object",
+      "properties": {
+        "type": {"const": "availability"},
+        "request": {"type": "integer", "minimum": 1},
+        "id": {"type": "string"},
+        "copies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "branch": {"type": "string"},
+              "status": {"enum": ["on-shelf", "on-loan", "in-transit"]}
+            },
+            "required": ["branch", "status"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["type", "request", "id", "copies"],
+      "additionalProperties": false
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "type": {"const": "problem"},
+        "request": {"type": "integer", "minimum": 1},
+        "problem": {"type": "string"}
+      },
+      "required": ["type", "request", "problem"],
+      "additionalProperties": false
+    }
+  }
+}

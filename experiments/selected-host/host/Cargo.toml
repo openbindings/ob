@@ -1,0 +1,28 @@
+[package]
+name = "host13"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Experiment: a generic host dispatching one trusted-config exposure to a local pipe provider"
+
+# Standalone: not a member of any enclosing workspace.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "host13"
+path = "src/main.rs"
+
+[dependencies]
+# The same pin as ../reference/validate/Cargo.toml.
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+# Binary only: SIGINT/SIGTERM/SIGHUP as cancellation, without hand-written handlers.
+ctrlc = { version = "3.4.7", features = ["termination"] }
+# Binary only: O_NONBLOCK and the one audited fcntl in src/bootstrap.rs.
+libc = "0.2.191"
+
+[dev-dependencies]
+# tests/cli.rs: signals, FIFOs and an inheritable (non-close-on-exec) pipe.
+nix = { version = "0.30.1", features = ["signal", "process", "fs"] }
