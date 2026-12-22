@@ -3413,6 +3413,36 @@ fn imported_bindings_are_checked_against_the_final_reference_target() {
     );
 }
 
+/// A kept operation is checked both ways against the merged result: the
+/// replaced bridge makes keep accept more than <from>'s, which is compatible
+/// as realized and not as consumed, so keep is replaced before it takes the
+/// binding. The string and number above differ both ways, so that test would
+/// pass with either check alone.
+#[test]
+fn a_kept_operation_the_merge_widens_is_replaced_to_take_the_binding() {
+    let f = Files::new();
+    let a = doc(
+        json!({"keep":{"input":{"$ref":"#/operations/bridge/input"}},"bridge":{"input":{"type":"integer"}}}),
+    );
+    let mut b =
+        doc(json!({"keep":{"input":{"type":"integer"}},"bridge":{"input":{"type":"number"}}}));
+    b["sources"] = json!({"s":{"kind":"k"}});
+    b["bindings"] = json!({"wire":{"operation":"keep","source":"s"}});
+    f.two(a, b);
+    f.run(&["merge", "a", "b", "--theirs"], 0);
+    let actual: Value = serde_json::from_str(&f.read("a")).unwrap();
+    // Replaced, not left as the reference that now reaches a number.
+    assert_eq!(
+        actual["operations"]["keep"]["input"],
+        json!({"type":"integer"})
+    );
+    assert_eq!(
+        actual["operations"]["bridge"]["input"],
+        json!({"type":"number"})
+    );
+    assert_eq!(actual["bindings"]["wire"]["operation"], "keep");
+}
+
 #[test]
 fn dependency_typo_and_explicit_unbound_roles() {
     let f = Files::new();

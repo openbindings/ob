@@ -305,7 +305,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             let (checked, rows) = dependency_interface(&required, &provided, d)?;
             (Some(checked), rows)
         }
-        None => (None, interface(&required, &provided, &keys, &roles, false)?),
+        None => (None, interface(&required, &provided, &keys, &roles)?),
     };
     // <obi>'s operations that no published name of the shared contract
     // identifies, which are never checked (an added operation is

@@ -442,15 +442,12 @@ impl Pair<'_> {
 }
 
 /// Every operation of `required` that `keys` selects (all of them when it
-/// is empty), each match checked as `roles` says. The last argument is
-/// unused: it was the dependency's role switch, now [dependency_interface]'s
-/// alone, and stays only so merge's call (`merge/mod.rs`) is unchanged.
+/// is empty), each match checked as `roles` says.
 pub(super) fn interface(
     required: &Side,
     provided: &Side,
     keys: &BTreeSet<String>,
     roles: &Roles,
-    _: bool,
 ) -> Result<Vec<Row>> {
     let answer = sdk::check_interface(
         &required.doc,
