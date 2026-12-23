@@ -17,8 +17,8 @@ synthetic, and no command it runs reads or stores credentials. It installs
 no package through Homebrew or any other package manager, and the tool
 itself writes only inside `--work`. A `qualified` verdict shows that
 the new build refuses a 0.1 project unchanged and that a rollback to 0.1.0
-can use that project again. Migration guidance for real 0.1 users is
-separate work.
+can use that project again. Guidance for people who use 0.1 is in
+[migrating-from-0.1.md](migrating-from-0.1.md).
 
 ## Archives
 
