@@ -1079,13 +1079,7 @@ fn a_delegate_call_that_never_began_keeps_the_carrying_kinds_reason() {
             &[INVOKE_BINDING],
             &["invoke"],
         );
-        let mut document: serde_json::Value =
-            serde_json::from_slice(&row.document.as_bytes()).unwrap();
-        document["bindings"][INVOKE_BINDING]["data"] = data.into();
-        row.document = openbindings::validate_document(document.to_string().as_bytes())
-            .unwrap()
-            .conformant()
-            .unwrap();
+        row.document = install_fake::bridge_carrying(data);
         runtime()
             .unwrap_or_else(|_| panic!("runtime"))
             .block_on(async {

@@ -398,6 +398,17 @@ pub(crate) fn bridge_document(
         .conformant()
         .unwrap()
 }
+/// An invoke delegate for test.remote@1 whose own binding for invokeBinding
+/// has `data`: the way the test transport ends that call.
+pub(crate) fn bridge_carrying(data: &str) -> openbindings::ConformantDocument {
+    let document = bridge_document("Echo", "1", "test.remote@1", &[INVOKE_BINDING]);
+    let mut document: Value = serde_json::from_slice(&document.as_bytes()).unwrap();
+    document["bindings"][INVOKE_BINDING]["data"] = data.into();
+    openbindings::validate_document(document.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap()
+}
 
 /// An inconsistent descriptor for the command guards a conformant built-in never reaches.
 pub(crate) struct RefusingDescriptor(pub Option<Vec<KindSummary>>);
