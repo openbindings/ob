@@ -19,7 +19,7 @@ pub struct Process<A> {
 }
 
 /// The program that a run is about to start, exactly.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Start<'a> {
     /// The tool's name, which can differ from that of the file.
     pub name: &'a str,
@@ -60,7 +60,9 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
                 output: Ok(ended.stdout),
                 messages: ended.stderr.into(),
             }),
-            Err(Failure::NotStarted(why)) => Err(failed(&run.tool.name, &reason(&folder, &why))),
+            Err(Failure::NotStarted(why)) => {
+                Err(failed(&run.tool.name, &reason(&file, &folder, &why)))
+            }
             Err(Failure::Started { cause, stderr }) => {
                 let (status, output) = match cause {
                     Cause::TooMuchOutput => (
@@ -119,10 +121,19 @@ fn failed(name: &str, reason: &str) -> NotStarted {
     NotStarted::Refused(format!("{name} did not start: {reason}"))
 }
 
-fn reason(folder: &Path, why: &ob_runner::NotStarted) -> String {
+fn reason(file: &Path, folder: &Path, why: &ob_runner::NotStarted) -> String {
     use ob_runner::NotStarted::*;
     match why {
+        // It was there a moment ago, so this is about what should start it.
+        File(error) if error.kind() == io::ErrorKind::NotFound && file.exists() => format!(
+            "what starts {} is missing, such as the interpreter that its first line names",
+            file.display()
+        ),
         File(error) | Setup(error) => said(error),
+        NotAProgram => format!(
+            "{} is not a program that this computer can start. If it is a script, its first line must name its interpreter, such as #!/bin/sh",
+            file.display()
+        ),
         Folder(error) => format!("folder {}: {}", folder.display(), said(error)),
         Unsupported => "ob does not run programs on this system yet".into(),
     }

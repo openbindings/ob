@@ -107,6 +107,7 @@ Exit status:
   4    with --preflight, the binding could not answer
   129  cancelled by SIGHUP (Unix)
   130  cancelled (Ctrl-C)
+  131  cancelled by SIGQUIT (Unix)
   143  cancelled by SIGTERM (Unix)
   See 'ob help exit-codes'."####;
 

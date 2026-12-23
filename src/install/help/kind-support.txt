@@ -39,7 +39,8 @@ its check (ob source add asks before a check that executes), its pull
 (ob invoke asks before a call that executes if it fetched the OBI); then
 its source-data schema and its binding-data schema, which ob source add
 prompts from and ob validate --kinds checks against. An agent fills them
-as it fills any JSON Schema. A built-in preview kind is marked (built in, preview).
+as it fills any JSON Schema. A built-in preview kind is marked
+(built in, preview).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in 'ob help delegation': the only one that supports the

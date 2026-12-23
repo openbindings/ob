@@ -248,9 +248,9 @@ pub(super) fn run(
                     control.cancel();
                     drop(work);
                     deadline.dispatches.interrupted();
-                    // The signal's own status (129, 130, 143), as shells expect, whether or not
+                    // The signal's own status (129, 130, 131, 143), as shells expect, whether or not
                     // a request left; the message says which.
-                    let signal = match status { 129 => "SIGHUP", 143 => "SIGTERM", _ => "SIGINT" };
+                    let signal = match status { 129 => "SIGHUP", 131 => "SIGQUIT", 143 => "SIGTERM", _ => "SIGINT" };
                     let effect = if deadline.dispatches.may_have_taken_effect() {
                         TAKEN_EFFECT
                     } else if deadline.dispatches.any() {
@@ -267,6 +267,7 @@ pub(super) fn run(
                         error.hints.push(again.into());
                     }
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
+                    deadline.describe_stop(&mut error);
                     deadline.describe_in_flight(&mut error, None);
                     break Err(error);
                 }
@@ -349,6 +350,7 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
         }
         tokio::select! {
             status = caught(deadline, SignalKind::interrupt(), 130) => status,
+            status = caught(deadline, SignalKind::quit(), 131) => status,
             status = caught(deadline, SignalKind::terminate(), 143) => status,
             status = caught(deadline, SignalKind::hangup(), 129) => status,
         }
@@ -750,6 +752,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         "ERR_CANCELLED",
         format!("the {given}deadline for the call passed{effect}"),
     );
+    deadline.describe_stop(&mut error);
     deadline.describe_in_flight(&mut error, Some(opts));
     let phase = match deadline.in_flight() {
         Some(flight) if flight.unsent => "connection-setup",
@@ -1011,6 +1014,16 @@ impl Deadline {
             "; nothing was run"
         } else {
             "; nothing was sent"
+        }
+    }
+
+    /// How far ob stopped a program that it had started.
+    fn describe_stop(&self, error: &mut Error) {
+        if self.runs.get() && self.dispatches.any() {
+            error.details.push(
+                "ob stopped the program and its process group. Something the program started separately may still run"
+                    .into(),
+            );
         }
     }
 

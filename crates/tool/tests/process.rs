@@ -102,6 +102,29 @@ async fn what_cannot_start_is_said_in_the_words_of_the_system() {
     );
     assert_eq!(status(run).await, refused(why));
 
+    for (name, text, why) in [
+        (
+            "lines",
+            "echo ran\n",
+            "FILE is not a program that this computer can start. If it is a script, its first line must name its interpreter, such as #!/bin/sh",
+        ),
+        (
+            "script",
+            "#!/nowhere/sh\n",
+            "what starts FILE is missing, such as the interpreter that its first line names",
+        ),
+    ] {
+        fs::write(at(name), text).unwrap();
+        fs::set_permissions(at(name), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut run = plain("tool", &[]);
+        run.tool.program = Some(at(name));
+        let why = why.replace("FILE", at(name).to_str().unwrap());
+        assert_eq!(
+            status(run).await,
+            refused(format!("tool did not start: {why}"))
+        );
+    }
+
     fs::write(at("tool"), "").unwrap();
     fs::set_permissions(at("tool"), fs::Permissions::from_mode(0o644)).unwrap();
     let delivery = Process {

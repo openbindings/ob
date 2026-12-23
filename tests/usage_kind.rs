@@ -407,9 +407,11 @@ fn a_deadline_or_a_signal_stops_the_program_before_ob_ends() {
         end.err
     );
     assert!(!end.err.contains("sent"), "{}", end.err);
+    let limit = "ob stopped the program and its process group. Something the program started separately may still run";
+    assert!(end.err.contains(limit), "{}", end.err);
     assert_eq!((desk.starts(), &*desk.read("stopped")), (1, "stopped\n"));
 
-    for (signal, code) in [("INT", 130), ("TERM", 143)] {
+    for (signal, code) in [("INT", 130), ("QUIT", 131), ("TERM", 143)] {
         fs::remove_file(desk.path("ready")).unwrap();
         fs::remove_file(desk.path("stopped")).unwrap();
         let mut ob = desk.ob(&["invoke", "notes.obi.json", "wait"]);

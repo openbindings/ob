@@ -452,3 +452,154 @@ fn what_cannot_start_says_so() {
         folder.assert_gone(0);
     });
 }
+
+/// A file of `text` that this user may execute.
+fn executable(folder: &Folder, name: &str, text: &[u8]) -> PathBuf {
+    let file = folder.path().join(name);
+    fs::write(&file, text).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+/// The process that the script `sh` starts noted in the file `noted`.
+fn noted(folder: &Folder) -> Option<Pid> {
+    let text = fs::read_to_string(folder.path().join("noted")).ok()?;
+    let id = text.strip_suffix('\n')?.parse().unwrap();
+    Pid::from_raw(id)
+}
+
+async fn sh(folder: &Folder, script: &str, limits: &Limits) -> Result<Ended, Failure> {
+    let words = words(&["-c", script]);
+    let program = Program {
+        file: Path::new("/bin/sh"),
+        words: &words,
+        stdin: None,
+        folder: folder.path(),
+        environment: None,
+    };
+    run(&program, limits).await
+}
+
+/// No shell is asked to make sense of it.
+#[test]
+fn a_file_that_is_no_program_is_refused() {
+    test(|| async {
+        let folder = Folder::new();
+        for (name, text) in [
+            ("lines", &b"echo ran > proof\n"[..]),
+            ("empty", b""),
+            // The start of a Linux program for a processor that nobody has.
+            (
+                "other",
+                b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\xff\xfe\x01\0\0\0",
+            ),
+        ] {
+            let program = Program {
+                file: &executable(&folder, name, text),
+                words: &[],
+                stdin: None,
+                folder: folder.path(),
+                environment: None,
+            };
+            let result = run(&program, &Limits::default()).await;
+            assert!(
+                matches!(result, Err(Failure::NotStarted(NotStarted::NotAProgram))),
+                "{name}: {result:?}"
+            );
+        }
+        assert!(!folder.path().join("proof").exists());
+        // A script that names its interpreter is one.
+        let program = Program {
+            file: &executable(&folder, "script", b"#!/bin/sh\necho \"$0|$1|$X\"\n"),
+            words: &words(&["a b"]),
+            stdin: None,
+            folder: folder.path(),
+            environment: Some(&[("X".into(), "x".into())]),
+        };
+        let ended = run(&program, &Limits::default()).await.unwrap();
+        let script = format!("{}|a b|x\n", program.file.display());
+        assert_eq!(String::from_utf8(ended.stdout).unwrap(), script);
+    });
+}
+
+#[test]
+fn a_folder_this_user_may_not_enter_is_to_blame() {
+    test(|| async {
+        let folder = Folder::new();
+        let closed = folder.path().join("closed");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+        let program = Program {
+            file: Path::new(PROBE),
+            words: &[],
+            stdin: None,
+            folder: &closed,
+            environment: None,
+        };
+        let result = run(&program, &Limits::default()).await;
+        assert!(
+            matches!(&result, Err(Failure::NotStarted(NotStarted::Folder(why)))
+                if why.kind() == io::ErrorKind::PermissionDenied),
+            "{result:?}"
+        );
+    });
+}
+
+/// The documented limit of a stop: ob stops the program and its group.
+#[test]
+fn what_has_a_group_of_its_own_outlives_the_stop() {
+    test(|| async {
+        let folder = Folder::new();
+        let script = "set -m; sleep 20 & echo $! > noted; echo $$ > starts; exec yes";
+        let result = sh(
+            &folder,
+            script,
+            &Limits {
+                stdout: 1000,
+                ..PATIENT
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(Failure::Started {
+                    cause: Cause::TooMuchOutput,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        folder.assert_gone(1);
+        kill_process(noted(&folder).unwrap(), Signal::KILL).expect("the job goes on");
+    });
+}
+
+/// Each generation starts the next and ends, for at most three seconds.
+#[test]
+fn a_process_that_keeps_starting_another_is_stopped() {
+    test(|| async {
+        let hop = br#"$SIG{TERM} = "IGNORE"; $end = time + 3; open(F, ">>starts"); print F "$$\n"; close F;
+            while (time < $end) { my $next = fork; next unless defined $next; exit 0 if $next; }
+            open(F, ">survived");"#;
+        let script = "perl hop.pl >/dev/null 2>&1 </dev/null & exec sleep 20";
+        let folders: Vec<_> = (0..6).map(|_| Folder::new()).collect();
+        for folder in &folders {
+            fs::write(folder.path().join("hop.pl"), hop).unwrap();
+            let limits = Limits::default();
+            let mut call = Box::pin(sh(folder, script, &limits));
+            let midway = async {
+                folder.wait_for(1).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            };
+            tokio::select! {
+                ended = &mut call => panic!("ended by itself: {ended:?}"),
+                () = midway => {}
+            }
+            drop(call);
+        }
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        let survived = |folder: &&Folder| folder.path().join("survived").exists();
+        assert_eq!(folders.iter().filter(survived).count(), 0);
+    });
+}
