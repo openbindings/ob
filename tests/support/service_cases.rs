@@ -1260,6 +1260,49 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
     }
 }
 
+/// A deadline that keeps a complete response lets the call go on, and Ctrl-C
+/// still ends it, even one that arrives as the deadline passes.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_ends_a_call_that_its_deadline_let_finish() {
+    let d = Dir::new();
+    d.echo("interrupt-after-answer", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--timeout", "60s"], "")
+        .exact(
+            130,
+            "",
+            "using binding b\nerror: cancelled by SIGINT; the call may have taken effect (ERR_CANCELLED)\n  POST / to https://service.test\n",
+        );
+}
+
+/// A call that --timeout or a signal ends is dropped, and what that drop
+/// cleans up is finished before ob exits. A kind that runs a local program
+/// relies on it to leave none behind.
+#[cfg(unix)]
+#[test]
+fn a_call_ended_early_finishes_its_cleanup_before_ob_exits() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let d = Dir::new();
+    d.echo("wait-with-cleanup", "fixture.echo", "");
+    for (timeout, signal, status) in [
+        ("2s", None, 1),
+        ("60s", Some(Signal::INT), 130),
+        ("60s", Some(Signal::TERM), 143),
+    ] {
+        let mut child = d
+            .command(&["invoke", "echo", "echo", "--frames", "--timeout", timeout])
+            .spawn()
+            .unwrap();
+        drop(child.stdin.take());
+        let _reader = next_output(&mut child);
+        if let Some(signal) = signal {
+            kill_process(Pid::from_raw(child.id() as i32).unwrap(), signal).unwrap();
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(status));
+        fs::remove_file(d.path("cleaned-up")).expect("ob exited before the cleanup finished");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn termination_before_dispatch_says_nothing_was_sent() {
