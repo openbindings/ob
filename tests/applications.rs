@@ -31,8 +31,13 @@ impl Work {
         Self(tempfile::tempdir().unwrap())
     }
     fn path(&self, name: &str) -> PathBuf {
-        // As ob names it: macOS keeps temporary files behind a link.
-        self.0.path().canonicalize().unwrap().join(name)
+        // As ob names it: macOS keeps temporary files behind a link, and
+        // Windows answers with a prefix that ob does not show.
+        let folder = self.0.path().canonicalize().unwrap();
+        let folder = folder.to_str().unwrap();
+        let mut path = PathBuf::from(folder.strip_prefix(r"\\?\").unwrap_or(folder));
+        path.extend(name.split('/'));
+        path
     }
     fn ob(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));

@@ -1527,7 +1527,7 @@ fn a_record_a_newer_ob_wrote_is_left_alone() {
     )
     .exact(0, "", "stored context for other.obi.json httpApi\n");
     d.store();
-    let record = fs::read_dir(d.path("config/contexts"))
+    let record = fs::read_dir(d.path("config").join("contexts"))
         .unwrap()
         .filter_map(|e| Some(e.ok()?.path()))
         .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("tasks.obi.json")))
