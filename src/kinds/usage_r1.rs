@@ -45,8 +45,10 @@ pub struct Planned {
     pub file: PathBuf,
     pub words: Vec<String>,
     pub folder: PathBuf,
-    /// The size of its standard input, or none if it gets no input.
-    pub input: Option<usize>,
+    /// The names of all its variables, or none if it gets ob's own.
+    pub environment: Option<Vec<String>>,
+    /// Its standard input, or none if it gets no input.
+    pub input: Option<String>,
 }
 
 pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
@@ -207,7 +209,9 @@ impl<P: Programs> Usage<P> {
         Ok(Planned {
             file,
             folder,
-            input: run.input.as_ref().map(Vec::len),
+            environment: (run.environment)
+                .map(|variables| variables.into_iter().map(|(name, _)| name).collect()),
+            input: (run.input).map(|input| String::from_utf8_lossy(&input).into_owned()),
             words: run.words,
         })
     }

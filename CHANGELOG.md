@@ -22,9 +22,9 @@ and is not kept.
 - `ob invoke` can run a command-line tool on this computer, through the preview
   kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
   file or standard input runs its program without a question. For an OBI that ob
-  fetched from a URL, ob shows the program and its words and asks, and `--yes`
-  allows it. `--preflight` shows what would run. This works on macOS and Linux.
-  See `ob help programs`.
+  fetched from a URL, ob shows the program, its words and its input and asks,
+  and `--yes` allows it. `--preflight` shows what would run. This works on
+  macOS and Linux. See `ob help programs`.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.

@@ -214,9 +214,9 @@ fn an_obi_from_a_file_or_a_pipe_runs_its_program_once_without_a_question() {
     desk.run(&yes).is(0, "\"added\"\n", using);
 }
 
-fn question(desk: &Desk, url: &str) -> String {
+fn shown(desk: &Desk, url: &str) -> String {
     format!(
-        "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}, with 8 bytes of input\n",
+        "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with 8 bytes of input",
         desk.path("notes").display(),
         desk.path("").display().to_string().trim_end_matches('/'),
     )
@@ -227,14 +227,17 @@ fn an_obi_from_an_address_shows_the_program_and_asks() {
     let desk = Desk::new();
     let url = serve(obi().to_string());
     let call = ["invoke", &url, "addNote", "--input", NOTE];
-    let question = question(&desk, &url);
+    let shown = shown(&desk, &url);
+    // The input is for the person who is asked, not for a log.
+    let question = format!("{shown}:\n  | 2 litres\n");
+    let shown = format!("{shown}\n");
     let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
 
     // Nobody can be asked.
-    desk.run(&call).is(3, "", &format!("{question}{refused}"));
+    desk.run(&call).is(3, "", &format!("{shown}{refused}"));
     let quiet = [&call[..], &["--no-input"]].concat();
     desk.terminal(&quiet, &[])
-        .is(3, "", &format!("{question}{refused}"));
+        .is(3, "", &format!("{shown}{refused}"));
     // A person says no, or nothing.
     for answer in ["n", ""] {
         let end = desk.terminal(&call, &[("Run it? [y/N] ", answer)]);
@@ -250,7 +253,7 @@ fn an_obi_from_an_address_shows_the_program_and_asks() {
     end.is(0, "\"added\"\n", &format!("{question}Run it? [y/N] y\n"));
     assert_eq!(desk.starts(), 1);
     let yes = [&call[..], &["--yes"]].concat();
-    desk.run(&yes).is(0, "\"added\"\n", &question);
+    desk.run(&yes).is(0, "\"added\"\n", &shown);
     assert_eq!(desk.starts(), 2);
 }
 
@@ -268,7 +271,95 @@ fn what_the_question_shows_cannot_change_the_terminal() {
         end.err
     );
     assert!(end.err.contains("[5009 bytes in all]"), "{}", end.err);
-    assert_eq!(end.err.lines().count(), 6, "{}", end.err);
+    assert_eq!(end.err.lines().count(), 8, "{}", end.err);
+}
+
+/// A script in the input, or behind the start of a long word, decides what
+/// runs as much as the program does.
+#[test]
+fn the_question_shows_the_input_and_says_what_it_leaves_out() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let ask = |title: &str, body: &str| {
+        let note = json!({"title": title, "body": body}).to_string();
+        let call = ["invoke", &url, "addNote", "--input", &note];
+        let end = desk.terminal(&call, &[("Run it? [y/N] ", "n")]);
+        assert_eq!(end.code, Some(3), "{}", end.err);
+        let (_, shown) = end.err.split_once(" of input").unwrap();
+        let (shown, _) = shown.split_once("Run it? [y/N] ").unwrap();
+        (end.err.clone(), shown.to_owned())
+    };
+    let left_out = |what: &str| {
+        format!("{what} not shown in full. --preflight shows everything and runs nothing.\n")
+    };
+
+    let (_, shown) = ask("a", "cd /\nrm -r notes\u{1b}[8m\n\nRun it? no\n");
+    let whole = ":\n  | cd /\n  | rm -r notes\\u001b[8m\n  | \n  | Run it? no\n";
+    assert_eq!(shown, whole);
+
+    let many = "true\n".repeat(11);
+    let (_, shown) = ask("a", &many);
+    let ten = "  | true\n".repeat(10);
+    assert_eq!(shown, format!(":\n{ten}{}", left_out("The input is")));
+    let (_, shown) = ask("a", &"x".repeat(601));
+    let first = "x".repeat(600);
+    assert_eq!(
+        shown,
+        format!(":\n  | {first}\n{}", left_out("The input is"))
+    );
+
+    let long = format!("{}; rm -r notes", "x".repeat(300));
+    let (all, shown) = ask(&long, "b");
+    assert!(all.contains("...[313 bytes in all]\n"), "{all}");
+    assert_eq!(shown, format!(":\n  | b\n{}", left_out("The words are")));
+    let (all, _) = ask(&long, &many);
+    assert!(
+        all.contains(&left_out("The words and the input are")),
+        "{all}"
+    );
+
+    // Many short words are cut too.
+    let tags = vec!["t"; 500];
+    let note = json!({"title": "a", "tags": tags}).to_string();
+    let end = desk.run(&["invoke", &url, "addNote", "--input", &note]);
+    assert!(end.err.contains(" more]\n"), "{}", end.err);
+    assert!(end.err.contains(&left_out("The words are")), "{}", end.err);
+    assert_eq!(desk.starts(), 0);
+
+    // All of it is one command away.
+    let note = json!({"title": long, "body": many}).to_string();
+    let end = desk.run(&["invoke", &url, "addNote", "--preflight", "--input", &note]);
+    let run: Value = serde_json::from_str(&end.out).unwrap();
+    assert_eq!(run["run"]["words"], json!(["add", long]));
+    assert_eq!(run["run"]["stdin"], json!(many));
+}
+
+/// The query of an address can hold a signature or a key.
+#[test]
+fn no_message_shows_the_secret_part_of_the_address() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let secret = format!("{url}?key=private-query");
+    let call = ["invoke", &secret, "addNote", "--input", NOTE];
+    let yes = [&call[..], &["--yes"]].concat();
+    let preflight = [&call[..], &["--preflight"]].concat();
+    let frames = [&call[..], &["--frames"]].concat();
+    for (args, code) in [(&call[..], 3), (&yes, 0), (&preflight, 0), (&frames, 3)] {
+        let end = desk.run(args);
+        assert_eq!(end.code, Some(code), "{}", end.err);
+        assert!(
+            !format!("{}{}", end.out, end.err).contains("private-query"),
+            "{args:?}: {}{}",
+            end.out,
+            end.err
+        );
+    }
+    let asked = desk.terminal(&call, &[("Run it? [y/N] ", "n")]);
+    assert!(asked.err.contains(&format!("\n{url} runs a program")));
+    desk.write("fails", "");
+    let failed = desk.run(&yes);
+    assert_eq!(failed.code, Some(1));
+    assert!(!failed.err.contains("private-query"), "{}", failed.err);
 }
 
 #[test]
@@ -280,7 +371,8 @@ fn preflight_shows_the_program_and_never_asks_or_runs() {
         "file": desk.path("notes"),
         "words": ["add", "--tag", "home", "--tag", "two words", "--", "-buy milk"],
         "folder": folder.trim_end_matches('/'),
-        "stdinBytes": 8,
+        "environment": null,
+        "stdin": "2 litres",
     });
     for document in ["notes.obi.json", &url] {
         let call = [
@@ -307,7 +399,7 @@ fn preflight_shows_the_program_and_never_asks_or_runs() {
         "error: addNote.notes would refuse the call: notes add needs args.title (ERR_REFUSED)\n",
     );
     let wait = desk.run(&["invoke", "notes.obi.json", "wait", "--preflight"]);
-    assert!(wait.out.contains(r#""stdinBytes":null"#), "{}", wait.out);
+    assert!(wait.out.contains(r#""stdin":null"#), "{}", wait.out);
     assert_eq!(desk.starts(), 0);
 }
 

@@ -825,13 +825,16 @@ impl Approval {
         }
     }
 
-    /// Whether what `shows` describes may run, given the address it came from.
-    async fn given(&self, shows: impl FnOnce(&str) -> String) -> Result<bool> {
+    /// Whether what `shows` describes may run, given the address it came from
+    /// and whether ob asks.
+    async fn given(&self, shows: impl FnOnce(&str, bool) -> String) -> Result<bool> {
         let Some(url) = &self.fetched else {
             return Ok(true);
         };
-        writeln!(crate::output::stderr(), "{}", shows(&text::visible(url)))?;
-        if self.yes || !self.may_ask {
+        let asks = self.may_ask && !self.yes;
+        let shown = shows(&text::public_url(url), asks);
+        writeln!(crate::output::stderr(), "{shown}")?;
+        if !asks {
             return Ok(self.yes);
         }
         confirm_call("Run it? [y/N] ", prompt::CONFIRM_HINT).await
@@ -845,7 +848,7 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
     let approval = deadline.approval.take().ok_or_else(refused)?;
     let given = approval
-        .given(|url| crate::programs::shown(url, start))
+        .given(|url, asks| crate::programs::shown(url, start, asks))
         .await;
     let error = match given {
         Ok(true) => return Ok(()),
@@ -2920,7 +2923,7 @@ impl Call<'_> {
             let sentence = String::from_utf16_lossy(&sentence);
             let approval = Approval::new(self.opts);
             // Only the kind knows which program and which words.
-            let shows = |url: &str| {
+            let shows = |url: &str, _: bool| {
                 let source = self.binding.source_key();
                 let says = prompt::disclosure(self.provider, "call", &source, &sentence);
                 format!("{url} runs something that ob cannot show:\n  {says}")
@@ -3135,7 +3138,8 @@ impl Call<'_> {
                     "file": planned.file.to_string_lossy(),
                     "words": planned.words,
                     "folder": planned.folder.to_string_lossy(),
-                    "stdinBytes": planned.input,
+                    "environment": planned.environment,
+                    "stdin": planned.input,
                 });
                 format!(",\"run\":{run}")
             })

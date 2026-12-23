@@ -9,16 +9,18 @@ whatever you can do.
 When ob asks
 An OBI from a file or standard input runs its program without a question, as a
 shell runs a script. If ob fetched the OBI from a URL, it shows the program, its
-words, its folder and the size of its input first, and asks. --yes grants that
-approval, also with --no-input. Without either, ob runs nothing and exits 3.
+words, its folder and the start of its input first, and asks. It says when it
+does not show all of them. --yes grants that approval, also with --no-input, and
+then ob shows only the size of the input. Without either, ob runs nothing and
+exits 3.
 
 To see what a call would run, with nothing run and nothing asked:
 
   ob invoke notes.obi.json addNote --input @note.json --preflight
 
-The line has run: the program's file, its words, its folder, and stdinBytes, the
-size of its input or null. Give the --input of the call, since the words depend
-on it.
+The line has run: the program's file, all its words, its folder, environment,
+the names of its variables or null for ob's own, and stdin, all its input or
+null. Give the --input of the call, since the words depend on it.
 
 Which program
 ob takes the first program of the tool's name in the folders of PATH. Where
