@@ -41,14 +41,6 @@ jobs:
         with:
           toolchain: ${{ steps.rust-version.outputs.version }}
           components: rustfmt, clippy
-      # The inventory covers every distribution target, so one host is enough.
-      # Fetching brings the other targets' sources, which the tool reads offline.
-      - name: Check third-party attribution
-        if: runner.os == 'Linux'
-        run: |
-          python -B tools/test_attribution.py
-          cargo fetch --locked
-          python -B tools/attribution.py --check
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test binary runs, so one that fails hides no other's failures.
@@ -80,9 +72,24 @@ jobs:
               subprocess.run([binary, 'validate', doc], check=True)
           PY
 
+  # The inventory covers every distribution target, so one host is enough.
+  # Fetching brings the other targets' sources, which the tool reads offline.
+  attribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - run: python -B tools/test_attribution.py
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - run: cargo fetch --locked
+      - run: python -B tools/attribution.py --check
+
   ci:
     if: always()
-    needs: [native]
+    needs: [native, attribution]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

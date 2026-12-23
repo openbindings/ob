@@ -35,7 +35,7 @@ the network; the SDK is a git dependency that Cargo fetches and locks.
 After changing a dependency or `Cargo.lock`, run `cargo fetch --locked` and
 `python3 tools/attribution.py` (Python 3.11 or later), and commit
 `DEPENDENCIES.json` and `THIRD-PARTY-NOTICES.txt`. CI runs it with `--check`. A
-package whose archive has no license or notice file fails until its upstream
+package whose archive lacks its own license terms fails until its upstream
 text, from the commit it was published from, is stored in
 `tools/attribution/retrieved`.
 

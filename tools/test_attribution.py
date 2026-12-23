@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import attribution
 
 COMMIT = 'a' * 40
-TEXT = b'license text\r\n'
+TEXT = b'Permission is hereby granted,\r\nfree of charge\r\n'
 
 
 class Attribution(unittest.TestCase):
@@ -25,7 +25,7 @@ class Attribution(unittest.TestCase):
         (root / '.cargo_vcs_info.json').write_text(json.dumps({'git': {'sha1': COMMIT}}), encoding='utf-8')
         for file in files:
             (root / file).parent.mkdir(parents=True, exist_ok=True)
-            (root / file).write_bytes(TEXT)
+            (root / file).write_bytes(files[file] if isinstance(files, dict) else TEXT)
         return {'id': name, 'name': name, 'version': '1.0.0', 'license': 'MIT', 'repository': None,
                 'source': source, 'manifest_path': str(root / 'Cargo.toml')}
 
@@ -44,14 +44,14 @@ class Attribution(unittest.TestCase):
         packages = [self.package('bare', ['README.md']), self.package('empty'), self.package('fine', ['LICENSE'])]
         with self.assertRaises(ValueError) as caught:
             attribution.generate(packages, {})
-        self.assertIn('no notice text for bare 1.0.0', str(caught.exception))
-        self.assertIn('no notice text for empty 1.0.0', str(caught.exception))
+        self.assertIn('no license terms for bare 1.0.0', str(caught.exception))
+        self.assertIn('no license terms for empty 1.0.0', str(caught.exception))
         self.assertNotIn('fine', str(caught.exception))
 
     def test_a_stored_text_covers_its_exact_version(self):
         package = self.package('bare')
         self.assertEqual(self.paths(package, self.stored('bare')), ['upstream/LICENSE'])
-        with self.assertRaisesRegex(ValueError, 'no notice text'):
+        with self.assertRaisesRegex(ValueError, 'no license terms'):
             self.paths(package, self.stored('bare', version='1.0.1'))
 
     def test_a_stored_text_must_come_from_the_recorded_commit(self):
@@ -68,6 +68,23 @@ class Attribution(unittest.TestCase):
         files = ['AUTHORS', 'LICENSE-MIT', 'THIRD_PARTY', 'src/authors.rs', 'src/lib.rs', 'vendor/NOTICE']
         self.assertEqual(self.paths(self.package('full', files)), ['AUTHORS', 'LICENSE-MIT', 'THIRD_PARTY', 'vendor/NOTICE'])
 
+    def test_license_directories_and_other_notice_names_are_found(self):
+        files = ['.licenses/Someone-MIT', 'GZIP-NOTICES.md', 'LICENSE', 'LICENSES/MIT.txt', 'UNLICENSE', 'src/noticed.rs']
+        self.assertEqual(self.paths(self.package('full', files)), files[:-1])
+
+    def test_only_the_packages_own_terms_close_a_gap(self):
+        for number, files in enumerate([
+                ['AUTHORS'], ['NOTICE'], ['THIRD-PARTY-NOTICES.txt'], ['LICENSE-THIRD-PARTY'], ['vendor/LICENSE'],
+                ['vendor/LICENSES/MIT.txt'], {'LICENSE': b'Licensed under MIT. See the repository.'}]):
+            with self.subTest(files=files):
+                package = self.package(f'gap{number}', files)
+                with self.assertRaisesRegex(ValueError, 'no license terms'):
+                    self.paths(package)
+                self.assertEqual(self.paths(package, self.stored(f'gap{number}')), [*files, 'upstream/LICENSE'])
+        for number, file in enumerate(['LICENSE', 'UNLICENSE', 'COPYING.md', '.licenses/Someone-MIT', 'LICENSES/MIT.txt']):
+            with self.subTest(file=file):
+                self.assertEqual(self.paths(self.package(f'own{number}', [file])), [file])
+
     def test_a_git_package_without_a_license_takes_its_repository_files(self):
         (self.dir / 'repo/.git').mkdir(parents=True)
         (self.dir / 'repo/LICENSE').write_bytes(TEXT)
@@ -80,7 +97,7 @@ class Attribution(unittest.TestCase):
         outputs = attribution.generate([self.package('fine', ['LICENSE'])], {})
         record, = json.loads(outputs['DEPENDENCIES.json'])['packages']
         self.assertEqual(record['notices'][0]['sha256'], hashlib.sha256(TEXT).hexdigest())
-        self.assertTrue(outputs['THIRD-PARTY-NOTICES.txt'].endswith(b'--- LICENSE ---\nlicense text\n'))
+        self.assertTrue(outputs['THIRD-PARTY-NOTICES.txt'].endswith(b'--- LICENSE ---\nPermission is hereby granted,\nfree of charge\n'))
 
 
 if __name__ == '__main__':

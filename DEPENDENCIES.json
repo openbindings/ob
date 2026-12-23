@@ -68,6 +68,11 @@
           "path": "LICENSE-MIT",
           "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
           "retrieved_from": null
+        },
+        {
+          "path": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "retrieved_from": null
         }
       ]
     },
@@ -833,6 +838,11 @@
       "source": "git+https://github.com/openbindings/openapi-client?rev=afc7a4a57317212e3e88028a19af5992954bda60#afc7a4a57317212e3e88028a19af5992954bda60",
       "notices": [
         {
+          "path": "GZIP-NOTICES.md",
+          "sha256": "8c06f777ab25037325b55412935ac12a00ceb422c96d15cc68bbd77aef71523f",
+          "retrieved_from": null
+        },
+        {
           "path": "repository/LICENSE",
           "sha256": "c488144839d0b195ac899d50139d84ae138d84500ff16427f7c1275ae874cc7b",
           "retrieved_from": null
@@ -1220,6 +1230,26 @@
       "repository": "https://github.com/bourumir-wyngs/granit-parser",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "notices": [
+        {
+          "path": ".licenses/ChenYuheng-Apache",
+          "sha256": "b2174e5bfaba26c7a78172221e190e57897b643ee21ed8ce582cf72c9b381589",
+          "retrieved_from": null
+        },
+        {
+          "path": ".licenses/ChenYuheng-MIT",
+          "sha256": "70480dc70c2fe1d9bbb64dab9a0abce266332905ffef9cabeae26dd027716ecb",
+          "retrieved_from": null
+        },
+        {
+          "path": ".licenses/Ethiraric-Apache",
+          "sha256": "e0f2efbe68fb02db5485f2bef61d8b49e788def182d3262af2df50e87c0d19f8",
+          "retrieved_from": null
+        },
+        {
+          "path": ".licenses/Ethiraric-MIT",
+          "sha256": "90f4ea53f408858ba4886f57b8e3ceac876eefbb59c20f0844f0abbfa59e2749",
+          "retrieved_from": null
+        },
         {
           "path": "LICENSE",
           "sha256": "1af262e6647807eecaec988ecf2b783fb8fdbdecba396d582c1aab90615f6845",
@@ -1829,6 +1859,11 @@
           "path": "LICENSE-MIT",
           "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
           "retrieved_from": null
+        },
+        {
+          "path": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "retrieved_from": null
         }
       ]
     },
@@ -1846,6 +1881,11 @@
         },
         {
           "path": "LICENSE.txt",
+          "sha256": "9387c2d197e2370a740ca457dae1662c56de56b811ee4862024343961307f9bf",
+          "retrieved_from": null
+        },
+        {
+          "path": "LICENSES/MIT.txt",
           "sha256": "9387c2d197e2370a740ca457dae1662c56de56b811ee4862024343961307f9bf",
           "retrieved_from": null
         }
@@ -3029,6 +3069,11 @@
           "path": "LICENSE-MIT",
           "sha256": "cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14",
           "retrieved_from": null
+        },
+        {
+          "path": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "retrieved_from": null
         }
       ]
     },
@@ -4083,6 +4128,11 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14",
+          "retrieved_from": null
+        },
+        {
+          "path": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
           "retrieved_from": null
         }
       ]

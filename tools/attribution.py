@@ -7,21 +7,26 @@ This follows the SDK's tools/attribution.py, with one inventory for the binary.
   read with offline, locked Cargo metadata filtered to that target, with
   default features. Normal and build edges are followed, and edges that are
   only for development are not. ob itself is left out.
-* A package's notices are its files, at any depth, whose names start with
-  LICENSE, COPYING, COPYRIGHT, NOTICE, THIRD-PARTY or THIRD_PARTY, in any case,
-  and a file named AUTHORS. That includes the notices of the evaluator module
-  that openbindings-jsonata embeds.
-* A Git package with no LICENSE or COPYING at its own root also takes the
-  LICENSE, COPYING and NOTICE files at the root of its repository.
-* A registry package with no notices takes its exact name and version's entries
-  in attribution/retrieved/index.json. Each text is stored by SHA-256 with a URL
-  pinned to a commit, which must be the commit the package records in its
-  .cargo_vcs_info.json. This tool never fetches one.
-* A package left with no notices is an error, so a new gap fails --check.
+* A package's notices are its files, at any depth and in any case, that are in a
+  directory named for licenses, such as .licenses or LICENSES, or whose names
+  start with LICENSE, UNLICENSE, COPYING, COPYRIGHT, NOTICE or THIRD-PARTY, have
+  NOTICE or NOTICES as a word, or are AUTHORS. That includes the notices of the
+  evaluator module that openbindings-jsonata embeds.
+* A package has its own terms when a license file at its root, or in a license
+  directory there, holds the wording of a license. An AUTHORS or NOTICE file, a
+  third-party notice, a vendored directory's license and a file that only names
+  a license do not count.
+* A Git package without its own terms also takes the license and notice files at
+  the root of its repository.
+* A registry package without its own terms also takes its exact name and
+  version's entries in attribution/retrieved/index.json. Each text is stored by
+  SHA-256 with a URL pinned to a commit, which must be the commit the package
+  records in its .cargo_vcs_info.json. This tool never fetches one.
+* A package still without its own terms is an error, so a new gap fails --check.
 * SHA-256 covers the original bytes. The rendered text has LF line ends.
 
-The two generated files are never inputs. This inventory does not cover the Rust
-standard library and makes no claim that the texts satisfy any license. Fetch
+The two generated files are never inputs. Notices found only in source comments
+are not collected. This inventory does not cover the Rust standard library and makes no claim that the texts satisfy any license. Fetch
 sources first with `cargo fetch --locked`. --check writes nothing.
 """
 import argparse
@@ -44,7 +49,15 @@ PREAMBLE = (
     'distribution targets, including build dependencies conservatively. Declared license expressions '
     'are metadata, not a replacement for the reproduced terms.\n'
 )
-NOTICE = re.compile(r'(license|copying|copyright|notice|third[-_]party)|authors$', re.I)
+LICENSE = r'(un)?licen[cs]e|copying|copyright'
+LICENSE_DIRECTORY = re.compile(r'\.?licen[cs]es?', re.I)
+NOTICE = re.compile(rf'{LICENSE}|third[-_]?party|(.*[-_. ])?notices?([-_. ]|$)|authors(\.(txt|md))?$', re.I)
+THIRD_PARTY = re.compile(r'third[-_ ]?party', re.I)
+# Wording from the operative text of a license, which a pointer to one lacks.
+TERMS = re.compile(
+    r'permission is hereby granted|permission to use, copy, modify|redistribution and use in source and binary'
+    r'|terms and conditions for use, reproduction|free and unencumbered software|provided .as.is., without any express'
+    r'|mozilla public license version 2\.0 =|overtly, fully, permanently, irrevocably and unconditionally waives', re.I)
 PINNED = re.compile(r'https://raw\.githubusercontent\.com/[^/]+/[^/]+/([0-9a-f]{40})/[^\s]+')
 
 
@@ -76,20 +89,38 @@ def repository_root(source):
     raise ValueError(f'no Git checkout root for {source}')
 
 
+def is_notice(path):
+    *directories, name = path.split('/')
+    return bool(NOTICE.match(name) or any(LICENSE_DIRECTORY.fullmatch(d) for d in directories))
+
+
+def has_own_terms(notices):
+    """Whether a license file of the package itself, not of something it vendors, holds license wording."""
+    for path, data, _ in notices:
+        *directories, name = path.removeprefix('repository/').removeprefix('upstream/').split('/')
+        licensed = LICENSE_DIRECTORY.fullmatch(directories[0]) if directories else re.match(LICENSE, name, re.I)
+        text = ' '.join(data.decode('utf-8', 'replace').split())
+        if licensed and len(directories) < 2 and not THIRD_PARTY.search(name) and TERMS.search(text):
+            return True
+    return False
+
+
 def notices_of(package, stored):
     """Each notice as its path, its bytes and the URL it was retrieved from, if any."""
     source = Path(package['manifest_path']).resolve().parent
     origin = package['source'] or 'path'
     if not origin.startswith(('registry+', 'git+')):
         raise ValueError(f"unsupported source for {package['name']}: {origin}")
-    paths = {p.relative_to(source).as_posix(): p for p in source.rglob('*') if p.is_file() and NOTICE.match(p.name)}
-    if origin.startswith('git+') and not any(re.match('license|copying', path, re.I) for path in paths):
-        paths.update({f'repository/{p.name}': p for p in repository_root(source).iterdir()
-                      if p.is_file() and re.match('license|copying|notice', p.name, re.I)})
-    notices = [(path, paths[path].read_bytes(), None) for path in sorted(paths)]
-    notices = notices or retrieved(package, source, stored)
-    if not notices:
-        raise ValueError(f"no notice text for {package['name']} {package['version']}. Add its upstream text, pinned to "
+    paths = {p.relative_to(source).as_posix(): p for p in source.rglob('*') if p.is_file()}
+    notices = [(path, paths[path].read_bytes(), None) for path in sorted(paths) if is_notice(path)]
+    if not has_own_terms(notices):
+        if origin.startswith('git+'):
+            notices += [(f'repository/{p.name}', p.read_bytes(), None) for p in sorted(repository_root(source).iterdir())
+                        if p.is_file() and re.match(rf'{LICENSE}|notice', p.name, re.I)]
+        else:
+            notices += retrieved(package, source, stored)
+    if not has_own_terms(notices):
+        raise ValueError(f"no license terms for {package['name']} {package['version']}. Add its upstream text, pinned to "
                          'the commit it was published from, to tools/attribution/retrieved')
     return notices
 
@@ -154,7 +185,7 @@ def main():
         sys.exit(f"Stale: {', '.join(stale)}. Refresh with `python3 tools/attribution.py`.")
     for name in stale:
         (ROOT / name).write_bytes(outputs[name])
-    print(f'{len(packages)} packages have notice text. ' + (f"Wrote {', '.join(stale)}." if stale else 'Both files are current.'))
+    print(f'{len(packages)} packages have license terms. ' + (f"Wrote {', '.join(stale)}." if stale else 'Both files are current.'))
 
 
 if __name__ == '__main__':
