@@ -227,7 +227,7 @@ fn the_first_that_serves_in_the_candidates_order_is_named() {
     let (checked, _) = paired(candidate, declaring);
     use Serving::*;
     assert_eq!(servings(&checked), [("zulu", Serves), ("alpha", Serves)]);
-    assert_eq!(checked.serving().unwrap().operation(), "zulu");
+    assert_eq!(checked.first_serving().unwrap().operation(), "zulu");
     assert_eq!(
         said(candidate, declaring),
         "answer: zulu serves d, through z.g"

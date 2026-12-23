@@ -57,12 +57,12 @@ pub enum Serving {
 
 /// One of the candidate's operations that corresponds to the dependency's.
 #[derive(Debug)]
-pub struct Candidate {
+pub struct CandidateOperation {
     operation: String,
     bindings: Vec<(Binding, bool)>,
     serving: Serving,
 }
-impl Candidate {
+impl CandidateOperation {
     /// The operation's key in the candidate.
     pub fn operation(&self) -> &str {
         &self.operation
@@ -81,7 +81,7 @@ impl Candidate {
 #[derive(Debug)]
 pub struct Checked {
     interface: InterfaceComparison,
-    candidates: Vec<Candidate>,
+    candidates: Vec<CandidateOperation>,
 }
 impl Checked {
     /// The SDK's records of the check, each realized, for a caller that
@@ -92,11 +92,11 @@ impl Checked {
     /// The corresponding operations, in the candidate's document order.
     /// None where no operation of the candidate carries a name of the
     /// dependency's operation: the SDK's one missing record.
-    pub fn candidates(&self) -> &[Candidate] {
+    pub fn candidates(&self) -> &[CandidateOperation] {
         &self.candidates
     }
-    /// The first that serves, which the answer names.
-    pub fn serving(&self) -> Option<&Candidate> {
+    /// The first corresponding operation that serves, if any.
+    pub fn first_serving(&self) -> Option<&CandidateOperation> {
         self.candidates
             .iter()
             .find(|c| c.serving == Serving::Serves)
@@ -104,7 +104,7 @@ impl Checked {
     /// The dependency's answer: one that serves is enough, and with none
     /// corresponding it cannot serve.
     pub fn answer(&self) -> Serving {
-        (self.candidates.iter().map(Candidate::serving))
+        (self.candidates.iter().map(CandidateOperation::serving))
             .max()
             .unwrap_or(Serving::Cannot)
     }
@@ -141,7 +141,7 @@ fn check_within(
         &|_, _| Some(OperationRole::Realized),
         limits,
     )?;
-    let mut candidates: Vec<Candidate> = (interface.operations().iter())
+    let mut candidates: Vec<CandidateOperation> = (interface.operations().iter())
         .filter_map(|checked| {
             let key = checked.provided()?;
             let op = candidate.operation(key).expect("SDK provided key");
@@ -157,7 +157,7 @@ fn check_within(
                 (true, Verdict::Indeterminate) => Serving::Undecided,
                 _ => Serving::Cannot,
             };
-            Some(Candidate {
+            Some(CandidateOperation {
                 operation: key.to_owned(),
                 bindings,
                 serving,
@@ -260,14 +260,17 @@ mod tests {
         let order: Vec<_> = checked
             .candidates()
             .iter()
-            .map(Candidate::operation)
+            .map(CandidateOperation::operation)
             .collect();
         assert_eq!(order, ["zulu", "alpha"]);
         let sdk: Vec<_> = (checked.interface().operations().iter())
             .filter_map(|o| o.provided())
             .collect();
         assert_eq!(sdk, ["alpha", "zulu"]);
-        assert_eq!(checked.serving().map(Candidate::operation), Some("zulu"));
+        assert_eq!(
+            checked.first_serving().map(CandidateOperation::operation),
+            Some("zulu")
+        );
         let mut records = checked.interface().operations().iter();
         assert!(records.all(|o| o.role() == Some(OperationRole::Realized)));
         assert_eq!(

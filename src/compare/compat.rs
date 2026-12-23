@@ -760,7 +760,7 @@ fn show(
         let key = text::visible(d.key());
         // The operation ob_compat names: the first that serves, in the
         // candidate's order, which is the rows' order too.
-        let serves = checked.serving().and_then(|candidate| {
+        let serves = checked.first_serving().and_then(|candidate| {
             entries
                 .iter()
                 .find(|e| e.row.provided.as_deref() == Some(candidate.operation()))

@@ -1,6 +1,6 @@
 //! What ob decides of two documents, short of reading, wording and exit
-//! status: the limits of every schema comparison it makes, what a slot's
-//! comparison decides, whether a candidate serves a dependency another
+//! status: the limits of the schema comparisons it makes itself, what a
+//! slot's comparison decides, whether a candidate serves a dependency another
 //! document declares ([dependency]), and what differs between two documents
 //! ([changes]). It links the SDK alone, so a host with no terminal, argument
 //! parser or async runtime can take the same answers.
@@ -19,8 +19,10 @@ pub mod dependency;
 /// of 40 would otherwise never end.
 pub const MAX_WORK: usize = 1_000_000_000;
 
-/// The limits of every comparison ob makes: compat's, a merge's, a pull's
-/// judgments and delegate admission's.
+/// The limits of each comparison ob makes itself: compat's, a merge's, a
+/// pull's judgments and delegate admission's. They do not reach a kind's own
+/// comparisons: the built-in OpenAPI kind compares schemas during a pull under
+/// limits its package sets, and some of those comparisons have no work limit.
 pub fn limits() -> ComparisonLimits {
     let mut limits = ComparisonLimits::default();
     limits.max_work = Some(MAX_WORK);
