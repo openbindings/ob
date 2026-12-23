@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob runtime register and ob runtime show report, format version 1",
+  "title": "ob runtime register, ob runtime show and ob runtime expose report, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -86,6 +86,26 @@
         "registered": {
           "description": "When it was registered, in UTC (RFC 3339).",
           "type": "string"
+        },
+        "commands": {
+          "description": "The commands of ob that lead to it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "description": "The words after ob, with one space between them.",
+                "type": "string"
+              },
+              "operation": {
+                "description": "The key of the operation at the path. Without it, every operation of the document is below the path.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
         }
       },
       "required": [
@@ -95,7 +115,8 @@
         "origin",
         "fetched",
         "digest",
-        "registered"
+        "registered",
+        "commands"
       ]
     }
   }

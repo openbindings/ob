@@ -16,6 +16,8 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_list())
     .subcommand(cmd_show())
     .subcommand(cmd_remove())
+    .subcommand(cmd_expose())
+    .subcommand(cmd_unexpose())
 }
 const PAGE_RUNTIME: &str = r####"Register applications by name (preview)
 
@@ -25,6 +27,11 @@ An application is an OBI that ob keeps under a name you choose. Every
 command that reads an OBI then takes app:<name> in its place, from any
 directory, and calls what was registered even after the original file or
 page changes.
+
+An application has no command until you give it one. ob runtime expose
+puts all its operations below a path you choose, or one operation at the
+path itself. ob --help then lists the path, and --help after it shows what
+it takes.
 
 ob keeps an exact copy of the document. What you store for app:<name>
 with ob context set, or at a prompt during a call, belongs to that
@@ -39,6 +46,8 @@ Commands:
   list       List the registered applications
   show       Show what ob knows of an application
   remove     Remove an application and what is stored for it
+  expose     Give an application a command
+  unexpose   Take a command of an application away
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -54,6 +63,7 @@ fn cmd_register() -> Command {
     )
     .arg(positional("name", true, false))
     .arg(positional("obi", true, false))
+    .arg(text("at").value_name("path"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_REGISTER: &str = r####"Register an application
@@ -62,12 +72,12 @@ Usage: ob runtime register [options] <name> <obi>
 
 Keep an exact copy of an OBI under a name, and print app:<name>, which
 stands for it in other commands. The OBI must be conformant, as it must
-be for ob invoke. Registering calls nothing.
+be for ob invoke. Registering calls nothing, and makes no command unless
+you ask for one with --at.
 
 A name is up to 64 lowercase letters, digits and hyphens, and starts with
-a letter. A word ob uses itself is refused, and so is a name that is
-taken: remove that application first to replace it, which also removes
-what is stored for it.
+a letter. A name that is taken is refused: remove that application first
+to replace it, which also removes what is stored for it.
 
 ob records where the document came from: the file's absolute path, or the
 URL without its credentials, query and fragment. A document from standard
@@ -83,6 +93,8 @@ Arguments:
             registered application (ob help documents)
 
 Options:
+      --at <path>          Also give it commands below this path, as ob
+                           runtime expose does
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
@@ -91,16 +103,16 @@ Examples:
   ob runtime register tasks tasks.obi.json
   ob invoke app:tasks getTask --input '{"id":"t_1"}'
 
-  # One that a service publishes
-  ob runtime register tasks https://tasks.example.com
+  # One that a service publishes, with its operations below ob tasks
+  ob runtime register tasks https://tasks.example.com --at tasks
 
 Exit status:
   0    registered
   1    no OBI is published at the URL given
   2    bad arguments, a file that does not exist, or a document ob cannot
        read
-  3    refused, nothing registered: the name is taken (ERR_APPLICATION),
-       or the OBI declares another OpenBindings line
+  3    refused, nothing registered: the name or the path is taken
+       (ERR_APPLICATION), or the OBI declares another OpenBindings line
        (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED)
@@ -119,9 +131,10 @@ const PAGE_LIST: &str = r####"List the registered applications
 
 Usage: ob runtime list [options]
 
-List each application's name, what its document calls itself, where the
-document came from, and when it was registered. A registration ob cannot
-read is named in a warning, and the others are listed.
+List each application's name, what its document calls itself, the paths of
+its commands, where the document came from, and when it was registered. A
+registration ob cannot read is named in a warning, and the others are
+listed.
 
 Options:
   -F, --format <format>    Output format: text or json [default: text]
@@ -155,8 +168,8 @@ Usage: ob runtime show [options] <name>
 
 Show the facts of one registration: what the document calls itself, where
 it came from, the SHA-256 digest of its exact bytes, when it was
-registered, and the registration's ID. ob checks the copy it keeps
-against the digest.
+registered, the registration's ID, and its commands. ob checks the copy it
+keeps against the digest.
 
 To see the document itself, run ob show app:<name>. To check whether ob
 can use its sources and bindings, run ob validate app:<name> --kinds.
@@ -191,10 +204,10 @@ const PAGE_REMOVE: &str = r####"Remove an application and what is stored for it
 
 Usage: ob runtime remove <name>
 
-Remove an application: ob's copy of its document, and the context stored
-for app:<name>, sign-ins included. The file or page it came from stays as
-it is. A name that no application has is already absent: ob says so and
-exits 0, so a script can run twice.
+Remove an application: ob's copy of its document, its commands, and the
+context stored for app:<name>, sign-ins included. The file or page it
+came from stays as it is. A name that no application has is already
+absent: ob says so and exits 0, so a script can run twice.
 
 Arguments:
   <name>    The application's name, as ob runtime list shows it
@@ -209,4 +222,97 @@ Examples:
 Exit status:
   0    removed, or already absent
   2    bad arguments, or something could not be removed
+  See 'ob help exit-codes'."####;
+
+fn cmd_expose() -> Command {
+    page(
+        "expose",
+        "Give an application a command",
+        PAGE_EXPOSE,
+        "ob runtime expose [options] <name> [<operation>] --at <path>",
+    )
+    .arg(positional("name", true, false))
+    .arg(positional("operation", false, false))
+    .arg(text("at").value_name("path").required(true))
+    .arg(format(&["text", "json"]))
+}
+const PAGE_EXPOSE: &str = r####"Give an application a command
+
+Usage: ob runtime expose [options] <name> [<operation>] --at <path>
+
+Put every operation of a registered application below a path, or one
+operation at the path itself. ob then has a command for each, with an
+option for each member of the operation's input, and calls it as ob invoke
+does. An application can have several paths, and none of them affects
+another. It calls nothing now.
+
+A path is up to 8 words, given as one argument. Each has lowercase
+letters, digits and hyphens, and starts with a letter. ob refuses one that
+starts with a command of ob, and one that equals, begins or continues the
+path of another command. A path that an application has stays its own when
+a later ob gains a command of that name.
+
+ob's own options, such as --timeout, go before the path. ob saves the
+operation's key, so another operation never takes its place.
+
+A command gives nobody a permission, and an operation without one can
+still be called with ob invoke app:<name>.
+
+Arguments:
+  <name>         The application's name, as ob runtime list shows it
+  <operation>    The one operation to put at the path, by its key or an
+                 alias. Without it, all of them go below the path
+
+Options:
+      --at <path>          The words after ob, such as tasks or "docs check"
+  -F, --format <format>    Output format: text or json [default: text]
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # Every operation of an application, such as ob tasks get-task
+  ob runtime expose tasks --at tasks
+
+  # One operation, as ob get-task
+  ob runtime expose tasks getTask --at get-task
+
+Exit status:
+  0    the command is there, also when it was before
+  2    bad arguments, no such application or operation, or a registration ob
+       cannot read
+  3    refused, nothing changed: the path is ob's own or overlaps another
+       (ERR_APPLICATION)
+  See 'ob help exit-codes'."####;
+
+fn cmd_unexpose() -> Command {
+    page(
+        "unexpose",
+        "Take a command of an application away",
+        PAGE_UNEXPOSE,
+        "ob runtime unexpose <name> --at <path>",
+    )
+    .arg(positional("name", true, false))
+    .arg(text("at").value_name("path").required(true))
+}
+const PAGE_UNEXPOSE: &str = r####"Take a command of an application away
+
+Usage: ob runtime unexpose <name> --at <path>
+
+Remove one path of an application. Its other commands, its registration
+and what is stored for it stay. A path the application does not have is
+already absent: ob says so and exits 0, so a script can run twice.
+
+Arguments:
+  <name>    The application's name, as ob runtime list shows it
+
+Options:
+      --at <path>    The path, as ob runtime show gives it
+  -h, --help         Print help (see a summary with '-h')
+
+Examples:
+  # Remove ob get-task, and keep the application
+  ob runtime unexpose tasks --at get-task
+
+Exit status:
+  0    removed, or already absent
+  2    bad arguments, no such application, or a registration ob cannot read
   See 'ob help exit-codes'."####;

@@ -5,7 +5,7 @@
 //! call that stores a sign-in reads the application while it holds the
 //! context store's lock, and removing an application takes the two locks the
 //! other way around.
-use super::{names, registration::Registration};
+use super::{exposure::Exposure, names, paths::Path, registration::Registration};
 use crate::{
     install::folder::{Folder, READ, Records, Unreadable, WRITE},
     obi::Problem,
@@ -30,11 +30,20 @@ static APPLICATIONS: Records = Records {
 /// More than the facts ob writes can take.
 const FACTS: u64 = 1 << 20;
 
+/// What ob keeps of an application beside its document. Its commands stand
+/// with the registration they lead to, so they change and go with it, and no
+/// name has to find it.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Facts {
+    #[serde(flatten)]
+    pub registration: Registration,
+    pub exposures: Vec<Exposure<Path>>,
+}
 #[derive(Serialize, Deserialize)]
-struct Line<R> {
+struct Line<F> {
     version: RecordVersion,
     #[serde(flatten)]
-    registration: R,
+    facts: F,
 }
 
 pub(super) struct Store(Folder);
@@ -75,22 +84,22 @@ impl Store {
         }
     }
     /// The facts of one registration, without its document.
-    pub fn facts(&self, name: &str) -> Record<Registration> {
+    pub fn facts(&self, name: &str) -> Record<Facts> {
         Ok(self.opened(name)?.0)
     }
     /// The facts of one registration and its document's exact bytes.
-    pub fn document(&self, name: &str) -> Record<(Registration, Vec<u8>)> {
-        let (registration, rest) = self.opened(name)?;
+    pub fn document(&self, name: &str) -> Record<(Facts, Vec<u8>)> {
+        let (facts, rest) = self.opened(name)?;
         let mut bytes = Vec::new();
         rest.take(crate::document_limits::BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(Unreadable::Io)?;
-        if !registration.is_of(&bytes) {
+        if !facts.registration.is_of(&bytes) {
             return Err(Unreadable::Invalid);
         }
-        Ok((registration, bytes))
+        Ok((facts, bytes))
     }
-    fn opened(&self, name: &str) -> Record<(Registration, BufReader<File>)> {
+    fn opened(&self, name: &str) -> Record<(Facts, BufReader<File>)> {
         let file = (self.0.open(&self.path(name)).map_err(Unreadable::Exposed)?).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 Unreadable::Missing
@@ -109,16 +118,29 @@ impl Store {
         if crate::storage::newer(&line) {
             return Err(Unreadable::Newer);
         }
-        (serde_json::from_slice::<Line<Registration>>(&line).ok())
-            .map(|line| line.registration)
+        (serde_json::from_slice::<Line<Facts>>(&line).ok())
+            .map(|line| line.facts)
             // A copy under another name would share the other's sign-ins.
-            .filter(|registration| registration.name == name)
-            .map(|registration| (registration, file))
+            .filter(|facts| facts.registration.name == name)
+            .map(|facts| (facts, file))
             .ok_or(Unreadable::Invalid)
+    }
+    /// Each registration's name, in order, and its facts or why they cannot
+    /// be read.
+    pub fn all(&self, other: impl FnMut(PathBuf)) -> Result<Vec<(String, Record<Facts>)>> {
+        let mut all = Vec::new();
+        for name in self.names(other)? {
+            match self.facts(&name) {
+                // Removed since the folder was read.
+                Err(Unreadable::Missing) => {}
+                facts => all.push((name, facts)),
+            }
+        }
+        Ok(all)
     }
     /// The registrations' names, in order. `other` gets each file there that
     /// is no registration ob made.
-    pub fn names(&self, mut other: impl FnMut(PathBuf)) -> Result<Vec<String>> {
+    fn names(&self, mut other: impl FnMut(PathBuf)) -> Result<Vec<String>> {
         let failed = || self.0.failed(&self.0.dir, READ);
         let mut found = Vec::new();
         for item in self.0.dir.read_dir().map_err(failed())? {
@@ -143,18 +165,12 @@ impl std::ops::Deref for Writing {
     }
 }
 impl Writing {
-    pub fn save(&self, registration: &Registration, document: &[u8]) -> Result<()> {
+    pub fn save(&self, facts: &Facts, document: &[u8]) -> Result<()> {
         let folder = &self.store.0;
         folder
-            .replace(&self.path(&registration.name), |file| {
+            .replace(&self.path(&facts.registration.name), |file| {
                 let version = RecordVersion;
-                serde_json::to_writer(
-                    &mut *file,
-                    &Line {
-                        version,
-                        registration,
-                    },
-                )?;
+                serde_json::to_writer(&mut *file, &Line { version, facts })?;
                 file.write_all(b"\n")?;
                 file.write_all(document)
             })

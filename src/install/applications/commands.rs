@@ -1,7 +1,12 @@
-//! `ob runtime register`, `list`, `show` and `remove`.
+//! `ob runtime register`, `list`, `show`, `remove`, `expose` and `unexpose`.
 use super::{
-    CODE, Origin, Registration, Result, Store, absent, argument, names, origin, repairs, trouble,
-    unreadable,
+    CODE, Origin, Registration, Result, Store, absent, argument,
+    exposure::{Conflict, Exposure, conflicts},
+    names, origin,
+    paths::Path,
+    repairs, run,
+    store::Facts,
+    trouble, unreadable,
 };
 use crate::{
     exit::Status,
@@ -31,38 +36,57 @@ pub(in crate::install) fn register(
     if let Some(refusal) = names::refusal(name) {
         return Err(uncoded(refusal).hint(format!("ob {REGISTER} --help shows the syntax")));
     }
+    let exposures = match args.get_one::<String>("at") {
+        Some(_) => vec![Exposure {
+            address: path(args, REGISTER)?,
+            operation: None,
+        }],
+        None => vec![],
+    };
     // Before the document is read, and again once no other ob can write.
     if let Some(store) = Store::read()? {
         free(&store, name)?;
+        accepted(&store, &exposures)?;
+    } else {
+        fits(&[], &exposures)?;
     }
     let given = arg(args, "obi")?;
     let (document, loaded) = read::document(given, REGISTER, OBI, None, warnings)?;
     let validate = read::validate(given, OBI);
     let kind_data = crate::validate::kind_data_warning(given, &document, &loaded, &validate)
         .map_err(|e| trouble(crate::obi::reason(&e)))?;
-    let registration = Registration::new(
-        random_id()?,
-        name.to_owned(),
-        &document,
-        origin(given, &loaded),
-        utc(SystemTime::now()),
-    );
+    let facts = Facts {
+        registration: Registration::new(
+            random_id()?,
+            name.to_owned(),
+            &document,
+            origin(given, &loaded),
+            utc(SystemTime::now()),
+        ),
+        exposures,
+    };
     let store = Store::write()?;
     free(&store, name)?;
-    store.save(&registration, &document.as_bytes())?;
+    let mut warnings = accepted(&store, &facts.exposures)?;
+    store.save(&facts, &document.as_bytes())?;
+    warnings.extend(kind_data.map(Warning::new));
+    let registration = &facts.registration;
     let mut summary = format!("registered {name} from {}", shown(&registration.origin));
-    if let Some(title) = title(&registration) {
+    if let Some(title) = title(registration) {
         summary.push_str(&format!("; it calls itself {title}"));
     }
+    for exposure in &facts.exposures {
+        summary.push_str(&format!("; its commands are below ob {}", exposure.address));
+    }
     let answer = if json {
-        Answer::report("application", report(&registration))
+        Answer::report("application", report(&facts))
     } else {
         Answer::text(format!("{}\n", argument(name)))
     };
     Ok(answer
         .summary(summary)
         .done(format!("application {name} was registered"))
-        .warnings(kind_data.map(Warning::new).into_iter().collect()))
+        .warnings(warnings))
 }
 fn free(store: &Store, name: &str) -> Result<()> {
     if !store.holds(name)? {
@@ -78,16 +102,171 @@ fn free(store: &Store, name: &str) -> Result<()> {
     )))
 }
 
+/// The path `--at` gives.
+fn path(args: &ArgMatches, command: &str) -> Result<Path> {
+    Path::read(arg(args, "at")?)
+        .map_err(|refusal| uncoded(refusal).hint(format!("ob {command} --help shows the syntax")))
+}
+/// Refuses new commands that could not stand beside all others, and warns of
+/// a registration that may have the same ones, where ob cannot tell.
+fn accepted(store: &Store, proposed: &[Exposure<Path>]) -> Result<Vec<Warning>> {
+    let mut all = Vec::new();
+    let mut warnings = Vec::new();
+    for (name, facts) in store.all(|_| ())? {
+        match facts {
+            Ok(facts) => all.push((name, facts.exposures)),
+            Err(unread) if !proposed.is_empty() => warnings.push(
+                Warning::new(format!(
+                    "cannot tell whether application {name} has the same command: {}",
+                    unread.reason(&store.path(&name))
+                ))
+                .hints(repairs(&name, unread)),
+            ),
+            Err(_) => {}
+        }
+    }
+    fits(&all, proposed)?;
+    Ok(warnings)
+}
+fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> Result<()> {
+    let every: Vec<_> = all.iter().flat_map(|(_, exposures)| exposures).collect();
+    let found = conflicts(&every, Path::reserved, proposed);
+    let Some(first) = found.first() else {
+        return Ok(());
+    };
+    let refused = |message: String| Problem::new(Status::Refused, CODE, message);
+    Err(match first {
+        Conflict::Reserved(path) => refused(format!(
+            "{path} cannot lead to an application: ob {} is a command of ob",
+            path.words()[0]
+        ))
+        .hint("--at takes a path that starts with another word".into()),
+        Conflict::Overlaps(path, other) => {
+            let holds =
+                |(_, held): &&(String, Vec<_>)| held.iter().any(|e| std::ptr::eq(e, *other));
+            let holder = all.iter().find(holds).map_or("", |(name, _)| name);
+            let taken = &other.address;
+            let leads = leads(other.operation.as_deref(), holder);
+            refused(if *path == taken {
+                format!("ob {path} is taken: it leads to {leads}")
+            } else {
+                format!("ob {path} cannot stand beside ob {taken}, which leads to {leads}")
+            })
+            .hint(format!(
+                "choose another path, or remove that one first: ob runtime unexpose {holder} --at {}",
+                text::shell(&taken.to_string())
+            ))
+        }
+    })
+}
+
+/// Reads one application for a change, held against every other writer.
+fn changing(name: &str) -> Result<(super::store::Writing, Facts, Vec<u8>)> {
+    if !names::shaped(name) || Store::read()?.is_none() {
+        return Err(absent(&argument(name)));
+    }
+    let store = Store::write()?;
+    let (facts, document) =
+        (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
+    Ok((store, facts, document))
+}
+
+pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer> {
+    let name = arg(args, "name")?;
+    let path = path(args, "runtime expose")?;
+    let (store, mut facts, bytes) = changing(name)?;
+    let mut warnings = Vec::new();
+    let operation = match args.get_one::<String>("operation") {
+        None => None,
+        Some(wanted) => {
+            let (key, unavailable) = run::operation(&bytes, wanted).ok_or_else(|| {
+                uncoded(format!(
+                    "{} has no operation {}",
+                    argument(name),
+                    text::visible(&crate::json::quoted(wanted))
+                ))
+                .hint(format!("ob show {} lists them", argument(name)))
+            })?;
+            if let Some(reason) = unavailable {
+                warnings.push(Warning::new(format!(
+                    "ob cannot call {}: {}",
+                    text::visible(&crate::json::quoted(&key)),
+                    text::visible(&reason)
+                )));
+            }
+            Some(key)
+        }
+    };
+    let exposure = Exposure {
+        address: path,
+        operation,
+    };
+    let already = facts.exposures.contains(&exposure);
+    if !already {
+        let proposed = std::slice::from_ref(&exposure);
+        warnings.extend(accepted(&store, proposed)?);
+        facts.exposures.push(exposure.clone());
+        store.save(&facts, &bytes)?;
+    }
+    let command = format!("ob {}", exposure.address);
+    let leads = leads(exposure.operation.as_deref(), name);
+    let answer = if json {
+        Answer::report("application", report(&facts))
+    } else {
+        Answer::text(format!("{command}\n"))
+    };
+    let now = if already { "already" } else { "now" };
+    Ok(answer
+        .summary(format!("{command} {now} leads to {leads}"))
+        .done(format!("{command} was added"))
+        .warnings(warnings))
+}
+
+pub(in crate::install) fn unexpose(args: &ArgMatches) -> Result<Answer> {
+    let name = arg(args, "name")?;
+    let path = path(args, "runtime unexpose")?;
+    let (store, mut facts, bytes) = changing(name)?;
+    let before = facts.exposures.len();
+    facts.exposures.retain(|exposure| exposure.address != path);
+    let summary = if facts.exposures.len() == before {
+        format!("already absent: ob {path} of {}", argument(name))
+    } else {
+        store.save(&facts, &bytes)?;
+        format!("removed ob {path}; {} stays registered", argument(name))
+    };
+    Ok(Answer::text(String::new()).summary(summary))
+}
+
+/// What a command leads to: one operation, or every one of an application.
+pub(super) fn leads(operation: Option<&str>, name: &str) -> String {
+    let application = argument(name);
+    match operation {
+        Some(key) => {
+            let key = crate::json::quoted(key);
+            format!("{} of {application}", text::visible(&key))
+        }
+        None => format!("every operation of {application}"),
+    }
+}
+fn commands(exposures: &[Exposure<Path>]) -> String {
+    if exposures.is_empty() {
+        return "(none)".into();
+    }
+    let paths: Vec<_> = (exposures.iter())
+        .map(|exposure| exposure.address.to_string())
+        .collect();
+    paths.join(", ")
+}
 pub(in crate::install) fn list(json: bool) -> Result<Answer> {
     let mut rows = vec![
-        ["NAME", "CALLS ITSELF", "ORIGIN", "REGISTERED"]
+        ["NAME", "CALLS ITSELF", "COMMANDS", "ORIGIN", "REGISTERED"]
             .map(String::from)
             .to_vec(),
     ];
     let mut entries = Vec::new();
     let mut warnings = Vec::new();
     if let Some(store) = Store::read()? {
-        let names = store.names(|path| {
+        let all = store.all(|path| {
             warnings.push(
                 Warning::new(format!(
                     "ignored {}: its name is not an application's, so ob did not write it",
@@ -96,16 +275,16 @@ pub(in crate::install) fn list(json: bool) -> Result<Answer> {
                 .hints(vec!["move that file out of the directory".into()]),
             );
         })?;
-        for name in names {
-            match store.facts(&name) {
-                Ok(registration) if json => entries.push(report(&registration)),
-                Ok(registration) => rows.push(vec![
+        for (name, facts) in all {
+            match facts {
+                Ok(facts) if json => entries.push(report(&facts)),
+                Ok(facts) => rows.push(vec![
                     name,
-                    title(&registration).unwrap_or_else(|| "(unnamed)".into()),
-                    shown(&registration.origin),
-                    registration.registered.clone(),
+                    title(&facts.registration).unwrap_or_else(|| "(unnamed)".into()),
+                    commands(&facts.exposures),
+                    shown(&facts.registration.origin),
+                    facts.registration.registered,
                 ]),
-                Err(Unreadable::Missing) => {}
                 Err(unread) => warnings.push(
                     Warning::new(format!(
                         "skipped application {name}: {}",
@@ -119,7 +298,7 @@ pub(in crate::install) fn list(json: bool) -> Result<Answer> {
     let answer = if json {
         Answer::report("applications", Json::Array(entries))
     } else {
-        Answer::text(table(&rows, &[3, 3, 3]))
+        Answer::text(table(&rows, &[3, 3, 3, 3]))
     };
     Ok(answer.warnings(warnings))
 }
@@ -130,23 +309,32 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> 
     if !names::shaped(name) {
         return Err(absent(&argument(name)));
     }
-    let (registration, _) =
-        (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
+    let (facts, _) = (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
     if json {
-        return Ok(Answer::report("application", report(&registration)));
+        return Ok(Answer::report("application", report(&facts)));
     }
-    let rows = [
+    let registration = &facts.registration;
+    let mut rows = vec![
         ("name", registration.name.clone()),
         (
             "calls itself",
-            title(&registration).unwrap_or_else(|| "(unnamed)".into()),
+            title(registration).unwrap_or_else(|| "(unnamed)".into()),
         ),
         ("origin", shown(&registration.origin)),
         ("digest", registration.digest.clone()),
         ("registered", registration.registered.clone()),
         ("id", registration.id.clone()),
-    ]
-    .map(|(what, value)| vec![what.to_owned(), value]);
+    ];
+    for exposure in &facts.exposures {
+        let operation = match &exposure.operation {
+            Some(key) => text::visible(&crate::json::quoted(key)).into_owned(),
+            None => "every operation".into(),
+        };
+        rows.push(("command", format!("ob {} ({operation})", exposure.address)));
+    }
+    let rows: Vec<_> = (rows.into_iter())
+        .map(|(what, value)| vec![what.to_owned(), value])
+        .collect();
     Ok(Answer::text(table(&rows, &[3])))
 }
 
@@ -163,9 +351,9 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     }
     let store = Store::write()?;
     let sources = match store.document(name) {
-        Ok((registration, document)) => {
+        Ok((facts, document)) => {
             let sources = source_keys(&document);
-            Some((super::key_of(&registration), sources))
+            Some((super::key_of(&facts.registration), sources))
         }
         Err(Unreadable::Missing) => return nothing(),
         // Closing the file is all it needs, and then ob can tell what is
@@ -224,7 +412,7 @@ fn source_keys(document: &[u8]) -> Vec<String> {
 }
 
 /// What the document calls itself, quoted, since it is only its own claim.
-fn title(registration: &Registration) -> Option<String> {
+pub(super) fn title(registration: &Registration) -> Option<String> {
     let claims = &registration.claims;
     let name = crate::json::quoted(claims.name.as_deref()?);
     Some(match &claims.version {
@@ -240,7 +428,8 @@ fn shown(origin: &Origin) -> String {
         Origin::Unknown => "(unknown)".into(),
     }
 }
-fn report(registration: &Registration) -> Json {
+fn report(facts: &Facts) -> Json {
+    let registration = &facts.registration;
     let claims = &registration.claims;
     let claims = [("name", &claims.name), ("version", &claims.version)];
     let origin = match &registration.origin {
@@ -269,6 +458,21 @@ fn report(registration: &Registration) -> Json {
         ("fetched", Json::Bool(registration.origin.fetched())),
         ("digest", Json::string(&registration.digest)),
         ("registered", Json::string(&registration.registered)),
+        (
+            "commands",
+            Json::Array(
+                (facts.exposures.iter())
+                    .map(|exposure| {
+                        let path = exposure.address.to_string();
+                        let mut members = vec![("path", Json::string(path))];
+                        if let Some(operation) = &exposure.operation {
+                            members.push(("operation", Json::string(operation)));
+                        }
+                        Json::Object(members)
+                    })
+                    .collect(),
+            ),
+        ),
     ])
 }
 

@@ -18,7 +18,9 @@ and is not kept.
 
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `app:<name>` stands for it wherever a
-  command reads one. What is stored for an application belongs to that
+  command reads one. It has no command until `ob runtime expose` puts its
+  operations below a path, or one operation at the path itself, with an option
+  for each member of its input. What is stored for an application belongs to that
   registration and goes with it. A file whose name starts with `app:` is now
   written `./app:<name>`.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
