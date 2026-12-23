@@ -34,43 +34,36 @@ for completeness, contradictions and reference chains or to register external
 resources. An unavailable resource can leave validation undetermined (exit 4).
 See `ob help native` for registration and command limits.
 
-## Try the surface
+## Build and try it
 
-With [Rust and Cargo](https://www.rust-lang.org/tools/install) installed:
+ob 0.2 is not released, so build it from source. Homebrew and the GitHub
+release page give you 0.1.0, which has different commands.
+[Getting started](docs/getting-started.md) goes from a clean checkout to a
+first document and a call to a practice API. [Moving from ob 0.1 to
+0.2](docs/migrating-from-0.1.md) covers what 0.2 does with 0.1 files, how to
+keep both programs, and how to go back.
 
-```sh
-cargo run --locked -- --help
-cargo run --locked -- source add --help
-cargo run --locked -- source pull -h
-cargo run --locked -- invoke --help
-cargo run --locked -- completion zsh
-cargo run --locked -- validate tests/fixtures/validate/draft.obi.json
-```
-
-`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds and is tested on Linux, macOS and Windows.
+In short, with Git and [Rust installed through
+rustup](https://www.rust-lang.org/tools/install):
 
 ```sh
+git clone https://github.com/openbindings/ob.git
+cd ob
 cargo build --locked --release
 ./target/release/ob --help
 ```
 
-To start a document, write it and check it, run
-
-```sh
-./target/release/ob init tasks.obi.json --name Tasks
-# add "createTask": {} under operations in your editor
-./target/release/ob validate tasks.obi.json
-./target/release/ob show tasks.obi.json createTask
-```
+`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds and is tested on Linux, macOS and Windows.
 
 ## Explore a source with pull
 
 An OBI can be temporary. To explore a local OpenAPI description, start with
-a fresh file and inspect what the kind offers.
+a fresh file and inspect what the kind offers. From the checkout, with the
+practice API's description:
 
 ```sh
 ./target/release/ob init preview.obi.json
-./target/release/ob source add preview.obi.json api --from orders.json
+./target/release/ob source add preview.obi.json api --from docs/examples/tasks.openapi.json
 ./target/release/ob source pull preview.obi.json api -F json
 ./target/release/ob source pull preview.obi.json api --check -F json
 ```

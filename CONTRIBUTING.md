@@ -32,6 +32,13 @@ documents to it. Run the tests in an environment that permits loopback
 sockets; the tests must not silently skip those assertions. Nothing else uses
 the network; the SDK is a git dependency that Cargo fetches and locks.
 
+After changing a dependency or `Cargo.lock`, run `python3 tools/attribution.py`
+(Python 3.11 or later) and commit `DEPENDENCIES.json` and
+`THIRD-PARTY-NOTICES.txt`. CI runs it with `--check`. A
+package whose archive lacks its own license terms fails until its upstream
+text, from the commit it was published from, is stored in
+`tools/attribution/retrieved`.
+
 The Rust command tree lives in `src/commands/`, generated from the project's
 CLI design draft and its help pages (see [the surface notes](docs/rust-command-surface.md));
 `src/commands/mod.rs`, `src/syntax.rs` (argument-only rules) and `src/main.rs`
@@ -51,6 +58,16 @@ checks on Linux, macOS, and Windows. The required `ci` result fails if any
 mandatory host job fails, is cancelled, or is skipped. CI needs only this
 repository and its locked Cargo dependencies; it does not check out Go SDKs or
 trigger a project-wide integration run.
+
+A test marked `#[ignore]` is opt-in, and its reason says what it needs, most
+often a loopback socket. CI runs every one on each system it compiles for,
+except those its "Run every opt-in test on loopback" step names with the reason
+they stay out. A new one needs no change there. One test writes to the real
+credential store, so skip it here too:
+
+```sh
+cargo test --locked -- --ignored --skip native_credential_store_ --test-threads=4
+```
 
 ## Architecture and releases
 
