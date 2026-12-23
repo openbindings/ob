@@ -25,6 +25,7 @@ mod obi;
 mod openapi_transport;
 mod output;
 mod parts;
+mod programs;
 mod schema;
 mod service;
 #[cfg(test)]

@@ -165,6 +165,37 @@ impl Dir {
     fn echo(&self, mode: &str, kind: &str, schemas: &str) {
         fs::write(self.path("echo"),format!(r#"{{"openbindings":"0.2.0","operations":{{"echo":{{{schemas}}}}},"sources":{{"s":{{"kind":"{kind}"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"#)).unwrap();
     }
+    /// The address of what `echo` holds now, for an OBI that ob fetches.
+    fn echo_url(&self) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let body = fs::read_to_string(self.path("echo")).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/echo", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let request = BufReader::new(stream.try_clone().unwrap()).lines();
+                for line in request.map_while(Result::ok) {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+}
+
+/// What ob prints before a fixture.exec call through an OBI from `url`.
+fn exec_says(url: &str) -> String {
+    format!(
+        "using binding b\n{url} runs something that ob cannot show:\n  fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n"
+    )
 }
 
 #[test]
@@ -883,15 +914,18 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
         assert!(r.out.is_empty());
     }
     d.echo("echo", "fixture.exec", "");
-    let denied = run(&["--frames"]);
+    let url = d.echo_url();
+    let denied = d.run(&["invoke", &url, "echo", "--frames"], "");
     assert_eq!(denied.code, 3);
     assert!(denied.err.contains("Runs the executable"));
     assert!(denied.out.contains("ERR_REFUSED"));
-    run(&["--yes", "--input", "1"]).exact(
-        0,
-        "1\n",
-        "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n",
-    );
+    let confirmed = ["invoke", &url, "echo", "--yes", "--input", "1"];
+    d.run(&confirmed, "").exact(0, "1\n", &exec_says(&url));
+    // An OBI from a file or a pipe runs without a question.
+    run(&["--input", "1"]).exact(0, "1\n", "using binding b\n");
+    let piped = fs::read_to_string(d.path("echo")).unwrap();
+    d.run(&["invoke", "-", "echo", "--input", "1"], &piped)
+        .exact(0, "1\n", "using binding b\n");
     run(&["--preflight"]).exact(
         0,
         "{\"binding\":\"b\",\"source\":\"s\",\"challenge\":null}\n",
@@ -2020,7 +2054,8 @@ fn no_input_asks_nothing_at_a_terminal() {
     assert_eq!(preflight.code, 3);
     assert!(!preflight.err.contains("> "), "{}", preflight.err);
     d.echo("echo", "fixture.exec", "");
-    let args = ["invoke", "echo", "echo", "--input", "1", "--no-input"];
+    let url = d.echo_url();
+    let args = ["invoke", &url, "echo", "--input", "1", "--no-input"];
     let unconfirmed = terminal(&d, &args, &[]);
     assert_eq!(unconfirmed.code, 3);
     assert!(
@@ -2039,9 +2074,13 @@ fn no_input_asks_nothing_at_a_terminal() {
 fn an_execution_prompt_requires_an_affirmative_answer() {
     let d = Dir::new();
     d.echo("echo", "fixture.exec", "");
-    let args = ["invoke", "echo", "echo", "--input", "1"];
+    // At a terminal too, an OBI from a file runs without a question.
+    let local = ["invoke", "echo", "echo", "--input", "1"];
+    terminal(&d, &local, &[]).exact(0, "1\n", "using binding b\n");
+    let url = d.echo_url();
+    let args = ["invoke", &url, "echo", "--input", "1"];
     // The sentence is the kind's, and names whose job of which source it is.
-    let says = "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n";
+    let says = exec_says(&url);
     let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
     yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
     let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
@@ -2049,7 +2088,7 @@ fn an_execution_prompt_requires_an_affirmative_answer() {
     no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
     d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
     d.run(&[&args[..], &["--yes"]].concat(), "")
-        .exact(0, "1\n", says);
+        .exact(0, "1\n", &says);
 }
 
 #[test]

@@ -70,9 +70,12 @@ object lacks and those it holds that the challenge does not ask for.
 
 See the kind's help for how sign-in uses remembered client IDs.
 
-If a kind would run something the source or binding names, ob describes it
-and asks. --yes grants that approval even with --no-input. A kind may ask
-for approvals --yes does not give. Its help says which.
+Some calls run a program on this computer. ob runs it when the OBI comes
+from a file or standard input, as a shell runs a script. If ob fetched the
+OBI from a URL, it shows the program and its words first, and asks. --yes
+grants that approval even with --no-input. A kind may ask for approvals
+--yes does not give. Its help says which. At the --timeout deadline or
+Ctrl-C, ob asks the program to stop, and ends it a second later.
 
 --timeout covers the whole call, including document reads and delegates.
 The clock pauses for a person answering a challenge, confirming execution
@@ -137,6 +140,11 @@ offers to store it; otherwise, when something is missing, it prints the
 error: line ob invoke would print, and how to supply it (exit 3). It is
 advice. Exit 0 means preflight found no known unmet requirement. The
 service can still ask for something when the operation actually runs.
+
+For a call that runs a program here, the line also has run: the program's
+file, its words, its folder, and stdinBytes, the size of its input or null.
+Give the --input of the call, since the words depend on it. Preflight never
+asks whether the program may run.
 
 Read the challenge's JSON schema to see what to supply. To see just its
 message and the two keys:

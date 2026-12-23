@@ -358,7 +358,10 @@ impl Checks {
         };
         // Keep the owner while using its bytes as an identity.
         if !self.document.as_ref().is_some_and(|cached| {
-            super::same_bytes(cached.document().as_bytes(), document.document().as_bytes())
+            crate::kinds::declared::same_bytes(
+                cached.document().as_bytes(),
+                document.document().as_bytes(),
+            )
         }) {
             self.document = Some(document.clone());
             self.sources.clear();

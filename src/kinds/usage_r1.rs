@@ -1,0 +1,521 @@
+//! The kind `local.usage-7.7.r1`: a command-line tool described by a Usage file.
+//! `ob_usage` holds its rules. This file gives them to the SDK's roles and
+//! hands each run to the host's [`Programs`].
+use super::{
+    BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable,
+    declared::Declared,
+};
+use ob_tool::{Deliver, Limits, NotStarted, Run, Tail};
+use ob_usage::{Class, Cli, Failure, KIND, Refusal};
+use openbindings::{ConformantDocument, JsonRef, JsonValue};
+use openbindings_context::{Context, ContextChallenge};
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, CancellationToken, INVOKE_BINDING, InvocationError, ProviderIo,
+};
+use openbindings_kind_description::{
+    CHECK_SOURCE, CheckDescription, CheckFailure, CheckRejection, CheckResult, CheckSourceRequest,
+    DescribeKindRequest, InvokeDescription, KindDescription, KindDescriptor, KindSummary,
+    SourceChecker, SourceEntry,
+};
+use serde_json::json;
+use std::{
+    cell::RefCell,
+    future::{Future, Ready, ready},
+    io,
+    path::PathBuf,
+    pin::Pin,
+    rc::Rc,
+    sync::Arc,
+};
+
+const SUMMARY: &str = "A command-line tool that a Usage 7.7 file describes.";
+const INVOKES: &str = "Runs the program that the source's Usage file names, once, on this computer. The program can do whatever the person running ob can do.";
+
+/// How the host runs the tools that calls name.
+pub trait Programs: Deliver {
+    /// The file that a run would start and the folder it would run in, without
+    /// starting or asking anything.
+    fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted>;
+}
+
+/// What a call would run, for a person who wants to see it first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+    pub file: PathBuf,
+    pub words: Vec<String>,
+    pub folder: PathBuf,
+    /// The size of its standard input, or none if it gets no input.
+    pub input: Option<usize>,
+}
+
+pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
+    let usage = Rc::new(Usage {
+        programs,
+        read: RefCell::default(),
+    });
+    let (check, coverage) = (usage.clone(), usage.clone());
+    let (plan, look) = (usage.clone(), usage.clone());
+    let declared = Declared::default();
+    let provider = Provider::new(KIND, "built-in", usage.clone())
+        .with_checker(usage.clone())
+        .with_invoker(usage, 0)
+        .with_binding_check(Rc::new(move |document, key| {
+            match check.with_binding(document, key, |_| Ok(())) {
+                Ok(()) => BindingCheck::Met,
+                Err(refusal) => problem("", refusal),
+            }
+        }))
+        .with_input_coverage(Rc::new(move |binding, control| {
+            let names = match declared.names(binding, control) {
+                Ok(names) => names,
+                Err(unchecked) => return Some(BindingCheck::NotChecked(unchecked)),
+            };
+            let unplaced = |usage: &ob_usage::Binding<'_>| {
+                let placed = usage.placed();
+                let missing = placed.and_then(|placed| {
+                    let mut names = names.iter();
+                    names.find(|name| !placed.contains(name.as_str())).cloned()
+                });
+                Ok(missing)
+            };
+            let missing = coverage.with_binding(binding.document(), binding.key(), unplaced);
+            let refusal = ob_usage::Binding::unplaced(&missing.ok()??);
+            Some(problem("/input", refusal))
+        }))
+        .with_plan(Rc::new(move |request, input| {
+            let planned = plan.plan(request, input);
+            planned.map_err(|(error, said)| (error, explanation(&said)))
+        }))
+        .with_explanation(Rc::new(move |end, _| match end {
+            CallEnd::Invocation { control, .. } => {
+                let diagnostic = control.diagnostic();
+                let said = diagnostic.as_ref().and_then(|d| d.downcast_ref::<Said>());
+                said.map(explanation).unwrap_or_default()
+            }
+            CallEnd::Preflight(request, _) => match look.look(request) {
+                Err((_, said)) => explanation(&said),
+                Ok(()) => Explanation::default(),
+            },
+            CallEnd::Challenge(_) => Explanation::default(),
+        }))
+        .marked_local_preflight()
+        .marked_own_errors()
+        .marked_one_value()
+        .marked_preview();
+    registry.register(provider);
+}
+
+/// The kind's name for a class of refusals.
+fn code(class: Class) -> &'static str {
+    match class {
+        Class::NotValid => "openbindings.usage.notValid",
+        Class::Unusable => "openbindings.usage.unusable",
+        Class::Excluded => "openbindings.usage.excluded",
+        Class::CannotBeSent => "openbindings.usage.cannotBeSent",
+        Class::NotSupported => "openbindings.usage.notSupported",
+    }
+}
+
+/// A binding that ob cannot call, for `ob validate` and for choosing among
+/// bindings.
+fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
+    let problem = BindingProblem {
+        code: code(refusal.class).into(),
+        at,
+        message: refusal.message,
+        // Nothing can be pulled again: the file does not hold the binding.
+        hint: Some("correct the binding's data or the Usage file in its source".into()),
+        explanation: None,
+    };
+    match refusal.class {
+        Class::NotValid | Class::Unusable => BindingCheck::Problem(problem),
+        // The data may be right for another version or another ob.
+        Class::Excluded | Class::NotSupported | Class::CannotBeSent => {
+            BindingCheck::Uncallable(Uncallable {
+                at,
+                reason: problem.message.clone(),
+                problem: Some(problem),
+            })
+        }
+    }
+}
+
+struct Usage<P> {
+    programs: P,
+    /// The last file that was read. Reading one starts a WebAssembly module, and
+    /// a command asks about the same source several times.
+    read: RefCell<Option<(String, Rc<Cli>)>>,
+}
+
+impl<P: Programs> Usage<P> {
+    fn cli(&self, source: Option<JsonRef<'_>>) -> Result<Rc<Cli>, Refusal> {
+        let text = ob_usage::document(source)?;
+        let mut read = self.read.borrow_mut();
+        if let Some((_, cli)) = read.as_ref().filter(|(before, _)| *before == text) {
+            return Ok(cli.clone());
+        }
+        let cli = Rc::new(ob_usage::read(text.as_bytes())?);
+        *read = Some((text, cli.clone()));
+        Ok(cli)
+    }
+
+    fn with_binding<T>(
+        &self,
+        document: &ConformantDocument,
+        key: &str,
+        with: impl FnOnce(&ob_usage::Binding<'_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let binding = document
+            .binding(key)
+            .expect("ob asks about its own binding");
+        let cli = self.cli(binding.source().value().get("data"))?;
+        with(&ob_usage::Binding::new(&cli, binding.value().get("data"))?)
+    }
+
+    fn run(&self, request: &BindingRequest, input: Option<&JsonValue>) -> Result<Run, Refusal> {
+        let context = request.context.as_ref().map(context);
+        self.with_binding(&request.interface, &request.binding, |usage| {
+            usage.run(input, context)
+        })
+    }
+
+    /// Everything that can be told without an input value.
+    fn look(&self, request: &BindingRequest) -> Result<(), InvocationProblem> {
+        let context = request.context.as_ref().map(context);
+        let look = |usage: &ob_usage::Binding<'_>| usage.surroundings(context);
+        let run = self.with_binding(&request.interface, &request.binding, look);
+        let run = run.map_err(refused)?;
+        let placed = self.programs.place(&run);
+        placed.map(drop).map_err(|why| not_started(&run, why))
+    }
+
+    /// What a call with these input values would run.
+    fn plan(
+        &self,
+        request: &BindingRequest,
+        input: &[JsonValue],
+    ) -> Result<Planned, InvocationProblem> {
+        if input.len() > 1 {
+            return Err(refused(ob_usage::second_input()));
+        }
+        let run = self.run(request, input.first()).map_err(refused)?;
+        let (file, folder) = (self.programs.place(&run)).map_err(|why| not_started(&run, why))?;
+        Ok(Planned {
+            file,
+            folder,
+            input: run.input.as_ref().map(Vec::len),
+            words: run.words,
+        })
+    }
+
+    async fn call(&self, request: BindingRequest, io: &mut ProviderIo) -> Result<(), Told> {
+        if (request.interface.binding(&request.binding)).is_none() {
+            return Err(InvocationError::binding_not_found().into());
+        }
+        let input = io.next().await;
+        if input.is_some() && io.next().await.is_some() {
+            return Err(refused(ob_usage::second_input()).into());
+        }
+        let run = self.run(&request, input.as_ref()).map_err(refused)?;
+        let named = run.clone();
+        let limits = Limits::default();
+        let outcome = self.programs.deliver(run, &limits).await;
+        let outcome = outcome.map_err(|why| not_started(&named, why))?;
+        let answer = self.with_binding(&request.interface, &request.binding, |usage| {
+            Ok(usage.answer(&outcome, openbindings::JsonLimits::default()))
+        });
+        match answer.map_err(refused)? {
+            Ok(Some(value)) => io.send(value).await.map_err(Told::from),
+            Ok(None) => Ok(()),
+            Err(failure) => Err(failed(failure, &named.tool.name, &outcome.messages).into()),
+        }
+    }
+}
+
+fn context(context: &Context) -> JsonRef<'_> {
+    context.value().value().view()
+}
+
+/// How a call ends without a result, and what ob tells the person who made it.
+/// Only the error reaches a caller.
+type InvocationProblem = (InvocationError, Said);
+
+/// The end of a call that may have said nothing.
+struct Told(InvocationError, Option<Said>);
+impl From<InvocationError> for Told {
+    fn from(error: InvocationError) -> Self {
+        Self(error, None)
+    }
+}
+impl From<InvocationProblem> for Told {
+    fn from((error, said): InvocationProblem) -> Self {
+        Self(error, Some(said))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Said {
+    message: String,
+    /// The last lines that the tool wrote on standard error.
+    messages: Vec<String>,
+}
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Said {}
+
+fn said(message: String) -> Said {
+    Said {
+        message,
+        messages: Vec::new(),
+    }
+}
+
+fn refused(refusal: Refusal) -> InvocationProblem {
+    (InvocationError::refused(), said(refusal.message))
+}
+
+fn not_started(run: &Run, why: NotStarted) -> InvocationProblem {
+    match why {
+        NotStarted::Refused(message) => (InvocationError::refused(), said(message)),
+        NotStarted::NoTool => {
+            let challenge = no_tool(&run.tool.name);
+            let message = format!("no program file is known for {}", run.tool.name);
+            (InvocationError::challenge(challenge), said(message))
+        }
+    }
+}
+
+/// Asks for the program file, which is context for this source.
+fn no_tool(name: &str) -> ContextChallenge {
+    let challenge = json!({
+        "message": format!("no program file is known for {name}"),
+        "schema": {
+            "type": "object",
+            "properties": {"program": {
+                "type": "string",
+                "description": format!("The absolute path of the program file of {name}."),
+            }},
+            "required": ["program"],
+        },
+    });
+    let challenge = JsonValue::parse(challenge.to_string()).expect("ob wrote this JSON");
+    ContextChallenge::try_from(challenge).expect("ob wrote this challenge")
+}
+
+fn failed(failure: Failure, tool: &str, messages: &Tail) -> InvocationProblem {
+    let error = InvocationError::new(failure.code, None).expect("a kind's code is not empty");
+    let mut said = said(failure.message);
+    said.messages = last_lines(tool, messages);
+    (error, said)
+}
+
+/// At most 1 KiB from the end of what the tool said, in whole lines if it can.
+fn last_lines(tool: &str, tail: &Tail) -> Vec<String> {
+    const SHOWN: usize = 1024;
+    let text = String::from_utf8_lossy(&tail.bytes);
+    let text = text.trim_end();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut from = text.len().saturating_sub(SHOWN);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let mut shown = &text[from..];
+    let cut = from > 0 || tail.omitted > 0;
+    if from > 0
+        && let Some((_, rest)) = shown.split_once('\n')
+    {
+        shown = rest;
+    }
+    let first = match cut {
+        true => format!("{tool} ended by saying:"),
+        false => format!("{tool} said:"),
+    };
+    let lines = shown.lines().map(|line| format!("  {line}"));
+    std::iter::once(first).chain(lines).collect()
+}
+
+fn explanation(said: &Said) -> Explanation {
+    Explanation {
+        words: Some(said.message.clone()),
+        details: said.messages.clone(),
+        ..Default::default()
+    }
+}
+
+impl<P: Programs + 'static> BindingInvoker for Usage<P> {
+    type Invoke<'a> = Pin<Box<dyn Future<Output = Result<(), InvocationError>> + 'a>>;
+    type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
+
+    fn handle_invoke(
+        &self,
+        request: BindingRequest,
+        io: ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        Box::pin(async move {
+            let mut io = io;
+            self.call(request, &mut io)
+                .await
+                .map_err(|Told(error, said)| {
+                    if let Some(said) = said {
+                        io.report_diagnostic(Arc::new(said));
+                    }
+                    error
+                })
+        })
+    }
+
+    fn handle_preflight(
+        &self,
+        request: BindingRequest,
+        _: CancellationToken,
+    ) -> Self::Preflight<'_> {
+        if (request.interface.binding(&request.binding)).is_none() {
+            return ready(Err(InvocationError::binding_not_found()));
+        }
+        ready(match self.look(&request) {
+            Ok(()) => Ok(None),
+            Err((error, _)) => error.context_required().map(Some).ok_or(error),
+        })
+    }
+}
+
+impl<P: Programs + 'static> KindDescriptor for Usage<P> {
+    type Error = io::Error;
+    type List<'a> = Ready<io::Result<Vec<KindSummary>>>;
+    type Describe<'a> = Ready<io::Result<KindDescription>>;
+
+    fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+        let summary = KindSummary::builder(KIND)
+            .description(SUMMARY)
+            .supports([CHECK_SOURCE, INVOKE_BINDING])
+            .build();
+        ready(
+            summary
+                .map(|summary| vec![summary])
+                .map_err(io::Error::other),
+        )
+    }
+
+    fn handle_describe_kind(
+        &self,
+        _: DescribeKindRequest,
+        _: CancellationToken,
+    ) -> Self::Describe<'_> {
+        let describe = || {
+            let json = |value: serde_json::Value| {
+                JsonValue::parse(value.to_string()).expect("ob wrote this JSON")
+            };
+            let reads = "Reads the Usage file in the source's data and returns the source unchanged. It runs nothing and fetches nothing.";
+            KindDescription::builder(KIND, SUMMARY)
+                .supports([CHECK_SOURCE, INVOKE_BINDING])
+                .check(CheckDescription::new(reads, false)?)
+                .invoke(InvokeDescription::new(INVOKES, true)?)
+                .source_data(json(source_data()))
+                .binding_data(json(binding_data()))
+                .build()
+        };
+        ready(describe().map_err(io::Error::other))
+    }
+}
+
+fn source_data() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "document": {
+                "type": "string",
+                "description": "The text of a Usage 7.7 file, in KDL."
+            }
+        },
+        "required": ["document"],
+        "patternProperties": {"^x-": true},
+        "additionalProperties": false
+    })
+}
+
+fn binding_data() -> serde_json::Value {
+    let slot = json!({
+        "oneOf": [
+            {"type": "string", "description": "A member of the operation's input."},
+            {
+                "type": "object",
+                "properties": {"const": true},
+                "required": ["const"],
+                "additionalProperties": false,
+                "description": "This value in every call."
+            }
+        ]
+    });
+    let slots = |what: &str| json!({"type": "object", "description": what, "additionalProperties": {"$ref": "#/$defs/slot"}});
+    let framing = |what: &str| json!({"enum": ["text", "json"], "description": what});
+    let expression = |what: &str| json!({"type": "string", "description": what});
+    json!({
+        "type": "object",
+        "properties": {
+            "command": {
+                "type": "string",
+                "description": "The command, as its names from the program down with single spaces between them. Without it, the program itself."
+            },
+            "format": {
+                "type": "string",
+                "description": "One of the outputs that the file declares for the command."
+            },
+            "stdinFraming": framing("How a value becomes standard input. The usual is text."),
+            "stdoutFraming": framing("How standard output is read when the file declares no outputs. The usual is text."),
+            "input": {
+                "description": "How the operation's input becomes the tool's flags, arguments and standard input. Without it, the input has these three as its members.",
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "flags": slots("Flags by the names in the file."),
+                            "args": slots("Arguments by the names in the file."),
+                            "stdin": {"$ref": "#/$defs/slot"}
+                        },
+                        "additionalProperties": false
+                    },
+                    expression("A JSONata expression from the operation's input to an object with flags, args and stdin.")
+                ]
+            },
+            "output": expression("A JSONata expression from what the tool wrote to the operation's output. The variable status holds the exit status."),
+            "failure": {
+                "description": "Which exit statuses other than 0 still give an output.",
+                "oneOf": [
+                    {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                    expression("A JSONata expression that gives the output, or nothing if the call failed. The variable status holds the exit status.")
+                ]
+            }
+        },
+        "patternProperties": {"^x-": true},
+        "additionalProperties": false,
+        "$defs": {"slot": slot}
+    })
+}
+
+impl<P: Programs + 'static> SourceChecker for Usage<P> {
+    type Error = io::Error;
+    type Check<'a> = Ready<Result<CheckResult, CheckFailure<io::Error>>>;
+
+    fn handle_check_source(
+        &self,
+        request: CheckSourceRequest,
+        _: CancellationToken,
+    ) -> Self::Check<'_> {
+        let data = request.data();
+        let checked = match self.cli(data.as_ref().map(JsonValue::view)) {
+            Ok(_) => {
+                let limits = crate::document_limits::json();
+                SourceEntry::new_with_limits(KIND, data, limits).map(CheckResult::Checked)
+            }
+            Err(refusal) => CheckRejection::new(code(refusal.class), refusal.message, None)
+                .map(CheckResult::Rejected),
+        };
+        ready(checked.map_err(|error| CheckFailure::Operational(io::Error::other(error))))
+    }
+}

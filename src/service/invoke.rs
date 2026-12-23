@@ -260,7 +260,11 @@ pub(super) fn run(
                     };
                     let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled by {signal}{effect}"));
                     if !deadline.dispatches.any() {
-                        error.hints.push("run the command again to send the call".into());
+                        let again = match deadline.runs.get() {
+                            true => "run the command again to make the call",
+                            false => "run the command again to send the call",
+                        };
+                        error.hints.push(again.into());
                     }
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
                     deadline.describe_in_flight(&mut error, None);
@@ -800,6 +804,56 @@ pub(crate) async fn confirm_call(question: &str, eof_hint: &str) -> Result<bool>
     prompt::confirm(question, false, eof_hint).await
 }
 
+/// What decides whether ob asks before a call runs something here.
+struct Approval {
+    /// The address that ob fetched the OBI from. The person has not seen what
+    /// came from there. One from a file or a pipe is theirs to run, as a shell
+    /// script is, so ob asks nothing.
+    fetched: Option<String>,
+    yes: bool,
+    may_ask: bool,
+}
+impl Approval {
+    fn new(opts: &Options<'_>) -> Self {
+        Self {
+            fetched: obi::is_url(opts.doc).then(|| opts.doc.to_owned()),
+            yes: opts.yes,
+            may_ask: opts.may_ask(),
+        }
+    }
+
+    /// Whether what `shows` describes may run, given the address it came from.
+    async fn given(&self, shows: impl FnOnce(&str) -> String) -> Result<bool> {
+        let Some(url) = &self.fetched else {
+            return Ok(true);
+        };
+        writeln!(crate::output::stderr(), "{}", shows(&text::visible(url)))?;
+        if self.yes || !self.may_ask {
+            return Ok(self.yes);
+        }
+        confirm_call("Run it? [y/N] ", prompt::CONFIRM_HINT).await
+    }
+}
+
+/// Whether the program of a call may start: asked when everything about it is
+/// settled, so what the person sees is what runs. An error says why not.
+pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Result<(), String> {
+    let refused = || format!("{} was not allowed to run", text::visible(start.name));
+    let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
+    let approval = deadline.approval.take().ok_or_else(refused)?;
+    let given = approval
+        .given(|url| crate::programs::shown(url, start))
+        .await;
+    let error = match given {
+        Ok(true) => return Ok(()),
+        Ok(false) => Error::new(3, "ERR_REFUSED", format!("{}; nothing was run", refused()))
+            .hint("--yes allows it, and --preflight shows what would run"),
+        Err(error) => error,
+    };
+    deadline.denied.set(Some(error));
+    Err(refused())
+}
+
 /// A synchronous store operation inside invoke shares the call's clock.
 pub(super) fn lock_time_left() -> Result<Option<Duration>> {
     INVOKE_DEADLINE
@@ -891,10 +945,16 @@ struct Deadline {
     /// The request whose complete response was in hand as the deadline passed.
     answered: RefCell<Option<kinds::InFlight>>,
     kind: RefCell<Option<String>>,
+    /// The call runs a program instead of sending something.
+    runs: Cell<bool>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // The outer deadline checks other bindings only if it can offer another call.
     selected: Cell<Option<(Binding, Rc<Registry>)>>,
     emitted: Cell<bool>,
+    /// Set for each attempt whose kind lets ob ask just before the start.
+    approval: Cell<Option<Approval>>,
+    /// Why ob did not let the attempt's program start.
+    denied: Cell<Option<Error>>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
@@ -947,6 +1007,8 @@ impl Deadline {
             .is_some_and(|flight| flight.unsent)
         {
             ". The connection to the origin was still being set up, so nothing was sent"
+        } else if self.runs.get() {
+            "; nothing was run"
         } else {
             "; nothing was sent"
         }
@@ -1008,9 +1070,12 @@ impl Deadline {
             waiting_for_lock: Cell::new(false),
             answered: RefCell::default(),
             kind: RefCell::default(),
+            runs: Cell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
             emitted: Cell::new(false),
+            approval: Cell::default(),
+            denied: Cell::default(),
             dispatches: Default::default(),
         }
     }
@@ -1336,6 +1401,7 @@ async fn select<'a, 'ctx: 'a>(
         )
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
+    deadline.runs.set(provider.runs_programs());
     Ok(Call {
         opts,
         operation: op.key().to_owned(),
@@ -1376,7 +1442,7 @@ async fn execute(
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
     if opts.preflight || streamed && opts.may_ask() {
         let predicted = call
-            .preflight(invoker, control, &mut context, &mut held)
+            .preflight(invoker, control, &mut context, &mut held, &mut inputs)
             .await;
         if let Some(status) = predicted? {
             return Ok(status);
@@ -1401,6 +1467,7 @@ async fn execute(
         )
         .map_err(|e| Error::usage(e.to_string()))?;
         let observed = invocation.control();
+        call.deadline.approval.set(Some(Approval::new(opts)));
         let (outcome, mut explanation) = kinds::observe_attempt(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
@@ -1477,6 +1544,9 @@ async fn execute(
                 return Ok(0);
             }
             Some(error) => {
+                if let Some(denied) = call.deadline.denied.take() {
+                    return Err(denied);
+                }
                 // A challenge is the binding's, unless the kind carrying the
                 // call to a delegate raised it, which no answer reaches.
                 let carrier = call.provider.carrier(&error);
@@ -2817,6 +2887,10 @@ impl Call<'_> {
         }
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
+        // ob asks for its own programs later, when their words are known.
+        if self.provider.runs_programs() {
+            return Ok(());
+        }
         let source = self.binding.source();
         let kind = source.kind();
         let describe = DescribeKindRequest::new(&*kind)
@@ -2831,26 +2905,20 @@ impl Call<'_> {
         if invoke.executes() {
             let sentence: Vec<_> = invoke.description().utf16_units().collect();
             let sentence = String::from_utf16_lossy(&sentence);
-            writeln!(
-                crate::output::stderr(),
-                "{}",
-                prompt::disclosure(self.provider, "call", &self.binding.source_key(), &sentence)
-            )?;
-            let answer = if self.opts.yes {
-                true
-            } else if !self.opts.may_ask() {
-                false
-            } else {
-                let _asking = self.deadline.hold();
-                prompt::confirm("Run it? [y/N] ", false, prompt::CONFIRM_HINT).await?
+            let approval = Approval::new(self.opts);
+            // Only the kind knows which program and which words.
+            let shows = |url: &str| {
+                let source = self.binding.source_key();
+                let says = prompt::disclosure(self.provider, "call", &source, &sentence);
+                format!("{url} runs something that ob cannot show:\n  {says}")
             };
-            if !answer {
+            if !approval.given(shows).await? {
                 return Err(Error::new(
                     3,
                     "ERR_REFUSED",
                     "execution was not confirmed; nothing was sent",
                 )
-                .hint("give --yes to confirm execution"));
+                .hint(prompt::CONFIRM_HINT));
             }
         }
         Ok(())
@@ -2861,6 +2929,7 @@ impl Call<'_> {
         control: &CancellationToken,
         context: &mut Option<Context>,
         held: &mut Held,
+        inputs: &mut [input::Input],
     ) -> Result<Option<u8>> {
         loop {
             held.carry(context.as_ref());
@@ -2923,7 +2992,8 @@ impl Call<'_> {
                     self.refused_choice(held, ch, &self.explain_challenge(ch, context.as_ref()))
             {
                 if self.opts.preflight {
-                    self.show_prediction(&prediction.binding, Some(ch)).await?;
+                    self.show_prediction(&prediction.binding, Some(ch), None)
+                        .await?;
                 }
                 return Err(error);
             }
@@ -2987,7 +3057,11 @@ impl Call<'_> {
                 }
             }
             if self.opts.preflight {
-                self.show_prediction(&prediction.binding, challenge.as_ref())
+                let planned = match &challenge {
+                    None => self.planned(context.as_ref(), inputs).await?,
+                    Some(_) => None,
+                };
+                self.show_prediction(&prediction.binding, challenge.as_ref(), planned)
                     .await?;
                 if let Some(ch) = &challenge {
                     let why = self.explain_challenge(ch, context.as_ref());
@@ -3009,18 +3083,46 @@ impl Call<'_> {
         }
     }
 
+    /// What the call would run on this computer, if its kind runs something and
+    /// ob can tell. A call that ob would refuse is refused here in its words.
+    async fn planned(
+        &self,
+        context: Option<&Context>,
+        inputs: &mut [input::Input],
+    ) -> Result<Option<kinds::Planned>> {
+        if !self.provider.runs_programs() {
+            return Ok(None);
+        }
+        // A second value is enough to know that the kind refuses it.
+        let values = input::first(inputs, 2).await?;
+        let mut request = BindingRequest::new(self.binding.document().clone(), self.binding.key());
+        request.context = context.cloned();
+        let planned = self.provider.plan(&request, &values).transpose();
+        planned.map_err(|(error, why)| terminal(&error, true, false, self, None, Some(&why)))
+    }
+
     async fn show_prediction(
         &self,
         binding: &str,
         challenge: Option<&ContextChallenge>,
+        planned: Option<kinds::Planned>,
     ) -> Result<()> {
         let raw = challenge.map(|c| c.value().value().text());
         // Keep the exact challenge, compacting only when its whitespace would split the report.
         let value = carrier(raw.as_deref().unwrap_or("null"));
         let answer = format!(
-            "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}\n",
+            "{{\"binding\":{},\"source\":{},\"challenge\":{value}{}}}\n",
             quoted(binding),
-            quoted(&self.binding.source_key())
+            quoted(&self.binding.source_key()),
+            planned.map_or_else(String::new, |planned| {
+                let run = serde_json::json!({
+                    "file": planned.file.to_string_lossy(),
+                    "words": planned.words,
+                    "folder": planned.folder.to_string_lossy(),
+                    "stdinBytes": planned.input,
+                });
+                format!(",\"run\":{run}")
+            })
         );
         self.deadline.checkpoint().await;
         // A reader that went away leaves the answer's status.

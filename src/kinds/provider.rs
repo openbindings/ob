@@ -81,6 +81,14 @@ pub trait CallHints {
     fn source_location(&self, member: &str) -> Option<String>;
 }
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
+/// What a call with these input values would run on this computer, or the end
+/// that the call would have instead.
+type Plan = Rc<
+    dyn Fn(
+        &BindingRequest,
+        &[JsonValue],
+    ) -> std::result::Result<super::Planned, (InvocationError, Explanation)>,
+>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Given a binding's source data, the context an attempt carried and the
@@ -406,6 +414,7 @@ pub struct Provider {
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
+    plan: Option<Plan>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
@@ -546,6 +555,7 @@ impl Provider {
             binding_notes: None,
             binding_diagnostic: None,
             explain: None,
+            plan: None,
             explain_finding: None,
             reader: None,
             target_input: None,
@@ -887,6 +897,29 @@ impl Provider {
     pub fn with_explanation(mut self, explain: Explain) -> Self {
         self.explain = Some(explain);
         self
+    }
+
+    /// Attach the answer to what a call would run. Only built-in support has
+    /// one: the interface's preflight takes no input value.
+    #[must_use]
+    pub(super) fn with_plan(mut self, plan: Plan) -> Self {
+        self.plan = Some(plan);
+        self
+    }
+
+    /// What a call would run on this computer, for a kind whose calls run
+    /// something and that can tell.
+    pub fn plan(
+        &self,
+        request: &BindingRequest,
+        input: &[JsonValue],
+    ) -> Option<std::result::Result<super::Planned, (InvocationError, Explanation)>> {
+        self.plan.as_ref().map(|plan| plan(request, input))
+    }
+
+    /// Whether ob asks about this kind's programs itself, just before a start.
+    pub fn runs_programs(&self) -> bool {
+        self.plan.is_some()
     }
 
     pub fn explain(&self, end: CallEnd<'_>, hints: Option<&dyn CallHints>) -> Explanation {
