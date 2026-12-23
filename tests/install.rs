@@ -3363,6 +3363,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
          local.openapi-3.1.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-3.0.r3   check, pull, invoke    built in (preview)\n\
          local.openapi-2.0.r3   check, pull, invoke    built in (preview)\n\
+         local.usage-7.7.r1     check, invoke          built in (preview)\n\
          mini.none@1            -                      delegate d_0001\n"
     );
     let kind = s.call(&["kind", "mini.none@1"], 0);
@@ -3376,7 +3377,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    let delegate = &s.json(&["kind"])["kinds"][4];
+    let delegate = &s.json(&["kind"])["kinds"][5];
     assert_eq!(delegate["kind"], "mini.none@1");
     assert_eq!(delegate["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
