@@ -2,7 +2,7 @@
 //! then the original OBI bytes. One rename commits all fields of a registration.
 use super::{Problem, Result, trouble};
 use crate::service::store::{exposure, unfollowed};
-use crate::storage::Part;
+use crate::storage::{Part, RecordVersion};
 use openbindings::{ConformantDocument, JsonLimits};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -18,6 +18,8 @@ use std::{
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
+    #[serde(default)]
+    pub version: RecordVersion,
     pub jobs: BTreeSet<String>,
     pub preferences: BTreeMap<String, String>,
 }
@@ -214,9 +216,10 @@ impl Store {
     }
     /// A registration to list, none when there is no such record. One that
     /// cannot be read is skipped with a warning naming its file and the
-    /// command that removes it, and answers why: it must not stop every
-    /// other registration from being listed or asked. One another user could
-    /// have written is refused, as the store it is in would be.
+    /// command that removes it, unless a newer ob wrote it, and answers why:
+    /// it must not stop every other registration from being listed or asked.
+    /// One another user could have written is refused, as the store it is in
+    /// would be.
     pub fn listed(
         &self,
         id: &str,
@@ -231,9 +234,13 @@ impl Store {
             Err(Unreadable::Exposed(problem)) => return Err(problem),
             Err(failure) => {
                 let why = failure.reason(&path);
+                let hint = match failure {
+                    Unreadable::Newer => crate::storage::NEWER_HINT.to_owned(),
+                    _ => format!("ob delegate remove {id} removes it"),
+                };
                 warnings.push(
                     crate::output::Warning::new(format!("skipped registration {id}: {why}"))
-                        .hints(vec![format!("ob delegate remove {id} removes it")]),
+                        .hints(vec![hint]),
                 );
                 Some(Err(why))
             }
@@ -262,6 +269,9 @@ impl Store {
         );
         if head.len() > settings_limit || body.len() > document_limit + 1 {
             return Err(Unreadable::Invalid);
+        }
+        if crate::storage::newer(head) {
+            return Err(Unreadable::Newer);
         }
         let settings: Settings = serde_json::from_slice(head).map_err(|_| Unreadable::Invalid)?;
         settings.validate().map_err(|_| Unreadable::Invalid)?;
@@ -427,6 +437,8 @@ enum Unreadable {
     /// Another user could have written it.
     Exposed(Problem),
     Io(io::Error),
+    /// A newer ob wrote it.
+    Newer,
     Invalid,
 }
 impl Unreadable {
@@ -435,6 +447,7 @@ impl Unreadable {
             Self::Missing => format!("{} does not exist", shown(path)),
             Self::Exposed(problem) => problem.message.clone(),
             Self::Io(e) => format!("cannot read {}: {}", shown(path), crate::obi::reason(e)),
+            Self::Newer => format!("{} was written by a newer ob", shown(path)),
             Self::Invalid => format!("{} is not a valid registration record", shown(path)),
         }
     }

@@ -154,6 +154,7 @@ pub(super) fn reach(
 
 pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<Answer> {
     let settings = Settings {
+        version: Default::default(),
         jobs: job_set(args, "job", ADD)?,
         preferences: preferences(args, ADD)?,
     };

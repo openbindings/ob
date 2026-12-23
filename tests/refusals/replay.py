@@ -176,6 +176,8 @@ def execute(binary, case, mode, work, stack):
             if len(path.name) == 64:
                 if action == "corrupt":
                     write(path, "{invalid")
+                elif action == "newer":
+                    write(path, {**json.loads(path.read_text()), "version": 2})
                 elif action == "directory":
                     path.unlink()
                     path.mkdir()

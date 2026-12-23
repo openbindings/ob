@@ -262,6 +262,7 @@ and is not kept.
 
 ### Changed
 
+- Stored context and delegate registrations carry a version. A record written by a newer `ob` is left as it is: a command that needs it refuses, a listing names it in a warning, and neither tells you to remove it. The other records keep working. `ob context remove` and `ob delegate remove` still remove one you name.
 - `ob source pull --check` reports every discrepancy on each run. Old `kept`
   and `keptSchemas` fields in a source's `x-ob-pull` stay in the document as
   author data. ob reads only the entry names in them, never a digest, and

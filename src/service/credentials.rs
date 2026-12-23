@@ -57,7 +57,12 @@ impl Backend {
             Self::Windows => Some(b"ob:windows-credentials:1\n"),
         }
     }
-    /// The store a record's file names; None for a file ob does not write.
+    /// Whether the file is a marker as ob writes them, whichever store it names.
+    pub fn marks(bytes: &[u8]) -> bool {
+        bytes.starts_with(b"ob:")
+    }
+    /// The store a record's file names; None for one this ob does not know,
+    /// or a file ob does not write.
     pub fn from_marker(bytes: &[u8]) -> Option<Self> {
         match bytes {
             #[cfg(target_os = "macos")]

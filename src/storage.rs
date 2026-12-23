@@ -19,6 +19,48 @@ mod cleanup;
 #[cfg(windows)]
 pub(crate) mod windows;
 
+/// The `version` a record in ob's per-user state carries, stored context and
+/// delegate registrations alike. This ob writes version 1, and reads a record
+/// without one as that. Raise it with any change to a record, an added member
+/// included: an older ob then leaves the record alone, where it would
+/// otherwise misread it, or drop what it does not know at its next write.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RecordVersion;
+impl RecordVersion {
+    const NUMBER: u64 = 1;
+}
+impl serde::Serialize for RecordVersion {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_u64(Self::NUMBER)
+    }
+}
+impl<'de> serde::Deserialize<'de> for RecordVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match u64::deserialize(deserializer)? {
+            Self::NUMBER => Ok(Self),
+            _ => Err(serde::de::Error::custom("a version this ob does not know")),
+        }
+    }
+}
+/// Whether a newer ob wrote the record: it carries another version than this
+/// ob's. Asked before anything else of it is read, since a newer record may
+/// have other members, or lack one this ob needs.
+pub(crate) fn newer(record: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Versioned {
+        version: Option<serde_json::Value>,
+    }
+    serde_json::from_slice::<Versioned>(record)
+        .is_ok_and(|record| record.version.is_some_and(|v| v != RecordVersion::NUMBER))
+}
+/// What to do about a record a newer ob wrote: never to remove it.
+pub(crate) const NEWER_HINT: &str = "use the ob that wrote it, or update this one";
+
 /// A file or directory, by its name, never following a symbolic link there,
 /// or open.
 #[derive(Clone, Copy)]
