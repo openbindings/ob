@@ -284,6 +284,52 @@ impl Write for Fails {
     }
 }
 
+/// An output that is stopped once it was flushed `room` times, and how often
+/// it was flushed.
+struct Stops(usize, Arc<AtomicUsize>);
+impl Write for Stops {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        let before = self.1.fetch_add(1, Ordering::Relaxed);
+        if before < self.0 {
+            Ok(())
+        } else {
+            Err(io::Error::other("the run was stopped"))
+        }
+    }
+}
+
+/// A run asks before every source, binding and example value whether it was
+/// stopped, and wherever it learns so, it ends there: it asks no more.
+#[test]
+fn a_stopped_run_ends_before_the_next_entry() {
+    let many = |make: &dyn Fn(usize) -> String| (0..10).map(make).collect::<Vec<_>>().join(",");
+    let sources = many(&|n| format!(r#""s{n}":{{"kind":"x.none@1","data":{{"n":{n}}}}}"#));
+    let bindings = many(&|n| format!(r#""b{n}":{{"operation":"a","source":"s{n}"}}"#));
+    let examples = many(&|n| format!(r#""e{n}":{{"input":{n}}}"#));
+    let document = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{{"type":"integer"}},"examples":{{{examples}}}}}}},
+"sources":{{{sources}}},"bindings":{{{bindings}}}}}"#
+    );
+    let flushes = |room| {
+        let asked = Arc::<AtomicUsize>::default();
+        let stdin = io::Cursor::new(document.clone().into_bytes());
+        let stdout = Stops(room, asked.clone());
+        let run = Run::given(".".into(), stdin, stdout, io::sink());
+        let words = ["ob", "validate", "--format", "json", "-"];
+        let status = enter(words.map(Into::into).to_vec(), run);
+        (status, asked.load(Ordering::Relaxed))
+    };
+    let (status, whole) = flushes(usize::MAX);
+    assert_eq!(status, 0);
+    assert!(whole >= 30, "asked only {whole} times");
+    for room in 0..whole {
+        assert_eq!(flushes(room), (2, room + 1));
+    }
+}
+
 /// `Interrupted` ends a run as any other failure does, though Rust's own
 /// loops try again after it.
 #[test]

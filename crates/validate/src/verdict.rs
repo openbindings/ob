@@ -33,8 +33,12 @@ pub fn fails(prepared: &Prepared, value: &JsonValue) -> bool {
 
 /// How many example values of a conformant document fail their schemas. A
 /// value with no verdict or an undefined result does not fail. Each side is
-/// prepared once, and only when it has a value.
-pub fn failing_examples(document: &ConformantDocument) -> usize {
+/// prepared once, and only when it has a value. `going_on` is asked before
+/// each value, and its error ends the count.
+pub fn failing_examples<E>(
+    document: &ConformantDocument,
+    mut going_on: impl FnMut() -> Result<(), E>,
+) -> Result<usize, E> {
     let mut failing = 0;
     for operation in document.operations() {
         let examples = operation.examples().unwrap_or_default();
@@ -49,9 +53,13 @@ pub fn failing_examples(document: &ConformantDocument) -> usize {
             } else {
                 operation.output()
             };
+            going_on()?;
             let prepared = prepare(schema, &ExternalSchemas::default());
-            failing += values.iter().filter(|v| fails(&prepared, v)).count();
+            for value in &values {
+                going_on()?;
+                failing += usize::from(fails(&prepared, value));
+            }
         }
     }
-    failing
+    Ok(failing)
 }

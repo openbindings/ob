@@ -9,6 +9,7 @@ use crate::{
     json::{self, Json, quoted},
     obi::{self, Loaded, Problem, Reader},
     output::{Warning, Warnings},
+    run::Run,
     text,
     values::{self, Outcome, Side},
 };
@@ -293,6 +294,7 @@ fn check_loaded(
             None
         }
     };
+    output.warnings.run().going_on()?;
     let external = external_schemas(&document, loaded, output.warnings);
     warn_about_external_schemas(argument, loaded, &external, output)?;
     output.entry(|| {
@@ -526,7 +528,8 @@ fn warn_about_kind_data(
     if output.quiet {
         return Ok(None);
     }
-    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    let run = output.warnings.run();
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded, run)?;
     if let Some(warning) = checks.failing(&command(argument, loaded)) {
         output.warnings.warn(warning);
     }
@@ -534,14 +537,15 @@ fn warn_about_kind_data(
 }
 
 /// [warn_about_kind_data]'s warning of a document another command reads,
-/// without its prefix, `validate` being the command that checks it.
+/// without its prefix, `validate` being the command that checks it. Only
+/// `ob validate` runs in memory, so this one is always a process's.
 pub(crate) fn kind_data_warning(
     argument: &str,
     doc: &ConformantDocument,
     loaded: &Loaded,
     validate: &str,
 ) -> io::Result<Option<String>> {
-    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded, &Run::default())?;
     Ok(checks.failing(validate))
 }
 
@@ -558,7 +562,7 @@ fn warn_about_examples(
     if output.quiet {
         return Ok(None);
     }
-    let failing = ob_validate::verdict::failing_examples(doc);
+    let failing = ob_validate::verdict::failing_examples(doc, || output.warnings.run().going_on())?;
     if failing == 0 {
         return Ok(Some(0));
     }

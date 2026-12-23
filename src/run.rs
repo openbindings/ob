@@ -35,8 +35,8 @@ impl Run {
     /// A caller stops a run by failing its next write to `stdout`, or that
     /// flush, with any error but [`io::ErrorKind::BrokenPipe`]. That one says
     /// that the reader left, and the run goes on to its answer, as a process
-    /// does. Between two writes nothing stops a run, and a failed write to
-    /// `stderr` changes nothing.
+    /// does. The run asks for that failure between the entries of a document
+    /// too ([`Run::going_on`]), and a failed write to `stderr` changes nothing.
     pub(crate) fn given(
         folder: PathBuf,
         stdin: impl Read + 'static,
@@ -81,6 +81,15 @@ impl Run {
             Some(given) if !name.is_empty() => given.folder.join(name).into(),
             _ => Path::new(name).into(),
         }
+    }
+    /// Whether the caller of a given run still wants it, asked before each
+    /// piece of long work that writes nothing: an error says that it stopped.
+    /// A process is ended from outside, so its run always goes on.
+    pub(crate) fn going_on(&self) -> io::Result<()> {
+        if self.is_process() {
+            return Ok(());
+        }
+        output::unless_gone(self.stdout().flush())
     }
     /// Writes what the run left unwritten, once it is over.
     pub(crate) fn finish(&self) -> io::Result<()> {
