@@ -311,7 +311,7 @@ impl Unlisted {
             None if self.newer => format!(
                 "cannot read a stored context record: {}; {}",
                 self.record.cause,
-                crate::storage::NEWER_HINT
+                (self.record.repair.as_deref()).unwrap_or(crate::storage::NEWER_HINT)
             ),
             // Nothing says whose it is, so the file itself is removed.
             None => format!(
@@ -782,10 +782,33 @@ impl Store {
         Ok(backend)
     }
     fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
-        let Some(bytes) = self.bytes(id, false)? else {
+        let bytes = match self.bytes(id, false) {
+            Err(Unread::Record(record)) => return Err(self.withheld(id, record)),
+            bytes => bytes?,
+        };
+        let Some(bytes) = bytes else {
             return Ok(None);
         };
         Ok(Some((self.backend(id, &bytes)?, bytes)))
+    }
+    /// Why ob does not use a record whose file it refused. Other users could
+    /// have written it, but a newer ob may have too, and what is stored anew
+    /// must not replace that one.
+    fn withheld(&self, id: &str, record: Unreadable) -> Unread {
+        let Ok(Some(bytes)) = self.bytes(id, true) else {
+            return record.into();
+        };
+        let newer = match self.backend(id, &bytes) {
+            Ok(Backend::Files) => crate::storage::newer(&bytes),
+            Ok(backend) => (backend.read(id).ok().flatten())
+                .is_some_and(|bytes| crate::storage::newer(&bytes)),
+            Err(unread) => matches!(unread, Unread::Newer(_)),
+        };
+        if newer {
+            Unread::Newer(record)
+        } else {
+            record.into()
+        }
     }
     /// The record and where it is kept.
     fn read(&self, id: &str) -> Read<Option<(Record, Place)>> {
@@ -1832,10 +1855,13 @@ impl Store {
     }
     fn remove_locked(&self, document: &str, source: &str) -> Result<bool> {
         let id = record_id(document, source);
-        let (backend, present) = match self.record_file(&id) {
+        // One that other users could have written is removed like any other.
+        let found = (self.bytes(&id, true))
+            .and_then(|bytes| bytes.map(|bytes| self.backend(&id, &bytes)).transpose());
+        let (backend, present) = match found {
             Ok(None) => return Ok(false),
-            Ok(Some((Backend::Files, _))) => (Backend::Files, true),
-            Ok(Some((backend, _))) => (backend, backend.read(&id)?.is_some()),
+            Ok(Some(Backend::Files)) => (Backend::Files, true),
+            Ok(Some(backend)) => (backend, backend.read(&id)?.is_some()),
             // What ob cannot read may mark a record in the system's store,
             // which removing one that is absent leaves as it is.
             Err(Unread::Record(record)) if !record.directory() => (self.default_backend(), true),
@@ -2414,6 +2440,57 @@ mod records {
             left("a move of it", moved.err().map(|e| e.message));
             assert_eq!(checked, 11);
         }
+    }
+
+    /// A newer ob's record whose file other users can read, as one a backup
+    /// restored may be, is not replaced either: closing the file is all it
+    /// needs. Removing it by name still does.
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_record_open_to_others_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = Key::new("https://document.example/doc", "s", "k", None)
+            .ok()
+            .unwrap();
+        let given = context(r#"{"access":"second"}"#);
+        store.set(&key, &given, false).ok().unwrap();
+        let file = store.dir.join(record_id(&key.document, &key.source));
+        let mut newer: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        newer["version"] = 2.into();
+        for bytes in [newer.to_string(), "ob:another-store:1\n".into()] {
+            fs::write(&file, &bytes).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            let none = AcquiredRenewals::new();
+            for refused in [
+                store.set(&key, &given, true).err(),
+                store.set(&key, &given, false).err(),
+                store.set_choice(&key, "op", &given, false).err(),
+                store.merge(&key, &given, &[], None, &none).err(),
+            ] {
+                let error = refused.unwrap_or_else(|| panic!("replaced {bytes}"));
+                assert!(
+                    error.message.contains("is open to other users"),
+                    "{}",
+                    error.message
+                );
+                assert_eq!(
+                    error.hints,
+                    [format!(
+                        "chmod 600 {}",
+                        text::shell(&file.to_string_lossy())
+                    )]
+                );
+                assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+            }
+        }
+        // Its secret is in a store this ob cannot empty.
+        assert!(store.remove(&key.document, "s").is_err());
+        fs::write(&file, newer.to_string()).unwrap();
+        assert!(store.remove(&key.document, "s").ok().unwrap());
+        assert!(!file.exists());
     }
 
     /// A record in the form ob wrote before records named their entry by a
