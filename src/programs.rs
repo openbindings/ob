@@ -104,15 +104,15 @@ const WORDS: usize = 1200;
 const INPUT: usize = 600;
 const INPUT_LINES: usize = 10;
 
-/// What a person sees before an OBI from `url` starts a program: which one,
+/// What a person sees before the OBI that `about` names starts a program: which one,
 /// with which words, where, and with which input. Each of them can decide what
 /// happens, so this says where something is left out. Unless ob `asks`, the
 /// input stays out of what may be a log.
-pub(crate) fn shown(url: &str, start: &Start<'_>, asks: bool) -> String {
+pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
     let (line, words_cut) = words(start);
     let folder = start.folder.display().to_string();
     let mut shown = format!(
-        "{url} runs a program on this computer:\n  {line}\n  in {}",
+        "{about} runs a program on this computer:\n  {line}\n  in {}",
         text::visible(&folder)
     );
     if let Some(environment) = start.environment {

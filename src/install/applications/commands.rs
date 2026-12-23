@@ -558,6 +558,7 @@ fn shown(origin: &Origin) -> String {
         }
         Origin::Bundled { name } => format!("ob itself, as {}", text::visible(name)),
         Origin::Piped => "a pipe".into(),
+        Origin::Supplied => "a call to app:runtime".into(),
     }
 }
 fn report(facts: &Facts) -> Json {
@@ -591,6 +592,7 @@ fn report(facts: &Facts) -> Json {
             ("name", Json::string(name)),
         ],
         Origin::Piped => vec![("type", Json::string("piped"))],
+        Origin::Supplied => vec![("type", Json::string("supplied"))],
     };
     Json::Object(vec![
         ("name", Json::string(&registration.name)),

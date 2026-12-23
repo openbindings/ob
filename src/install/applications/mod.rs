@@ -49,6 +49,36 @@ pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
     Ok((bytes, facts.registration.origin))
 }
 
+/// How ob names a document whose programs it asks about before one starts;
+/// None for one that is the person's own.
+pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<String> {
+    let asked = if obi::is_url(argument) {
+        text::public_url(argument).into_owned()
+    } else {
+        text::visible(argument).into_owned()
+    };
+    let Some(origin) = origin else {
+        return obi::is_url(argument).then_some(asked);
+    };
+    origin.asks_first().then(|| match origin {
+        Origin::Url {
+            location,
+            served_by,
+            ..
+        } => {
+            let from = match obi::is_url(argument) {
+                true => asked,
+                false => format!("{asked} from {}", text::visible(location)),
+            };
+            match served_by {
+                Some(served_by) => format!("{from}, served by {},", text::visible(served_by)),
+                None => from,
+            }
+        }
+        _ => format!("{asked}, which a call registered,"),
+    })
+}
+
 /// The context store's key for an `app:` argument.
 pub(crate) fn key(argument: &str) -> Result<String> {
     if (argument.strip_prefix(PREFIX)).is_some_and(|rest| rest.starts_with(ID)) {

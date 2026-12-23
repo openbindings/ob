@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    install::applications::Origin,
     kinds::{self, InvocationBindingCheck, Provider, Registry, Rejected},
     output::{Warning, display},
     validate,
@@ -40,6 +41,9 @@ struct Options<'a> {
     context_note_printed: Cell<bool>,
     credential_changes: RefCell<Vec<String>>,
     timeout: Option<&'a str>,
+    /// What ob asks about the document's programs under, if it asks, once the
+    /// document is read.
+    asked_about: RefCell<Option<String>>,
 }
 
 struct SelectedBinding {
@@ -85,6 +89,7 @@ impl<'a> Options<'a> {
             context_note_printed: Cell::default(),
             credential_changes: RefCell::default(),
             timeout: m.get_one::<String>("timeout").map(String::as_str),
+            asked_about: RefCell::default(),
         }
     }
     /// Whether ob may ask a person: at a terminal, unless --no-input says
@@ -165,7 +170,7 @@ async fn conformant(
     name: &str,
     deadline: &Deadline,
     warnings: &Warnings,
-) -> Result<ConformantDocument> {
+) -> Result<(ConformantDocument, Option<Origin>)> {
     let loaded = load_within(name, deadline.remaining(), warnings)
         .await
         .map_err(|mut e| {
@@ -178,7 +183,7 @@ async fn conformant(
             e
         })?;
     if let Some(proof) = loaded.validation.conformant() {
-        return Ok(proof);
+        return Ok((proof, loaded.origin));
     }
     let (code, state) = match loaded.validation.report().conclusion {
         Conformance::NonConformant => ("ERR_DOCUMENT_NON_CONFORMANT", "non-conformant"),
@@ -381,9 +386,20 @@ async fn call(
     deadline.reading.set(true);
     let proof = if let Some(args) = opts.draft {
         let args = args.clone();
+        // The draft's reader does not say where a registered document came from.
+        if applications::is_application(opts.doc) {
+            let about = text::visible(opts.doc).into_owned();
+            opts.asked_about.replace(Some(about));
+        }
         read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
     } else {
-        conformant(opts.doc, deadline, warnings).await
+        conformant(opts.doc, deadline, warnings)
+            .await
+            .map(|(proof, origin)| {
+                let asked = applications::asked_about(opts.doc, origin.as_ref());
+                opts.asked_about.replace(asked);
+                proof
+            })
     };
     let mut proof = match proof {
         Err(error)
@@ -809,30 +825,30 @@ pub(crate) async fn confirm_call(question: &str, eof_hint: &str) -> Result<bool>
 
 /// What decides whether ob asks before a call runs something here.
 struct Approval {
-    /// The address that ob fetched the OBI from. The person has not seen what
-    /// came from there. One from a file or a pipe is theirs to run, as a shell
-    /// script is, so ob asks nothing.
-    fetched: Option<String>,
+    /// The OBI, with where it came from: an address, or a call that registered
+    /// it. The person has not seen it. One from a file or a pipe is theirs to
+    /// run, as a shell script is, so ob asks nothing.
+    about: Option<String>,
     yes: bool,
     may_ask: bool,
 }
 impl Approval {
     fn new(opts: &Options<'_>) -> Self {
         Self {
-            fetched: obi::is_url(opts.doc).then(|| opts.doc.to_owned()),
+            about: opts.asked_about.borrow().clone(),
             yes: opts.yes,
             may_ask: opts.may_ask(),
         }
     }
 
-    /// Whether what `shows` describes may run, given the address it came from
-    /// and whether ob asks.
+    /// Whether what `shows` describes may run, given the OBI it is from and
+    /// whether ob asks.
     async fn given(&self, shows: impl FnOnce(&str, bool) -> String) -> Result<bool> {
-        let Some(url) = &self.fetched else {
+        let Some(about) = &self.about else {
             return Ok(true);
         };
         let asks = self.may_ask && !self.yes;
-        let shown = shows(&text::public_url(url), asks);
+        let shown = shows(about, asks);
         writeln!(crate::output::stderr(), "{shown}")?;
         if !asks {
             return Ok(self.yes);
@@ -848,7 +864,7 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
     let approval = deadline.approval.take().ok_or_else(refused)?;
     let given = approval
-        .given(|url, asks| crate::programs::shown(url, start, asks))
+        .given(|about, asks| crate::programs::shown(about, start, asks))
         .await;
     let error = match given {
         Ok(true) => return Ok(()),
@@ -2958,10 +2974,10 @@ impl Call<'_> {
             let sentence = String::from_utf16_lossy(&sentence);
             let approval = Approval::new(self.opts);
             // Only the kind knows which program and which words.
-            let shows = |url: &str, _: bool| {
+            let shows = |about: &str, _: bool| {
                 let source = self.binding.source_key();
                 let says = prompt::disclosure(self.provider, "call", &source, &sentence);
-                format!("{url} runs something that ob cannot show:\n  {says}")
+                format!("{about} runs something that ob cannot show:\n  {says}")
             };
             if !approval.given(shows).await? {
                 return Err(Error::new(

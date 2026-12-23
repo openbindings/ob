@@ -44,7 +44,7 @@
           }
         },
         "origin": {
-          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, piped, for standard input or a device, or bundled, for one that came inside ob, with its name there.",
+          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, piped, for standard input or a device, bundled, for one that came inside ob, with its name there, or supplied, for the text of a call to app:runtime.",
           "type": "object",
           "properties": {
             "type": {
@@ -52,7 +52,8 @@
                 "file",
                 "url",
                 "piped",
-                "bundled"
+                "bundled",
+                "supplied"
               ]
             },
             "location": {

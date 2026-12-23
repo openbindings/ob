@@ -94,6 +94,9 @@ pub(crate) enum Origin {
     /// Given as bytes by the person who registered it, from a pipe or a
     /// device.
     Piped,
+    /// The text of a call to the runtime. Whoever made the call may be an
+    /// application, so no person has vouched for it.
+    Supplied,
 }
 impl Origin {
     /// Whether the runtime fetched the document from an address. Saving it
@@ -102,6 +105,14 @@ impl Origin {
     /// theirs to vouch for, as they are in a call that reads them.
     pub fn fetched(&self) -> bool {
         matches!(self, Self::Url { .. })
+    }
+    /// Whether the runtime asks before it starts a program that the document
+    /// names, since nobody here chose the document by its content.
+    pub fn asks_first(&self) -> bool {
+        match self {
+            Self::Url { .. } | Self::Supplied => true,
+            Self::File { .. } | Self::Bundled { .. } | Self::Piped => false,
+        }
     }
 }
 
@@ -163,6 +174,7 @@ mod tests {
         assert!(!Origin::File { location }.fetched());
         let url = r#"{"type":"url","location":"x"}"#;
         assert!(serde_json::from_str::<Origin>(url).unwrap().fetched());
-        assert!(!Origin::Piped.fetched());
+        assert!(!Origin::Piped.fetched() && !Origin::Piped.asks_first());
+        assert!(!Origin::Supplied.fetched() && Origin::Supplied.asks_first());
     }
 }

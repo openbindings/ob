@@ -162,6 +162,9 @@ fn obi() -> Value {
 
 /// Serve `body` at an address until the test process ends.
 fn serve(body: String) -> String {
+    answer("200 OK\r\ncontent-type: application/json".into(), body)
+}
+fn answer(head: String, body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/notes.obi.json", listener.local_addr().unwrap());
     thread::spawn(move || {
@@ -176,7 +179,7 @@ fn serve(body: String) -> String {
                 }
             }
             let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(head.as_bytes());
@@ -212,6 +215,64 @@ fn an_obi_from_a_file_or_a_pipe_runs_its_program_once_without_a_question() {
     // --yes is accepted and changes nothing.
     let yes = [&call[..], &["--yes"]].concat();
     desk.run(&yes).is(0, "\"added\"\n", using);
+}
+
+/// A registered copy is asked about as its original is, whatever its name and
+/// path, and one that a call registered is asked about too.
+#[test]
+fn a_saved_obi_keeps_whether_ob_asks() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let args = ["runtime", "register", "fetched", &url, "--at", "fetched"];
+    let registered = desk.run(&args);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    for (name, from) in [
+        ("again", "app:fetched"),
+        ("mine", "notes.obi.json"),
+        ("called", "notes.obi.json"),
+    ] {
+        let done = desk.run(&["runtime", "register", name, from]);
+        assert_eq!(done.code, Some(0), "{done:?}");
+    }
+    let moved = answer(
+        format!("302 Found\r\nlocation: {url}?key=SECRET"),
+        String::new(),
+    );
+    let done = desk.run(&["runtime", "register", "moved", &moved]);
+    assert_eq!(done.code, Some(0), "{done:?}");
+    let record = desk.read("config/applications/called.obi");
+    let (facts, document) = record.split_once('\n').unwrap();
+    let mut facts: Value = serde_json::from_str(facts).unwrap();
+    facts["origin"] = json!({"type": "supplied"});
+    desk.write(
+        "config/applications/called.obi",
+        &format!("{facts}\n{document}"),
+    );
+    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    for (name, about) in [
+        ("fetched", format!("app:fetched from {url}")),
+        ("again", format!("app:again from {url}")),
+        ("moved", format!("app:moved from {moved}, served by {url},")),
+        ("called", "app:called, which a call registered,".to_owned()),
+    ] {
+        let app = format!("app:{name}");
+        let call = ["invoke", &app, "addNote", "--input", NOTE];
+        let shown = format!("{}\n", shown(&desk, &about));
+        desk.run(&call).is(3, "", &format!("{shown}{refused}"));
+        assert_eq!(desk.starts(), 0, "{name}");
+    }
+    let by_path = ["fetched", "add-note", "--input", NOTE];
+    let shown = format!("{}\n", shown(&desk, &format!("app:fetched from {url}")));
+    desk.run(&by_path).is(3, "", &format!("{shown}{refused}"));
+    assert_eq!(desk.starts(), 0);
+    let yes = [&["--yes"][..], &by_path].concat();
+    desk.run(&yes).is(0, "\"added\"\n", &shown);
+    assert_eq!(desk.starts(), 1);
+    // The person's own file stays theirs.
+    let own = ["invoke", "app:mine", "addNote", "--input", NOTE];
+    let own = desk.run(&own);
+    own.is(0, "\"added\"\n", "using binding addNote.notes\n");
+    assert_eq!(desk.starts(), 2);
 }
 
 fn shown(desk: &Desk, url: &str) -> String {
