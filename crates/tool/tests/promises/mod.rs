@@ -1,14 +1,18 @@
-//! The seven promises of a delivery (see the text of the crate), as tests that
+//! The eight promises of a delivery (see the text of the crate), as tests that
 //! any delivery can be put to. Each run names a folder of its own, where the
 //! witness records what it saw, so what is checked is what reached the tool and
 //! not what the delivery says about it.
 //! `witness.rs` is the tool.
-use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tool};
-use std::{fs, path::Path, time::Duration};
+use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Start, Status, Tool};
+use std::{cell::RefCell, fs, path::Path, time::Duration};
 
 /// A delivery and the witness as its tool.
 pub trait Bench {
-    fn delivery(&self) -> impl Deliver;
+    /// The delivery, which asks `allow` before each start.
+    fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver;
+    fn delivery(&self) -> impl Deliver {
+        self.asking(async |_: &Start<'_>| Ok(()))
+    }
     fn tool(&self) -> Tool;
 }
 
@@ -21,6 +25,7 @@ pub async fn kept_by(bench: &impl Bench) {
     a_status_is_what_a_starter_would_see(bench).await;
     messages_keep_their_end(bench).await;
     a_dropped_call_is_stopped(bench).await;
+    nothing_starts_before_the_host_agrees(bench).await;
 }
 
 struct Record(tempfile::TempDir);
@@ -246,4 +251,34 @@ async fn a_dropped_call_is_stopped(bench: &impl Bench) {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(record.size("ticks"), ticks, "it went on after the drop");
     assert_eq!(record.starts(), 1);
+}
+
+/// Promise 8.
+async fn nothing_starts_before_the_host_agrees(bench: &impl Bench) {
+    for answer in [Err("the host said no".to_owned()), Ok(())] {
+        let record = Record::new();
+        let folder = record.path().canonicalize().unwrap();
+        let asked = RefCell::new(Vec::new());
+        let delivery = bench.asking(async |start: &Start<'_>| {
+            assert_eq!(record.starts(), 0);
+            let input = start.input.map(<[u8]>::to_vec);
+            asked
+                .borrow_mut()
+                .push((start.words.to_vec(), input, start.folder.to_owned()));
+            answer.clone()
+        });
+        let run = Run {
+            input: Some(b"given".to_vec()),
+            folder: Some(folder.clone()),
+            ..run(bench, &record, &["exit", "0"])
+        };
+        let (words, input) = (run.words.clone(), run.input.clone());
+        let result = delivery.deliver(run, &Limits::default()).await;
+        match &answer {
+            Ok(()) => assert_eq!(result.unwrap().status, Status::Exit(0)),
+            Err(why) => assert_eq!(result, Err(NotStarted::Refused(why.clone()))),
+        }
+        assert_eq!(record.starts(), usize::from(answer.is_ok()));
+        assert_eq!(*asked.borrow(), [(words, input, folder)]);
+    }
 }

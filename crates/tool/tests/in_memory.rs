@@ -9,23 +9,29 @@ use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Ru
 use std::{
     future::{Ready, ready},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 const WITNESS: &str = env!("CARGO_BIN_EXE_ob-tool-witness");
 
-type Allow = fn(&Start<'_>) -> Ready<Result<(), String>>;
 type Enter = fn(Entered) -> i32;
 
-fn delivery(enter: Enter) -> Memory<Allow, Enter> {
+/// Asks `allow` about the program that a process would be started from.
+fn asking<A>(allow: A, enter: Enter) -> Memory<A, Enter> {
     Memory {
         program: Process {
             path: PathBuf::from(WITNESS).parent().unwrap().into(),
-            allow: |_| ready(Ok(())),
+            allow,
         },
         enter,
     }
+}
+
+type Allow = fn(&Start<'_>) -> Ready<Result<(), String>>;
+
+fn delivery(enter: Enter) -> Memory<Allow, Enter> {
+    asking(|_| ready(Ok(())), enter)
 }
 
 fn enter(mut entered: Entered) -> i32 {
@@ -43,8 +49,8 @@ fn enter(mut entered: Entered) -> i32 {
 
 struct InMemory;
 impl promises::Bench for InMemory {
-    fn delivery(&self) -> impl Deliver {
-        delivery(enter)
+    fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver {
+        asking(allow, enter)
     }
     fn tool(&self) -> ob_tool::Tool {
         run(&[]).tool
@@ -71,29 +77,6 @@ fn run(words: &[&str]) -> Run {
 
 async fn end(enter: Enter, run: Run, limits: Limits) -> Result<Outcome, NotStarted> {
     delivery(enter).deliver(run, &limits).await
-}
-
-/// Both deliveries are asked in the same place, about the same file.
-#[tokio::test(flavor = "current_thread")]
-async fn code_runs_only_once_it_is_allowed() {
-    let folder = tempfile::tempdir().unwrap();
-    let words = [folder.path().to_str().unwrap(), "exit", "0"];
-    for answer in [Err("no".to_owned()), Ok(())] {
-        let memory = Memory {
-            program: Process {
-                path: PathBuf::from(WITNESS).parent().unwrap().into(),
-                allow: async |start: &Start<'_>| {
-                    assert_eq!(start.file, Path::new(WITNESS));
-                    assert!(!folder.path().join("starts").exists());
-                    answer.clone()
-                },
-            },
-            enter,
-        };
-        let result = memory.deliver(run(&words), &Limits::default()).await;
-        assert_eq!(result.is_ok(), answer.is_ok());
-        assert_eq!(folder.path().join("starts").exists(), answer.is_ok());
-    }
 }
 
 /// What a process of its own would see and this one cannot is refused.

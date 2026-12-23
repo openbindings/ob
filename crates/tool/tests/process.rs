@@ -18,13 +18,10 @@ type Allow = fn(&Start<'_>) -> Ready<Result<(), String>>;
 
 struct Programs(Tool);
 impl promises::Bench for Programs {
-    fn delivery(&self) -> impl Deliver {
+    fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver {
         let mut path = OsString::from("/usr/bin:/bin:");
         path.push(PathBuf::from(WITNESS).parent().unwrap());
-        Process {
-            path,
-            allow: (|_| ready(Ok(()))) as Allow,
-        }
+        Process { path, allow }
     }
     fn tool(&self) -> Tool {
         self.0.clone()

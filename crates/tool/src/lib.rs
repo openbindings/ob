@@ -20,6 +20,9 @@
 //!    has no exit status.
 //! 7. Dropping the call cancels it. That stops the run as far as possible, and
 //!    returns only then.
+//! 8. The host is asked once about each run, with the [`Start`] that is about
+//!    to happen, when everything else is settled. Until it agrees the tool gets
+//!    nothing, and a no is [`NotStarted::Refused`] in the host's words.
 //!
 //! `tests/promises` holds these as tests for any delivery.
 //!
