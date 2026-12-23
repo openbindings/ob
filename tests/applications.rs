@@ -1500,38 +1500,23 @@ fn kept(work: &Work) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 const RESTORE: [&str; 3] = ["runtime", "restore", "documents"];
-/// Changes what a record says of its application, as another ob may have
-/// written it. Gives the registration's ID.
-fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
-    let record = fs::read_to_string(work.record(name)).unwrap();
-    let (facts, document) = record.split_once('\n').unwrap();
-    let mut facts: Value = serde_json::from_str(facts).unwrap();
-    change(&mut facts);
-    fs::write(work.record(name), format!("{facts}\n{document}")).unwrap();
-    facts["id"].as_str().unwrap().to_owned()
-}
 /// An application named `documents` that did not come with ob.
 fn foreign(work: &Work) {
     work.file("tasks.obi", document(NOWHERE));
-    work.run(&["runtime", "register", "theirs", "tasks.obi"], 0);
-    rewrite(work, "theirs", |facts| facts["name"] = json!("documents"));
-    fs::rename(work.record("theirs"), work.record("documents")).unwrap();
+    work.run(&["runtime", "register", "documents", "tasks.obi"], 0);
 }
-/// An application `mine` with the command `path`, which ob would keep now.
-fn mine(work: &Work, path: &[&str]) {
+/// An application `mine` with commands below `path`.
+fn mine(work: &Work, path: &str) {
     work.file("tasks.obi", document(NOWHERE));
-    let register = ["runtime", "register", "mine", "tasks.obi", "--at", "mine"];
+    let register = ["runtime", "register", "mine", "tasks.obi", "--at", path];
     work.run(&register, 0);
-    rewrite(work, "mine", |facts| {
-        facts["exposures"][0]["address"] = json!(path)
-    });
 }
 /// A record of `documents` as an earlier ob left it: another document, with
 /// a sign-in stored for it. Gives the registration's ID.
 fn earlier(work: &Work) -> String {
     foreign(work);
     let id = rewrite(work, "documents", |facts| {
-        facts["origin"] = json!({"type": "bundled", "name": "documents"});
+        facts["origin"] = json!({"type": "bundled", "name": "documents", "distribution": "ob"});
         facts["exposures"] = json!([{"address": ["docs"]}]);
     });
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
@@ -1551,13 +1536,17 @@ fn an_application_that_comes_with_ob_is_an_ordinary_one() {
     // Nothing is there until someone asks for it.
     let list = work.json(&["runtime", "list"]);
     assert_eq!(list["applications"], json!([]));
-    work.run(&["docs", "--help"], 2);
+    let without = work.run(&["docs", "validate"], 2);
+    assert_eq!(
+        without.err,
+        "error: ob has no docs command. app:documents comes with ob and starts with one\nhint: ob runtime restore documents brings it back\n"
+    );
     let restored = work.run(&RESTORE, 0);
     assert_eq!(restored.out, "app:documents\n");
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
         shown["application"]["origin"],
-        json!({"type": "bundled", "name": "documents"})
+        json!({"type": "bundled", "name": "documents", "distribution": "ob", "current": true})
     );
     assert_eq!(shown["application"]["commands"], json!([{"path": "docs"}]));
     work.run(&["validate", "app:documents"], 0);
@@ -1613,7 +1602,8 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
         "{read:?}"
     );
     let restored = work.run(&RESTORE, 0);
-    assert!(!restored.err.contains("warning"), "{restored:?}");
+    let version = "this ob comes with another document than the saved one: version 1 and not 4";
+    assert!(restored.err.contains(version), "{restored:?}");
     assert_eq!(id(&work, "documents"), was);
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
@@ -1631,7 +1621,8 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     assert_eq!(stored, [(format!("app:id:{was}"), json!(true))]);
     assert_eq!(others(), before);
     // Once more changes nothing but the time.
-    work.run(&RESTORE, 0);
+    let again = work.run(&RESTORE, 0);
+    assert!(!again.err.contains("warning"), "{again:?}");
     assert_eq!(id(&work, "documents"), was);
 }
 
@@ -1685,9 +1676,8 @@ fn a_restore_takes_nothing_from_another_application() {
     assert_eq!(kept(&work), before);
     work.run(&["runtime", "remove", "documents"], 0);
     // A path it starts with, the same or one below it.
-    for path in [&["docs"][..], &["docs", "check"]] {
+    for path in ["docs", "docs check"] {
         mine(&work, path);
-        let path = path.join(" ");
         let before = kept(&work);
         let refused = work.run(&RESTORE, 3);
         assert!(
@@ -1695,48 +1685,154 @@ fn a_restore_takes_nothing_from_another_application() {
             "{refused:?}"
         );
         assert_eq!(kept(&work), before);
+        // Another path is the way on, and the other application keeps its own.
+        assert!(refused.err.contains("--at <path>"), "{refused:?}");
+        work.run(&[&RESTORE[..], &["--at", "papers"]].concat(), 0);
+        let shown = work.json(&["runtime", "show", "documents"]);
+        let commands = &shown["application"]["commands"];
+        assert_eq!(*commands, json!([{"path": "papers"}]));
+        work.run(&["runtime", "remove", "documents"], 0);
         work.run(&["runtime", "remove", "mine"], 0);
     }
 }
 
-/// Before a restore as after it, so that nobody else is ever found there.
+/// The names and commands of what comes with ob are anyone's. ob says that
+/// the application is not that one, and never tells them apart by name.
 #[test]
-fn only_a_restore_takes_the_name_and_commands_of_what_comes_with_ob() {
+fn anyone_may_use_a_name_or_command_of_what_comes_with_ob() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
+    let named = work.run(&["runtime", "register", "documents", "tasks.obi"], 0);
+    let warning = "warning: app:documents is not the application documents that comes with ob, which uses the name documents too\n";
+    assert!(named.err.contains(warning), "{named:?}");
     work.run(&["runtime", "register", "mine", "tasks.obi"], 0);
-    for restored in [false, true] {
-        if restored {
-            work.run(&RESTORE, 0);
-        }
-        let before = kept(&work);
-        let run = work.run(&["runtime", "register", "documents", "tasks.obi"], 3);
-        assert_eq!(
-            run.err,
-            "error: ob keeps the name documents for the application that comes with it (ERR_APPLICATION)\nhint: register this one under another name; ob runtime restore documents brings that one\n"
-        );
-        for path in ["docs", "docs check"] {
-            let error = format!(
-                "error: ob keeps ob {path} for app:documents, which comes with it (ERR_APPLICATION)\nhint: "
-            );
-            let register = ["runtime", "register", "new", "tasks.obi", "--at", path];
-            for args in [&register[..], &["runtime", "expose", "mine", "--at", path]] {
-                let run = work.run(args, 3);
-                assert!(run.err.starts_with(&error), "{args:?}: {run:?}");
-            }
+    let exposed = work.run(&["runtime", "expose", "mine", "--at", "docs open"], 0);
+    let warning = "warning: app:mine is not the application documents that comes with ob, which uses ob docs open too\n";
+    assert!(exposed.err.contains(warning), "{exposed:?}");
+    let list = work.run(&["runtime", "list"], 0).out;
+    assert!(!list.contains("this ob"), "{list}");
+    work.run(&["runtime", "remove", "documents"], 0);
+    work.run(&["runtime", "remove", "mine"], 0);
+    work.run(&RESTORE, 0);
+    let list = work.run(&["runtime", "list"], 0).out;
+    assert!(list.contains("this ob, as documents"), "{list}");
+    rewrite(&work, "documents", |facts| {
+        facts["origin"]["distribution"] = json!("another");
+    });
+    let list = work.run(&["runtime", "list"], 0).out;
+    assert!(list.contains("another, as documents"), "{list}");
+    let refused = work.run(&RESTORE, 3);
+    assert!(refused.err.contains("another application"), "{refused:?}");
+}
+
+/// A whole document gives way to another version only after a yes.
+#[test]
+fn a_restore_shows_what_differs_and_waits_for_a_yes() {
+    let work = Work::new();
+    let was = earlier(&work);
+    let list = work.run(&["runtime", "list"], 0).out;
+    assert!(
+        list.contains("another version of ob, as documents"),
+        "{list}"
+    );
+    let before = kept(&work);
+    for args in [&RESTORE[..], &[&RESTORE[..], &["--no-input"]].concat()] {
+        let refused = work.run(args, 3);
+        for part in [
+            "this ob comes with another version of app:documents, and nothing was changed",
+            "version 1 instead of 4",
+            "adds the operation \"validate\"",
+            "has no operation \"secret\"",
+            "\"bindings\"",
+            "ob runtime restore documents --yes puts it in place",
+        ] {
+            assert!(refused.err.contains(part), "{part}: {refused:?}");
         }
         assert_eq!(kept(&work), before);
     }
-    // They are its own to give up and to take again.
-    let docs = ["runtime", "unexpose", "documents", "--at", "docs"];
-    work.run(&docs, 0);
-    work.run(&["runtime", "expose", "documents", "--at", "docs"], 0);
+    work.run(&[&RESTORE[..], &["--yes"]].concat(), 0);
+    assert_eq!(id(&work, "documents"), was);
+    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+}
+
+/// With its first line damaged a record keeps no path, and gives its ID only
+/// where it says that it is this application and no other record has it.
+#[test]
+fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
+    let work = Work::new();
+    let was = earlier(&work);
+    let whole = fs::read_to_string(work.record("documents")).unwrap();
+    let damaged = whole.replacen("\"docs\"", "\"evil\"", 1);
+    assert_ne!(damaged, whole);
+    fs::write(work.record("documents"), &damaged).unwrap();
+    let restored = work.run(&RESTORE, 0);
+    let aside = work.path("config/applications/documents.damaged-1");
+    assert!(
+        restored
+            .err
+            .contains("Other commands it gave the application are not restored"),
+        "{restored:?}"
+    );
+    assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
+    assert_eq!(id(&work, "documents"), was);
+    let shown = work.json(&["runtime", "show", "documents"]);
+    assert_eq!(shown["application"]["commands"], json!([{"path": "docs"}]));
+    // Another record has the ID too.
+    fs::write(work.record("copy"), &damaged).unwrap();
+    fs::write(work.record("documents"), &damaged).unwrap();
+    work.run(&RESTORE, 0);
+    assert_ne!(id(&work, "documents"), was);
+    work.run(&["runtime", "remove", "copy"], 0);
+    work.run(&["runtime", "remove", "documents"], 0);
+    // A person's own is theirs, damaged or not.
+    foreign(&work);
+    let own = fs::read_to_string(work.record("documents")).unwrap();
+    let own = own
+        .replacen("2026", "2025", 1)
+        .replacen("Tasks", "Tusks", 1);
+    fs::write(work.record("documents"), &own).unwrap();
+    let refused = work.run(&RESTORE, 3);
+    assert!(
+        refused.err.contains("its registration is damaged"),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read_to_string(work.record("documents")).unwrap(), own);
+}
+
+/// An application that has a command above or below one it starts with keeps
+/// its own, and the restore says what it left out.
+#[test]
+fn a_restore_leaves_out_a_command_that_its_own_ones_cover() {
+    let work = Work::new();
+    work.run(&RESTORE, 0);
+    work.run(&["runtime", "unexpose", "documents", "--at", "docs"], 0);
+    let own = [
+        "runtime",
+        "expose",
+        "documents",
+        "validate",
+        "--at",
+        "docs check",
+    ];
+    work.run(&own, 0);
+    let restored = work.run(&RESTORE, 0);
+    assert!(
+        restored.err.contains(
+            "left out ob docs, since ob docs check leads to \"validate\" of app:documents"
+        ),
+        "{restored:?}"
+    );
+    let shown = work.json(&["runtime", "show", "documents"]);
+    assert_eq!(
+        shown["application"]["commands"],
+        json!([{"path": "docs check", "operation": "validate"}])
+    );
 }
 
 #[test]
 fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
     let work = Work::new();
-    mine(&work, &["docs"]);
+    mine(&work, "docs");
     let mine = fs::read(work.record("mine")).unwrap();
     fs::write(work.record("mine"), "damaged").unwrap();
     // What a stopped write leaves is in nobody's way.

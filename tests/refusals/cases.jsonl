@@ -708,5 +708,7 @@
 {"name": "runtime-restore-unknown", "args": ["runtime", "restore", "acme"], "files": {}}
 {"name": "runtime-restore-taken", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/documents.obi"}}
 {"name": "runtime-restore-overlap", "args": ["runtime", "restore", "documents"], "files": {"config/applications/mine.obi": "runtime-restore/mine.obi"}}
-{"name": "runtime-register-kept", "args": ["runtime", "register", "documents", "doc.obi"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "runtime-expose-kept", "args": ["runtime", "register", "mine", "doc.obi", "--at", "docs"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "runtime-restore-differs", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/earlier.obi"}}
+{"name": "runtime-restore-declined", "args": ["runtime", "restore", "documents"], "terminal": [["Put it in place", "n\n"]], "files": {"config/applications/documents.obi": "runtime-restore/earlier.obi"}}
+{"name": "runtime-restore-damaged-other", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/damaged.obi"}}
+{"name": "bundled-command-absent", "args": ["docs", "validate"], "files": {}}

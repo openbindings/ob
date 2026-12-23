@@ -9,7 +9,7 @@ use super::{
     exposure::Exposure,
     names,
     paths::Path,
-    registration::{Registration, fingerprint},
+    registration::{Origin, Registration, fingerprint},
 };
 use crate::{
     install::folder::{Folder, READ, Records, Unreadable, WRITE},
@@ -127,14 +127,25 @@ impl Store {
     /// The ID a record gives, whatever else in it is damaged. It says which
     /// stored sign-ins are meant, and not that the record may use them.
     pub fn id(&self, name: &str) -> Record<Option<String>> {
+        Ok(self.identity(name)?.map(|(id, _)| id))
+    }
+    /// The same ID, and the origin that stands beside it, if one can be read.
+    pub fn identity(&self, name: &str) -> Record<Option<(String, Option<Origin>)>> {
         #[derive(Deserialize)]
         struct Identified {
             id: String,
+            origin: Option<serde_json::Value>,
         }
         let (line, _) = self.line(name)?;
-        let found = serde_json::from_slice(&line).map(|Identified { id }| id);
-        let shaped = |id: &String| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
-        Ok(found.ok().filter(shaped))
+        let found = serde_json::from_slice::<Identified>(&line).ok();
+        Ok(found
+            .filter(|its| its.id.len() == 32 && its.id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|its| {
+                (
+                    its.id,
+                    its.origin.and_then(|it| serde_json::from_value(it).ok()),
+                )
+            }))
     }
     /// Another registration whose record gives the same ID, as a copy of the
     /// file does.
@@ -236,11 +247,15 @@ impl Writing {
         loop {
             // ob lists no file of another extension.
             let aside = path.with_extension(format!("damaged-{count}"));
-            match std::fs::hard_link(&path, &aside) {
-                Ok(()) => return Ok(aside),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => count += 1,
-                Err(e) => return Err(self.store.0.failed(&aside, WRITE)(e)),
+            if std::fs::symlink_metadata(&aside).is_ok() {
+                count += 1;
+                continue;
             }
+            // Some file systems have no links. No other ob writes here now.
+            return (std::fs::hard_link(&path, &aside))
+                .or_else(|_| std::fs::copy(&path, &aside).map(|_| ()))
+                .map_err(self.store.0.failed(&aside, WRITE))
+                .map(|()| aside.clone());
         }
     }
     pub fn remove(&self, name: &str) -> Result<bool> {
