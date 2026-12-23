@@ -2,6 +2,7 @@
 pub(crate) mod answer;
 pub(crate) mod bridge;
 pub(crate) mod completion;
+mod folder;
 mod frames;
 mod jobs;
 mod manage;

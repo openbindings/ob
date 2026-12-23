@@ -810,8 +810,9 @@ impl Store {
         };
         let newer = match self.backend(id, &bytes) {
             Ok(Backend::Files) => crate::storage::newer(&bytes),
-            Ok(backend) => (backend.read(id).ok().flatten())
-                .is_some_and(|bytes| crate::storage::newer(&bytes)),
+            Ok(backend) => {
+                (backend.read(id).ok().flatten()).is_some_and(|bytes| crate::storage::newer(&bytes))
+            }
             Err(unread) => matches!(unread, Unread::Newer(_)),
         };
         if newer {
