@@ -260,6 +260,8 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // The API the delegate is reached through needs credentials.
+                "context" => return Err(InvocationError::challenge(challenge())),
                 // A refusal that carries nothing: the kind says why through
                 // ob's hook.
                 "refused" => {

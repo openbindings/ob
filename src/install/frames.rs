@@ -129,6 +129,7 @@ async fn receive<F: Future<Output = Outcome>>(
 ) -> Result<(), Failure> {
     let carrying = |error: InvocationError| Err(Failure::Carrying(error.into()));
     let mut stop = Some(stop);
+    let mut begun = false;
     while let Some(event) = wire.next().await {
         let inner = match event {
             // A frame ob cannot read is named by where it fails the output
@@ -144,16 +145,25 @@ async fn receive<F: Future<Output = Outcome>>(
                     )));
                 }
             },
-            // A challenge comes before any frame: the kind carrying the call
-            // lacks context, so no exchange took place.
-            OutputEvent::Error(error) if error.context_required().is_some() => {
+            // The kind carrying the call lacks context or refuses the call,
+            // and no frame came back: no exchange took place, so its reason
+            // stands and the outcome is known.
+            OutputEvent::Error(error)
+                if !begun
+                    && (error.context_required().is_some()
+                        || error.code() == InvocationError::refused().code()) =>
+            {
                 return carrying(error);
             }
             OutputEvent::Error(error) => return Err(Failure::Ended(Some(error))),
             OutputEvent::Complete => return Err(Failure::Ended(None)),
-            OutputEvent::InputClosed => OutputEvent::InputClosed,
+            OutputEvent::InputClosed => {
+                close_input(&mut stop);
+                continue;
+            }
             _ => return carrying(InvocationError::frame_protocol()),
         };
+        begun = true;
         let result = match inner {
             // The caller's side refusing a value is about the binding
             // invoked, as the delegate's answer is.
