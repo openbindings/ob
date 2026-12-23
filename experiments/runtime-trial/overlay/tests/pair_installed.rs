@@ -1,6 +1,6 @@
 //! PD-8 trial, not an API: the cross-install proof that `ACTORS.md` lists as
 //! missing. `pair.obi.json` and `second.obi.json` are registered in one state under
-//! two names, and all that is compared or run here is the text ob copies back.
+//! two names. But for the last test, each comparison and run is of a text ob copies back.
 //!
 //! Two hosts take part, and neither does the other's work:
 //!
@@ -10,13 +10,21 @@
 //!   them through the SDK with the pair runner. It chooses the suppliers.
 //!
 //! Neither document has a dependency on `countAfterSort`, so [serves] adds one, in
-//! memory, to the declaring side of a comparison. The runs get the copies as they
+//! memory, to the declaring side of its comparison. The runs get the copies as they
 //! are. The grant of a word counter is there only because admission needs one.
 //!
-//! The two texts can answer only 1 or 3 here, so once `mine` has the second its runs
-//! cannot be told from those of `other`. [third] makes one more text for `mine`, in
-//! memory, which answers 4. Every run that answers is offered the same three
-//! suppliers, so what an answer and its calls turn on is the copy alone.
+//! With the first line counted, the two texts can answer only 1 or 3 here, so once
+//! `mine` has the second its runs cannot be told from those of `other`. [third] makes
+//! one more text for `mine`, in memory, which answers 4. Outside the last three tests,
+//! every run that answers has the same three suppliers linked, each for an operation of
+//! its own, so what an answer and its calls turn on is the copy alone.
+//!
+//! The suppliers' own documents are compared too, by [offers], with the dependencies
+//! that the copies declare. That links and runs nothing, and no run asks for it.
+//!
+//! The last three tests differ. In the first, one runner with two links is kept for
+//! successive copies. In the next, two links for one operation make the answer turn on
+//! their order. In the last, it turns on the key that one counter is linked under.
 #![cfg(ob_runtime_trial)]
 #[path = "pair_graph/runner.rs"]
 mod runner;
@@ -175,6 +183,34 @@ fn serves(candidate: &str, contract: &str) {
     assert_eq!(checked.answer(), Serving::Serves);
 }
 
+/// The supplier's own document, as [link] gives it to the runner, is checked for the
+/// copy's declared dependency `key`, on `operation`. The supplier states no schema, so
+/// under the same name neither slot is compared: `Serves` then rests on the name and
+/// a binding of an accepted kind. Under another name nothing corresponds.
+#[track_caller]
+fn offers(leaf: &Leaf, copy: &str, key: &str, operation: &str) {
+    let text = leaf.document.value().text().to_string();
+    let stated: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(stated["operations"], json!({(leaf.operation): {}}));
+
+    let checked = ob_compat_host::answer(text.as_bytes(), copy.as_bytes(), key)
+        .expect("both documents admitted, the dependency declared and the check made");
+    let case = format!("{} for {key}", leaf.operation);
+    if leaf.operation != operation {
+        assert!(checked.candidates().is_empty(), "{case}");
+        assert_eq!(checked.answer(), Serving::Cannot, "{case}");
+        return;
+    }
+    let records: Vec<_> = (checked.interface().operations().iter())
+        .map(|record| {
+            let slots = [slot(record.input()), slot(record.output())];
+            (record.provided(), slots)
+        })
+        .collect();
+    assert_eq!(records, [(Some(operation), [None::<Verdict>; 2])], "{case}");
+    assert_eq!(checked.answer(), Serving::Serves, "{case}");
+}
+
 fn link(contract: &'static str, leaf: &Leaf, answer: fn(&str) -> Value) -> Link<Memory> {
     Link {
         contract,
@@ -191,8 +227,10 @@ fn counts_all(text: &str) -> Value {
     json!({"words": text.split_whitespace().count()})
 }
 
-/// The supplier of [COUNT_ALL]: the counter's document with its operation renamed,
-/// and a record of its own. [link] gives it [counts_all].
+/// The counter of every line: the counter's document with its operation renamed to
+/// [COUNT_ALL], and a record of its own. [ends] links it for [COUNT_ALL], the two-link
+/// test for `countFirst`, and the last test for each in turn. All of them give [link]
+/// its answer, [counts_all].
 fn total_counter() -> Leaf {
     let mut leaf = Leaf::counter();
     let text = leaf.document.value().text().to_string();
@@ -335,6 +373,46 @@ async fn a_third_text_tells_the_copies_apart_after_a_refresh_and_a_removal() {
     counts_every_line("mine, with other removed", &mine).await;
 }
 
+/// Each supplier that [ends] links, against each dependency that the installed copies
+/// declare: both of the pair, then `mine` refreshed with the third text. The copies
+/// state both slots and the suppliers neither, so no schema of a supplier is found
+/// compatible here, or incompatible. Which supplier a run uses is the runner's links'
+/// to say, and not this check's.
+#[test]
+fn the_suppliers_serve_the_installed_dependencies_with_no_schema_compared() {
+    let dir = installed();
+    let at = dir.path();
+    let mine = copied(at, "mine", 1, PAIR);
+    let other = copied(at, "other", 1, SECOND);
+    let refresh = ["refresh", "mine", "1", "third", "grants"];
+    toolkit(at, &refresh, "refreshed mine to revision 2\n");
+    let refreshed = copied(at, "mine", 2, &third());
+
+    let suppliers = [
+        Leaf::sorter(answers_sorted),
+        Leaf::counter(),
+        total_counter(),
+    ];
+    for (copy, counted) in [
+        (&mine, "countFirst"),
+        (&other, "countFirst"),
+        (&refreshed, COUNT_ALL),
+    ] {
+        let declaring: Value = serde_json::from_str(copy).unwrap();
+        for (key, operation) in [("sorter", "sortLines"), ("counter", counted)] {
+            let declared = &declaring["dependencies"][key];
+            assert_eq!(declared, &json!({"operation": operation}));
+            for slot in ["input", "output"] {
+                let stated = &declaring["operations"][operation][slot];
+                assert!(stated.is_object(), "{operation} {slot}");
+            }
+            for supplier in &suppliers {
+                offers(supplier, copy, key, operation);
+            }
+        }
+    }
+}
+
 /// ob's own call of `name` selects no binding, and does not run the word counter
 /// granted to it instead. The code is the evidence for the first. For the second, an
 /// entered native would add a line to the trace, where `granted` is written before
@@ -399,4 +477,165 @@ async fn an_installed_third_text_without_its_new_supplier_stops_before_any_call(
     );
 
     counts_every_line("mine, with countAll supplied", &mine).await;
+}
+
+/// Trial characterization only: what one runner does when it is kept while the installed
+/// text changes. It does not say whether a host should keep its links.
+///
+/// The runner, its two links and their suppliers are made once, before the first copy.
+/// `mine` is then run at each of its three revisions, and `other` last. The runner is
+/// told of no refresh. The third text's `counter` is on `countAll`, which no link has as
+/// its key, so that run stops. The run of `other` after it shows that the same runner
+/// still answers. Each supplier's record is taken after each run. An empty one shows
+/// that the supplier read no valid input, not that no attempt to call it was made.
+#[tokio::test]
+async fn one_runner_and_its_links_are_kept_over_successive_installed_texts() {
+    let dir = installed();
+    let at = dir.path();
+    let (sorter, counter) = (Leaf::sorter(answers_sorted), Leaf::counter());
+    let runner = Runner {
+        links: vec![
+            link("sortLines", &sorter, answers_sorted),
+            link("countFirst", &counter, counts_first),
+        ],
+    };
+
+    let last = third();
+    let answer = |words: u64| End::Answer(json!({"words": words}));
+    let unlinked = End::Stop {
+        code: UNLINKED.to_owned(),
+        data: Some(json!({"step": "count", "dependency": "counter"})),
+    };
+    for (name, revision, file, text, end, sorted, counted) in [
+        ("mine", 1, "pair", PAIR, answer(1), vec![TEXT], vec![SORTED]),
+        (
+            "mine",
+            2,
+            "second",
+            SECOND,
+            answer(3),
+            vec![TEXT],
+            vec![TEXT],
+        ),
+        ("mine", 3, "third", &*last, unlinked, vec![], vec![]),
+        (
+            "other",
+            1,
+            "second",
+            SECOND,
+            answer(3),
+            vec![TEXT],
+            vec![TEXT],
+        ),
+    ] {
+        if revision > 1 {
+            let from = format!("{}", revision - 1);
+            let said = format!("refreshed {name} to revision {revision}\n");
+            toolkit(at, &["refresh", name, &from, file, "grants"], &said);
+        }
+        let copy = copied(at, name, revision, text);
+        let validation = openbindings::validate_document(&*copy).expect("an OpenBindings 0.2 text");
+        let document = validation.conformant().expect("a conformant document");
+
+        let ran = invoke(&runner, document, ENTRY, &json!({"text": TEXT})).await;
+        let (to_sorter, to_counter) = (sorter.take(), counter.take());
+        let case = format!("kept runner, {name} at revision {revision}");
+        println!("{case}: {ran:?}; sorter {to_sorter:?}; counter {to_counter:?}");
+        assert_eq!(ran.end, end, "{case}");
+        if matches!(ran.end, End::Answer(_)) {
+            assert_eq!(ran.bindings, [ENTRY_BINDING], "{case}");
+        }
+        assert_eq!(to_sorter, sorted, "{case}: the sorter");
+        assert_eq!(to_counter, counted, "{case}: the counter of first lines");
+    }
+}
+
+/// Trial characterization of P11's supply, not a draft or adoption decision. This
+/// pins what the test runner does with two links for `countFirst`: it uses the first
+/// listed. Read as two designations that count, for two realizations, the draft
+/// permits only *unstarted*, with no calls. So a pass here records a difference from
+/// the draft, not agreement with it.
+///
+/// Both runs are of one installed copy, over new suppliers of the same two behaviors.
+/// The assertions show each counter used in one order and not in the other. From the
+/// runner's source, both links are eligible under its rule: the dependency's operation
+/// key and a binding of an accepted kind. That is not the contract comparison, where
+/// [offers] asserts `Cannot` for the every-line counter and the pair's `counter`. What
+/// the draft permits, above, is an assumed reading that nothing here asserts. A
+/// supplier records a text once it has read a valid input, before it answers.
+#[tokio::test]
+async fn trial_characterization_of_two_links_for_one_operation_the_first_listed_is_used() {
+    let dir = installed();
+    let mine = copied(dir.path(), "mine", 1, PAIR);
+    let validation = openbindings::validate_document(&*mine).expect("an OpenBindings 0.2 text");
+    let document = validation.conformant().expect("a conformant document");
+
+    for (every_line_first, words) in [(false, 1), (true, 4)] {
+        let sorter = Leaf::sorter(answers_sorted);
+        let (first, every) = (Leaf::counter(), total_counter());
+        let mut links = vec![
+            link("countFirst", &first, counts_first),
+            link("countFirst", &every, counts_all),
+        ];
+        if every_line_first {
+            links.reverse();
+        }
+        links.push(link("sortLines", &sorter, answers_sorted));
+
+        let input = json!({"text": TEXT});
+        let ran = invoke(&Runner { links }, document.clone(), ENTRY, &input).await;
+        let order = format!("every-line counter first: {every_line_first}");
+        println!("{order}: {ran:?}");
+        assert_eq!(ran.end, End::Answer(json!({"words": words})), "{order}");
+        assert_eq!(ran.bindings, [ENTRY_BINDING], "{order}");
+        assert_eq!(sorter.take(), [TEXT], "{order}: the sorter");
+        let (used, unused) = if every_line_first {
+            (&every, &first)
+        } else {
+            (&first, &every)
+        };
+        assert_eq!(used.take(), [SORTED], "{order}: the first listed");
+        assert!(
+            unused.take().is_empty(),
+            "{order}: the second listed was called"
+        );
+    }
+}
+
+/// Trial characterization only: what the check says of one supplier, and what the
+/// runner does with it under two link keys. It does not say what either should do.
+///
+/// The check compares the name in the supplier's document, `countAll`, with the
+/// dependency's `countFirst`, and is given no link. The runner compares the link's key
+/// with `countFirst`, and then calls the link's operation, `countAll`. One sorter and
+/// one counter are in both runs, and only the key of the counter's link changes.
+#[tokio::test]
+async fn a_links_key_and_not_the_check_decides_whether_a_supplier_is_used() {
+    let validation = openbindings::validate_document(PAIR).expect("an OpenBindings 0.2 text");
+    let document = validation.conformant().expect("a conformant document");
+    let (sorter, every) = (Leaf::sorter(answers_sorted), total_counter());
+
+    // `Cannot`, as no operation corresponds. No schema is found incompatible.
+    offers(&every, PAIR, "counter", "countFirst");
+
+    let unlinked = End::Stop {
+        code: UNLINKED.to_owned(),
+        data: Some(json!({"step": "count", "dependency": "counter"})),
+    };
+    let four = End::Answer(json!({"words": 4}));
+    for (key, end, sorted, counted) in [
+        (COUNT_ALL, unlinked, vec![], vec![]),
+        ("countFirst", four, vec![TEXT], vec![SORTED]),
+    ] {
+        let links = vec![
+            link("sortLines", &sorter, answers_sorted),
+            link(key, &every, counts_all),
+        ];
+        let input = json!({"text": TEXT});
+        let ran = invoke(&Runner { links }, document.clone(), ENTRY, &input).await;
+        println!("countAll supplier linked as {key}: {ran:?}");
+        assert_eq!(ran.end, end, "{key}");
+        assert_eq!(sorter.take(), sorted, "{key}: the sorter");
+        assert_eq!(every.take(), counted, "{key}: the counter of every line");
+    }
 }

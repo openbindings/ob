@@ -11,6 +11,10 @@
 //! `--cfg ob_runtime_trial` the built ob is given the same OBI and grants, and
 //! each input both as JSON and as its text alone. It is another process, whose
 //! trace names a native and not its standard input.
+//!
+//! That build also has the one wrong-shape answer. The OBI is installed, edited
+//! so that a binding fills a member its output schema does not allow, and
+//! refreshed. All three callers are then given the edited text as installed.
 #[allow(dead_code)]
 #[path = "../src/runtime_trial/host.rs"]
 mod host;
@@ -706,7 +710,11 @@ async fn both_paths_follow_the_publishers_obi_and_the_route_alone_wants_its_head
 /// The third caller, which only a build with the trials has.
 #[cfg(ob_runtime_trial)]
 mod built {
-    use super::{PRESSROOM, PRESSROOM_GRANTS, PROGRAM, RELEASES};
+    use super::{
+        CancellationToken, JsonValue, PRESSROOM, PRESSROOM_GRANTS, PROGRAM, Paths, RELEASES,
+        host::Stopped, pressroom,
+    };
+    use serde_json::{Value, json};
     use std::{
         fs,
         path::Path,
@@ -791,6 +799,93 @@ mod built {
                 assert_eq!(rest, steps);
                 println!("ob {command} {file} {} -> {code} {rest:?}", release.input);
             }
+        }
+    }
+
+    /// The edit has `release.size` fill `size`, where the output schema wants
+    /// `length` alone. The native is as it was, and answers each caller. The
+    /// SDK hands on the wrong shape and completes. The route and ob refuse it,
+    /// but only once the native has run.
+    #[tokio::test]
+    async fn a_wrong_shape_reaches_the_sdks_caller_and_is_refused_by_the_route_and_ob() {
+        let files = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let dir = files.path();
+        let toolkit = |words: &[&str], said: &str| {
+            let run = ob(dir, &[&["--", "toolkit"], words].concat());
+            assert_eq!((run.code, &*run.out, &*run.err), (Some(0), said, ""));
+        };
+        // What ob gives back, once it is found to be this revision of `text`.
+        let copied = |revision: u64, text: &str| {
+            let run = ob(dir, &["--copy", "pressroom"]);
+            assert_eq!((run.code, &*run.err), (Some(0), ""));
+            assert!(run.trace.is_empty(), "{:?}", run.trace);
+            let copy: Value = serde_json::from_str(&run.out).unwrap();
+            let expected = json!({
+                "name": "pressroom",
+                "revision": revision,
+                "obi": text,
+                "grants": PRESSROOM_GRANTS
+            });
+            assert_eq!(copy, expected);
+            copy["obi"].as_str().unwrap().to_owned()
+        };
+
+        fs::write(dir.join("obi"), PRESSROOM).unwrap();
+        fs::write(dir.join("grants"), PRESSROOM_GRANTS).unwrap();
+        let register = ["register", "pressroom", "obi", "grants"];
+        toolkit(&register, "registered pressroom at revision 1\n");
+        let published = copied(1, PRESSROOM);
+        let filled = r#""stdout": "length""#;
+        assert_eq!(published.matches(filled).count(), 1);
+        let edited = published.replace(filled, r#""stdout": "size""#);
+        fs::write(dir.join("edited"), &edited).unwrap();
+        let refresh = ["refresh", "pressroom", "1", "edited", "grants"];
+        toolkit(&refresh, "refreshed pressroom to revision 2\n");
+        let installed = copied(2, &edited);
+
+        // The titled release, whose input every caller accepts.
+        let [release, ..] = RELEASES;
+        let (call, stdin) = (release.call, release.stdin);
+        let paths = Paths::new("pressroom", &installed, pressroom());
+        let value = JsonValue::parse(release.input).unwrap();
+        // This also holds the stream to one output and then one completion.
+        let by_hand = paths.direct(call, Some(value.clone())).await;
+        by_hand.came_to("direct", call, Some(stdin), r#"{"size":5}"#);
+        assert_eq!(paths.arrivals(), (1, 0));
+        assert!(paths.host.entered().is_empty());
+
+        let why = "it does not satisfy the output schema";
+        let route = paths.host.route(call.group, call.command).unwrap();
+        let stopped = route.call(value, CancellationToken::new()).await;
+        assert!(
+            matches!(stopped, Err(Stopped::Output(said)) if said == why),
+            "{stopped:?}"
+        );
+        assert_eq!(paths.take(), [(call.native, Some(stdin.to_vec()))]);
+        assert_eq!(paths.host.entered(), [call.native]);
+        assert_eq!(paths.arrivals(), (1, 1));
+        println!("host {} -> entered, then: {why}", call.operation);
+
+        let (group, command, native) = (call.group, call.command, call.native);
+        fs::write(dir.join("input"), release.input).unwrap();
+        fs::write(dir.join("text"), stdin).unwrap();
+        let whole: &[&str] = &["--json-input", "--json-answer", "--"];
+        let text: &[&str] = &["--json-answer", "--"];
+        for (options, file) in [(whole, "input"), (text, "text")] {
+            let run = ob(dir, &[options, &[group, command, file]].concat());
+            let err = format!("error: {group} {command} ran, but its answer is unusable: {why}\n");
+            assert_eq!((run.code, &*run.out, &*run.err), (Some(2), "", &*err));
+            let (route, rest) = run.trace.split_first().unwrap();
+            let operation = call.operation;
+            let called = format!("called\t{group}\trevision 2\t{operation}\ttext.{native}\t");
+            assert!(route.starts_with(&called), "{route}");
+            // It has no `selected`, which is written only for an answered call.
+            let steps = [
+                format!("granted\t{PROGRAM} runtime {native} -"),
+                format!("entered\t{native}"),
+            ];
+            assert_eq!(rest, steps);
+            println!("ob {command} {file} -> {:?} {rest:?} {err:?}", run.code);
         }
     }
 }

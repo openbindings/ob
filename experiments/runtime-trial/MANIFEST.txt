@@ -17,6 +17,8 @@ tests/experimental_surface.rs
 tests/generated.obi.json
 tests/groups_trial.rs
 tests/groups_validate.rs
+tests/host_values.rs
+tests/http_values.rs
 tests/location_comparison.rs
 tests/named_validation.rs
 tests/no_verdict.rs
