@@ -45,7 +45,7 @@ impl Types {
             JsonKind::Object => Self::OBJECT,
         }
     }
-    fn or(self, other: Self) -> Self {
+    pub fn or(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
     fn and(self, other: Self) -> Self {
@@ -129,13 +129,17 @@ pub(crate) struct Shape {
     pub tuple: bool,
     /// Every value, where the schema lists them.
     pub choices: Option<Vec<JsonValue>>,
+    /// The only texts that a value can be, where they are listed.
+    pub texts: Option<Vec<String>>,
+    /// Whether the schema is beyond a limit, so nothing of it is told.
+    pub beyond: bool,
     pub description: Option<String>,
     pub format: Option<String>,
     pub default: Option<JsonValue>,
     pub deprecated: bool,
 }
 impl Shape {
-    fn unknown() -> Self {
+    pub fn unknown() -> Self {
         Self {
             types: Types::ALL,
             members: vec![],
@@ -143,6 +147,8 @@ impl Shape {
             items: None,
             tuple: false,
             choices: None,
+            texts: None,
+            beyond: false,
             description: None,
             format: None,
             default: None,
@@ -165,6 +171,10 @@ impl Shape {
         self.tuple |= other.tuple;
         self.choices = match (self.choices, other.choices) {
             (Some(a), Some(b)) => Some(a.into_iter().filter(|v| holds(&b, v)).collect()),
+            (a, b) => a.or(b),
+        };
+        self.texts = match (self.texts, other.texts) {
+            (Some(a), Some(b)) => Some(a.into_iter().filter(|t| b.contains(t)).collect()),
             (a, b) => a.or(b),
         };
         self.description = self.description.or(other.description);
@@ -209,6 +219,20 @@ impl Shape {
             }
             a
         });
+        // A branch that admits no text adds none.
+        let texts = |types: Types, texts| match types.has(Types::STRING) {
+            true => texts,
+            false => Some(vec![]),
+        };
+        let both = texts(self.types, self.texts).zip(texts(other.types, other.texts));
+        one.texts = both.map(|(mut a, b): (Vec<String>, Vec<_>)| {
+            for text in b {
+                if !a.contains(&text) {
+                    a.push(text);
+                }
+            }
+            a
+        });
         one.format = self.format.filter(|f| other.format.as_ref() == Some(f));
         one.deprecated = self.deprecated && other.deprecated;
         one
@@ -224,10 +248,25 @@ impl Reader {
     pub fn root(&self) -> Node {
         Node::One(self.0.root())
     }
-    pub fn shape(&self, node: &Node) -> Shape {
-        let mut work = WORK;
-        self.node(node, &mut work, &mut vec![])
-            .unwrap_or_else(Shape::unknown)
+    /// `left` is what the caller may still spend on all the places it asks about. None once
+    /// that is used up. A place that needs more than its own share is told as unknown.
+    pub fn shape(&self, node: &Node, left: &mut usize) -> Option<Shape> {
+        let share = WORK.min(*left);
+        let mut work = share;
+        let shape = self.node(node, &mut work, &mut vec![]);
+        if shape.is_none() && work < share {
+            // How much of the last step was missing is not known, so count the whole share.
+            work = 0;
+        }
+        *left -= share - work;
+        match shape {
+            None if *left == 0 => None,
+            None => Some(Shape {
+                beyond: true,
+                ..Shape::unknown()
+            }),
+            shape => shape,
+        }
     }
     /// None once the work is used up.
     fn node(&self, node: &Node, work: &mut usize, on: &mut Vec<SchemaOrigin>) -> Option<Shape> {
@@ -340,6 +379,12 @@ impl Reader {
                 .iter()
                 .fold(Types::NONE, |all, v| all.or(Types::of(v.view())));
             shape.types = shape.types.and(types);
+            shape.texts = Some(
+                choices
+                    .iter()
+                    .filter_map(|v| text(Some(v.view())))
+                    .collect(),
+            );
         }
         shape.choices = choices;
         for member in value
