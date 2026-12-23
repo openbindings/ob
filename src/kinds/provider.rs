@@ -166,7 +166,8 @@ pub struct Carrier {
     /// The kind of that binding's source; empty when no binding was chosen.
     pub kind: String,
     /// What is wrong with the delegate's answer, when that ended the call,
-    /// in ob's words, said after ob's sentence about the call.
+    /// or how the call ended without one, in ob's words, said after ob's
+    /// sentence about the call.
     pub why: Option<String>,
     /// The lines below that sentence: each problem of the answer.
     pub details: Vec<String>,

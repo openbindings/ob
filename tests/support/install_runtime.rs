@@ -595,7 +595,7 @@ fn framed_bridge_requires_a_terminal_and_preserves_earlier_output() {
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
             for (frames, expected) in [
-                (vec![], "ERR_FRAME_PROTOCOL"),
+                (vec![], "ERR_TRANSPORT_CLOSED"),
                 (
                     vec![r#"{"kind":"output","value":1,"extra":true}"#],
                     "ERR_FRAME_PROTOCOL",
@@ -656,11 +656,11 @@ fn framed_bridge_requires_a_terminal_and_preserves_earlier_output() {
         });
 }
 
-/// What a caller reads from a delegate's frames. An output alone is not
-/// success, and the first terminal frame is the result, whatever arrives after
-/// it. The code for a missing terminal frame is not asserted here.
+/// What a caller reads from a delegate's frames. The first terminal frame is
+/// the result, whatever arrives after it. Without one the outcome is unknown,
+/// which ERR_TRANSPORT_CLOSED reports however the carrying call ended.
 #[test]
-fn the_first_terminal_frame_is_the_result_whatever_arrives_later() {
+fn a_delegates_frames_end_in_their_first_terminal_or_an_unknown_outcome() {
     use openbindings_invocation::{Invocation, InvocationLimits};
     #[derive(Clone, Copy)]
     enum End {
@@ -675,17 +675,18 @@ fn the_first_terminal_frame_is_the_result_whatever_arrives_later() {
     const CLOSED: &str = r#"{"kind":"input_closed"}"#;
     // What the caller sees last: complete, or an error and what it says.
     const FAILURE: Option<&str> = Some(r#"{"code":"example.exchange.failed","data":null}"#);
-    const ANY_ERROR: Option<&str> = Some("");
+    const UNKNOWN: Option<&str> = Some(r#"{"code":"ERR_TRANSPORT_CLOSED"}"#);
     #[rustfmt::skip]
-    let cases: [(&str, &[&str], End, usize, Option<&str>); 9] = [
+    let cases: [(&str, &[&str], End, usize, Option<&str>); 10] = [
         ("outputs, then complete", &[OUTPUT, COMPLETE], End::Orderly, 1, None),
         ("outputs, then an error with its null data", &[OUTPUT, FAILED], End::Orderly, 1, FAILURE),
         ("input_closed is not an outcome", &[CLOSED, OUTPUT, COMPLETE], End::Orderly, 1, None),
         ("an output after the terminal frame", &[OUTPUT, COMPLETE, OUTPUT], End::Orderly, 1, None),
         ("a second terminal frame", &[COMPLETE, FAILED], End::Orderly, 0, None),
         ("a connection lost after the terminal frame", &[OUTPUT, COMPLETE], End::Lost, 1, None),
-        ("an output and then a lost connection", &[OUTPUT], End::Lost, 1, ANY_ERROR),
-        ("an output and then an orderly end", &[OUTPUT], End::Orderly, 1, ANY_ERROR),
+        ("an output and then a lost connection", &[OUTPUT], End::Lost, 1, UNKNOWN),
+        ("an output and then an orderly end", &[OUTPUT], End::Orderly, 1, UNKNOWN),
+        ("no frame and then a lost connection", &[], End::Lost, 0, UNKNOWN),
         ("a delegate that goes on after its error", &[FAILED, COMPLETE], End::Never, 0, FAILURE),
     ];
     let runtime = runtime().unwrap_or_else(|_| panic!("runtime"));
@@ -705,7 +706,9 @@ fn the_first_terminal_frame_is_the_result_whatever_arrives_later() {
                             }
                             match end {
                                 End::Orderly => Ok(()),
-                                End::Lost => Err(InvocationError::transport_closed()),
+                                End::Lost => {
+                                    Err(InvocationError::new("test.connection", None).unwrap())
+                                }
                                 End::Never => std::future::pending().await,
                             }
                         },
@@ -738,10 +741,7 @@ fn the_first_terminal_frame_is_the_result_whatever_arrives_later() {
             .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(3), read).await })
             .unwrap_or_else(|_| panic!("{name}: no result"));
         assert_eq!(got, outputs, "{name}");
-        match expected {
-            Some("") => assert!(result.is_some(), "{name}"),
-            _ => assert_eq!(result.as_deref(), expected, "{name}"),
-        }
+        assert_eq!(result.as_deref(), expected, "{name}");
     }
 }
 
@@ -1046,7 +1046,15 @@ fn a_failed_chosen_invocation_does_not_dispatch_to_the_runner_up() {
                     other => panic!("{other:?}"),
                 }
             };
-            assert_eq!(failure.code(), "ERR_EXECUTION_FAILED");
+            assert_eq!(failure.code(), "ERR_TRANSPORT_CLOSED");
+            let carrier = selected.carrier(&failure).expect("a failure carrying it");
+            assert_eq!(
+                carrier.why,
+                Some(format!(
+                    "its {INVOKE_BINDING} call failed (ERR_EXECUTION_FAILED)"
+                )),
+                "what the carrying binding reported"
+            );
             assert_eq!(dispatched.get(), 3, "one invocation, even after an error");
         });
 }

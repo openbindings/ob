@@ -777,6 +777,21 @@ impl Delegate {
                 }
             }
         };
+        self.record(error, carrier)
+    }
+    /// Record that the call carrying invokeBinding ended before a terminal
+    /// frame. The outcome is unknown, which the Binding Invoker reports as
+    /// ERR_TRANSPORT_CLOSED however the call ended. What the delegate's own
+    /// binding reported stays in the carrier's words.
+    fn ended(&self, error: Option<InvocationError>) -> InvocationError {
+        let mut carrier = self.carrier(INVOKE_BINDING);
+        carrier.why = Some(match error {
+            Some(error) => Unasked::failed(INVOKE_BINDING, &error, None).to_string(),
+            None => format!("its {INVOKE_BINDING} call ended without a terminal frame"),
+        });
+        self.record(InvocationError::transport_closed(), carrier)
+    }
+    fn record(&self, error: InvocationError, carrier: Carrier) -> InvocationError {
         self.failed.set(Some(Carried {
             code: error.code().to_owned(),
             data: error.data().map(|d| d.bytes().to_vec()),
@@ -1069,6 +1084,7 @@ impl BindingInvoker for Delegate {
                 Err(super::frames::Failure::Carrying(fault)) => {
                     Err(self.carrying(INVOKE_BINDING, fault))
                 }
+                Err(super::frames::Failure::Ended(error)) => Err(self.ended(error)),
             }
         })
     }

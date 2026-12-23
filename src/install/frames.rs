@@ -13,10 +13,13 @@ type Outcome = Result<(), InvocationError>;
 /// How a relayed call ended unsuccessfully: in the delegate's answer, a
 /// terminal error frame about the binding it was asked to invoke, or in
 /// carrying the call to the delegate and back, through its own binding,
-/// which includes a frame that is not what invokeBinding returns.
+/// which includes a frame that is not what invokeBinding returns. `Ended`:
+/// the carrying call ended before a terminal frame, in the error its own
+/// binding reported or, with none, in an orderly way.
 pub(super) enum Failure {
     Answered(InvocationError),
     Carrying(Fault),
+    Ended(Option<InvocationError>),
 }
 impl From<Failure> for InvocationError {
     fn from(failure: Failure) -> Self {
@@ -25,6 +28,7 @@ impl From<Failure> for InvocationError {
             Failure::Carrying(Fault::Explained(explained)) => explained.error,
             Failure::Carrying(Fault::Unsupplied(unsupplied)) => unsupplied.0,
             Failure::Carrying(Fault::Answer(_)) => InvocationError::frame_protocol(),
+            Failure::Ended(_) => InvocationError::transport_closed(),
         }
     }
 }
@@ -140,7 +144,13 @@ async fn receive<F: Future<Output = Outcome>>(
                     )));
                 }
             },
-            OutputEvent::Error(error) => return carrying(error),
+            // A challenge comes before any frame: the kind carrying the call
+            // lacks context, so no exchange took place.
+            OutputEvent::Error(error) if error.context_required().is_some() => {
+                return carrying(error);
+            }
+            OutputEvent::Error(error) => return Err(Failure::Ended(Some(error))),
+            OutputEvent::Complete => return Err(Failure::Ended(None)),
             OutputEvent::InputClosed => OutputEvent::InputClosed,
             _ => return carrying(InvocationError::frame_protocol()),
         };
@@ -167,7 +177,7 @@ async fn receive<F: Future<Output = Outcome>>(
         while let Some(OutputEvent::InputClosed) = wire.next().await {}
         return result;
     }
-    carrying(InvocationError::transport_closed())
+    Err(Failure::Ended(None))
 }
 
 pub(super) async fn relay<F: Future<Output = Outcome>>(
