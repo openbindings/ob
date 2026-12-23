@@ -845,13 +845,6 @@ fn pointer_order(a: &Pointer, b: &Pointer) -> std::cmp::Ordering {
     })
 }
 
-/// How many example values of a conformant document fail their schemas.
-pub(crate) fn failing_examples(document: &ConformantDocument) -> usize {
-    let mut failing = 0;
-    verdict::each_failing_example(document, |_, _, _| failing += 1);
-    failing
-}
-
 fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocument) -> Problem {
     let at = value.at_pointer(&problem.instance);
     let keyword = keyword(problem);

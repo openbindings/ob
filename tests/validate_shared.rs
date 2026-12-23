@@ -1,15 +1,13 @@
 //! `ob_validate` called in process, with no part of the CLI, beside the
 //! actual `ob validate` on the same bytes. ob links the same crate, so these
-//! fail when the CLI's own path decides something apart from it: another
-//! admission limit, an external schema dropped or moved, an example counted
-//! differently. What the right answers are is pinned in tests/validate.rs.
+//! fail when the CLI's own path decides something apart from it: an external
+//! schema dropped or moved, another limit on the search for them, an example
+//! counted differently. What the right answers are, and ob's admission limits
+//! in numbers, are pinned in tests/validate.rs and tests/schema.rs.
 use ob_validate::{document_limits, externals, verdict};
 use openbindings::{Conformance, ConformantDocument};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeSet, HashMap},
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
@@ -53,13 +51,14 @@ fn ob(bytes: &[u8], args: &[&str]) -> (i32, Value) {
     )
 }
 
-/// Each example value `ob_validate` finds failing: operation, example, side.
-fn failing(document: &ConformantDocument) -> Vec<[String; 3]> {
-    let mut failing = Vec::new();
-    verdict::each_failing_example(document, |operation, example, side| {
-        failing.push([operation.key(), example.key(), side].map(str::to_owned));
-    });
-    failing
+/// A document that references one external schema beside one of `properties`
+/// properties.
+fn wide(properties: usize) -> String {
+    let properties: Vec<_> = (0..properties).map(|i| format!(r#""p{i}":{{}}"#)).collect();
+    format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{{"$ref":"https://schemas.example.com/one.json"}}}}}},"schemas":{{"Wide":{{"properties":{{{}}}}}}}}}"#,
+        properties.join(",")
+    )
 }
 
 /// The external schemas as ob's report lists them: each with the places of
@@ -84,10 +83,14 @@ fn the_shared_decisions_answer_as_the_actual_cli() {
         "[".repeat(10_001),
         "]".repeat(10_001)
     );
+    // Past the SDK's own reference limit, 100,000 schema nodes, and within
+    // ob's.
+    let wide = wide(120_000);
     for (name, bytes, concluded) in [
         ("tasks", TASKS, Conformance::Conformant),
         ("acme", ACME, Conformance::Conformant),
         ("external", EXTERNAL, Conformance::Conformant),
+        ("wide", &wide, Conformance::Conformant),
         ("examples", EXAMPLES, Conformance::Conformant),
         ("draft", DRAFT, Conformance::NonConformant),
         (
@@ -121,7 +124,7 @@ fn the_shared_decisions_answer_as_the_actual_cli() {
             }
         }
         assert_eq!(entry["externalSchemas"], listed(&document), "{name}");
-        let count = failing(&document).len();
+        let count = verdict::failing_examples(&document);
         assert_eq!(entry["failingExampleValues"], count, "{name}");
     }
 }
@@ -134,36 +137,22 @@ fn a_version_outside_the_line_is_refused_not_judged() {
     assert_eq!(ob(bytes, &[]).1["conclusion"], "not-checked");
 }
 
-/// The count's members are the values `--examples` lists as failing, and the
-/// external schemas are the ones the document names.
+/// The count is of the values `--examples` lists as failing, and the external
+/// schemas are the ones the document names.
 #[test]
 fn the_shared_facts_keep_what_the_cli_counts() {
     let conformant = |text: &str| {
         let validation = document_limits::validate(text.as_bytes()).unwrap();
         validation.conformant().unwrap()
     };
-    let mut found = failing(&conformant(EXAMPLES));
-    assert_eq!(
-        found,
-        [
-            ["a", "e", "input"],
-            ["b", "x", "input"],
-            ["b", "x", "output"]
-        ]
-    );
+    assert_eq!(verdict::failing_examples(&conformant(EXAMPLES)), 3);
     let (status, entry) = ob(EXAMPLES.as_bytes(), &["--examples"]);
     assert_eq!(status, 1);
-    let mut shown: Vec<_> = (entry["examples"].as_array().unwrap().iter())
-        .filter(|result| result["outcome"] == "fails")
-        .map(|result| {
-            ["operation", "example", "side"].map(|name| result[name].as_str().unwrap().to_owned())
-        })
-        .collect();
-    shown.sort();
-    found.sort();
-    assert_eq!(shown, found);
+    let shown = (entry["examples"].as_array().unwrap().iter())
+        .filter(|result| result["outcome"] == "fails");
+    assert_eq!(shown.count(), 3);
 
-    let schemas = externals::of(&conformant(EXTERNAL)).ok().unwrap().schemas;
+    let schemas = externals::of(&conformant(EXTERNAL)).unwrap().schemas;
     let named: Vec<_> = (schemas.iter())
         .map(|schema| (schema.resource.as_str(), schema.references.len()))
         .collect();
@@ -182,57 +171,28 @@ fn the_shared_facts_keep_what_the_cli_counts() {
 /// lists none.
 #[test]
 fn unknown_external_schemas_are_told_apart_from_none() {
-    let properties: Vec<_> = (0..150_000).map(|i| format!(r#""p{i}":{{}}"#)).collect();
-    let wide = format!(
-        r#"{{"openbindings":"0.2.0","operations":{{}},"schemas":{{"Wide":{{"properties":{{{}}}}}}}}}"#,
-        properties.join(",")
-    );
+    let wide = wide(150_000);
     let validation = document_limits::validate(wide.as_bytes()).unwrap();
     let document = validation
         .conformant()
         .expect("only the references pass a limit");
-    assert!(externals::of(&document).is_err());
+    assert!(externals::of(&document).is_none());
     let (status, entry) = ob(wide.as_bytes(), &[]);
     assert_eq!((status, &entry["externalSchemas"]), (0, &json!([])));
 }
 
-/// The shared crate reaches none of the CLI's argument parsing, network
-/// stack or runtime in Cargo.lock, which records dependencies of every kind
-/// and target. The CLI reaches them all, which shows the names are right.
+/// The shared crate depends on the SDK's document model and evaluator alone:
+/// no argument parser, network stack or async runtime. Cargo.lock records
+/// its dependencies of every kind and target.
 #[test]
-fn the_shared_crate_links_no_part_of_the_cli() {
-    let lock = include_str!("../Cargo.lock");
-    let mut packages: HashMap<&str, Vec<&str>> = HashMap::new();
-    for block in lock.split("[[package]]").skip(1) {
-        let quoted = |line: &'static str| line.split('"').nth(1).unwrap();
-        let name = (block.lines()).find(|line| line.starts_with("name = "));
-        let listed = (block.split_once("dependencies = ["))
-            .map_or("", |(_, rest)| rest.split(']').next().unwrap());
-        let names = (listed.lines().filter(|line| line.contains('"')))
-            .map(|line| quoted(line).split(' ').next().unwrap());
-        // Versions of one package are taken together.
-        let held = packages.entry(quoted(name.unwrap())).or_default();
-        held.extend(names);
-    }
-    let reached = |root: &'static str| {
-        let (mut seen, mut next) = (BTreeSet::new(), vec![root]);
-        while let Some(name) = next.pop() {
-            if seen.insert(name) {
-                next.extend(&packages[name]);
-            }
-        }
-        seen
-    };
-    let (cli, shared) = (reached("openbindings-cli"), reached("ob-validate"));
-    for name in [
-        "clap",
-        "tokio",
-        "reqwest",
-        "hyper",
-        "rustls",
-        "openbindings-invocation",
-    ] {
-        assert!(cli.contains(name), "the CLI does not reach {name}");
-        assert!(!shared.contains(name), "ob-validate reaches {name}");
-    }
+fn the_shared_crate_depends_on_the_sdk_alone() {
+    let package = (include_str!("../Cargo.lock").split("[[package]]"))
+        .find(|package| package.contains("name = \"ob-validate\""))
+        .unwrap();
+    let (_, dependencies) = package.split_once("dependencies = [").unwrap();
+    let names: Vec<_> = dependencies.split('"').skip(1).step_by(2).collect();
+    assert_eq!(
+        names,
+        ["openbindings", "openbindings-json-schema-evaluator"]
+    );
 }

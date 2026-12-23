@@ -1,10 +1,10 @@
 //! The cheap verdict on values, as facts: whether a value is established to
-//! fail its side's schema, and which example values of a conformant document
-//! are. Nothing is worded, placed or warned of here: ob's `values::Side`
-//! words a full check, and ob validate counts the failing examples.
+//! fail its side's schema, and how many example values of a conformant
+//! document are. Nothing is worded, placed or warned of here: ob's
+//! `values::Side` words a full check.
 use openbindings::{
-    ConformantDocument, Example, ExternalSchemas, JsonValue, Operation, PreparationFailure,
-    PreparedSchema, Schema, ValueOutcome,
+    ConformantDocument, Example, ExternalSchemas, JsonValue, PreparationFailure, PreparedSchema,
+    Schema, ValueOutcome,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 
@@ -31,38 +31,27 @@ pub fn fails(prepared: &Prepared, value: &JsonValue) -> bool {
         if matches!(prepared.evaluate(value), ValueOutcome::Fails { .. }))
 }
 
-/// Each example value of a conformant document that fails its schema, given
-/// to `failing` with its operation, its example and its side (`input` or
-/// `output`), in the SDK's order: operations by key, an operation's inputs
-/// before its outputs. A value with no verdict or an undefined result does
-/// not fail. Each side is prepared once, and only when it has a value.
-pub fn each_failing_example(
-    document: &ConformantDocument,
-    mut failing: impl FnMut(&Operation, &Example, &'static str),
-) {
+/// How many example values of a conformant document fail their schemas. A
+/// value with no verdict or an undefined result does not fail. Each side is
+/// prepared once, and only when it has a value.
+pub fn failing_examples(document: &ConformantDocument) -> usize {
+    let mut failing = 0;
     for operation in document.operations() {
         let examples = operation.examples().unwrap_or_default();
-        let inputs: Vec<_> = (examples.iter())
-            .filter_map(|example| Some((example, example.input()?)))
-            .collect();
-        let outputs: Vec<_> = (examples.iter())
-            .filter_map(|example| Some((example, example.output()?)))
-            .collect();
-        for (side, values) in [("input", inputs), ("output", outputs)] {
+        let inputs: Vec<_> = examples.iter().filter_map(Example::input).collect();
+        let outputs: Vec<_> = examples.iter().filter_map(Example::output).collect();
+        for (is_input, values) in [(true, inputs), (false, outputs)] {
             if values.is_empty() {
                 continue;
             }
-            let schema = if side == "input" {
+            let schema = if is_input {
                 operation.input()
             } else {
                 operation.output()
             };
             let prepared = prepare(schema, &ExternalSchemas::default());
-            for (example, value) in values {
-                if fails(&prepared, &value) {
-                    failing(&operation, example, side);
-                }
-            }
+            failing += values.iter().filter(|v| fails(&prepared, v)).count();
         }
     }
+    failing
 }

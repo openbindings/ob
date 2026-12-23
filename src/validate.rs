@@ -439,7 +439,7 @@ fn external_schemas(
     loaded: &Loaded,
     warnings: &Warnings,
 ) -> Vec<externals::ExternalSchema<Place>> {
-    let Ok(externals::Externals {
+    let Some(externals::Externals {
         schemas,
         incomplete,
     }) = externals::of(document)
@@ -558,7 +558,7 @@ fn warn_about_examples(
     if output.quiet {
         return Ok(None);
     }
-    let failing = values::failing_examples(doc);
+    let failing = ob_validate::verdict::failing_examples(doc);
     if failing == 0 {
         return Ok(Some(0));
     }

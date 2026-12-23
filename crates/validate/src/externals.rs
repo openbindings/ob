@@ -3,7 +3,7 @@
 //! document's own bytes, as the SDK locates it. No name, place, warning or
 //! hint is decided here. ob validate places them as the file shows them and
 //! warns of each; ob bundle and ob compat read [external].
-use openbindings::{ConformantDocument, ReferenceRefusal, SourceLocation};
+use openbindings::{ConformantDocument, SourceLocation};
 use std::collections::HashSet;
 
 /// A reference to a schema neither the document nor ob holds: one that,
@@ -57,18 +57,15 @@ pub struct Externals {
 }
 
 /// The external schemas of `document`, each once, in the order of its first
-/// reference; or, where ob's reference limits stopped the SDK's reference
-/// report, that refusal: which schemas are external is then not known, and
-/// that is not the same as none. Boxed, as the rare path.
-pub fn of(document: &ConformantDocument) -> Result<Externals, Box<ReferenceRefusal>> {
-    let references = match document
+/// reference; or None where ob's reference limits stopped the SDK's
+/// reference report: which schemas are external is then not known, and that
+/// is not the same as none.
+pub fn of(document: &ConformantDocument) -> Option<Externals> {
+    let openbindings::ReferenceReport::Complete { references } = document
         .document()
         .references_with_limits(crate::document_limits::references())
-    {
-        openbindings::ReferenceReport::Complete { references } => references,
-        openbindings::ReferenceReport::Incomplete { limitation, .. } => {
-            return Err(Box::new(limitation));
-        }
+    else {
+        return None;
     };
     let mut sites: Vec<_> = references
         .iter()
@@ -97,28 +94,22 @@ pub fn of(document: &ConformantDocument) -> Result<Externals, Box<ReferenceRefus
                 let answer = crate::embedding::inspect_embedding(
                     &slot,
                     &mut remaining,
-                    || (),
-                    |_, resource, spelling, value| {
+                    |resource, spelling, value| {
                         let fragment = spelling.find('#').map_or("", |at| &spelling[at..]);
                         let location = value.location();
-                        let pointer_bytes = location
-                            .pointer
-                            .as_ref()
-                            .and_then(|p| p.as_str())
-                            .ok_or(())?
-                            .len();
+                        let pointer_bytes =
+                            location.pointer.as_ref().and_then(|p| p.as_str())?.len();
                         retained = retained
-                            .checked_sub(resource.len() * 2 + fragment.len() + pointer_bytes)
-                            .ok_or(())?;
+                            .checked_sub(resource.len() * 2 + fragment.len() + pointer_bytes)?;
                         sites.push((
                             resource.to_owned(),
                             format!("{resource}{fragment}"),
                             location,
                         ));
-                        Ok(())
+                        Some(())
                     },
                 );
-                incomplete |= answer.is_err();
+                incomplete |= answer.is_none();
             }
         }
     }
@@ -134,7 +125,7 @@ pub fn of(document: &ConformantDocument) -> Result<Externals, Box<ReferenceRefus
             }),
         }
     }
-    Ok(Externals {
+    Some(Externals {
         schemas,
         incomplete,
     })

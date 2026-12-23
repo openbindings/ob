@@ -1,30 +1,26 @@
-use openbindings::{
-    ExternalSchemas, JsonRef, NeverCancelled, Pointer, ResolutionFailureKind, Schema,
-};
+use openbindings::{ExternalSchemas, JsonRef, NeverCancelled, ResolutionFailureKind, Schema};
 use std::collections::BTreeSet;
 
 /// Walk one physical operation slot. The SDK distinguishes schema sites
 /// from opaque data and resolves references in the slot's own environment.
-/// Invocation can stop at the first unavailable resource. Validation can
-/// collect all of them under a shared budget without fetching anything.
-pub(crate) fn inspect_embedding<E>(
+/// Each reference to an unavailable resource is given to `missing`, with
+/// nothing fetched. None when the walk did not finish: the budget ran out,
+/// `missing` gave None, or a reference could not be resolved.
+pub(crate) fn inspect_embedding(
     schema: &Schema,
     remaining: &mut usize,
-    refused: impl Fn() -> E,
-    mut missing: impl FnMut(&Pointer, &str, &str, JsonRef<'_>) -> Result<(), E>,
-) -> Result<(), E> {
+    mut missing: impl FnMut(&str, &str, JsonRef<'_>) -> Option<()>,
+) -> Option<()> {
     let limits = crate::document_limits::preparation();
     let env = schema
         .environment(&ExternalSchemas::default(), &limits, &NeverCancelled)
-        .map_err(|_| refused())?;
+        .ok()?;
     let first = env.root();
     let mut seen = BTreeSet::from([first.value().location().byte_offset]);
     let mut pending = vec![first];
     while let Some(root) = pending.pop() {
         let value = root.value();
-        *remaining = remaining
-            .checked_sub(value.bytes().len())
-            .ok_or_else(&refused)?;
+        *remaining = remaining.checked_sub(value.bytes().len())?;
         let mut scan = vec![value.view()];
         while let Some(v) = scan.pop() {
             if let Some(items) = v.elements() {
@@ -42,23 +38,18 @@ pub(crate) fn inspect_embedding<E>(
                 let Some(reference) = member.value.as_str() else {
                     continue;
                 };
-                let at = v.location().pointer.ok_or_else(&refused)?;
-                *remaining = remaining
-                    .checked_sub(at.as_str().ok_or_else(&refused)?.len())
-                    .ok_or_else(&refused)?;
+                let at = v.location().pointer?;
+                *remaining = remaining.checked_sub(at.as_str()?.len())?;
                 let node = if &at == root.pointer() {
                     root.clone()
                 } else {
-                    let relative = at
-                        .as_str()
-                        .and_then(|p| p.strip_prefix(root.pointer().as_str()?))
-                        .ok_or_else(&refused)?;
-                    match root.subschema_at(&relative.parse().map_err(|_| refused())?) {
+                    let relative = at.as_str()?.strip_prefix(root.pointer().as_str()?)?;
+                    match root.subschema_at(&relative.parse().ok()?) {
                         Ok(node) => node,
                         Err(e) if matches!(e.kind, ResolutionFailureKind::NotSchemaLocation) => {
                             continue;
                         }
-                        Err(_) => return Err(refused()),
+                        Err(_) => return None,
                     }
                 };
                 match env.resolve(&node, &reference) {
@@ -73,13 +64,13 @@ pub(crate) fn inspect_embedding<E>(
                     }
                     Err(e) => match e.kind {
                         ResolutionFailureKind::ResourceUnavailable { uri } => {
-                            missing(&at, &uri, &reference, member.value)?;
+                            missing(&uri, &reference, member.value)?;
                         }
-                        _ => return Err(refused()),
+                        _ => return None,
                     },
                 }
             }
         }
     }
-    Ok(())
+    Some(())
 }

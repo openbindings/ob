@@ -4769,10 +4769,12 @@ fn the_interfaces_topic_lists_every_code_ob_emits() {
         }
     }
     let mut codes = std::collections::BTreeSet::new();
-    visit(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut codes,
-    );
+    for dir in ["src", "crates"] {
+        visit(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir),
+            &mut codes,
+        );
+    }
     assert!(codes.contains("ERR_DOCUMENT_UNREADABLE"), "{codes:?}");
     let s = Install::new();
     let page = text(&s.call(&["help", "interfaces"], 0).stdout).to_owned();
