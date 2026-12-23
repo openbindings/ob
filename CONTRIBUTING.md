@@ -26,11 +26,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
-Some process tests open ephemeral loopback listeners, which serve documents,
-descriptions and API responses to the command under test. Run the tests in an
+Some process tests open loopback listeners, which serve documents, descriptions
+and API responses to the command under test. Most take a free port. The journey
+tests and the refusal replay use fixed ones between 19900 and 19990, so a test
+that cannot bind may have met another program there. Run the tests in an
 environment that permits loopback sockets; the tests must not silently skip
-those assertions. Nothing else uses the network; the SDK is a git dependency
-that Cargo fetches and locks.
+those assertions. Nothing else uses the network; the SDK, `openapi` and
+`openapi-client` are git dependencies that Cargo fetches and locks.
 
 After changing a dependency or `Cargo.lock`, run `python3 tools/attribution.py`
 (Python 3.11 or later) and commit `DEPENDENCIES.json` and
@@ -39,13 +41,12 @@ package whose archive lacks its own license terms fails until its upstream
 text, from the commit it was published from, is stored in
 `tools/attribution/retrieved`.
 
-The Rust command tree lives in `src/commands/`, generated from the project's
-CLI design draft and its help pages (see [the surface notes](docs/rust-command-surface.md));
-`src/commands/mod.rs`, `src/syntax.rs` (argument-only rules) and `src/main.rs`
-(the dispatch from each command to its handler) are written by hand. The frozen
-surface in `tests/fixtures/surface.json` is test evidence, not a runtime schema
-or an authority over future design: a change to the surface is a change to the
-draft, regenerated here.
+The Rust command tree and its help pages live in `src/commands/`, with
+argument-only rules in `src/syntax.rs` and the dispatch from each command to its
+handler in `src/main.rs`. [The surface notes](docs/rust-command-surface.md) say
+how to change them. The frozen surface in `tests/fixtures/surface.json` is test
+evidence, not a runtime schema or an authority over future design: change it
+with the page it records.
 
 Every command in the surface has a working handler. Add a command together with
 its handler, tests that run it as a user does, and matching documentation. Do

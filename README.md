@@ -104,9 +104,8 @@ examples and exit status. Removed commands such as `ob operation add`,
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and branching, and the
-[Rust surface notes](docs/rust-command-surface.md) for where the surface comes
-from (the project's CLI design draft and its generator), the current checks,
-and the path to handlers.
+[Rust surface notes](docs/rust-command-surface.md) for where commands and their
+help are written, and how to change them.
 
 The Go CLI released as 0.1.0 remains available from the `v0.1.0` tag and
 release. It is not maintained.

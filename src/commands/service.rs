@@ -1,4 +1,4 @@
-// Generated from the ob surface draft's help pages by gen_ob_surface.py; do not edit by hand.
+// Help pages and arguments, edited by hand; docs/rust-command-surface.md says how.
 use super::*;
 
 pub(super) fn commands() -> Vec<Command> {

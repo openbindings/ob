@@ -1,6 +1,5 @@
-// The command surface: one clap Command per page of the surface draft. The
-// family modules are generated from the draft's help pages; this module holds
-// the helpers they call and assembles the root.
+// The command surface: one clap Command per help page. The family modules hold
+// the pages; this module holds the helpers they call and assembles the root.
 mod documents;
 mod help;
 mod service;
