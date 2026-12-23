@@ -49,11 +49,11 @@ pub use diagnosed::{
     forms as mask_forms,
 };
 
-pub use exchange::RedirectConsent;
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
     dispatch_started, field_display, may_ask, observe_attempt, observe_call, unconnected,
 };
+pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;

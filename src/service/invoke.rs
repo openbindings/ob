@@ -274,7 +274,7 @@ pub(super) fn run(
                         let ended = std::future::poll_fn(|cx| {
                             std::task::Poll::Ready(std::future::Future::poll(work.as_mut(), cx))
                         }).await;
-                        if deadline.answered.get() {
+                        if deadline.answered.borrow().is_some() {
                             match ended {
                                 std::task::Poll::Ready(result) => break deadline.answer(&opts, result),
                                 std::task::Poll::Pending => continue,
@@ -747,7 +747,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         format!("the {given}deadline for the call passed{effect}"),
     );
     deadline.describe_in_flight(&mut error, Some(opts));
-    let phase = match deadline.dispatches.in_flight() {
+    let phase = match deadline.in_flight() {
         Some(flight) if flight.unsent => "connection-setup",
         Some(flight) if flight.status.is_some() => "response-body",
         Some(_) => "response-headers",
@@ -857,7 +857,7 @@ pub(crate) fn has_deadline() -> bool {
 /// sends nothing after an exchange that was cancelled.
 pub(crate) fn answered_by_deadline() {
     let _ = INVOKE_DEADLINE.try_with(|deadline| {
-        deadline.answered.set(true);
+        deadline.answered.replace(deadline.dispatches.in_flight());
         deadline.end.set(None);
     });
 }
@@ -888,8 +888,8 @@ struct Deadline {
     reading: Cell<bool>,
     read_status: Cell<Option<u16>>,
     waiting_for_lock: Cell<bool>,
-    /// The deadline passed with a complete response in hand.
-    answered: Cell<bool>,
+    /// The request whose complete response was in hand as the deadline passed.
+    answered: RefCell<Option<kinds::InFlight>>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // The outer deadline checks other bindings only if it can offer another call.
@@ -903,7 +903,7 @@ impl Deadline {
     /// lead to another request, such as a redirect, missed the deadline.
     fn answer(&self, opts: &Options<'_>, result: Result<u8>) -> Result<u8> {
         match result {
-            Err(error) if self.answered.get() && error.code == "ERR_CANCELLED" => {
+            Err(error) if self.answered.borrow().is_some() && error.code == "ERR_CANCELLED" => {
                 Err(deadline_error(opts, self))
             }
             result => result,
@@ -954,7 +954,7 @@ impl Deadline {
 
     fn describe_in_flight(&self, error: &mut Error, timed_out: Option<&Options<'_>>) {
         let kind = self.kind.borrow();
-        let (Some(kind), Some(flight)) = (kind.as_ref(), self.dispatches.in_flight()) else {
+        let (Some(kind), Some(flight)) = (kind.as_ref(), self.in_flight()) else {
             return;
         };
         let dispatch = if flight.unsent { " was not sent" } else { "" };
@@ -986,6 +986,12 @@ impl Deadline {
         }
     }
 
+    /// The request on its way, or the one the deadline let finish.
+    fn in_flight(&self) -> Option<kinds::InFlight> {
+        let answered = || self.answered.borrow().clone();
+        self.dispatches.in_flight().or_else(answered)
+    }
+
     fn new(duration: Option<Duration>) -> Self {
         Self {
             #[cfg(unix)]
@@ -1000,7 +1006,7 @@ impl Deadline {
             reading: Cell::new(false),
             read_status: Cell::new(None),
             waiting_for_lock: Cell::new(false),
-            answered: Cell::new(false),
+            answered: RefCell::default(),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
