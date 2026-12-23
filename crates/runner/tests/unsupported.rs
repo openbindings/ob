@@ -10,6 +10,7 @@ fn a_run_is_refused_before_it_starts() {
         words: &[],
         stdin: None,
         folder: folder.path(),
+        environment: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

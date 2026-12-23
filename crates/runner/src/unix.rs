@@ -98,6 +98,10 @@ impl Running {
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut command = Command::new(program.file);
         command.args(program.words).current_dir(program.folder);
+        if let Some(environment) = program.environment {
+            let variables = environment.iter().map(|(name, value)| (name, value));
+            command.env_clear().envs(variables);
+        }
         // SAFETY: between fork and exec this makes one system call. It takes
         // no lock and allocates nothing.
         unsafe { command.pre_exec(|| Ok(process::setsid().map(drop)?)) };

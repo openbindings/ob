@@ -93,6 +93,7 @@ async fn probe(
         words: &words,
         stdin: Some(stdin),
         folder: folder.path(),
+        environment: None,
     };
     run(&program, &limits).await
 }
@@ -227,12 +228,53 @@ fn no_input_is_not_an_empty_input() {
                 words: &words,
                 stdin,
                 folder: folder.path(),
+                environment: None,
             };
             let ended = run(&program, &Limits::default()).await.unwrap();
             assert_eq!(ended.stdout, expected.as_bytes());
         }
         folder.assert_gone(2);
     });
+}
+
+#[test]
+fn a_given_environment_is_all_the_program_sees() {
+    test(|| async {
+        let folder = Folder::new();
+        let given = [("ONLY", "this = one"), ("EMPTY", "")];
+        let given = given.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let mut own: Vec<_> = std::env::vars_os().collect();
+        // macOS takes these away from its own programs.
+        own.retain(|(name, _)| !name.to_string_lossy().starts_with("DYLD_"));
+        for (environment, expected) in [
+            (Some(&given[..]), b"EMPTY=\0ONLY=this = one\0".to_vec()),
+            (Some(&[][..]), Vec::new()),
+            (None, listed(own)),
+        ] {
+            let program = Program {
+                file: Path::new("/usr/bin/env"),
+                words: &words(&["-0"]),
+                stdin: None,
+                folder: folder.path(),
+                environment,
+            };
+            let ended = run(&program, &Limits::default()).await.unwrap();
+            let mut seen: Vec<_> = ended.stdout.split_inclusive(|&byte| byte == 0).collect();
+            seen.sort_unstable();
+            assert!(seen.concat() == expected, "{environment:?}");
+        }
+    });
+}
+
+/// Variables as `env -0` prints them, sorted.
+fn listed(variables: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<u8> {
+    use std::os::unix::ffi::OsStringExt;
+    let line = |(name, value): (std::ffi::OsString, std::ffi::OsString)| {
+        [name.into_vec(), b"=".into(), value.into_vec(), b"\0".into()].concat()
+    };
+    let mut lines: Vec<_> = variables.into_iter().map(line).collect();
+    lines.sort_unstable();
+    lines.concat()
 }
 
 #[test]
@@ -359,6 +401,7 @@ fn what_cannot_start_says_so() {
             words: &words,
             stdin: Some(b"input"),
             folder,
+            environment: None,
         };
         match run(&program, &Limits::default()).await {
             Err(Failure::NotStarted(why)) => why,

@@ -33,8 +33,10 @@ pub struct Program<'a> {
     /// All of its standard input. `None` gives it the null device, which a
     /// program can tell from an empty input: some then read a folder instead.
     pub stdin: Option<&'a [u8]>,
-    /// The folder it runs in. Its environment is this process's.
+    /// The folder it runs in.
     pub folder: &'a Path,
+    /// All the variables it sees. `None` gives it this process's own.
+    pub environment: Option<&'a [(String, String)]>,
 }
 
 #[derive(Clone, Copy, Debug)]
