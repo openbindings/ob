@@ -54,10 +54,13 @@ or start a service. Implementation phases will replace placeholders one job at
 a time, with real consumer tests and matching capability documentation.
 
 CI runs formatting, Clippy, tests, release builds, and release-binary smoke
-checks on Linux, macOS, and Windows. The required `ci` result fails if any
-mandatory host job fails, is cancelled, or is skipped. CI needs only this
-repository and its locked Cargo dependencies; it does not check out Go SDKs or
-trigger a project-wide integration run.
+checks on Linux, macOS, and Windows. One Ubuntu job runs
+`cargo deny check advisories`, which fails on a known vulnerability or a yanked
+version in `Cargo.lock`; `deny.toml` holds the policy. The required `ci` result
+fails if any mandatory job fails, is cancelled, or is skipped. CI needs only
+this repository, its locked Cargo dependencies and the public RustSec
+advisories; it does not check out Go SDKs or trigger a project-wide integration
+run.
 
 A test marked `#[ignore]` is opt-in, and its reason says what it needs, most
 often a loopback socket. CI runs every one on each system it compiles for,
