@@ -145,7 +145,7 @@ impl Deliver for AsTold<'_> {
             return refused(format!("{name} did not start: {}", why.as_str().unwrap()));
         }
         self.runs.borrow_mut().push(run);
-        let number = |at| Some(told(at)?.as_number()?.to_u64()?);
+        let number = |at| told(at)?.as_number()?.to_u64();
         let status = if let Some(signal) = number("/run/signal") {
             Status::Unknown(format!("was ended by signal {signal}"))
         } else if told("/run/unknown").is_some() {

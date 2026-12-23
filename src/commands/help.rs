@@ -59,6 +59,7 @@ Help topics:
   pulling-sources  Pull reports, proposals and checks
   invoking         Binding choice, value delivery, deadlines and errors
   openapi          OpenAPI credentials, servers, redirects, limits and statuses
+  programs         Calls that run a command-line tool here, and when ob asks
   kind-support     Kind descriptions and the provider chosen for each job
   delegation       Registration, jobs and provider selection
 

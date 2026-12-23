@@ -397,7 +397,7 @@ impl<P: Programs + 'static> KindDescriptor for Usage<P> {
     fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
         let summary = KindSummary::builder(KIND)
             .description(SUMMARY)
-            .supports([CHECK_SOURCE, INVOKE_BINDING])
+            .supports([INVOKE_BINDING, CHECK_SOURCE])
             .build();
         ready(
             summary
@@ -417,7 +417,7 @@ impl<P: Programs + 'static> KindDescriptor for Usage<P> {
             };
             let reads = "Reads the Usage file in the source's data and returns the source unchanged. It runs nothing and fetches nothing.";
             KindDescription::builder(KIND, SUMMARY)
-                .supports([CHECK_SOURCE, INVOKE_BINDING])
+                .supports([INVOKE_BINDING, CHECK_SOURCE])
                 .check(CheckDescription::new(reads, false)?)
                 .invoke(InvokeDescription::new(INVOKES, true)?)
                 .source_data(json(source_data()))
