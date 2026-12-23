@@ -5,7 +5,7 @@
 //! statuses is that command's. Help and refusals are given here, and need no
 //! more than the document.
 use super::{
-    Registration, Store,
+    Registration, Store, argument, bundled,
     commands::leads,
     exactly,
     exposure::{Address, Exposure as Exposed},
@@ -76,6 +76,21 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     let asked = match find(&all, named) {
         Found::Nothing => {
             let advised = |(words, _): &(&str, _)| words.split(' ').next() == Some(first);
+            // Its record may be gone, or may never have been there.
+            if !known(first)
+                && let Some((bundled, path)) = bundled::leading(named)
+            {
+                let mut message = format!(
+                    "ob has no {path} command. {} comes with ob and starts with one",
+                    argument(bundled.name)
+                );
+                if let Some(unread) = unread {
+                    message.push_str(&format!(". Of those registered, {unread}"));
+                }
+                let hint = format!("ob runtime restore {} brings it back", bundled.name);
+                let usage = refused(message, hint);
+                return Words::Refused { usage, invoke };
+            }
             return match unread {
                 // A command ob gained since may be an application's here.
                 Some(unread) if !paths::kept(first) && !crate::REMOVED.iter().any(advised) => {

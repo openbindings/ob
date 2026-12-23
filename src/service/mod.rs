@@ -430,6 +430,13 @@ fn carrier(raw: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A yes to a question at a terminal. No other answer is one.
+pub(crate) fn ask(question: &str) -> std::result::Result<bool, Problem> {
+    let answer =
+        runtime().and_then(|runtime| runtime.block_on(prompt::confirm(question, false, "")));
+    answer.map_err(|error| Problem::new(Status::Trouble, "", error.message))
+}
+
 /// Remove what is stored under a document, for its `sources` and for any
 /// other, and count them. `document` is the store's key for it.
 pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<usize, Problem> {
