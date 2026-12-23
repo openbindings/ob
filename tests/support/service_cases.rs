@@ -1542,8 +1542,6 @@ fn a_record_a_newer_ob_wrote_is_left_alone() {
     let mut lacking = newer.clone();
     lacking.as_object_mut().unwrap().remove("context");
     let hint = "use the ob that wrote it, or update this one";
-    let cause = format!("{shown} was written by a newer ob");
-    let named = format!("cannot read the context stored for tasks.obi.json httpApi: {cause}");
     for (bytes, known, removable) in [
         (newer.to_string(), true, true),
         (lacking.to_string(), true, true),
@@ -1551,6 +1549,12 @@ fn a_record_a_newer_ob_wrote_is_left_alone() {
         ("ob:another-store:1\n".into(), false, false),
     ] {
         fs::write(&record, &bytes).unwrap();
+        let cause = if removable {
+            format!("{shown} was written by a newer ob")
+        } else {
+            format!("{shown} marks a record in a credential store this ob does not know")
+        };
+        let named = format!("cannot read the context stored for tasks.obi.json httpApi: {cause}");
         let one = d.run(&["context", "list", "tasks.obi.json", "httpApi"], "");
         assert_eq!((one.code, one.out.lines().count()), (0, 1), "{}", one.out);
         assert_eq!(one.err, format!("warning: {named}; {hint}\n"));

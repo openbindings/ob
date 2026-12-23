@@ -24,6 +24,9 @@ pub(crate) mod windows;
 /// without one as that. Raise it with any change to a record, an added member
 /// included: an older ob then leaves the record alone, where it would
 /// otherwise misread it, or drop what it does not know at its next write.
+/// That holds only while `version` stays a member of the record's outermost
+/// JSON object, on the first line of a record that a document follows, and the
+/// record stays within the size limits that this ob reads.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RecordVersion;
 impl RecordVersion {

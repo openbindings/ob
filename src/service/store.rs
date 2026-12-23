@@ -204,8 +204,9 @@ impl Place {
 enum Unread {
     /// ob cannot read this one, whatever else is stored.
     Record(Unreadable),
-    /// A newer ob wrote this one, so this ob leaves it as it is: it neither
-    /// writes over it nor says to remove it.
+    /// A newer ob wrote this one, or it is in a credential store this ob does
+    /// not know, so this ob leaves it as it is: it neither writes over it nor
+    /// says to remove it.
     Newer(Unreadable),
     /// The store refused, or failed: another read of it would too.
     Store(Error),
@@ -764,7 +765,16 @@ impl Store {
         let place = self.place(id, Backend::Files);
         let Some(backend) = Backend::from_marker(bytes) else {
             if Backend::marks(bytes) {
-                return Err(place.newer());
+                // A newer ob's, or another system's, such as Linux's on a
+                // Mac: its secret is there, so the marker stays.
+                let shown = text::visible(&place.path.to_string_lossy()).into_owned();
+                return Err(Unread::Newer(Unreadable {
+                    path: place.path,
+                    cause: format!(
+                        "{shown} marks a record in a credential store this ob does not know"
+                    ),
+                    repair: Some(crate::storage::NEWER_HINT.into()),
+                }));
             }
             return Err(place.damaged().into());
         };
@@ -2396,10 +2406,12 @@ mod records {
             let mut left = |what: &str, message: Option<String>| {
                 checked += 1;
                 let message = message.unwrap_or_else(|| panic!("{what} was done over {bytes}"));
-                assert!(
-                    message.contains("was written by a newer ob"),
-                    "{what}: {message}"
-                );
+                let cause = if bytes.starts_with("ob:") {
+                    "marks a record in a credential store this ob does not know"
+                } else {
+                    "was written by a newer ob"
+                };
+                assert!(message.contains(cause), "{what}: {message}");
                 assert!(fs::read_to_string(&file).unwrap() == bytes, "{what}");
             };
             fs::write(&file, &bytes).unwrap();
