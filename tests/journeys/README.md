@@ -8,13 +8,13 @@ The adoption loop still runs for discovery. Live publisher availability, changes
 
 ## Run
 
-From the repository root, on a host that permits loopback sockets, run the native CI step.
+From the repository root, on a host that permits loopback sockets, run the journeys on their own.
 
 ```sh
 cargo test --locked --test journeys -- --ignored --skip known_failure_ --test-threads=4 --nocapture
 ```
 
-The output lists the checked method and path at each numbered origin for each journey. The recorder compares the complete request target, including its encoded query. The printed summary drops the query. The limit of four test threads keeps the large inputs from competing with every other journey at once. On macOS the warm debug run checks 203 requests across 57 journeys in about 21 seconds. CI runs this one integration target on Linux, macOS and Windows. Unix also runs the repository's Python pseudo-terminal driver for the human prompts. All three hosts exercise the unattended caller.
+The output lists the checked method and path at each numbered origin for each journey. The recorder compares the complete request target, including its encoded query. The printed summary drops the query. The limit of four test threads keeps the large inputs from competing with every other journey at once. On macOS the warm debug run checks 203 requests across 57 journeys in about 21 seconds. CI runs the journeys with every other opt-in test on Linux, macOS and Windows. Unix also runs the repository's Python pseudo-terminal driver for the human prompts. All three hosts exercise the unattended caller.
 
 For an adoption-round replay, set `OB_JOURNEYS_BIN` to the executable to test. Relative paths resolve from the launch directory before the child changes directory. For example, after building a release binary with Cargo's default target directory, run the following on Unix.
 
@@ -22,7 +22,7 @@ For an adoption-round replay, set `OB_JOURNEYS_BIN` to the executable to test. R
 OB_JOURNEYS_BIN=target/release/ob cargo test --locked --test journeys -- --ignored --skip known_failure_ --test-threads=4 --nocapture
 ```
 
-In PowerShell, set `$env:OB_JOURNEYS_BIN = (Resolve-Path 'target/release/ob.exe').Path` and run the CI command. Each child gets its own journey's temporary working directory and `OB_CONFIG_DIR`. That selects the file credential store. A loopback recorder also stands in for environment proxies. A proxied request to a local service will have the wrong request target or reach the wrong recorder.
+In PowerShell, set `$env:OB_JOURNEYS_BIN = (Resolve-Path 'target/release/ob.exe').Path` and run the first command. Each child gets its own journey's temporary working directory and `OB_CONFIG_DIR`. That selects the file credential store. A loopback recorder also stands in for environment proxies. A proxied request to a local service will have the wrong request target or reach the wrong recorder.
 
 ## Extend the suite
 
