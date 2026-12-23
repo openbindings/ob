@@ -242,6 +242,7 @@ async fn a_dropped_call_is_stopped(bench: &impl Bench) {
         }
     }
     let ticks = record.size("ticks");
+    assert!(ticks < 3000, "the drop waited for it to end by itself");
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(record.size("ticks"), ticks, "it went on after the drop");
     assert_eq!(record.starts(), 1);

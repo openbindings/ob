@@ -21,6 +21,8 @@ pub struct Process<A> {
 /// The program that a run is about to start, exactly.
 #[derive(Clone, Copy, Debug)]
 pub struct Start<'a> {
+    /// The tool's name, which can differ from that of the file.
+    pub name: &'a str,
     pub file: &'a Path,
     pub words: &'a [String],
     pub input: Option<&'a [u8]>,
@@ -32,6 +34,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
         let (file, folder) = self.place(&run)?;
         let start = Start {
+            name: &run.tool.name,
             file: &file,
             words: &run.words,
             input: run.input.as_deref(),
