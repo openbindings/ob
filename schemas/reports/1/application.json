@@ -44,18 +44,26 @@
           }
         },
         "origin": {
-          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, or unknown, as for standard input.",
+          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, or piped, for standard input or a device.",
           "type": "object",
           "properties": {
             "type": {
               "enum": [
                 "file",
                 "url",
-                "unknown"
+                "piped"
               ]
             },
             "location": {
               "type": "string"
+            },
+            "servedBy": {
+              "description": "For a URL, the one that answered, where a redirect led to another. It has no credentials, query or fragment.",
+              "type": "string"
+            },
+            "shortened": {
+              "description": "Whether the URL had a query, which location leaves out.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -64,7 +72,7 @@
           "if": {
             "properties": {
               "type": {
-                "const": "unknown"
+                "const": "piped"
               }
             }
           },

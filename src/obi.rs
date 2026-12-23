@@ -27,9 +27,9 @@ pub(crate) struct Loaded {
     /// --at), where its text lies there: its places are the file's
     /// ([`Loaded::place`]).
     pub(crate) within: Option<crate::findings::Within>,
-    /// For a registered application's document, where it came from when it
-    /// was registered ([applications::origin]).
-    pub(crate) saved: Option<Origin>,
+    /// Where the document came from, for one read from a URL and for a
+    /// registered application's ([applications::origin]).
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Loaded {
@@ -233,7 +233,7 @@ pub(crate) struct Versioned {
     pub(crate) text: Arc<[u8]>,
     pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
     /// As in [Loaded].
-    pub(crate) saved: Option<Origin>,
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Versioned {
@@ -242,7 +242,7 @@ impl Versioned {
         Self {
             text: bytes.into(),
             validation,
-            saved: None,
+            origin: None,
         }
     }
 
@@ -257,7 +257,7 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
     if is_application(argument) {
         let (bytes, origin) = applications::document(argument)?;
         return Ok(Versioned {
-            saved: Some(origin),
+            origin: Some(origin),
             ..Versioned::from_bytes(bytes)
         });
     }
@@ -310,9 +310,9 @@ impl<'a> Reader<'a> {
             self.warnings.warn(warning);
         }
         Ok(Versioned {
+            origin: Some(applications::served(argument, served.redirected.as_deref())),
             text: served.bytes,
             validation: served.validation,
-            saved: None,
         })
     }
 
@@ -377,7 +377,7 @@ pub(crate) fn judge(argument: &str, read: Versioned) -> Result<Loaded, Problem> 
             text: read.text,
             validation,
             within: None,
-            saved: read.saved,
+            origin: read.origin,
         }),
         Err(refusal) => Err(unsupported(&text::name(&name), &refusal)),
     }

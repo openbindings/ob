@@ -137,7 +137,7 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> R
     let refused = |message: String| Problem::new(Status::Refused, CODE, message);
     Err(match first {
         Conflict::Reserved(path) => refused(format!(
-            "{path} cannot lead to an application: ob {} is a command of ob",
+            "{path} cannot lead to an application: ob keeps the word {} for itself",
             path.words()[0]
         ))
         .hint("--at takes a path that starts with another word".into()),
@@ -422,10 +422,22 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
 }
 fn shown(origin: &Origin) -> String {
     match origin {
-        Origin::File { location } | Origin::Url { location } => {
-            text::visible(location).into_owned()
+        Origin::File { location } => text::visible(location).into_owned(),
+        Origin::Url {
+            location,
+            served_by,
+            shortened,
+        } => {
+            let mut shown = text::visible(location).into_owned();
+            if *shortened {
+                shown.push_str(" (its query is left out)");
+            }
+            if let Some(served_by) = served_by {
+                shown.push_str(&format!(", served by {}", text::visible(served_by)));
+            }
+            shown
         }
-        Origin::Unknown => "(unknown)".into(),
+        Origin::Piped => "a pipe".into(),
     }
 }
 fn report(facts: &Facts) -> Json {
@@ -437,11 +449,24 @@ fn report(facts: &Facts) -> Json {
             ("type", Json::string("file")),
             ("location", Json::string(location)),
         ],
-        Origin::Url { location } => vec![
-            ("type", Json::string("url")),
-            ("location", Json::string(location)),
-        ],
-        Origin::Unknown => vec![("type", Json::string("unknown"))],
+        Origin::Url {
+            location,
+            served_by,
+            shortened,
+        } => {
+            let mut origin = vec![
+                ("type", Json::string("url")),
+                ("location", Json::string(location)),
+            ];
+            if let Some(served_by) = served_by {
+                origin.push(("servedBy", Json::string(served_by)));
+            }
+            if *shortened {
+                origin.push(("shortened", Json::Bool(true)));
+            }
+            origin
+        }
+        Origin::Piped => vec![("type", Json::string("piped"))],
     };
     Json::Object(vec![
         ("name", Json::string(&registration.name)),

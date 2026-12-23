@@ -598,7 +598,7 @@ mod tests {
                 .map(|path| serde_json::json!({"address": path.split(' ').collect::<Vec<_>>()}))
                 .collect();
             serde_json::from_value(serde_json::json!({
-                "id": name, "name": name, "claims": {}, "origin": {"type": "unknown"},
+                "id": name, "name": name, "claims": {}, "origin": {"type": "piped"},
                 "digest": "", "registered": "", "exposures": exposures
             }))
             .unwrap()
