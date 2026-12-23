@@ -20,7 +20,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -45,10 +45,19 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test binary runs, so one that fails hides no other's failures.
       - run: cargo test --locked --no-fail-fast
-      - name: Replay OpenAPI transport on loopback
-        run: cargo test --locked --test openapi_r3 -- --ignored --test-threads=1
-      - name: Replay CLI journeys on loopback
-        run: cargo test --locked --test journeys -- --ignored --skip known_failure_ --test-threads=4 --nocapture
+      # Every opt-in (#[ignore]) test runs here, on each system it compiles for,
+      # with the build the step above made. A new one in any target or crate
+      # joins by itself. Only these are left out, by name:
+      # - known_failure_*, the prefix for a test expected to fail. None today.
+      # - native_credential_store_writes_replaces_and_removes_a_disposable_record,
+      #   which needs a disposable account with an unlocked native credential
+      #   store. Run it by hand.
+      - name: Run every opt-in test on loopback
+        run: >-
+          cargo test --locked --workspace --no-fail-fast --
+          --ignored --test-threads=4 --nocapture
+          --skip known_failure_
+          --skip native_credential_store_writes_replaces_and_removes_a_disposable_record
       - run: cargo build --locked --release
       # The catalog includes Darwin Keychain diagnostics, POSIX PTYs and file modes.
       - name: Replay the refusal catalog against the release binary

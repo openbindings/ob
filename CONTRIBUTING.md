@@ -59,6 +59,16 @@ mandatory host job fails, is cancelled, or is skipped. CI needs only this
 repository and its locked Cargo dependencies; it does not check out Go SDKs or
 trigger a project-wide integration run.
 
+A test marked `#[ignore]` is opt-in, and its reason says what it needs, most
+often a loopback socket. CI runs every one on each system it compiles for,
+except those its "Run every opt-in test on loopback" step names with the reason
+they stay out. A new one needs no change there. One test writes to the real
+credential store, so skip it here too:
+
+```sh
+cargo test --locked -- --ignored --skip native_credential_store_ --test-threads=4
+```
+
 ## Architecture and releases
 
 The CLI does not include a terminal UI (TUI). Terminal commands remain native
