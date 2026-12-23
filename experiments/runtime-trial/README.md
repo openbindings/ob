@@ -1,16 +1,22 @@
-# Runtime trial: inert 33-path overlay and the third-text supplier test (AC-14)
+# Runtime trial: inert 35-path overlay with wider tests of the input detail (AC-14)
 
-**Status:** guide for a local, inert candidate, under the full release hold. The candidate adds one
-test, the **third-text test**, to `tests/pair_installed.rs`. The paths stay at 33.
+**Status:** guide for a proposed local, inert candidate, under the full release hold. The candidate
+adds two test files, `tests/trial_alternatives.rs` and `tests/trial_member_names.rs`, and updates
+`tests/trial_locations.rs`. The paths go from 33 to 35.
 
-**One complete run of this candidate is recorded, in `pub240.log`.** It passed 26 tests in the
-ordinary build, 78 in the enabled build and 23 comparisons, with strict lint in both builds. The two
-group tests in `src/groups_trial/mod.rs`, which cover the lifecycle of a registration and of a host,
-then passed separately. The log names no commit and does not show section 1's preparation, so no
-commit of this candidate is recorded as checked.
+**The 35-path overlay has one complete run, in `activate275.log`.** It passed 26 tests in the ordinary
+build, 89 in the enabled build and 23 comparisons, with strict lint in both builds. The two group tests
+in `src/groups_trial/mod.rs`, which cover the lifecycle of a registration and of a host, then passed
+separately. Section 3 has the counts and limits.
 
-**Earlier records are of earlier files.** `state214.log` is the complete run of the previous overlay,
-with 77 tests in the enabled build. `post218.log` records the preparation of a commit with those
+**That run tested an archive plus this candidate, not a commit.** The archive is of commit
+`d0a3fbd2720b3f328f3a7bcfbce5a5f96837978c`. Five files were then put on top: the three test files, the
+manifest and this guide. `d0a3fbd` alone is not the tested tree, and no commit that contains the
+candidate is recorded.
+
+**Older records are of older files.** `pub240.log` is the complete run of the 33-path overlay before
+this one, with 78 tests in the enabled build. `state214.log` is the complete run of the 33-path overlay before
+the third-text test, with 77 tests in the enabled build. `post218.log` records the preparation of a commit with those
 files and ran no tests. `pub233.log` is a partial run from before the new test was formatted.
 
 G2 is still open, and so are both adoption decisions: nothing here settles any of them. This is
@@ -23,16 +29,62 @@ a compiler flag.
 | File | Contents |
 | --- | --- |
 | `hook.patch` | Unchanged. Edits to `Cargo.toml` (declares the `ob_runtime_trial` cfg) and `src/main.rs` (two gated modules and their dispatch), for base `809d6b4` |
-| `overlay/` | 33 new files: the 32 earlier paths, five of them edited since, and one more test file |
-| `MANIFEST.txt` | The paths of those 33 files, relative to the `ob` root |
+| `overlay/` | 35 new files: the 33 earlier paths, with `trial_locations.rs` updated, and two more test files |
+| `MANIFEST.txt` | The paths of those 35 files, relative to the `ob` root |
 
 The patch changes no dependency and does not touch `Cargo.lock`.
 
 ## What this candidate changes
 
-One overlay file is replaced: `overlay/tests/pair_installed.rs`. It goes from 3 tests to 4. Apart from
-the new test, only one import and one sentence of the header comment change. The manifest, the patch,
-the other 32 files and the dependencies stay as they are.
+Only tests change. All three files test the optional path and keyword detail described below:
+
+| File in `overlay/tests/` | Change | Tests |
+| --- | --- | --- |
+| `trial_alternatives.rs` | **New.** Failures of `anyOf` and `oneOf`, and a whole value of the wrong type | 5 |
+| `trial_locations.rs` | **Updated.** Adds several faults in one input and missing members, and is stricter | 6, was 3 |
+| `trial_member_names.rs` | **New.** Faults under names with non-ASCII letters, `/` and `~` | 3 |
+
+The manifest gains the two new paths. The patch, the other 32 files, the source of the trial and the
+dependencies stay as they are.
+
+`activate275.log` gives these SHA-256 hashes for the candidate's files, apart from this guide. **The
+overlay and manifest must match them:**
+
+| File | SHA-256 |
+| --- | --- |
+| `trial_alternatives.rs` | `b45d9ec99d3dc22f20fd7cfd8bdbd07ccf69c645a44cf5511a47e9c05ce2633c` |
+| `trial_locations.rs`, formatted | `98d0928078087698e457d52bb0b4c77352951a145051ce328aa9e338f0acb30b` |
+| `trial_member_names.rs` | `ea5a7815b678422af3a0ecca924983042d7acbdf99cc8ad9c039355d7c444374` |
+| `MANIFEST.txt` | `ca65dcd4acf21ccdc564a67775986b0eccd28506343e87c4055731e658b0a9f8` |
+
+**Two files of the earlier `detailrun270.log` must not be used:**
+
+| File | SHA-256 | Why not |
+| --- | --- | --- |
+| `trial_locations.rs`, not formatted | `c85e60eb765e66c4e59c4dd39bf476e374725544a1c330f2b78dd4a3c918517f` | It fails `cargo fmt --check`, so `check.sh` stops before any test |
+| `pair_installed.rs`, 7 tests | `c474d8f03653e36493b687cbba758028c2d2a4cb36881c4a808ab153e5d3e636` | The overlay keeps its own file, with 4 tests |
+
+### What the 14 tests check
+
+Each fault is given to `ob validate -F json` and to the trial, with the detail on and off:
+
+- **`trial_locations`:** two faults in one input each get one line of their own, and a missing member
+  is located at the object that lacks it. The general sentence must come first, and the exit status
+  must be 2. With the variable unset, empty, `0` or `true`, only the general sentence appears.
+- **`trial_alternatives`:** the trial gives the path and keyword that `ob validate` reports. Only
+  `ob validate` says that they come from one of several alternatives, or which ones matched.
+- **`trial_member_names`:** both give the same path for `straße` and for `in/out~`, which is written
+  `in~1out~0`. Only `ob validate` gives a line, column and offset.
+
+Each file also has a control whose valid input must be answered. **A pass does not close G2.** It
+records what the detail says and what it leaves out.
+
+## Earlier change: the third-text test
+
+This change is already in the overlay that `pub240.log` covers. One overlay file was replaced:
+`overlay/tests/pair_installed.rs`. It went from 3 tests to 4. Apart from the new test, only one import
+and one sentence of the header comment changed. The manifest, the patch, the other 32 files and the
+dependencies stayed as they were.
 
 The new test is `an_installed_third_text_without_its_new_supplier_stops_before_any_call`:
 
@@ -57,9 +109,9 @@ These SHA-256 hashes tell the versions of the file apart. The current file must 
 
 | Version | Tests | SHA-256 |
 | --- | --- | --- |
-| Previous overlay (`state214.log`, `post218.log`) | 3 | `232b15920d6b07f57af88c70b3fae3dad81d1f3e29d172ea36d13a966442060b` |
+| Before the third-text test (`state214.log`, `post218.log`) | 3 | `232b15920d6b07f57af88c70b3fae3dad81d1f3e29d172ea36d13a966442060b` |
 | Before formatting (`pub233.log`) | 4 | `d846a37d32ca114175438e3b3d72935803144477b0df4c3295fb82803be3b96a` |
-| Formatted, current (`pub240.log`) | 4 | `0e85a13e17bd66bad53209ecf6039068cfeb37c6997e0f1e77bf0d7a16502c2e` |
+| Formatted, current (`pub240.log`, `activate275.log`) | 4 | `0e85a13e17bd66bad53209ecf6039068cfeb37c6997e0f1e77bf0d7a16502c2e` |
 
 ## Earlier change: the two group tests
 
@@ -132,17 +184,18 @@ too new, 2 against 1. An old revision against a newer one is new coverage.
 ## What the 33-path follow-up changed
 
 This earlier change is also in `overlay/`, and `replay180.log` and `state214.log` cover it. It touched
-exactly four overlay files. The newer `mod.rs` and `pair_installed.rs` above are the fifth and sixth
-differences from the 32-path overlay. The other 27 files stay as they were.
+exactly four overlay files. The newer `mod.rs` and `pair_installed.rs` above were the fifth and sixth
+differences from the 32-path overlay. The other 27 files stayed as they were. The 35-path candidate
+then updates `trial_locations.rs` and adds two files.
 
 | File | Change |
 | --- | --- |
 | `src/groups_trial/invoke.rs` | Can add the path and keyword of a failing JSON input, only when asked |
-| `tests/trial_locations.rs` | **New.** 3 tests of that detail, on and off |
+| `tests/trial_locations.rs` | **New then.** 3 tests of that detail, on and off. It now has 6 |
 | `tests/location_comparison.rs` | Clears the variable for each `ob` it runs. Its expectations are the same |
 | `tests/same_sdk.rs` | Clears the variable for each `ob` it runs. Its expectations are the same |
 
-The manifest gains one line, `tests/trial_locations.rs`, at the end. The G1 edits in
+The manifest gained one line, `tests/trial_locations.rs`, then at the end. The G1 edits in
 `src/runtime_trial/host.rs`, `src/runtime_trial/mod.rs` and `src/groups_trial/invoke.rs` are
 already in the 32-path overlay and must stay.
 
@@ -154,8 +207,8 @@ already in the 32-path overlay and must stay.
 | `ob validate` | Exits 4 and says there is no verdict | Exits 1 and gives the location and keyword |
 | Trial at `4255c1d` | Exits 2 and wrongly says the value does not satisfy its schema | Exits 2 with one sentence that is the same for every fault |
 | Trial at 32 paths | Says it could not be decided. Still exits 2 and refuses the value | The same as at `4255c1d` |
-| Trial at 33 paths, by default | The same as at 32 paths | **The same as at 32 paths** |
-| Trial at 33 paths, with detail on | The same as at 32 paths | Adds the path and keyword under the same sentence. Still exits 2 |
+| Trial at 33 and 35 paths, by default | The same as at 32 paths | **The same as at 32 paths** |
+| Trial at 33 and 35 paths, with detail on | The same as at 32 paths | Adds the path and keyword under the same sentence. Still exits 2 |
 
 The detail is trial instrumentation. **It is not parity with `ob validate`, and it does not
 close G2.**
@@ -186,13 +239,14 @@ Its limits, read from the source unless a test is named:
   `--runtime-trial` get no detail.
 - **Path and keyword only.** There is no line, column, offset or message. Those messages can
   repeat input values, so they are left out. A path still shows member names from the input.
-- **A missing member is not named.** `{}` gives `at /: required`.
-- **The root is shown as `/`.** `ob validate -F json` gives `""`. A member named `""` also has
-  the path `/`, so the two look alike.
+- **A missing member is not named.** `{}` gives `at /: required`. `trial_locations` tests a missing
+  member at the root and in a nested object.
+- **The root is shown as `/`.** `ob validate -F json` gives `""`. `trial_alternatives` tests both. A
+  member named `""` also has the path `/`, so the two look alike; no test covers that.
 - **The keyword is not always the JSON `code`.** Under some `false` schemas, such as
   `"items": false`, the keyword is `items` where the code is `falseSchema`.
-- **`anyOf` and `oneOf` can mislead.** Only one alternative's problems are listed, without
-  saying so.
+- **`anyOf` and `oneOf` can mislead.** When no alternative matches, only one alternative's problems
+  are listed, without saying so. `trial_alternatives` tests this.
 - **Long lists are cut.** Up to 11 problems are all shown; beyond that, 10 and a count. The
   length of a line has no limit.
 - **It comes from a second check.** The refusal uses the SDK's `evaluate` and the detail uses
@@ -205,23 +259,25 @@ Never apply the trial to a working checkout. Set these four values: three absolu
 paths and a commit ID.
 
 - `REPO` is the root of the `ob` repository.
-- `COMMIT` is the ID of a local commit that contains the updated 33-path overlay and the matching
-  manifest. This guide names none, because no commit of this candidate is recorded. The block below
-  refuses the 28-path checkpoint `4255c1d`, any 32-path commit, and a 33-path commit that lacks
-  either group test or the third-text test. That includes the commit in `post218.log`. Do not use a
-  branch name or `HEAD`, because those move.
+- `COMMIT` is the ID of a local commit that contains the 35-path overlay and the matching manifest.
+  This guide names none, because no commit of this candidate is recorded. **Do not use `d0a3fbd`:** it
+  lacks the candidate's five files. The block below refuses the
+  28-path checkpoint `4255c1d` and any 32-path or 33-path commit, including the one in `post218.log`.
+  It also refuses a 35-path commit with the old `trial_locations.rs`, with the 7-test
+  `pair_installed.rs`, or without either group test or the third-text test. Do not use a branch name
+  or `HEAD`, because those move.
 - `WORKSPACE` is the directory that contains `tools/scratch_build.py`.
 - `WORK` must not exist yet. Put it in your workspace's scratch area.
 
 ```sh
 export REPO=/abs/path/to/ob
-export COMMIT=the-33-path-commit
+export COMMIT=the-35-path-commit
 export WORKSPACE=/abs/path/to/workspace
 export WORK="$WORKSPACE/scratch/new-directory"
 ```
 
 This block unpacks the commit, then applies only the patch and the overlay. You can paste it
-into an interactive zsh. Continue only if it prints `prepared 33 paths`.
+into an interactive zsh. Continue only if it prints `prepared 35 paths`.
 
 ```sh
 bash -eu <<'EOF'
@@ -238,19 +294,23 @@ git add -Af .
 
 trial=experiments/runtime-trial
 
-# This must be the 33-path follow-up, not the 32-path overlay or the 28-path checkpoint.
+# This must be the 35-path overlay, not a 33-path or 32-path one or the 28-path checkpoint.
 paths=$(grep -c . "$trial/MANIFEST.txt")
-test "$paths" -eq 33 || { echo "not the 33-path follow-up: $paths manifest paths"; exit 1; }
+test "$paths" -eq 35 || { echo "not the 35-path overlay: $paths manifest paths"; exit 1; }
 # The G1 edit, in three files.
 for file in runtime_trial/host.rs runtime_trial/mod.rs groups_trial/invoke.rs; do
   grep -q InputUndecided "$trial/overlay/src/$file" || { echo "no G1 edit: $file"; exit 1; }
 done
-# The location change, in four files.
+# The location change, in four files, and the two test files added at 35 paths.
 for file in src/groups_trial/invoke.rs tests/same_sdk.rs tests/location_comparison.rs \
-  tests/trial_locations.rs; do
+  tests/trial_locations.rs tests/trial_alternatives.rs tests/trial_member_names.rs; do
   grep -q OB_GROUPS_TRIAL_INPUT_DETAIL "$trial/overlay/$file" ||
     { echo "no location change: $file"; exit 1; }
 done
+# The updated trial_locations, not the one with 3 tests.
+name=two_faults_of_different_kinds_are_both_located
+grep -q "fn $name()" "$trial/overlay/tests/trial_locations.rs" ||
+  { echo "old trial_locations: no $name"; exit 1; }
 # The two group tests, in one file.
 for name in a_stale_copy_does_not_replace_a_newer_revision \
   a_live_host_adds_one_group_and_keeps_it_through_two_refusals; do
@@ -261,6 +321,11 @@ done
 name=an_installed_third_text_without_its_new_supplier_stops_before_any_call
 grep -q "fn $name()" "$trial/overlay/tests/pair_installed.rs" ||
   { echo "no third-text test: $name"; exit 1; }
+# The 7-test pair_installed is not part of this overlay.
+name=a_links_key_and_not_the_check_decides_whether_a_supplier_is_used
+if grep -q "fn $name()" "$trial/overlay/tests/pair_installed.rs"; then
+  echo "wrong pair_installed: it has $name"; exit 1
+fi
 
 while IFS= read -r file; do
   if [ -e "$file" ] || [ -L "$file" ]; then echo "collision: $file"; exit 1; fi
@@ -281,7 +346,24 @@ EOF
 Keep the `git init`. Without it, `git apply` inside another repository can skip every path
 and still succeed.
 
-**Recorded so far, for earlier overlays only:**
+**Recorded for the 35-path overlay:**
+
+- `prepare.sh` is this block with one addition. After it unpacks `COMMIT`, it copies in the three test
+  files and the guide, and rebuilds the manifest from the overlay's sorted paths. It also expects `WORK`
+  to exist already. Its checks, including those for the third-text test and the 35-path files, are the
+  same as here. It takes `COMMIT` from the environment.
+- `preparation.log` is the recorded output of `prepare.sh`: one line, `prepared 35 paths`. The script
+  prints it only after all its checks pass. The line gives no commit ID, script name or directory, so
+  its links to `prepare.sh` and `d0a3fbd` are inferred. The manifest that `prepare.sh` checks is the
+  one it has just rebuilt, not one read from a commit.
+- `reapply.log` starts with the full ID of `d0a3fbd`. It says: "Exact inert trial directory
+  matches tested copy after applying the five-file candidate to the archive." That covers
+  `experiments/runtime-trial/` only, with this guide as it was before this update.
+
+**This block has no recorded run as written, from a commit that already has the 35 paths.** Run it whole
+once such a commit exists.
+
+**Recorded for earlier overlays:**
 
 - `apply180.sh` holds this block from `cd "$WORK/ob"` onward, without the checks for the group tests
   and the third-text test. It was run on an archived copy of an uncommitted candidate, before the run
@@ -290,11 +372,15 @@ and still succeed.
   It also says that the complete activated archive matches the candidate. It does not show the
   commands, so it does not say which version of this block was run.
 
-The check for the third-text test has no recorded run: `pub240.sh` starts from a tree that was already
-prepared. Run the whole block once a commit of this candidate exists.
+The last check also compares order. The manifest must end with these four lines, and the 31 lines
+before them keep their order:
 
-The last check also compares order. In the manifest, `tests/trial_locations.rs` is the last
-line, after `tests/toolkit_recovery.rs`. The other 32 lines keep their order.
+```text
+tests/toolkit_recovery.rs
+tests/trial_alternatives.rs
+tests/trial_locations.rs
+tests/trial_member_names.rs
+```
 
 ## 2. Run the checks offline
 
@@ -311,7 +397,7 @@ cat > "$WORK/check.sh" <<'EOF'
 set -eu
 : "${CARGO_TARGET_DIR:?run this under the scratch wrapper}"
 test -z "${CARGO_ENCODED_RUSTFLAGS:-}"    # it would override RUSTFLAGS
-unset OB_GROUPS_TRIAL_INPUT_DETAIL        # trial_locations sets it for its own runs
+unset OB_GROUPS_TRIAL_INPUT_DETAIL        # the trial_* tests set it for their own runs
 cd "$WORK/ob"
 cargo fmt --all -- --check
 failed=0
@@ -350,11 +436,16 @@ for mode in ordinary enabled; do
     # From the 32-path overlay: G1, G1, G2, and ordinary validation beside groups.
     cargo test --offline --locked --test no_verdict --test runtime_undecided \
       --test location_comparison --test ordinary_names --no-fail-fast || failed=1
-    # The 33rd path: the optional G2 detail. Without the flag this file has 0 tests.
-    listed=$(cargo test --offline --locked --test trial_locations -- --list |
-      grep -c ': test$') || true
-    test "$listed" -eq 3 || { echo "trial_locations has $listed tests, not 3"; failed=1; }
-    cargo test --offline --locked --test trial_locations || failed=1
+    # The optional G2 detail, in three files. Without the flag each has 0 tests.
+    for expected in trial_alternatives:5 trial_locations:6 trial_member_names:3; do
+      name=${expected%:*}
+      count=${expected#*:}
+      listed=$(cargo test --offline --locked --test "$name" -- --list |
+        grep -c ': test$') || true
+      test "$listed" -eq "$count" ||
+        { echo "$name has $listed tests, not $count"; failed=1; }
+      cargo test --offline --locked --test "$name" || failed=1
+    done
     python3 -I -B compare_modes.py "$CARGO_TARGET_DIR/debug/ordinary/ob" \
       "$CARGO_TARGET_DIR/debug/enabled/ob" "$WORK/modes" || failed=1
   fi
@@ -362,7 +453,8 @@ for mode in ordinary enabled; do
     --test groups_trial --test named_validation --test groups_validate \
     --test project_api --test toolkit_recovery --test pair_installed \
     --test no_verdict --test runtime_undecided --test location_comparison \
-    --test ordinary_names --test trial_locations -- -D warnings || failed=1
+    --test ordinary_names --test trial_alternatives --test trial_locations \
+    --test trial_member_names -- -D warnings || failed=1
 done
 exit "$failed"
 EOF
@@ -391,8 +483,8 @@ echo "exit $?"
 
 `check.sh` does not select the group tests. Its `commands::tests::` step only compiles them, in the
 enabled build. Run this block after the one above has finished, in the same shell. The last part of
-`pub240.log` shows the output to expect, `1 passed` for each test. `pub240.sh` got it from a script
-named `units.sh`, but that copy is not kept with the log.
+`activate275.log` shows the output to expect, `1 passed` for each test. The `units.sh` kept with that log
+has the same commands as this block.
 
 ```sh
 cat > "$WORK/units.sh" <<'EOF'
@@ -429,13 +521,68 @@ killed can leave it there.
 ## 3. Check the counts, not just exit 0
 
 A filter that matches nothing still passes. So does an added test built without the flag, which
-has 0 tests. The scripts check this only for `trial_locations` and the two group tests; check the
-other counts yourself.
+has 0 tests. The scripts check this only for the three `trial_*` files and the two group tests; check
+the other counts yourself.
 
-### Recorded: the complete run of this candidate
+### Recorded: the complete run of the 35-path overlay
 
-`pub240.log` covers all 33 files, with the formatted `pair_installed.rs`. Every test and comparison
-counted here passed:
+`activate275.log` covers all 35 files, on the archive of `d0a3fbd` with the candidate on top. Every test
+and comparison counted here passed, and `reapply.log` repeats the totals:
+
+| Run | Ordinary | Enabled | Notes |
+| --- | --- | --- | --- |
+| `check.sh`, tests | 26 | 89 | The 78 of `pub240.log`, less the old 3 in `trial_locations`, plus the 14 below |
+| `trial_alternatives`, part of the 89 | - | 5 | New |
+| `trial_locations`, part of the 89 | - | 6 | It had 3 before |
+| `trial_member_names`, part of the 89 | - | 3 | New |
+| `pair_installed`, part of the 89 | - | 4 | Unchanged |
+| `check.sh`, comparisons | - | 23 of 23 | Not tests, so not part of the 89 |
+| `units.sh`, the two group tests | - | 2, as `1 passed` twice | Run after `check.sh`, so not part of the 89 |
+
+- **Lint and formatting:** clippy finished in both builds with no warning or error. The log reaches
+  `CHECKING ordinary` with no formatting difference shown.
+- **Files:** the log starts with a SHA-256 hash for each of the 35 files, the manifest, the patch, this
+  guide, `Cargo.lock` and the two patched files. `reapply.log` says "All 35 manifest paths match after
+  tests". It gives the same hashes for the manifest, the patch and the guide.
+- **This guide has changed since.** Both logs have its hash from before this update,
+  `675fe8bc9e31ce5f74cd92a149d84b2ad014ee3e7f79453617ba90945b49101e`. No check in section 2 reads it.
+- **Commands:** the `check.sh` and `units.sh` kept with the log have the same commands as section 2.
+  The log does not print them.
+- **Commit:** `activate275.log` names none. The link to `d0a3fbd` comes from `reapply.log`.
+- **Not in either log:** an overall exit status, the output of `prepare.sh` (`preparation.log` has it), and
+  any commit that contains the candidate.
+
+In a new run, look for the third-text test by name in `checks.log`. A total of 92, with 7 in
+`pair_installed`, means that the wrong `pair_installed.rs` was used. Keep the 2 apart from the 89. If
+`check.sh` gives 91, its selection was changed.
+
+### Supplemental: the enabled run of the three files
+
+`detailrun270.log` is **not a complete run and not a run of this overlay**. `detailrun270.sh` tested five
+files of another source tree, with the flag on and one test at a time. Every test passed:
+
+| File | Passed | In the 35-path overlay? |
+| --- | --- | --- |
+| `trial_alternatives` | 5 | Yes, with the same hash |
+| `trial_locations` | 6 | **No.** The overlay has the formatted version |
+| `trial_member_names` | 3 | Yes, with the same hash |
+| `location_comparison` | 3 | That path is in it. Compare the file's hash with the log's |
+| `pair_installed` | 7 | **No.** The overlay has the version with 4 tests |
+
+- **Formatting failed.** The log shows one difference, in `trial_locations.rs`. The script therefore
+  returns a failure, although the log prints no exit status.
+- **Lint:** clippy ran with `-D warnings` on the `ob` binary and these five files, in the enabled build
+  only. It finished with no warning or error.
+- **Not covered:** the ordinary build, the 23 comparisons, the group tests, the other suites, section
+  1's preparation and any commit.
+
+`activate275.log` replaces this record for the overlay. Do not add these counts to any total.
+
+### Recorded: the complete run of the 33-path overlay with the third-text test
+
+`pub240.log` covers all 33 files of that overlay, with the formatted `pair_installed.rs` and the old
+`trial_locations.rs`. **It is not a run of the 35-path overlay.** Every test and comparison counted here
+passed:
 
 | Run | Ordinary | Enabled | Notes |
 | --- | --- | --- | --- |
@@ -452,11 +599,7 @@ counted here passed:
 - **Files:** apart from `pair_installed.rs` and this guide, every file hash at the start of the log is
   the same as in `state214.log`. The hash of this guide is from before this update.
 - **Not in the log:** a commit, section 1's preparation, and the text of `check.sh` and `units.sh`.
-  The order and counts match section 2.
-
-When you repeat the run, look for the third-text test by name in `checks.log`. A total of 77, with 3 in `pair_installed`, means
-that the old file was used. Keep the 2 apart from the 78. If `check.sh` gives 80, its selection was
-changed.
+  The order and counts match section 2 of the 33-path guide.
 
 ### Preliminary: the third-text test before formatting
 
@@ -472,7 +615,7 @@ had the test. It shows no commit and no preparation, commands or exit status.
 
 `pub240.log` replaces this record. Do not add these counts to any total.
 
-### Recorded: the complete run of the previous overlay
+### Recorded: the complete run before the third-text test
 
 `state214.log` covers all 33 files with the current `mod.rs`, **but the old `pair_installed.rs` with
 3 tests**:
@@ -572,8 +715,8 @@ The other checks, and how each is known:
 - **The wrapper exited 0.** This was reported with the run; the log does not print it.
   `replay156.sh` returns a failure if the checks or the supplemental comparison below fail.
 
-The log's hashes are for the 32-path files. For the current files, use those in `pub240.log`,
-except for this guide, which has changed since.
+The log's hashes are for the 32-path files. For the current files, use those in `activate275.log`, except
+for this guide, which has changed since.
 
 `trial149.log` is an earlier, partial run with the G1 edits. Its 49 tests passed, including the
 8 added ones, but it covers only the enabled build and omits `groups_trial`,
@@ -627,6 +770,9 @@ use, and it tests no line, column or offset for the trial, because the trial rep
 | `a_fault_in_a_nested_object_is_located` | The same for `/request/options/tags` and `uniqueItems` |
 | `a_valid_nested_input_is_answered` | A valid input is still answered with detail on |
 
+The updated file keeps these three tests, makes them stricter and adds three. This log is not evidence
+for the updated file.
+
 ### Supplemental: ordinary `ob invoke`
 
 `ordinary_invoke_comparison` is **not part of the overlay, the manifest, section 2's script or
@@ -662,7 +808,7 @@ It ran four test files with the flag on, and every test passed:
 | `host_values` | 6 | No. The earlier runs above had 5 tests |
 | `http_values` | 5 | No |
 | `same_sdk` | 4 | Yes. This repeats the enabled build's count |
-| `trial_locations` | 3 | Yes. This repeats the enabled build's count |
+| `trial_locations` | 3 | Only the path. This repeats the count of the old file, which had 3 tests |
 
 A separate clippy run of the `ob` binary and these four files finished with no warning or error. The
 log gives a hash for each file. The run used the copies of `same_sdk` and `trial_locations` in the
@@ -680,8 +826,9 @@ their results. Section 2 does not run them. Do not copy them into the overlay ei
   same sentence for every fault. Where its comments call a fact `omitted`, that is the default,
   not the run with detail on. A failure means that something changed on one side, or that a valid
   input is no longer accepted. It says nothing about G1.
-- **`trial_locations` covers only the optional detail.** A pass shows that two nested faults are
-  located on request and that the default is unchanged for them.
+- **The three `trial_*` files cover only the optional detail.** A pass shows that the faults they try
+  are located on request and that the default is unchanged for them. `trial_alternatives` also pins
+  what the detail leaves out, so its pass is not parity.
 - **The 23 comparisons cover neither gap and not the detail.** They compare ordinary commands and
   the trial's markers in the two builds, with the variable unset.
 - **The two group tests and the third-text test are about neither G1 nor G2.** The first two cover
@@ -694,16 +841,16 @@ passes without showing anything.
 ## 4. Record and roll back
 
 Keep `COMMIT`, `rustc -V`, `check.sh`, `checks.log`, `units.sh` and `units.log`, with a SHA-256
-hash of each of the 33 files, the manifest and the patch. If the wrapper reports that it kept any
+hash of each of the 35 files, the manifest and the patch. If the wrapper reports that it kept any
 output, record that path too. The two binaries belong to the temporary target; rerun the script to
 rebuild them.
 
 **To roll back, delete `$WORK`** once you have saved what you need. `REPO` was only read.
 
 If the trial was ever applied elsewhere, reverse `hook.patch` and delete the paths in the
-manifest **of the commit that was applied**: 33 with any version of `mod.rs` or `pair_installed.rs`,
-32 for the overlay before that, 28 for `4255c1d`. An older manifest would leave added tests behind. Do this only if
-the collision check passed before the trial was applied. Otherwise the overlay may have replaced a
+manifest **of the commit that was applied**: 35 for this candidate, 33 for the overlays before it with
+any version of `mod.rs` or `pair_installed.rs`, 32 for the overlay before those, 28 for `4255c1d`. An
+older manifest would leave added tests behind. Do this only if the collision check passed before the trial was applied. Otherwise the overlay may have replaced a
 file that deletion will not bring back.
 
 To return to earlier behavior, prepare a new `WORK` from the earlier commit with that commit's
@@ -726,8 +873,9 @@ commands, the test expects exit 2 with `ERR_BINDING_NOT_FOUND`. A graph answer h
 never evidence that `ob` ran a graph. The same holds for the stop in the third-text test: the
 test's runner refuses the missing supplier, not `ob`.
 
-The four test files added at 32 paths, which hold 8 tests, and `trial_locations` all run the built
-`ob`. None of them runs a graph.
+The four test files added at 32 paths, which hold 8 tests, and the three `trial_*` files all run the
+built `ob`. `trial_member_names` also calls the evaluator in the test process, to compare its paths.
+None of them runs a graph.
 
 ## Caveats when using an enabled build
 
@@ -761,9 +909,19 @@ The four test files added at 32 paths, which hold 8 tests, and `trial_locations`
 
 ### This candidate
 
-- **Its complete run is tied to no commit.** `pub240.log` identifies its files by hash only.
-- **No preparation of it with section 1 is recorded,** including the check for the third-text test.
-  `post218.log` is for the previous overlay.
+- **Its complete run is tied to no commit of its own.** The tested tree was the archive of `d0a3fbd` with
+  five files put on top. Section 1 still needs a run from a commit that contains them.
+- **The match with `d0a3fbd` is recorded only for the trial directory.** For the rest of the tree, the
+  logs give hashes of `Cargo.lock`, `Cargo.toml` and `src/main.rs` only, the last two as patched.
+- **It is one run,** of unoptimized builds on one machine, with no overall exit status in the log.
+
+### The third-text test
+
+- **Its first complete run is tied to no commit.** `pub240.log` identifies its files by hash only. The
+  test passed again in `activate275.log`, with the same file hash.
+- **Its check in section 1 is recorded only for the assembled archive.** `prepare.sh` has the same check
+  and printed `prepared 35 paths` (`preparation.log`), so the check passed there. Section 1 as written,
+  from a commit that contains the candidate, has no recorded run.
 - **No test counts opened calls.** That none was opened is read from the runner's source; the test
   shows only the stop and the empty records.
 - **The third-text test covers one missing supplier.** It goes from revision 1 straight to the third
@@ -782,7 +940,7 @@ The four test files added at 32 paths, which hold 8 tests, and `trial_locations`
 
 ### G2
 
-**G2 is open, and this candidate does not work on it.** By default the trial still gives one
+**G2 is open. This candidate adds tests about it but no fix.** By default the trial still gives one
 sentence for every fault, and the optional detail is not parity with `ob validate`. The entries on
 G2 coverage and on the detail's limits below still stand.
 
@@ -799,13 +957,13 @@ G2 coverage and on the detail's limits below still stand.
   pattern. `runtime_undecided` covers only the reference. No added test isolates a schema that
   cannot be prepared, which the source also reports as undecided.
 - **G2 coverage is narrow.** `location_comparison` has three faults, one per input, on one line
-  of ASCII, on the input side only. `trial_locations` has two more, also one per input.
-- **Most limits of the detail are untested:** several faults at once, a missing member, the root,
-  `false` schemas, `anyOf` and `oneOf`, more than 11 problems, incomplete detail, and values of
-  the variable other than `1`.
-- **`trial_locations` is loose in two places.** With detail on, it accepts any nonzero exit
-  status, provided the default run has the same one. It does not check that the general sentence is
-  still there with detail on.
+  of ASCII. The three `trial_*` files add nested faults, two faults at once, missing members,
+  alternatives, the root and unusual member names. All of them are on the input side only.
+- **Some limits of the detail are still untested:** `false` schemas, two members missing from one
+  object, a member named `""`, several problems within one alternative, more than 11 problems and
+  incomplete detail.
+- **`trial_locations` leaves the wording of the detail open.** It needs each path and keyword, in any
+  words. The other two `trial_*` files pin the whole message.
 - **`evaluate` and `explain` were not compared in the SDK source,** which is not included here.
 - **Section 2 does not select some trial tests:** the 7 earlier unit tests in `groups_trial::tests`,
   6 in `groups_trial` (including the one for a damaged registration), and 1 each in
@@ -825,5 +983,7 @@ G2 coverage and on the detail's limits below still stand.
 - **The run records are not part of the overlay.** `id143.log`, `gap138.log`, `trial149.log`,
   `replay156.log`, `replay156.sh`, `locrun165.log`, `locrun173.log`, `apply180.sh`, `replay180.sh`,
   `replay180.log`, `statecheck207.sh`, `statecheck207.log`, `state214.log`, `post218.log`,
-  `pub233.log`, `pub240.sh`, `pub240.log`, `HOST-EVIDENCE.md` and `STATE-REVIEW.md` are kept separately. You do not need them to follow sections 1 and 2; their results are summarized
-  here. A pass supports only the behavior listed above.
+  `pub233.log`, `pub240.sh`, `pub240.log`, `detailrun270.sh`, `detailrun270.log`, `prepare.sh`,
+  `preparation.log`, `check.sh`, `units.sh`, `activate275.log`, `reapply.log`, `HOST-EVIDENCE.md`
+  and `STATE-REVIEW.md` are kept separately. You do not need them to follow sections 1 and 2; their
+  results are summarized here. A pass supports only the behavior listed above.
