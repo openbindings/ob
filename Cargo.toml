@@ -41,10 +41,10 @@ similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
 openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "95566d78f7c80bad2cab26237e89047f7345aafc" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "01cfcc7c955368dbb66855041a16c13339a26904" }
 # When re-pinning the client, recheck the response states used by rejected_gzip.
-dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "30243fbe000ac1c00fe15fd929f821653989e2c9" }
-dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "30243fbe000ac1c00fe15fd929f821653989e2c9" }
+dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "aedaef3058025247c3dd7f18eccd2675a04e3076" }
+dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "aedaef3058025247c3dd7f18eccd2675a04e3076" }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"

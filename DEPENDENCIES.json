@@ -821,7 +821,7 @@
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=30243fbe000ac1c00fe15fd929f821653989e2c9#30243fbe000ac1c00fe15fd929f821653989e2c9",
+      "source": "git+https://github.com/openbindings/openapi-client?rev=aedaef3058025247c3dd7f18eccd2675a04e3076#aedaef3058025247c3dd7f18eccd2675a04e3076",
       "notices": [
         {
           "path": "LICENSE",
@@ -835,7 +835,7 @@
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=30243fbe000ac1c00fe15fd929f821653989e2c9#30243fbe000ac1c00fe15fd929f821653989e2c9",
+      "source": "git+https://github.com/openbindings/openapi-client?rev=aedaef3058025247c3dd7f18eccd2675a04e3076#aedaef3058025247c3dd7f18eccd2675a04e3076",
       "notices": [
         {
           "path": "GZIP-NOTICES.md",
@@ -2291,7 +2291,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=95566d78f7c80bad2cab26237e89047f7345aafc#95566d78f7c80bad2cab26237e89047f7345aafc",
+      "source": "git+https://github.com/openbindings/openapi?rev=01cfcc7c955368dbb66855041a16c13339a26904#01cfcc7c955368dbb66855041a16c13339a26904",
       "notices": [
         {
           "path": "THIRD-PARTY-NOTICES.txt",
@@ -2334,7 +2334,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=95566d78f7c80bad2cab26237e89047f7345aafc#95566d78f7c80bad2cab26237e89047f7345aafc",
+      "source": "git+https://github.com/openbindings/openapi?rev=01cfcc7c955368dbb66855041a16c13339a26904#01cfcc7c955368dbb66855041a16c13339a26904",
       "notices": [
         {
           "path": "repository/LICENSE",
