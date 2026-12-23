@@ -1,0 +1,8 @@
+name "git"
+bin "git"
+version "2.48.1"
+
+cmd "log" effect="read" help="Show commit logs" {
+  flag "--format <format>" require_equals=#true help="How to print each commit"
+  arg "[path]..." double_dash="required" help="Only commits that touch these paths"
+}

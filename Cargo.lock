@@ -1153,6 +1153,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-usage-reader"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasmi",
+]
+
+[[package]]
 name = "ob-validate"
 version = "0.0.0"
 dependencies = [

@@ -38,6 +38,13 @@ jobs:
           arguments: --workspace --all-features --locked
           # The action's container honors rust-toolchain.toml, so install that toolchain.
           rust-version: ${{ steps.rust-version.outputs.version }}
+      # The embedded WebAssembly module is built from its own lock file.
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: crates/usage-reader/guest/Cargo.toml
+          command: check advisories
+          arguments: --all-features --locked
+          rust-version: ${{ steps.rust-version.outputs.version }}
 
   native:
     strategy:
@@ -84,6 +91,12 @@ jobs:
           --skip known_failure_
           --skip native_credential_store_writes_replaces_and_removes_a_disposable_record
       - run: cargo build --locked --release
+      # Rust's output also depends on the host, and the module was built on this one.
+      - name: Rebuild the Usage reader's module from its lock file and compare
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          python3 -B crates/usage-reader/guest/build.py --check
       # The catalog includes Darwin Keychain diagnostics, POSIX PTYs and file modes.
       - name: Replay the refusal catalog against the release binary
         if: runner.os == 'macOS'
@@ -119,6 +132,7 @@ jobs:
       - run: python -B tools/test_attribution.py
       # rustup installs the toolchain that rust-toolchain.toml pins.
       - run: cargo fetch --locked
+      - run: cargo fetch --locked --manifest-path crates/usage-reader/guest/Cargo.toml
       - run: python -B tools/attribution.py --check
 
   ci:
