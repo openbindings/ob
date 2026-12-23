@@ -1,0 +1,75 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Synthetic sort and count, caller order",
+  "description": "A descriptive authoring example for the provisional PD-8 graph trial. Its two dependencies are for a host to link, and it names no application, group or native. Its graph calls both, but the answer comes only from counting the caller's text, and the sorter's answer is unused. Nothing dispatches its graph.",
+  "operations": {
+    "sortLines": {
+      "description": "Sort the lines of a text. The answer holds them in `sorted` or in `ordered`, and nothing here says which a linked application uses.",
+      "input": {"$ref": "#/schemas/Text"},
+      "output": {"anyOf": [{"$ref": "#/schemas/Sorted"}, {"$ref": "#/schemas/Ordered"}]}
+    },
+    "countFirst": {
+      "description": "Count the words of a text's first line.",
+      "input": {"$ref": "#/schemas/Text"},
+      "output": {"$ref": "#/schemas/Words"}
+    },
+    "countAfterSort": {
+      "description": "Count the words of a text's first line, with the lines in the order the caller gave them. Despite this operation's key, the count is not of the line that comes first once the text is sorted.",
+      "input": {"$ref": "#/schemas/Text"},
+      "output": {"$ref": "#/schemas/Words"}
+    }
+  },
+  "dependencies": {
+    "sorter": {"operation": "sortLines"},
+    "counter": {"operation": "countFirst"}
+  },
+  "sources": {
+    "graph": {
+      "kind": "example.pair-graph-illustration@1",
+      "description": "A kind invented for this document alone, which nothing implements. Its steps have the note example's call, input and output forms, but call names a dependency."
+    }
+  },
+  "bindings": {
+    "countAfterSort.graph": {
+      "operation": "countAfterSort",
+      "source": "graph",
+      "data": {
+        "steps": [
+          {"id": "arranged", "call": "sorter", "input": {"text": "input#/text"}},
+          {"id": "tally", "call": "counter", "input": {"text": "input#/text"}}
+        ],
+        "output": "tally#"
+      }
+    }
+  },
+  "schemas": {
+    "Text": {
+      "type": "object",
+      "properties": {
+        "text": {"type": "string", "minLength": 1}
+      },
+      "required": ["text"]
+    },
+    "Sorted": {
+      "type": "object",
+      "properties": {
+        "sorted": {"type": "string", "minLength": 1}
+      },
+      "required": ["sorted"]
+    },
+    "Ordered": {
+      "type": "object",
+      "properties": {
+        "ordered": {"type": "string", "minLength": 1}
+      },
+      "required": ["ordered"]
+    },
+    "Words": {
+      "type": "object",
+      "properties": {
+        "words": {"type": "integer"}
+      },
+      "required": ["words"]
+    }
+  }
+}

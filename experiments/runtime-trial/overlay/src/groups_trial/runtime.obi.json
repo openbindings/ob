@@ -1,0 +1,17 @@
+{
+  "openbindings": "0.2.0",
+  "name": "ob runtime (PD-8 trial)",
+  "version": "0.1.0",
+  "description": "Host primitives of the ob executable. They read no registration, so they work when every registration is broken.",
+  "operations": {
+    "showRuntime": {
+      "description": "Print the OBI of this runtime."
+    },
+    "showToolkit": {
+      "description": "Print the OBI of the toolkit supplied with this build."
+    },
+    "recoverToolkit": {
+      "description": "Make a new state directory with no registrations and a copy of the toolkit's OBI and grants. The copy is to read and edit: the built-in toolkit does not use it, and the pair as supplied cannot be registered. For a pair that can be, see ob --groups-trial-export --help. No existing state is read or changed."
+    }
+  }
+}

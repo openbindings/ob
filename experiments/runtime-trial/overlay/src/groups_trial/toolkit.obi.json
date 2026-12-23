@@ -1,0 +1,70 @@
+{
+  "openbindings": "0.2.0",
+  "name": "ob toolkit (PD-8 trial)",
+  "version": "0.1.0",
+  "description": "The application bundled with ob: it registers other applications as named groups.",
+  "operations": {
+    "registerGroup": {
+      "description": "Register a local OBI and its trusted grants as a named group, at revision 1."
+    },
+    "refreshGroup": {
+      "description": "Replace the given revision of a group. If the replacement is refused, that revision stays active."
+    },
+    "removeGroup": {
+      "description": "Remove one group, readable or not."
+    },
+    "listGroups": {
+      "description": "List the registered groups, their revisions and the digests of their OBIs."
+    },
+    "countWords": {
+      "description": "Count the words of a text.",
+      "input": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string"}},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": ["words"],
+        "properties": {"words": {"type": "integer", "minimum": 0}},
+        "additionalProperties": false
+      },
+      "examples": {
+        "two": {"input": {"text": "hello world"}, "output": {"words": 2}}
+      }
+    },
+    "validateDocument": {
+      "description": "Judge the text of an OpenBindings document. That it is not conformant is an answer, not a failure.",
+      "input": {
+        "type": "object",
+        "required": ["document"],
+        "properties": {"document": {"type": "string"}},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": ["conclusion", "findings"],
+        "properties": {
+          "conclusion": {"enum": ["conformant", "non-conformant", "undetermined", "unsupported"]},
+          "findings": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  },
+  "sources": {
+    "ob": {"kind": "ob.trial.cli@1", "data": {"program": "ob:runtime-trial"}}
+  },
+  "bindings": {
+    "countWords.cli": {
+      "operation": "countWords",
+      "source": "ob",
+      "data": {"argv": ["runtime", "count-words", "-"], "stdin": "/text", "stdout": "words"}
+    },
+    "validateDocument.cli": {
+      "operation": "validateDocument",
+      "source": "ob",
+      "data": {"argv": ["runtime", "validate", "-"], "stdin": "/document"}
+    }
+  }
+}

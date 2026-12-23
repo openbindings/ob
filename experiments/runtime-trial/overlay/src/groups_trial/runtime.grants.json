@@ -1,0 +1,7 @@
+{
+  "expose": [
+    {"name": "obi", "operation": "showRuntime", "native": "runtime.show-runtime"},
+    {"name": "toolkit-obi", "operation": "showToolkit", "native": "runtime.show-toolkit"},
+    {"name": "recover", "operation": "recoverToolkit", "native": "runtime.recover-toolkit"}
+  ]
+}

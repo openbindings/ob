@@ -1,0 +1,10 @@
+{
+  "expose": [
+    {"name": "register", "operation": "registerGroup", "native": "registry.register"},
+    {"name": "refresh", "operation": "refreshGroup", "native": "registry.refresh"},
+    {"name": "remove", "operation": "removeGroup", "native": "registry.remove"},
+    {"name": "list", "operation": "listGroups", "native": "registry.list"},
+    {"name": "words", "operation": "countWords", "native": "text.count-words"},
+    {"name": "validate", "operation": "validateDocument", "native": "document.validate"}
+  ]
+}

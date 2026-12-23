@@ -1,0 +1,57 @@
+{
+  "openbindings": "0.2.0",
+  "name": "ob toolkit trial",
+  "description": "An application over the runtime's primitives",
+  "operations": {
+    "countWords": {
+      "description": "Count the words of a text",
+      "input": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string"}},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": ["words"],
+        "properties": {"words": {"type": "integer", "minimum": 0}},
+        "additionalProperties": false
+      },
+      "examples": {
+        "two": {"input": {"text": "hello world"}, "output": {"words": 2}}
+      }
+    },
+    "validateDocument": {
+      "description": "Judge an OpenBindings document",
+      "input": {
+        "type": "object",
+        "required": ["document"],
+        "properties": {"document": {"type": "string"}},
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": ["conclusion", "findings"],
+        "properties": {
+          "conclusion": {"enum": ["conformant", "non-conformant", "undetermined", "unsupported"]},
+          "findings": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  },
+  "sources": {
+    "ob": {"kind": "ob.trial.cli@1", "data": {"program": "ob:runtime-trial"}}
+  },
+  "bindings": {
+    "countWords.cli": {
+      "operation": "countWords",
+      "source": "ob",
+      "data": {"argv": ["runtime", "count-words", "-"], "stdin": "/text", "stdout": "words"}
+    },
+    "validateDocument.cli": {
+      "operation": "validateDocument",
+      "source": "ob",
+      "data": {"argv": ["runtime", "validate", "-"], "stdin": "/document"}
+    }
+  }
+}

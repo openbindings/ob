@@ -1,0 +1,59 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 50e4640..e0c1123 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -80,6 +80,10 @@ ob-validate-host = { path = "crates/validate-host" }
+ # The in-process consumer, paired with the actual ob in tests/dependency_answer.rs.
+ ob-compat-host = { path = "crates/compat-host" }
+
++# The PD-8 trials are compiled only with this local flag, which nothing sets.
++[lints.rust]
++unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ob_runtime_trial)"] }
++
+ # Private crates, never published. The root package stays the only default
+ # member; --workspace or -p reaches the others.
+ [workspace]
+diff --git a/src/main.rs b/src/main.rs
+index 25ac06c..42a27de 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,3 +1,6 @@
++// The PD-8 trials are compiled only with `--cfg ob_runtime_trial`, a local
++// flag that `Cargo.toml` declares and nothing sets.
++
+ mod command_id;
+ mod commands;
+ mod compare;
+@@ -5,6 +8,8 @@ mod documents;
+ mod error;
+ mod exit;
+ mod findings;
++#[cfg(ob_runtime_trial)]
++mod groups_trial;
+ mod install;
+ #[cfg(test)]
+ #[path = "../tests/support/install_kind.rs"]
+@@ -25,6 +30,8 @@ mod obi;
+ mod openapi_transport;
+ mod output;
+ mod parts;
++#[cfg(ob_runtime_trial)]
++mod runtime_trial;
+ mod schema;
+ mod service;
+ #[cfg(test)]
+@@ -314,6 +321,14 @@ fn main() -> ExitCode {
+ }
+
+ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
++    #[cfg(ob_runtime_trial)]
++    if let Some(status) = groups_trial::run(&args) {
++        return status;
++    }
++    #[cfg(ob_runtime_trial)]
++    if let Some(status) = runtime_trial::run(&args) {
++        return status;
++    }
+     let args = syntax::end_of_help_options(args);
+     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
+     let words: Vec<_> = args
