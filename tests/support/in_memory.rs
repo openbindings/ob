@@ -224,6 +224,48 @@ fn a_run_in_memory_leaves_what_a_process_leaves() {
     }
 }
 
+/// The command for programs answers with what `ob validate` reports of the same
+/// document, and warns of nothing. In memory it leaves what a process leaves.
+#[test]
+fn one_document_gets_the_answer_that_ob_validate_reports() {
+    let dir = folder(GOOD);
+    let left_out = r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"$ref":"https://x.example/s"}}},
+"sources":{"s":{"kind":"local.usage-7.7.r1","data":{}}}}"#;
+    for (text, conclusion, code) in [
+        (GOOD, "conformant", 0),
+        (left_out, "conformant", 0),
+        (BAD, "non-conformant", 1),
+        ("{", "non-conformant", 1),
+        ("", "non-conformant", 1),
+        (
+            r#"{"openbindings":"9.0.0","operations":{}}"#,
+            "not-checked",
+            3,
+        ),
+    ] {
+        let given = || io::Cursor::new(text.as_bytes().to_vec());
+        let words = ["runtime", "validate-document"];
+        let memory = in_memory(dir.path(), &words, given(), Kept::whole());
+        assert_eq!(memory, as_a_process(dir.path(), &words, text, true));
+        assert_eq!((memory.status, &*memory.stderr), (Some(code), ""), "{text}");
+        let answer: serde_json::Value = serde_json::from_str(&memory.stdout).unwrap();
+        assert_eq!(answer["conclusion"], conclusion, "{text}");
+        let words = ["validate", "-F", "json", "-"];
+        let person = in_memory(dir.path(), &words, given(), Kept::whole());
+        assert_eq!(person.status, memory.status, "{text}");
+        let report: serde_json::Value = serde_json::from_str(&person.stdout).unwrap();
+        let mut entry = report["documents"][0].clone();
+        entry.as_object_mut().unwrap().remove("document").unwrap();
+        if code == 3 {
+            let problem = &answer["problems"][0];
+            assert_eq!(problem["code"], "unsupported-version");
+            assert_eq!(problem["message"], entry["error"]["message"]);
+        } else {
+            assert_eq!(answer, entry, "{text}");
+        }
+    }
+}
+
 /// A reader that went away leaves the answer as it was. In memory a caller
 /// says so with the same error.
 #[test]
@@ -313,20 +355,25 @@ fn a_stopped_run_ends_before_the_next_entry() {
         r#"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{{"type":"integer"}},"examples":{{{examples}}}}}}},
 "sources":{{{sources}}},"bindings":{{{bindings}}}}}"#
     );
-    let flushes = |room| {
+    let flushes = |words: &[&str], room| {
         let asked = Arc::<AtomicUsize>::default();
         let stdin = io::Cursor::new(document.clone().into_bytes());
         let stdout = Stops(room, asked.clone());
         let run = Run::given(".".into(), stdin, stdout, io::sink());
-        let words = ["ob", "validate", "--format", "json", "-"];
-        let status = enter(words.map(Into::into).to_vec(), run);
+        let words = std::iter::once("ob").chain(words.iter().copied());
+        let status = enter(words.map(Into::into).collect(), run);
         (status, asked.load(Ordering::Relaxed))
     };
-    let (status, whole) = flushes(usize::MAX);
-    assert_eq!(status, 0);
-    assert!(whole >= 30, "asked only {whole} times");
-    for room in 0..whole {
-        assert_eq!(flushes(room), (2, room + 1));
+    for words in [
+        &["validate", "--format", "json", "-"][..],
+        &["runtime", "validate-document"],
+    ] {
+        let (status, whole) = flushes(words, usize::MAX);
+        assert_eq!(status, 0);
+        assert!(whole >= 30, "asked only {whole} times");
+        for room in 0..whole {
+            assert_eq!(flushes(words, room), (2, room + 1), "{words:?}");
+        }
     }
 }
 
@@ -434,8 +481,14 @@ fn runs_at_the_same_time_do_not_meet() {
 }
 
 #[test]
-#[should_panic(expected = "only ob validate can be entered in memory")]
+#[should_panic(expected = "can be entered in memory")]
 fn another_command_is_not_entered_in_memory() {
     let run = Run::given(".".into(), io::empty(), io::sink(), io::sink());
     enter(vec!["ob".into(), "init".into(), "x.json".into()], run);
+}
+#[test]
+#[should_panic(expected = "can be entered in memory")]
+fn no_other_command_of_the_runtime_is_entered_in_memory() {
+    let run = Run::given(".".into(), io::empty(), io::sink(), io::sink());
+    enter(vec!["ob".into(), "runtime".into(), "list".into()], run);
 }

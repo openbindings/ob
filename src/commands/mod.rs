@@ -78,6 +78,7 @@ fn help_branch(command: &Command) -> Command {
         .override_usage(HELP_USAGE)
         .override_help(rendered.render_long_help())
         .subcommands(command.get_subcommands().map(help_branch))
+        .hide(command.is_hide_set())
 }
 
 pub(crate) fn root() -> Command {

@@ -2,9 +2,10 @@
 //! standard streams and folder, or in their place what a caller in this
 //! process gives.
 //!
-//! Only `ob validate` asks for them here. The other commands use the
-//! process's own ([`crate::output`]), so [`crate::enter`] takes no other
-//! command for a caller. The environment is always the process's.
+//! Only `ob validate` and `ob runtime validate-document` ask for them here.
+//! The other commands use the process's own ([`crate::output`]), so
+//! [`crate::enter`] takes no other command for a caller. The environment is
+//! always the process's.
 use crate::{
     obi,
     output::{self, Stderr, Stdout},

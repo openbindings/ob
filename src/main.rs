@@ -338,12 +338,16 @@ fn main() -> ExitCode {
 
 /// One run of ob, given its words, its own name first, and what it reads and
 /// writes: its exit status. The process's own run enters here, and so may a
-/// caller in this process, for `ob validate` alone, on a thread of its own
-/// that is outside any async runtime and has the stack of a main thread.
+/// caller in this process, for the check of `ob validate` alone, on a thread of
+/// its own that is outside any async runtime and has the stack of a main thread.
 fn enter(args: Vec<OsString>, run: Run) -> u8 {
+    let checks = |words: &[OsString]| {
+        words.first().is_some_and(|word| word == "validate")
+            || words == ["runtime", "validate-document"]
+    };
     assert!(
-        run.is_process() || args.get(1).is_some_and(|word| word == "validate"),
-        "only ob validate can be entered in memory"
+        run.is_process() || args.get(1..).is_some_and(checks),
+        "only ob validate and its check of one document can be entered in memory"
     );
     #[cfg(all(unix, test))]
     loopback::entered(&args, &run);
@@ -515,6 +519,9 @@ fn dispatch(
     }
     if id == CommandId::Validate {
         return validate::run(leaf, warnings);
+    }
+    if id == CommandId::RuntimeValidateDocument {
+        return validate::document(warnings);
     }
     if matches!(id, CommandId::Compat | CommandId::Merge) {
         return compare::run(id, leaf, warnings);

@@ -41,13 +41,13 @@ fn settle(mut run: Run) -> (Run, bool) {
     }
 }
 
-/// The runs that [`crate::enter`] takes in memory: ob validate of the document
-/// in the run's own input. A run in memory ends only by itself, so it must have
-/// nothing to wait for. Any other word can name what it would open as this ob:
-/// a pipe, an address or this ob's own input.
+/// The runs that [`crate::enter`] takes in memory: the check of the document in
+/// the run's own input. A run in memory ends only by itself, so it must have
+/// nothing to wait for, and this command opens nothing else. ob validate can
+/// name a pipe, an address or this ob's own input, so it always is a process.
 fn enterable(run: &Run) -> bool {
     let words: Vec<_> = run.words.iter().map(String::as_str).collect();
-    matches!(words[..], ["validate", "--format", "json" | "text", "-"])
+    words == ["runtime", "validate-document"]
 }
 
 fn enter(entered: Entered) -> i32 {

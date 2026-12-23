@@ -1036,12 +1036,18 @@ fn fallback(error: &clap::Error) -> String {
     crate::text::visible(&line.replace('\'', "")).into_owned()
 }
 
+/// The commands below `leaf` that its page lists.
+fn shown_commands(leaf: &Command) -> Vec<&str> {
+    let shown = leaf.get_subcommands().filter(|sub| !sub.is_hide_set());
+    shown.map(Command::get_name).collect()
+}
+
 /// A word that names no command: `ob has no <words> command` (spine,
 /// section 3), with a suggestion only when one is close.
 fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word: &str) -> Usage {
     if path == "ob help" || path.starts_with("ob help ") {
         let named = help_names(words);
-        let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+        let names = shown_commands(leaf);
         let hint = match close(word, &names) {
             Some(name) => format!("did you mean {} {name}?", path.trim_start_matches("ob ")),
             None => "ob help lists them".to_owned(),
@@ -1054,7 +1060,7 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
             Some(hint),
         );
     }
-    let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+    let names = shown_commands(leaf);
     let hint = close(word, &names).map(|name| {
         let group = path.strip_prefix("ob").unwrap_or(path).trim_start();
         let suggested = if group.is_empty() {

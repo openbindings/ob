@@ -37,7 +37,7 @@ pub(crate) fn registered(document: &str, source: &openbindings::Source) -> Optio
     })
 }
 
-/// Counts a run that enters ob, and holds one of ob validate for as long as
+/// Counts a run that enters ob, and holds a check for as long as
 /// the record has a file `hold`.
 pub(crate) fn entered(args: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
@@ -103,6 +103,11 @@ cmd "validate" {
 cmd "show" {
   arg "<obi>"
 }
+cmd "runtime" {
+  cmd "validate-document" {
+    output "json" framing="json"
+  }
+}
 "#;
 
 const GOOD: &str = r#"{"openbindings":"0.2.0","operations":{}}"#;
@@ -112,20 +117,25 @@ fn obi() -> Value {
     let binding = |operation: &str, data: Value| json!({"operation": operation, "source": "runtime", "data": data});
     json!({
         "openbindings": "0.2.0",
-        "operations": {"check": {}, "text": {}, "files": {}, "show": {}},
+        "operations": {"check": {}, "strict": {}, "public": {}, "files": {}, "show": {}},
         "sources": {"runtime": {"kind": "local.usage-7.7.r1", "data": {"document": USAGE}}},
         "bindings": {
             "check.run": binding("check", json!({
+                "command": "runtime validate-document",
+                "input": {"stdin": "document"},
+                "failure": [1, 3, 4],
+            })),
+            // An exit status other than 0 is a failure here.
+            "strict.run": binding("strict", json!({
+                "command": "runtime validate-document",
+                "input": {"stdin": "document"},
+            })),
+            // The same check by the command for people.
+            "public.run": binding("public", json!({
                 "command": "validate",
                 "format": "json",
                 "input": {"args": {"obi": {"const": ["-"]}}, "stdin": "document"},
                 "failure": [1, 3, 4],
-            })),
-            // An exit status other than 0 is a failure here.
-            "text.run": binding("text", json!({
-                "command": "validate",
-                "format": "text",
-                "input": {"args": {"obi": {"const": ["-"]}}, "stdin": "document"},
             })),
             "files.run": binding("files", json!({
                 "command": "validate",
@@ -319,6 +329,10 @@ fn a_binding_gives_the_same_by_a_process_and_in_memory() {
     assert!(ended.out.contains(r#""conclusion":"non-conformant""#));
     let ended = desk.same(RUNTIME, &check(r#"{"document":"{"}"#), 1);
     assert_eq!(ended.code, Some(0), "{ended:?}");
+    let other_line = document(r#"{"openbindings":"9.0.0","operations":{}}"#);
+    let ended = desk.same(RUNTIME, &check(&other_line), 1);
+    assert_eq!(ended.code, Some(0), "{ended:?}");
+    assert!(ended.out.contains(r#""conclusion":"not-checked""#));
     for more in [&["-F", "json"][..], &["--frames"], &["--timeout", "60s"]] {
         desk.same(RUNTIME, &[&check(&good)[..], more].concat(), 1);
     }
@@ -327,7 +341,7 @@ fn a_binding_gives_the_same_by_a_process_and_in_memory() {
     let folder = desk.context(&json!({"folder": desk.at("sub")}));
     for (input, code) in [(&*good, 0), (&bad, 1), ("{}", 1)] {
         for more in [&[][..], &["--context", &folder]] {
-            let words = [&["text", "--input", input][..], more].concat();
+            let words = [&["strict", "--input", input][..], more].concat();
             let ended = desk.same(RUNTIME, &words, 1);
             assert_eq!(ended.code, Some(code), "{ended:?}");
         }
@@ -355,7 +369,7 @@ fn a_call_that_is_refused_runs_nothing_either_way() {
     assert_eq!(shown["run"]["file"], json!(desk.at("own/ob")));
     assert_eq!(
         shown["run"]["words"],
-        json!(["validate", "--format", "json", "-"])
+        json!(["runtime", "validate-document"])
     );
 }
 
@@ -368,7 +382,7 @@ fn ob_asks_about_a_run_in_memory_as_about_a_process() {
     let refused = desk.same(&url, &check, 0);
     assert_eq!(refused.code, Some(3), "{refused:?}");
     let shows = format!(
-        "{url} runs a program on this computer:\n  {} validate",
+        "{url} runs a program on this computer:\n  {} runtime validate-document",
         desk.at("own/ob").display()
     );
     assert!(refused.err.contains(&shows), "{refused:?}");
@@ -487,6 +501,7 @@ fn what_memory_would_change_goes_to_the_same_program() {
     for rest in [
         &["check", "--input", &good, "--context", &environment][..],
         &["show", "--input", r#"{"file":"good.json"}"#],
+        &["public", "--input", &good],
         &["files", "--input", r#"{"files":["good.json"]}"#],
         &[
             "files",

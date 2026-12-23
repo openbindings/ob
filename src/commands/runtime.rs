@@ -19,6 +19,7 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_expose())
     .subcommand(cmd_unexpose())
     .subcommand(cmd_restore())
+    .subcommand(cmd_validate_document())
 }
 const PAGE_RUNTIME: &str = r####"Register applications by name (preview)
 
@@ -363,4 +364,44 @@ Exit status:
        its directory of applications
   3    refused, nothing changed: its name or a command it starts with
        belongs to another application (ERR_APPLICATION)
+  See 'ob help exit-codes'."####;
+
+/// For programs, and for bindings above all: a person has ob validate, so no
+/// list names this one.
+fn cmd_validate_document() -> Command {
+    page(
+        "validate-document",
+        "Check the OBI on standard input, for a program",
+        PAGE_VALIDATE_DOCUMENT,
+        "ob runtime validate-document",
+    )
+    .hide(true)
+}
+const PAGE_VALIDATE_DOCUMENT: &str = r####"Check the OBI on standard input, for a program
+
+Usage: ob runtime validate-document
+
+Read one OBI from standard input, make the check of ob validate, and print
+the answer as one JSON object: its conclusion, the specification applied,
+what was found of each rule, and the findings. For a conformant OBI it
+also counts the example values and the data of sources and bindings that
+fail their checks, and lists the external schemas. It opens nothing but
+its input and prints no warnings.
+
+An OBI of another OpenBindings line is not checked, which is an answer
+too: its conclusion is not-checked, and problems says why.
+
+Options:
+  -h, --help    Print help (see a summary with '-h')
+
+Examples:
+  # The conclusion alone
+  ob runtime validate-document < tasks.obi.json | jq -r .conclusion
+
+Exit status:
+  0    conformant
+  1    non-conformant
+  2    bad arguments, or standard input cannot be read
+  3    not checked: the OBI declares another OpenBindings line
+  4    no verdict: conformance is undetermined
   See 'ob help exit-codes'."####;
