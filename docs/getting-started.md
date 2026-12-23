@@ -1,0 +1,364 @@
+# Getting started with ob
+
+This page builds `ob` from source, writes a first document, then turns an
+OpenAPI description into a document you can call. It takes one terminal for
+`ob`, one for a small practice service, and no account or real credential.
+
+Coming from ob 0.1? Read [Moving from ob 0.1 to 0.2](migrating-from-0.1.md)
+first. The two versions share a program name and use different commands.
+
+## Install
+
+ob 0.2 is not released, so there is no package or download for it yet.
+Homebrew and the GitHub release page give you 0.1.0, which does not have the
+commands on this page. Build 0.2 from source instead. You need Git, Python 3.9
+or later for the practice service, and [Rust installed through
+rustup](https://www.rust-lang.org/tools/install). The checkout pins the Rust
+version, and rustup fetches that version on the first build. The first build
+also downloads the dependencies.
+
+```sh
+git clone https://github.com/openbindings/ob.git
+cd ob
+cargo build --locked --release
+```
+
+The build ends with a line like ``Finished `release` profile [optimized]``.
+Expect it to take several minutes. The program is `target/release/ob`.
+
+Now make a practice folder beside the checkout. Its `OB_CONFIG_DIR` keeps
+anything `ob` stores inside that folder, away from your own settings.
+
+```sh
+export PATH="$PWD/target/release:$PATH"
+mkdir ../ob-practice
+cp docs/examples/tasks.openapi.json docs/examples/tasks_service.py ../ob-practice/
+cd ../ob-practice
+export OB_CONFIG_DIR="$PWD/config"
+```
+
+Both `export` lines last until you close this terminal. These commands are for
+a macOS or Linux shell. Check that you are running the new build:
+
+```console
+$ ob --version
+ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 7f9d9b6)
+$ ob kind
+KIND                   SUPPORTS               PROVIDER
+local.openapi-3.2.r4   check, pull, invoke    built in (preview)
+local.openapi-3.1.r3   check, pull, invoke    built in (preview)
+local.openapi-3.0.r3   check, pull, invoke    built in (preview)
+local.openapi-2.0.r3   check, pull, invoke    built in (preview)
+```
+
+If `ob --version` says `unknown flag`, your shell found ob 0.1. Run the first
+`export` line again from the checkout. `ob kind` lists the kinds of source this
+build can read and call. All four are for HTTP APIs described with OpenAPI or
+Swagger, and all are previews whose names and behavior can change.
+
+## Write a first document
+
+An OpenBindings interface document, or OBI, is a JSON file that names what a
+piece of software can do. `ob init` starts one.
+
+```console
+$ ob init notes.obi.json --name Notes
+wrote notes.obi.json
+$ cat notes.obi.json
+{
+  "openbindings": "0.2.0",
+  "name": "Notes",
+  "operations": {}
+}
+```
+
+`ob` has no command that adds an operation. You edit the file. Open
+`notes.obi.json` in your editor and change the `operations` line to:
+
+```json
+  "operations": { "addNote": {} }
+```
+
+Then check the file and look at the operation.
+
+```console
+$ ob validate notes.obi.json
+notes.obi.json: conformant (OpenBindings 0.2.0, revision 7f9d9b6)
+$ ob show notes.obi.json addNote
+addNote
+
+Aliases           none
+Tags              none
+Input schema      none
+Output schema     none
+Examples          none
+Bindings          none
+Dependencies      none
+```
+
+"Conformant" means the document follows the OpenBindings rules. This one
+cannot be called yet, because it says nothing about how to reach `addNote`.
+`ob help obi` explains each part of a document and shows the smallest example
+of each.
+
+## From an OpenAPI description to a call
+
+In a second terminal, go to the `ob-practice` folder and start the practice
+service. It listens only on your own machine, at port 4010.
+
+```sh
+python3 tasks_service.py
+```
+
+Back in the first terminal, start a document and add the service's
+description to it.
+
+```console
+$ ob init tasks.obi.json --name Tasks
+wrote tasks.obi.json
+$ ob source add tasks.obi.json api --from tasks.openapi.json
+added source api (local.openapi-3.1.r3, 3 KB)
+hint: ob source pull tasks.obi.json api pulls in what it offers
+```
+
+`api` is a name you choose for the source. `ob` copied the description into
+the document and picked the kind that matches its OpenAPI version. Now pull in
+the operations it offers.
+
+```console
+$ ob source pull tasks.obi.json api
+api   local.openapi-3.1.r3   read in full
+  added       operations/listTasks, bindings/listTasks.api
+  added       operations/createTask, bindings/createTask.api
+  added       operations/getTask, bindings/getTask.api
+  added       operations/whoAmI, bindings/whoAmI.api
+  added       schemas/Task
+1 new binding of source api needs context according to preflight. Supply it with ob context set tasks.obi.json api -
+added 4 operations, 1 schema and 4 bindings
+```
+
+The report names everything it added. An item it left out would be listed as
+omitted, with the reason. Check the result, and see it as a whole:
+
+```console
+$ ob validate tasks.obi.json --kinds
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 7f9d9b6)
+$ ob show tasks.obi.json
+Tasks, declares OpenBindings 0.2.0
+
+Operations
+  listTasks    realized through listTasks.api
+  createTask   realized through createTask.api
+  getTask      realized through getTask.api
+  whoAmI       realized through whoAmI.api
+
+Sources
+  api   local.openapi-3.1.r3   4 bindings
+
+Bindings
+  listTasks.api    listTasks    api
+  createTask.api   createTask   api
+  getTask.api      getTask      api
+  whoAmI.api       whoAmI       api
+
+Schemas
+  Task   3 references
+```
+
+Now call it.
+
+```console
+$ ob invoke tasks.obi.json listTasks
+using binding listTasks.api
+[{"id":"t_1","title":"Fix the gate"}]
+$ ob invoke tasks.obi.json getTask --input '{"id":"t_1"}'
+using binding getTask.api
+{"id":"t_1","title":"Fix the gate"}
+```
+
+The result goes to standard output. The `using binding` line goes to standard
+error, so a pipe or a redirect receives the result alone.
+
+### Send a request body
+
+`ob show` tells you what an operation takes.
+
+```console
+$ ob show tasks.obi.json createTask
+createTask
+
+Aliases           none
+Tags              none
+Input schema      {
+                    "type": "object",
+                    "properties": {
+                      "payload": {
+                        "type": "object",
+                        "properties": { "title": { "type": "string" } },
+                        "required": ["title"]
+                      }
+                    },
+                    "required": ["payload"],
+                    "additionalProperties": false
+                  }
+Output schema     {"$ref":"#/schemas/Task"}
+Examples          none
+Bindings          createTask.api   api   local.openapi-3.1.r3
+Dependencies      none
+```
+
+A pull puts the request body under one input member named `payload`.
+
+```console
+$ ob invoke tasks.obi.json createTask --input '{"payload":{"title":"Water the beds"}}'
+using binding createTask.api
+sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+{"id":"t_2","title":"Water the beds"}
+```
+
+Without `payload`, the call is refused and nothing is sent.
+
+```console
+$ ob invoke tasks.obi.json createTask --input '{"title":"Water the beds"}'
+using binding createTask.api
+error: createTask.api refused the call: input-member-unplaced: The binding's member map has no slot for the input member "title" (OA31-044). Correct the invocation input at /title. (ERR_REFUSED)
+  refusal class: cannotBeSent
+hint: correct /title in the call input supplied with --input
+$ echo $?
+3
+```
+
+### Check values
+
+`ob invoke` does not check your input or the service's answer against the
+document's schemas. `ob validate` does. Put a request in a file and run the
+three steps together, so that a failed check stops the sequence.
+
+```console
+$ echo '{"payload":{"title":"Oil the hinge"}}' > request.json
+$ ob validate tasks.obi.json --operation createTask --input @request.json &&
+>   ob invoke tasks.obi.json createTask --input @request.json > response.json &&
+>   ob validate tasks.obi.json --operation createTask --output @response.json
+createTask
+  input 1    satisfies
+using binding createTask.api
+sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+createTask
+  output 1   satisfies
+$ cat response.json
+{"id":"t_3","title":"Oil the hinge"}
+```
+
+A failed output check cannot undo the request that was already sent.
+
+### Call an operation that needs sign-in
+
+`whoAmI` needs a bearer token. `--preflight` asks what a call needs without
+making the call.
+
+```console
+$ ob invoke tasks.obi.json whoAmI --preflight --no-input
+{"binding":"whoAmI.api","source":"api","challenge":{"message":"Supply the credentials of one security alternative for http://127.0.0.1:4010.","schema":{"title":"bearerAuth","type":"object","properties":{"security":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":1,"items":{"enum":["bearerAuth"]}},"credentials":{"type":"object","properties":{"http://127.0.0.1:4010":{"type":"object","properties":{"bearerAuth":{"type":"string","writeOnly":true,"description":"A bearer token, sent in the Authorization header."}},"required":["bearerAuth"]}},"required":["http://127.0.0.1:4010"]}},"required":["security","credentials"]}}}
+error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
+hint: supply it with ob context set tasks.obi.json api - (an object the schema above describes), or for one call with --context @FILE
+```
+
+The JSON names the service, `http://127.0.0.1:4010`, and the credential,
+`bearerAuth`. Put the answer in a file named `context.json`. The practice
+service accepts the made-up token `example-token`.
+
+```json
+{
+  "security": ["bearerAuth"],
+  "credentials": {
+    "http://127.0.0.1:4010": { "bearerAuth": "example-token" }
+  }
+}
+```
+
+Store it for this document and source, delete the file, then call.
+
+```console
+$ ob context set tasks.obi.json api @context.json
+stored context for tasks.obi.json api
+$ rm context.json
+$ ob invoke tasks.obi.json whoAmI
+using binding whoAmI.api
+{"name":"Sam"}
+$ ob context list
+DOCUMENT         SOURCE   STALE   MEMBERS
+tasks.obi.json   api      no      credentials (http://127.0.0.1:4010 (bearerAuth)), security ["bearerAuth"]
+```
+
+The list shows the name of the credential and never the token. Because `OB_CONFIG_DIR` is set, the token is in a file
+under `config` that only you can read. Without `OB_CONFIG_DIR`, `ob` uses your
+system's credential store where there is one. Remove it when you are done:
+
+```console
+$ ob context remove tasks.obi.json api
+removed the context stored for tasks.obi.json api
+```
+
+### When the description changes
+
+The document holds its own copy of the description. A changed file has no
+effect until you add it again. To see this, open `tasks.openapi.json` and add
+the following directly after the line `"/tasks/{id}": {`:
+
+```json
+      "delete": {
+        "operationId": "deleteTask",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "204": { "description": "Deleted" } }
+      },
+```
+
+First see whether the copy differs, then replace it and pull.
+
+```console
+$ ob source add tasks.obi.json api --from tasks.openapi.json --replace --check
+would replace source api (local.openapi-3.1.r3, 4 KB)
+$ ob source add tasks.obi.json api --from tasks.openapi.json --replace
+replaced source api (local.openapi-3.1.r3, 4 KB)
+hint: ob source pull tasks.obi.json api pulls in what it offers
+$ ob source pull tasks.obi.json api
+api   local.openapi-3.1.r3   read in full
+  current     bindings/createTask.api
+  current     bindings/getTask.api
+  current     bindings/listTasks.api
+  current     bindings/whoAmI.api
+  current     schemas/Task
+  added       operations/deleteTask, bindings/deleteTask.api
+added 1 operation and 1 binding
+```
+
+`--check` exits 1 when the source would change and 0 when it would not. A pull
+adds new entries. It does not overwrite or delete existing ones unless you pass
+`--apply` or `--prune`. `ob help pulling-sources` describes both. Replacing a
+changed source also removes the credentials stored for it, and `ob` says so.
+Add `--keep-context` to keep them.
+
+## Use your own description
+
+The same steps work with an OpenAPI 3.0, 3.1 or 3.2 or Swagger 2.0 file, in
+JSON or YAML, or with the URL of one. Replace `tasks.openapi.json` after
+`--from`. Two things to know:
+
+- A description whose server address is relative, such as `/v1`, does not say
+  which host to call. Add `--location` with the URL where the description is
+  published.
+- `ob invoke` on your own service makes real requests. `--preflight` shows
+  what a call needs without making it.
+
+## Clean up
+
+Stop the service with Ctrl+C, close the terminal and delete the `ob-practice`
+folder. Your own `ob` settings were not touched.
+
+## Where to look next
+
+- `ob <command> --help` has the full page for each command, with examples.
+- `ob help exit-codes` lists the exit statuses for scripts.
+- `ob help openapi` covers credentials, server choice and request bodies.

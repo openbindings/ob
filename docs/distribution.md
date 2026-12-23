@@ -204,6 +204,6 @@ inspection, with `report.json` at its top. Delete it when you are done.
 - Archive bytes are reproducible on one host. Another zlib can compress
   differently.
 
-Signature and channel procedures are left to a companion document, and
-migration guidance is separate work. Repeat the rehearsal on the final
-dependency and toolchain pins before a release.
+Signature and channel procedures are left to a companion document. Migration
+guidance is in [migrating-from-0.1.md](migrating-from-0.1.md). Repeat the
+rehearsal on the final dependency and toolchain pins before a release.
