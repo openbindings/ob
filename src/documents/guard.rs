@@ -81,6 +81,7 @@ impl<'a> Guard<'a> {
             text: doc.as_bytes().into(),
             validation,
             within: None,
+            saved: None,
         };
         let warnings = self.judge(before, &after)?;
         Ok((warnings, after.validation.conformant()))

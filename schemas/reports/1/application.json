@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob runtime register and ob runtime show report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "application": {
+      "$ref": "#/$defs/application"
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "application",
+    "warnings"
+  ],
+  "$defs": {
+    "application": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name it was registered under; app: and the name stand for it in other commands.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        },
+        "id": {
+          "description": "The registration's own ID, which no other registration gets, one of the same name later included.",
+          "type": "string"
+        },
+        "claims": {
+          "description": "What the document calls itself, cut to 200 characters each. Nobody has confirmed it.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          }
+        },
+        "origin": {
+          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, or unknown, as for standard input.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "file",
+                "url",
+                "unknown"
+              ]
+            },
+            "location": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "if": {
+            "properties": {
+              "type": {
+                "const": "unknown"
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "location"
+            ]
+          }
+        },
+        "fetched": {
+          "description": "Whether ob treats the document as one the person may not have seen: it was fetched, or its origin is unknown.",
+          "type": "boolean"
+        },
+        "digest": {
+          "description": "The SHA-256 of the document's exact bytes, in hexadecimal after sha256:.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "registered": {
+          "description": "When it was registered, in UTC (RFC 3339).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "id",
+        "claims",
+        "origin",
+        "fetched",
+        "digest",
+        "registered"
+      ]
+    }
+  }
+}

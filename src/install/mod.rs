@@ -1,5 +1,6 @@
 //! Commands and SDK providers belonging to this installation.
 pub(crate) mod answer;
+pub(crate) mod applications;
 pub(crate) mod bridge;
 pub(crate) mod completion;
 mod folder;
@@ -155,6 +156,10 @@ pub(crate) fn dispatch(
         DelegateAdd => manage::add(args, json, warnings),
         DelegateRemove => manage::remove(args),
         DelegateList => manage::list(json),
+        RuntimeRegister => applications::commands::register(args, json, warnings),
+        RuntimeList => applications::commands::list(json),
+        RuntimeShow => applications::commands::show(args, json),
+        RuntimeRemove => applications::commands::remove(args),
         _ => return None,
     };
     Some(print(

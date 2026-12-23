@@ -1,0 +1,151 @@
+//! What registering an application records, and what follows from it. Values
+//! alone: nothing here reads a file, takes a lock, asks anyone, or knows how
+//! a runtime names an application or where it keeps one.
+use openbindings::ConformantDocument;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// The facts of one registration. The runtime states each of them, apart
+/// from what the document says of itself, which is only its [Claims].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Registration {
+    /// Given once and to no other registration, one of the same name later
+    /// included, so what is stored for one is never another's.
+    pub id: String,
+    pub name: String,
+    pub claims: Claims,
+    pub origin: Origin,
+    /// The fingerprint of the document's exact bytes ([fingerprint]).
+    pub digest: String,
+    /// When it was registered, in UTC (RFC 3339).
+    pub registered: String,
+}
+impl Registration {
+    pub fn new(
+        id: String,
+        name: String,
+        document: &ConformantDocument,
+        origin: Origin,
+        registered: String,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            claims: Claims::of(document),
+            origin,
+            digest: fingerprint(&document.as_bytes()),
+            registered,
+        }
+    }
+    /// Whether `bytes` are the document that was registered.
+    pub fn is_of(&self, bytes: &[u8]) -> bool {
+        fingerprint(bytes) == self.digest
+    }
+}
+
+/// What a document calls itself. Nobody has confirmed it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Claims {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+impl Claims {
+    /// As much of each as a list can use; the document keeps the whole.
+    const CHARACTERS: usize = 200;
+    fn of(document: &ConformantDocument) -> Self {
+        let kept = |text: &str| match text.char_indices().nth(Self::CHARACTERS) {
+            Some((end, _)) => format!("{}...", &text[..end]),
+            None => text.to_owned(),
+        };
+        Self {
+            name: document.name().map(|name| kept(&name)),
+            version: document.version().map(|version| kept(&version)),
+        }
+    }
+}
+
+/// Where the document came from, as the one that read it states.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(crate) enum Origin {
+    /// A file of the person who registered it.
+    File { location: String },
+    /// Fetched from an address, without the parts that can hold a secret.
+    Url { location: String },
+    /// Nobody said, as for bytes from a pipe.
+    Unknown,
+}
+impl Origin {
+    /// Whether the person may not have seen the document: it was fetched, or
+    /// nobody knows from where. Saving it changes nothing of that, so what a
+    /// runtime asks before it uses a fetched document it asks of a saved one.
+    pub fn fetched(&self) -> bool {
+        !matches!(self, Self::File { .. })
+    }
+}
+
+/// The fingerprint of a document's exact bytes.
+pub(crate) fn fingerprint(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(text: &str) -> ConformantDocument {
+        openbindings::validate_document(text)
+            .unwrap()
+            .conformant()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_registration_holds_to_the_exact_bytes_and_keeps_claims_apart() {
+        let text = r#"{ "openbindings": "0.2.0", "name": "Tasks", "operations": {} }"#;
+        let origin = Origin::Url {
+            location: "https://a.test/x".into(),
+        };
+        let made = Registration::new(
+            "1".into(),
+            "acme".into(),
+            &document(text),
+            origin,
+            "2026-12-23T00:00:00Z".into(),
+        );
+        assert!(made.is_of(text.as_bytes()));
+        assert!(!made.is_of(text.replace(' ', "").as_bytes()));
+        assert_eq!(made.name, "acme");
+        assert_eq!(made.claims.name.as_deref(), Some("Tasks"));
+        assert_eq!(made.claims.version, None);
+        let saved = serde_json::to_string(&made).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Registration>(&saved).unwrap(),
+            made,
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn a_long_claim_is_cut_and_the_document_is_not() {
+        let name = "é".repeat(5000);
+        let text = format!(r#"{{"openbindings":"0.2.0","name":"{name}","operations":{{}}}}"#);
+        let claims = Claims::of(&document(&text));
+        assert_eq!(claims.name, Some(format!("{}...", "é".repeat(200))));
+    }
+
+    #[test]
+    fn only_a_file_counts_as_seen() {
+        let location = String::from("x");
+        assert!(
+            !Origin::File {
+                location: location.clone()
+            }
+            .fetched()
+        );
+        assert!(Origin::Url { location }.fetched());
+        assert!(Origin::Unknown.fetched());
+    }
+}

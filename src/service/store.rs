@@ -499,9 +499,9 @@ pub(super) struct Replacement {
     pub found: Found,
 }
 
-/// The document's key: its URL in one spelling, or its absolute path with
-/// `.` and `..` resolved by name, so each spelling of one document finds the
-/// same record.
+/// The document's key: its URL in one spelling, a registered application's
+/// ID ([applications::key]), or its absolute path with `.` and `..` resolved
+/// by name, so each spelling of one document finds the same record.
 pub(super) fn document_name(name: &str) -> Result<String> {
     if name == "-" {
         return Err(
@@ -511,6 +511,9 @@ pub(super) fn document_name(name: &str) -> Result<String> {
     }
     if obi::is_url(name) {
         return fetch::document_key(name);
+    }
+    if applications::is_application(name) {
+        return Ok(applications::key(name)?);
     }
     let mut path = PathBuf::new();
     for part in std::path::absolute(name)?.components() {
@@ -977,7 +980,8 @@ impl Store {
     /// context for the new entry. Only use that record with its own document.
     /// A record stale for the file on disk still requires fresh context.
     fn replacement(&self, before: &Key) -> Result<Option<Replacement>> {
-        if obi::is_url(&before.document) {
+        // An application's document never changes under one ID.
+        if obi::read_only(&before.document) {
             return Ok(None);
         }
         let mut options = File::options();

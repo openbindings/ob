@@ -227,3 +227,25 @@ fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
 pub(super) fn shown(path: &Path) -> String {
     crate::text::visible(&path.to_string_lossy()).into_owned()
 }
+
+/// Why a record could not be read.
+pub(super) enum Unreadable {
+    Missing,
+    /// Another user could have written it.
+    Exposed(Problem),
+    Io(io::Error),
+    /// A newer ob wrote it: its settings or its OBI are of a later version.
+    Newer,
+    Invalid,
+}
+impl Unreadable {
+    pub fn reason(&self, path: &Path) -> String {
+        match self {
+            Self::Missing => format!("{} does not exist", shown(path)),
+            Self::Exposed(problem) => problem.message.clone(),
+            Self::Io(e) => format!("cannot read {}: {}", shown(path), crate::obi::reason(e)),
+            Self::Newer => format!("{} was written by a newer ob", shown(path)),
+            Self::Invalid => format!("{} is not a valid registration record", shown(path)),
+        }
+    }
+}

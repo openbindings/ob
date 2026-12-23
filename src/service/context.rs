@@ -123,7 +123,7 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>, setting
         err.hints.extend(fallback.hint);
     }
     if setting {
-        let (prefix, target) = if obi::is_url(doc) {
+        let (prefix, target) = if obi::read_only(doc) {
             ("with a local copy, ", "<obi>".into())
         } else {
             ("", copyable(doc))
@@ -848,6 +848,13 @@ pub(super) fn freshness<'a>(
             .ok()
     });
     let Some(loaded) = loaded else {
+        if applications::is_application(&record.document) {
+            return if applications::gone(&record.document) {
+                Freshness::Stale
+            } else {
+                Freshness::Unknown
+            };
+        }
         return match std::fs::symlink_metadata(&record.document) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Freshness::Stale,
             _ => Freshness::Unknown,
@@ -883,9 +890,19 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     if obi::is_url(document) {
         return document.into();
     }
+    if applications::is_application(document) {
+        return applications::typed(document).into();
+    }
     let relative = std::env::current_dir().ok().and_then(|here| {
         let rest = std::path::Path::new(document).strip_prefix(here).ok()?;
-        rest.to_str().filter(|r| !r.is_empty()).map(str::to_owned)
+        let rest = rest.to_str().filter(|r| !r.is_empty())?;
+        // A file whose name reads as an application's.
+        let dot = if applications::is_application(rest) {
+            "./"
+        } else {
+            ""
+        };
+        Some(format!("{dot}{rest}"))
     });
     relative.map_or(document.into(), Into::into)
 }

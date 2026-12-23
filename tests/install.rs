@@ -4657,6 +4657,8 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     assert_eq!(
         files,
         [
+            "application-list.json",
+            "application.json",
             "bundle.json",
             "command-error.json",
             "common.json",

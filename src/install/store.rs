@@ -1,8 +1,8 @@
 //! A locked directory of registrations. Each record has a JSON metadata line,
 //! then the original OBI bytes. One rename commits all fields of a registration.
 use super::{
-    Problem, Result,
-    folder::{Folder, READ, Records, WRITE, shown},
+    Result,
+    folder::{Folder, READ, Records, Unreadable, WRITE, shown},
     trouble,
 };
 use crate::storage::RecordVersion;
@@ -326,28 +326,6 @@ impl Store {
             return Ok(false);
         };
         self.folder.remove(&path)
-    }
-}
-
-/// Why a stored record could not be read.
-enum Unreadable {
-    Missing,
-    /// Another user could have written it.
-    Exposed(Problem),
-    Io(io::Error),
-    /// A newer ob wrote it: its settings or its OBI are of a later version.
-    Newer,
-    Invalid,
-}
-impl Unreadable {
-    fn reason(&self, path: &Path) -> String {
-        match self {
-            Self::Missing => format!("{} does not exist", shown(path)),
-            Self::Exposed(problem) => problem.message.clone(),
-            Self::Io(e) => format!("cannot read {}: {}", shown(path), crate::obi::reason(e)),
-            Self::Newer => format!("{} was written by a newer ob", shown(path)),
-            Self::Invalid => format!("{} is not a valid registration record", shown(path)),
-        }
     }
 }
 

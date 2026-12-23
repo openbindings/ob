@@ -712,9 +712,9 @@ fn external(
         text::visible(uri),
         text::at(&origin.pointer)
     );
-    // A document read from a URL is bundled through standard input into a
+    // A document ob only reads, as from a URL, is bundled through standard input into a
     // file of the user's own (choice 64).
-    let hint = if obi::is_url(&side.argument) {
+    let hint = if obi::read_only(&side.argument) {
         format!(
             "ob show {} -F json | ob bundle - > <file> embeds it",
             text::shell(&side.argument)

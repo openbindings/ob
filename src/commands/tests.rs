@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 17);
+    assert_eq!(count, 21);
 }
 
 /// What a completion script says of an argument is its row in its page: each
@@ -207,7 +207,7 @@ fn every_frozen_description_is_its_pages() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 20);
+    assert_eq!(count, 25);
 }
 
 #[test]

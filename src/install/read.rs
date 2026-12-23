@@ -12,9 +12,10 @@ pub(super) fn document(
     argument: &str,
     command: &str,
     placeholder: &str,
+    supplied: Option<&Supplied>,
     warnings: &Warnings,
 ) -> Result<(ConformantDocument, obi::Loaded)> {
-    let loaded = read(argument, command, warnings)?;
+    let loaded = read(argument, command, supplied, warnings)?;
     let document = loaded.validation.conformant().ok_or_else(|| {
         let (code, verdict, status) = match loaded.validation.report().conclusion {
             Conformance::Undetermined => (
@@ -55,6 +56,12 @@ pub(super) fn document(
     })?;
     Ok((document, loaded))
 }
+/// The hints for an OBI that a tool supplies, so that neither a missing one
+/// nor one from another line is the reader's to write with ob init.
+pub(super) struct Supplied {
+    pub other_line: &'static str,
+    pub missing: &'static str,
+}
 /// The ob validate command for the OBI `argument` names: standard input,
 /// which cannot be read twice, and a URL whose query may be a secret, by the
 /// argument's `placeholder`.
@@ -67,7 +74,12 @@ pub(super) fn validate(argument: &str, placeholder: &str) -> String {
     format!("ob validate {shown}")
 }
 
-fn read(argument: &str, command: &str, warnings: &Warnings) -> Result<obi::Loaded> {
+fn read(
+    argument: &str,
+    command: &str,
+    supplied: Option<&Supplied>,
+    warnings: &Warnings,
+) -> Result<obi::Loaded> {
     let scheme = argument.split_once("://").map(|(scheme, _)| scheme);
     let is_http =
         scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
@@ -90,21 +102,18 @@ fn read(argument: &str, command: &str, warnings: &Warnings) -> Result<obi::Loade
         .read(argument)
         .map_err(|mut error| {
             error.message = text::visible(&error.message).into_owned();
-            // A tool supplies its own OBI, so neither a missing one nor one
-            // from another line is the reader's to write with ob init.
+            let Some(supplied) = supplied else {
+                return error;
+            };
             if error.code == "ERR_UNSUPPORTED_VERSION" {
-                error.hints = vec![
-                    "a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)".to_owned(),
-                ];
+                error.hints = vec![supplied.other_line.to_owned()];
             } else if !obi::is_url(argument)
                 && error
                     .unread
                     .as_ref()
                     .is_some_and(|unread| unread.reason == obi::Unread::NotFound)
             {
-                error.hints = vec![
-                    "check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run".to_owned(),
-                ];
+                error.hints = vec![supplied.missing.to_owned()];
             }
             error
         })

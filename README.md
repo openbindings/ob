@@ -93,7 +93,7 @@ provider needs.
 | Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `context` (`set`, `list`, `remove`) |
-| This installation | `kind`, `delegate` (`add`, `list`, `remove`) |
+| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `remove`; a preview) |
 | Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or

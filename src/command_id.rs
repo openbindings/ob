@@ -18,9 +18,13 @@ pub(crate) enum CommandId {
     DelegateAdd,
     DelegateRemove,
     DelegateList,
+    RuntimeRegister,
+    RuntimeList,
+    RuntimeShow,
+    RuntimeRemove,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 17] = [
+const COMMANDS: [(&str, CommandId); 21] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
@@ -38,6 +42,10 @@ const COMMANDS: [(&str, CommandId); 17] = [
     ("ob delegate add", CommandId::DelegateAdd),
     ("ob delegate remove", CommandId::DelegateRemove),
     ("ob delegate list", CommandId::DelegateList),
+    ("ob runtime register", CommandId::RuntimeRegister),
+    ("ob runtime list", CommandId::RuntimeList),
+    ("ob runtime show", CommandId::RuntimeShow),
+    ("ob runtime remove", CommandId::RuntimeRemove),
 ];
 
 impl CommandId {

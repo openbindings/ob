@@ -235,7 +235,7 @@ fn embed(args: &ArgMatches, warnings: &Warnings) -> Result<()> {
             .unwrap_or("")
     };
     let path = arg("obi");
-    if obi::is_url(path) {
+    if obi::read_only(path) {
         return Err(Error::trouble("the document to change must be a path or -")
             .hint("ob bundle --help shows the syntax"));
     }

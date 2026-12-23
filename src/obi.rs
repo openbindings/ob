@@ -2,7 +2,14 @@
 //! input, or a URL, judged by the SDK's document validation. A URL is read
 //! by ob's one network policy (`network`): an origin at its well-known path,
 //! any other URL as given.
-use crate::{exit::Status, json::Json, network, output::Warnings, text};
+use crate::{
+    exit::Status,
+    install::applications::{self, Origin, is_application},
+    json::Json,
+    network,
+    output::Warnings,
+    text,
+};
 use openbindings::{DocumentValidation, VersionRefusal};
 use std::{
     io::{self, Read},
@@ -20,6 +27,9 @@ pub(crate) struct Loaded {
     /// --at), where its text lies there: its places are the file's
     /// ([`Loaded::place`]).
     pub(crate) within: Option<crate::findings::Within>,
+    /// For a registered application's document, where it came from when it
+    /// was registered ([applications::origin]).
+    pub(crate) saved: Option<Origin>,
 }
 
 impl Loaded {
@@ -222,6 +232,8 @@ pub(crate) fn name(argument: &str) -> &str {
 pub(crate) struct Versioned {
     pub(crate) text: Arc<[u8]>,
     pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
+    /// As in [Loaded].
+    pub(crate) saved: Option<Origin>,
 }
 
 impl Versioned {
@@ -230,20 +242,38 @@ impl Versioned {
         Self {
             text: bytes.into(),
             validation,
+            saved: None,
         }
     }
 
     pub(crate) fn loaded(self, argument: &str) -> Result<Loaded, Problem> {
-        judge(argument, self.text, self.validation)
+        judge(argument, self)
     }
 }
 
-/// A document argument that is a path or `-`, read without fetching.
+/// A document argument that is no URL, read without fetching: a path, `-`,
+/// or a registered application.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
+    if is_application(argument) {
+        let (bytes, origin) = applications::document(argument)?;
+        return Ok(Versioned {
+            saved: Some(origin),
+            ..Versioned::from_bytes(bytes)
+        });
+    }
     Ok(Versioned::from_bytes(local_bytes(argument)?))
 }
 
+/// Whether an argument names a document that ob reads and never writes: a
+/// URL, or an application, which only registering it again changes.
+pub(crate) fn read_only(argument: &str) -> bool {
+    is_url(argument) || is_application(argument)
+}
+
 pub(crate) fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+    if is_application(argument) {
+        return Ok(applications::document(argument)?.0);
+    }
     if argument == "-" {
         admitted(io::stdin().lock())
     } else {
@@ -282,6 +312,7 @@ impl<'a> Reader<'a> {
         Ok(Versioned {
             text: served.bytes,
             validation: served.validation,
+            saved: None,
         })
     }
 
@@ -338,18 +369,15 @@ pub(crate) fn label(argument: &str) -> std::borrow::Cow<'_, str> {
 
 /// A judged document, or the refusal of one from another line, which is
 /// never judged by 0.2's rules (spine, R2).
-pub(crate) fn judge(
-    argument: &str,
-    text: Arc<[u8]>,
-    validation: Result<DocumentValidation, VersionRefusal>,
-) -> Result<Loaded, Problem> {
+pub(crate) fn judge(argument: &str, read: Versioned) -> Result<Loaded, Problem> {
     let name = shown_name(argument);
-    match validation {
+    match read.validation {
         Ok(validation) => Ok(Loaded {
             name: name.into_owned(),
-            text,
+            text: read.text,
             validation,
             within: None,
+            saved: read.saved,
         }),
         Err(refusal) => Err(unsupported(&text::name(&name), &refusal)),
     }

@@ -16,6 +16,11 @@ and is not kept.
 
 ### Added
 
+- `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
+  copy of an OBI under a name, and `app:<name>` stands for it wherever a
+  command reads one. What is stored for an application belongs to that
+  registration and goes with it. A file whose name starts with `app:` is now
+  written `./app:<name>`.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.

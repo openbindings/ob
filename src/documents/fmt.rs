@@ -10,9 +10,10 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         .expect("one or more document arguments")
         .collect();
     // A URL is a bad argument, not a document fmt failed on: refuse it
-    // before any document is formatted, as every usage error is refused.
-    if let Some(url) = paths.iter().find(|path| obi::is_url(path)) {
-        return Err(url_refusal(url, m.get_flag("canonical")));
+    // before any document is formatted, as every usage error is refused. So
+    // is a registered application.
+    if let Some(path) = paths.iter().find(|path| obi::read_only(path)) {
+        return Err(read_only_refusal(path, m.get_flag("canonical")));
     }
     // With --check, -q answers through the exit status alone: no list, diff,
     // report or hint, and an error's line and details (R11, STYLE S11).
@@ -143,23 +144,28 @@ struct Done {
     listed: bool,
 }
 
-fn url_refusal(path: &str, canonical: bool) -> Error {
+fn read_only_refusal(path: &str, canonical: bool) -> Error {
     if canonical {
         // --canonical writes nothing, but reads a file as every fmt does;
-        // ob show reads the URL and gives it the bytes as stored.
+        // ob show reads the document and gives it the bytes as stored.
         let url = text::public_url(path);
         let shown = if url == path {
             text::shell(path).into_owned()
         } else {
             "'<url>'".to_owned()
         };
+        let what = if obi::is_url(path) {
+            "a URL"
+        } else {
+            "a registered application"
+        };
         return Error::usage(format!(
-            "ob fmt --canonical reads a path or -, not a URL\nhint: ob show {shown} -F json | ob fmt --canonical -"
+            "ob fmt --canonical reads a path or -, not {what}\nhint: ob show {shown} -F json | ob fmt --canonical -"
         ));
     }
     match local(CommandId::Fmt, path) {
         Err(error) => error,
-        Ok(()) => unreachable!("a URL is not local"),
+        Ok(()) => unreachable!("a read-only document is not local"),
     }
 }
 

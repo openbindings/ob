@@ -128,7 +128,7 @@ impl SourceHints for SourceCommands<'_> {
         }
     }
     fn pull(&self, options: &str) -> String {
-        let document = if obi::is_url(self.document) {
+        let document = if obi::read_only(self.document) {
             "-"
         } else {
             self.document
@@ -183,7 +183,7 @@ pub(crate) fn check_source_hint(document: &str, source: &str) -> String {
 }
 
 pub(crate) fn source_check_command(document: &str, source: &str) -> String {
-    let (local, document) = if obi::is_url(document) {
+    let (local, document) = if obi::read_only(document) {
         ("with a local copy, ", "-")
     } else {
         ("", document)
@@ -663,9 +663,9 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
-    // A URL is refused in the sentence every command that changes a
+    // A URL or an application is refused in the sentence every command that changes a
     // document gives it (STYLE S4).
-    if obi::is_url(arg) {
+    if obi::read_only(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
     let loaded = if crate::native::enabled(m) {
