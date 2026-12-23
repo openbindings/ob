@@ -28,7 +28,7 @@ pub struct Start<'a> {
     pub environment: Option<&'a [(String, String)]>,
 }
 
-impl<A: Fn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
+impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
         let (file, folder) = self.place(&run)?;
         let start = Start {
@@ -38,7 +38,7 @@ impl<A: Fn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
             folder: &folder,
             environment: run.environment.as_deref(),
         };
-        (self.allow)(&start).map_err(NotStarted::Refused)?;
+        (self.allow)(&start).await.map_err(NotStarted::Refused)?;
         let program = Program {
             file: start.file,
             words: start.words,

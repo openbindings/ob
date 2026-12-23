@@ -3,11 +3,18 @@
 mod promises;
 
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Process, Run, Start, Status, Tool};
-use std::{cell::RefCell, ffi::OsString, fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{
+    cell::RefCell,
+    ffi::OsString,
+    fs,
+    future::{Ready, ready},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+};
 
 const WITNESS: &str = env!("CARGO_BIN_EXE_ob-tool-witness");
 
-type Allow = fn(&Start<'_>) -> Result<(), String>;
+type Allow = fn(&Start<'_>) -> Ready<Result<(), String>>;
 
 struct Programs(Tool);
 impl promises::Bench for Programs {
@@ -16,7 +23,7 @@ impl promises::Bench for Programs {
         path.push(PathBuf::from(WITNESS).parent().unwrap());
         Process {
             path,
-            allow: (|_| Ok(())) as Allow,
+            allow: (|_| ready(Ok(()))) as Allow,
         }
     }
     fn tool(&self) -> Tool {
@@ -52,7 +59,7 @@ async fn a_program_starts_only_once_it_is_allowed() {
     for answer in [Err("ob was not allowed to run".to_owned()), Ok(())] {
         let delivery = Process {
             path: PathBuf::from(WITNESS).parent().unwrap().into(),
-            allow: |start: &Start<'_>| {
+            allow: async |start: &Start<'_>| {
                 assert!(!folder.path().join("starts").exists());
                 asked.borrow_mut().push((
                     start.file.to_owned(),
@@ -99,7 +106,7 @@ async fn what_cannot_start_is_said_in_the_words_of_the_system() {
     fs::set_permissions(at("tool"), fs::Permissions::from_mode(0o644)).unwrap();
     let delivery = Process {
         path: folder.path().into(),
-        allow: (|_| Ok(())) as Allow,
+        allow: (|_| ready(Ok(()))) as Allow,
     };
     let result = delivery
         .deliver(plain("tool", &[]), &Limits::default())
@@ -116,7 +123,7 @@ async fn an_end_without_a_status_or_with_open_output_is_said() {
     let end = |script| async move {
         let delivery = Process {
             path: "/bin".into(),
-            allow: (|_| Ok(())) as Allow,
+            allow: (|_| ready(Ok(()))) as Allow,
         };
         let run = plain("sh", &["-c", script]);
         delivery.deliver(run, &Limits::default()).await.unwrap()
@@ -148,7 +155,7 @@ fn plain(name: &str, words: &[&str]) -> Run {
 async fn status(run: Run) -> Result<Status, NotStarted> {
     let delivery = Process {
         path: "/usr/bin".into(),
-        allow: (|_| Ok(())) as Allow,
+        allow: (|_| ready(Ok(()))) as Allow,
     };
     let ended = delivery.deliver(run, &Limits::default()).await;
     ended.map(|ended| ended.status)
