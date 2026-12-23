@@ -1,5 +1,10 @@
 //! Reads one Usage file, in the CLI description format of <https://usage.jdx.dev> as version
-//! 7.7.0 reads it, and gives the facts that a call needs.
+//! 7.7.0 reads it, and gives the facts that a call needs. It applies the rules of the kind
+//! `local.usage-7.7.r1` about the file and the command (1, 2.1 and 2.2) and those of section 5
+//! that the file alone decides. Its refusals are in the words of that kind.
+//!
+//! Names and messages hold the file's text as it is, control characters too, so whoever prints
+//! them must escape those. The limits are for one file, so whoever reads many needs its own.
 //!
 //! The reading is done by Usage's own parser, unmodified, as the WebAssembly module
 //! `guest.wasm`, which `guest/build.py` makes from `guest/`. An unusual file can keep that
@@ -24,37 +29,41 @@ use wasmi::{
 
 static MODULE: &[u8] = include_bytes!("guest.wasm");
 
-/// The longest file: twice the longest known, which describes mise in 256 KB.
-const FILE_BYTES: usize = 512 << 10;
-/// Steps of the interpreter. The mise file takes 1.3 billion.
-const WORK: u64 = 4_000_000_000;
-/// The mise file takes 10 MiB.
-const MEMORY_BYTES: usize = 32 << 20;
+// Each limit is about twice what the largest real files need, out of 25 published ones. Those
+// are the file of mise, with 365 commands, and that of seleniumbase-rs, whose 160 commands each
+// carry over 100 flags of the program.
+/// mise has 639,945 bytes.
+const FILE_BYTES: usize = 1280 << 10;
+/// Steps of the interpreter. mise takes 2.9 billion.
+const WORK: u64 = 6_000_000_000;
+/// seleniumbase-rs takes 40 MiB.
+const MEMORY_BYTES: usize = 80 << 20;
 // The interpreter's own stack. The module's, for the parser's locals, is 1 MiB.
 const FRAMES: usize = 65_536;
 const STACK_BYTES: usize = 1 << 20;
 
 /// Read the bytes of one Usage file.
 pub fn read(file: &[u8]) -> Result<Cli, Refusal> {
-    let limit = || {
-        let message = "document is too long, too deeply nested or too complex to read";
-        Refusal::new(Class::NotSupported, message)
-    };
-    let failed = || Refusal::new(Class::NotSupported, "document could not be read");
     if file.len() > FILE_BYTES {
-        return Err(limit());
+        return Err(stopped(Some(TrapCode::OutOfFuel)));
     }
-    let answer = answer(file).map_err(|error| match error.as_trap_code() {
+    let answer = answer(file).map_err(|error| stopped(error.as_trap_code()))?;
+    serde_json::from_slice(&answer).unwrap_or_else(|_| Err(stopped(None)))
+}
+
+/// The refusal of a file whose reading ended with `code`: at a limit, or by a fault of ours.
+fn stopped(code: Option<TrapCode>) -> Refusal {
+    let message = match code {
         Some(
             TrapCode::OutOfFuel
             | TrapCode::GrowthOperationLimited
             | TrapCode::StackOverflow
             // The module's stack is at the start of its memory and grows down.
             | TrapCode::MemoryOutOfBounds,
-        ) => limit(),
-        _ => failed(),
-    })?;
-    serde_json::from_slice(&answer).unwrap_or_else(|_| Err(failed()))
+        ) => "document is too long, too deeply nested or too complex to read",
+        _ => "document could not be read",
+    };
+    Refusal::new(Class::NotSupported, message)
 }
 
 impl Cli {
@@ -74,9 +83,10 @@ impl Cli {
 
     /// Why there is no command at `path`.
     fn no_command(&self, path: &[&str]) -> Refusal {
-        let declared = |path: &[&str]| self.commands.iter().find(|c| c.path == path);
-        let ends = (0..path.len()).rev();
-        let nearest = ends.filter_map(|end| declared(&path[..end])).next();
+        // One pass over the commands, however many names `path` has.
+        let holds = |c: &&Command| path.len() >= c.path.len() && c.path == path[..c.path.len()];
+        let nearest = self.commands.iter().filter(holds);
+        let nearest = nearest.max_by_key(|c| c.path.len());
         let above = nearest.map_or(0, |c| c.path.len());
         if let Some(refusal) = nearest.filter(|c| c.mount && above > 0) {
             return refusal.refusal.clone().expect("a mount is refused");
@@ -93,7 +103,17 @@ impl Cli {
                 let (typed, name) = (path[..=above].join(" "), c.path.join(" "));
                 format!("{typed} is another name for {name}: use that name")
             }
-            None => format!("{} has no command {}", self.bin, path.join(" ")),
+            None => {
+                let (mut typed, mut length) = (path.join(" "), 200);
+                if typed.len() > length {
+                    while !typed.is_char_boundary(length) {
+                        length -= 1;
+                    }
+                    typed.truncate(length);
+                    typed.push_str("...");
+                }
+                format!("{} has no command {typed}", self.bin)
+            }
         };
         Refusal::new(Class::Unusable, message)
     }
@@ -158,5 +178,15 @@ mod tests {
     #[test]
     fn the_module_can_reach_nothing() {
         assert_eq!(super::module().imports().count(), 0);
+    }
+
+    #[test]
+    fn a_fault_of_the_module_is_not_called_a_limit() {
+        let failed = "document could not be read";
+        assert_eq!(super::stopped(None).message, failed);
+        let fault = Some(wasmi::TrapCode::UnreachableCodeReached);
+        assert_eq!(super::stopped(fault).message, failed);
+        let limit = super::stopped(Some(wasmi::TrapCode::OutOfFuel));
+        assert_ne!(limit.message, failed);
     }
 }

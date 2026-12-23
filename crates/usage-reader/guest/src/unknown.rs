@@ -1,8 +1,12 @@
 //! Words that Usage 7.7.0 does not have. Its parser stops at the first one. Each may change what
 //! a command line means, but only where it stands, so this takes them out of the text, reads the
 //! rest and notes what each one can reach.
+//!
+//! The same is done for what the parser would change without a word: it keeps only the last of
+//! two nodes that say the same thing, and only the low 32 bits of a number.
 use crate::facts::{Class, Refusal};
 use crate::{at_line, flag_name};
+use std::collections::HashSet;
 use usage::Spec;
 use usage::error::UsageErr;
 use usage::kdl::{KdlDocument, KdlNode};
@@ -66,18 +70,62 @@ fn unused(parent: &str, name: &str) -> bool {
     )
 }
 
+/// Words that say one thing about the node they stand in, as a node or as a property. Of two
+/// equal properties the last counts, by KDL's own rule. Nothing says so for two nodes.
+fn once(parent: &str, name: &str) -> bool {
+    match parent {
+        "" | "cmd" | "flag" | "arg" => match name {
+            "alias" | "default_if" | "min_usage_version" | "use" => false,
+            "env" => matches!(parent, "flag" | "arg"),
+            "arg" => parent == "flag",
+            _ => SHORT.contains(&name),
+        },
+        _ => false,
+    }
+}
+
 /// What the unknown words of a file can reach.
 #[derive(Default)]
 pub struct Unknown {
-    /// The words that reach commands, in the order of the file.
+    /// What reaches commands, in the order of the file.
     pub notes: Vec<Note>,
     /// Whether one is in `config`.
     pub setting: bool,
 }
 
-/// An unknown word, the command it stands in, and the part of that command.
+/// Why a part of the file cannot be read as it stands.
+#[derive(Clone)]
+pub struct Reason {
+    /// The word that Usage does not have, if that is why.
+    pub word: Option<String>,
+    says: String,
+}
+
+impl Reason {
+    fn unknown(word: &str) -> Self {
+        Self {
+            word: Some(word.into()),
+            says: format!("Usage 7.7 has no {word}"),
+        }
+    }
+
+    fn unclear(says: String) -> Self {
+        Self { word: None, says }
+    }
+
+    /// The refusal of `what`, which this could change.
+    pub fn refuse(&self, what: &str) -> Refusal {
+        let class = match self.word {
+            Some(_) => Class::Unusable,
+            None => Class::NotSupported,
+        };
+        Refusal::new(class, format!("{}, and it could change {what}", self.says))
+    }
+}
+
+/// A reason, the command it stands in, and the part of that command.
 pub struct Note {
-    pub word: String,
+    pub reason: Reason,
     pub path: Vec<String>,
     pub part: Part,
 }
@@ -135,10 +183,11 @@ pub fn read(text: &str, document: &KdlDocument) -> Result<(Spec, Unknown), Refus
         take_out(&word, document, &mut Vec::new(), &mut rest, &mut found);
         words.push(word);
     };
+    unclear(document, &mut Vec::new(), &mut found);
     found.sort_by_key(|(start, ..)| *start);
     let mut unknown = Unknown::default();
-    for (_, around, word) in found {
-        reach(document, &rest, &around, word, &mut unknown)?;
+    for (_, around, reason) in found {
+        reach(document, &rest, &around, reason, &mut unknown)?;
     }
     Ok((spec, unknown))
 }
@@ -161,7 +210,9 @@ fn unknown(document: &KdlDocument, error: &UsageErr) -> Option<Word> {
         parent = inner.name().value();
         nodes = inner.children().map_or(&[], KdlDocument::nodes);
     }
-    let (parent, node) = node.filter(|_| message.starts_with("unsupported "))?;
+    // `unsupported flag action flag` is about a value.
+    let names = message.starts_with("unsupported ") && !message.contains(" action ");
+    let (parent, node) = node.filter(|_| names)?;
     let properties = node.entries().iter().filter_map(|e| Some((e, e.name()?)));
     let mut properties = properties.filter(|(_, name)| ends(name.value()));
     let here = |e: &usage::kdl::KdlEntry| holds(e.span().offset(), e.span().len());
@@ -187,7 +238,7 @@ fn take_out<'a>(
     document: &'a KdlDocument,
     around: &mut Vec<&'a KdlNode>,
     text: &mut String,
-    found: &mut Vec<(usize, Vec<&'a KdlNode>, String)>,
+    found: &mut Vec<(usize, Vec<&'a KdlNode>, Reason)>,
 ) {
     let parent = around.last().map_or("", |n| n.name().value());
     let above = around.iter().rev().nth(1).map_or("", |n| n.name().value());
@@ -199,7 +250,11 @@ fn take_out<'a>(
         }
         let taken = match word {
             // The nodes in the `default` of a flag or an argument are its values.
-            Word::Short => SHORT.contains(&parent) && (parent != "default" || above == "prop"),
+            // Usage has its own words for two misplaced nodes.
+            Word::Short => {
+                SHORT.contains(&parent) && (parent != "default" || above == "prop")
+                    || matches!((parent, own), ("flagset", "arg") | ("prop", "prop"))
+            }
             Word::Named {
                 parent: p,
                 name,
@@ -208,7 +263,7 @@ fn take_out<'a>(
         };
         if taken {
             blank_node(text, node);
-            found.push((node.span().offset(), around.clone(), own.into()));
+            found.push((node.span().offset(), around.clone(), Reason::unknown(own)));
             continue;
         }
         around.push(node);
@@ -232,11 +287,60 @@ fn take_out<'a>(
             };
             if taken {
                 blank(text, entry.span().offset(), entry.span().len());
-                found.push((entry.span().offset(), around.clone(), property.into()));
+                found.push((
+                    entry.span().offset(),
+                    around.clone(),
+                    Reason::unknown(property),
+                ));
             }
         }
         if let Some(below) = node.children() {
             take_out(word, below, around, text, found);
+        }
+        around.pop();
+    }
+}
+
+/// Find what Usage would drop or change without saying so.
+fn unclear<'a>(
+    document: &'a KdlDocument,
+    around: &mut Vec<&'a KdlNode>,
+    found: &mut Vec<(usize, Vec<&'a KdlNode>, Reason)>,
+) {
+    let parent = around.last().map_or("", |n| n.name().value());
+    let properties = around.last().map_or(&[][..], |n| n.entries()).iter();
+    let properties = properties.filter_map(|e| Some((e.name()?.value(), "")));
+    let mut seen: HashSet<(&str, &str)> = properties.collect();
+    for node in document.nodes() {
+        let own = node.name().value();
+        if unused(parent, own) {
+            continue;
+        }
+        let at = node.span().offset();
+        let output = own == "output" && matches!(parent, "" | "cmd");
+        let name = if output { first(node) } else { "" };
+        if (output || once(parent, own)) && !seen.insert((own, name)) {
+            let what = if output {
+                format!("the output {name}")
+            } else {
+                own.into()
+            };
+            let says = format!("the file gives {what} more than once in one place");
+            found.push((at, around.clone(), Reason::unclear(says)));
+        }
+        around.push(node);
+        let most = node.entries().iter().filter(|e| match e.name() {
+            Some(name) => matches!(own, "flag" | "arg") && name.value() == "var_max",
+            None => own == "var_max",
+        });
+        for most in most.filter_map(|e| e.value().as_integer()) {
+            if u32::try_from(most).is_err() {
+                let says = format!("this reader cannot hold var_max {most}");
+                found.push((at, around.clone(), Reason::unclear(says)));
+            }
+        }
+        if let Some(below) = node.children() {
+            unclear(below, around, found);
         }
         around.pop();
     }
@@ -259,13 +363,13 @@ fn blank(text: &mut String, start: usize, length: usize) {
     text.replace_range(start..start + length, &" ".repeat(length));
 }
 
-/// Add what `word`, which stands in the nodes `around` it, can reach. The innermost of them that
+/// Add what `reason`, which stands in the nodes `around` it, can reach. The innermost of them that
 /// says so decides.
 fn reach(
     document: &KdlDocument,
     text: &str,
     around: &[&KdlNode],
-    word: String,
+    reason: Reason,
     unknown: &mut Unknown,
 ) -> Result<(), Refusal> {
     // A node that was taken out itself is an unknown word, and stands for all that is in it.
@@ -304,10 +408,7 @@ fn reach(
         }
     }
     let Some(part) = part else {
-        return Err(Refusal::new(
-            Class::Unusable,
-            format!("Usage 7.7 has no {word}, and it could change any command in this file"),
-        ));
+        return Err(reason.refuse("any command in this file"));
     };
     let commands = around.iter().filter(is("cmd"));
     let paths = match around.iter().find(is("flagset")) {
@@ -315,7 +416,7 @@ fn reach(
         None => vec![commands.map(|n| first(n).to_owned()).collect()],
     };
     unknown.notes.extend(paths.into_iter().map(|path| Note {
-        word: word.clone(),
+        reason: reason.clone(),
         path,
         part: part.clone(),
     }));

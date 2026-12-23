@@ -25,16 +25,18 @@ pub struct Command {
     /// Why no binding can use it.
     pub refusal: Option<Refusal>,
     /// Whether the tool finds more commands below it by running another program.
-    pub mount: bool,
+    pub(crate) mount: bool,
     /// The flags that can follow its name: its own in the file's order, then the `global` ones
     /// of the commands above it, nearest command first. A nearer flag replaces a `global` one
     /// of the same name. Two flags here can still share a name, and can share a spelling.
     pub flags: Vec<Flag>,
     /// Its arguments in the file's order.
     pub args: Vec<Arg>,
-    /// The outputs it can write, inherited ones included and hidden ones left out.
+    /// The outputs it can write, inherited ones included and hidden ones left out. Each has
+    /// its own name.
     pub outputs: Vec<Output>,
-    /// The spelling of the flag whose value names the output.
+    /// The spelling of the flag whose value names the output. The command itself has that flag,
+    /// or it is `global` above.
     pub select: Option<String>,
     /// What the file says about exit statuses.
     pub exit_codes: Vec<ExitCode>,
@@ -64,7 +66,8 @@ pub struct Flag {
     pub unknown: Option<String>,
     /// Whether the commands below accept it after their own names too.
     pub global: bool,
-    /// Whether it must be given whatever else is.
+    /// Whether its declaration requires it, without a condition. A call can still leave it out
+    /// when a default, a variable or a setting supplies it.
     pub required: bool,
     /// Whether it can be given several times.
     pub var: bool,
@@ -74,7 +77,8 @@ pub struct Flag {
     pub require_equals: bool,
     /// Whether this switch accepts `=true` and `=false`.
     pub bool_value: bool,
-    /// What the tool uses when it is not given.
+    /// What the tool uses when it is not given. `arg` can have a default of its own, and so it
+    /// is with `env`.
     pub default: Vec<String>,
     /// Whether another flag can supply its value.
     pub default_if: bool,
@@ -97,7 +101,8 @@ pub struct Arg {
     pub name: String,
     /// Why a call cannot give it.
     pub refusal: Option<Refusal>,
-    /// Whether it must be given whatever else is.
+    /// Whether its declaration requires it, without a condition. A call can still leave it out
+    /// when a default, a variable or a setting supplies it.
     pub required: bool,
     /// Whether it takes several words, and the most it takes.
     pub var: bool,
@@ -177,7 +182,8 @@ pub enum Class {
     Unusable,
     /// Something that this version of the kind leaves out.
     Excluded,
-    /// A limit of this reader, or a file that Usage's own reader refuses and the rules do not.
+    /// A limit of this reader, a file that Usage's own reader refuses and the rules do not, or
+    /// a file that says one thing twice.
     NotSupported,
 }
 

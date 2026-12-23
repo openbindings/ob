@@ -1,5 +1,6 @@
 //! What the reader takes from a Usage file, and that a hostile one ends as an error.
 use ob_usage_reader::{Class, Cli, Command, DoubleDash, Flag, Framing, read};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn cli(file: &str) -> Cli {
@@ -372,17 +373,25 @@ const SETTING: Place = Place {
     refuses: Refuses::Setting,
 };
 
+/// Check that `node`, which has the word `word` that Usage does not have, refuses what it can
+/// reach and nothing else.
 fn check(place: &Place, node: &str, word: &str) {
+    let says = format!("Usage 7.7 has no {word}");
+    check_says(place, node, Class::Unusable, &says);
+}
+
+fn check_says(place: &Place, node: &str, class: Class, says: &str) {
     let file = format!("{}{node}{}\n", place.before, place.after);
     let reaches = |command: &str| {
-        let what = format!("Usage 7.7 has no {word}, and it could change what {command} means");
-        Some((Class::Unusable, what))
+        Some((
+            class,
+            format!("{says}, and it could change what {command} means"),
+        ))
     };
     let (program, a, b) = match place.refuses {
         Refuses::File => {
-            let what =
-                format!("Usage 7.7 has no {word}, and it could change any command in this file");
-            let refusal = Some((Class::Unusable, what));
+            let what = format!("{says}, and it could change any command in this file");
+            let refusal = Some((class, what));
             assert_eq!(refused(&file, None), refusal, "{file}");
             return;
         }
@@ -593,7 +602,7 @@ fn a_hostile_file_ends_at_a_limit() {
             "large expansion",
             format!("flagset \"f\" {{\n{set}}}\n{uses}"),
         ),
-        ("long", " ".repeat((512 << 10) + 1)),
+        ("long", " ".repeat((1280 << 10) + 1)),
     ] {
         let refusal = read(file.as_bytes()).unwrap_err();
         assert_eq!(refusal.class, Class::NotSupported, "{name}");
@@ -607,23 +616,272 @@ fn a_hostile_file_ends_at_a_limit() {
 }
 
 #[test]
-fn a_file_as_large_as_the_largest_known_is_read() {
-    let mut file = String::from("bin \"x\"\n");
-    for n in 0..8 {
-        file +=
-            &format!("flag \"--global-{n} <value>\" global=#true help=\"Reaches every command\"\n");
-    }
-    for n in 0..500 {
-        file += &format!("cmd \"command-{n}\" help=\"One of many commands\" {{\n");
-        for f in 0..8 {
-            file += &format!(
-                "  flag \"--flag-{f} <value>\" help=\"One of the flags of this command\"\n"
-            );
+fn files_as_large_as_the_largest_known_are_read() {
+    // As long as the published files of mise and of seleniumbase-rs, with as many commands, and
+    // with flags enough to need at least the work of the first and the memory of the second.
+    // The numbers are bytes, commands, flags that all commands share, and flags of each.
+    for (bytes, commands, global, own) in [(639_945, 365, 8, 12), (172_994, 160, 145, 1)] {
+        let mut file = String::from("bin \"x\"\n");
+        for n in 0..global {
+            file += &format!("flag \"--global-{n} <value>\" global=#true help=\"For all\"\n");
         }
-        file += "}\n";
+        let each = (bytes - file.len()) / (commands - 1);
+        for n in 1..commands {
+            let mut command = format!("cmd \"command-{n}\" {{\n");
+            for f in 0..own {
+                command += &format!("  flag \"--flag-{f} <value>\" help=\"One of its flags\"\n");
+            }
+            let room = each.saturating_sub(command.len() + "  long_help \"\"\n}\n".len());
+            file += &format!("{command}  long_help \"{}\"\n}}\n", "x".repeat(room + 1));
+        }
+        assert!(file.len() >= bytes, "{} of {bytes}", file.len());
+        let cli = cli(&file);
+        assert_eq!(cli.commands.len(), commands);
+        assert_eq!(cli.commands[commands - 1].flags.len(), global + own);
     }
-    assert!(file.len() > 256_287, "{}", file.len());
+}
+
+const EVERY_FACT: &str = r#"
+bin "x"
+config { prop "level" { cli "--level"; }; }
+cmd "all" allow_missing_positional=#true arg_required_else_help=#true \
+    args_conflicts_with_subcommands=#true subcommand_precedence_over_arg=#true {
+  alias "every"
+  flag "-l --level <n>" global=#true required=#true var=#true require_equals=#true \
+      exclusive=#true env="LEVEL" overrides="--color" {
+    default_if "--color" "9"
+    arg "<n>..." var=#false delimiter="," double_dash="automatic" env="N"
+  }
+  flag "--color" negate="--no-color" bool_value=#true default=#true
+  flag "--manual" action="help_long"
+  flag "--mode" required=#true {
+    required_if_eq_all "--level" "1" "--color" "true"
+    arg "<m>" default="z"
+  }
+  arg "<file>..." required=#true var_max=7 delimiter="," value_terminator=";" env="FILE" {
+    env_fallback "FILE_2" "FILE_3"
+  }
+  arg "[last]" sigil="+" required=#true { required_if_eq_all "--level" "1" "--color" "true"; }
+  select "--level"
+  output "text" default=#true
+  output "json" framing="json" select="--color"
+  exit_code 3 "nothing found"
+}
+"#;
+
+#[test]
+fn every_fact_of_a_command_is_there() {
+    let with = |facts: &Value, others: Value| {
+        let mut facts = facts.clone();
+        for (name, fact) in others.as_object().unwrap() {
+            assert!(facts.get(name).is_some(), "{name}");
+            facts[name] = fact.clone();
+        }
+        facts
+    };
+    let arg = json!({
+        "name": "", "refusal": null, "required": false, "var": false, "var_max": null,
+        "delimiter": null, "value_terminator": null, "sigil": null, "double_dash": "Optional",
+        "default": [], "env": [],
+    });
+    let flag = json!({
+        "name": "", "long": [], "short": [], "negate": null, "refusal": null, "unknown": null,
+        "global": false, "required": false, "var": false, "arg": null, "require_equals": false,
+        "bool_value": false, "default": [], "default_if": false, "env": [], "config": [],
+        "overrides": [], "exclusive": false, "action": false,
+    });
+    let sigil = "args.last is marked by a prefix: sigil is not supported";
+    let expected = json!({
+        "path": ["all"],
+        "aliases": ["every"],
+        "refusal": null,
+        "mount": false,
+        "flags": [
+            with(&flag, json!({
+                "name": "level", "long": ["level"], "short": ["l"], "global": true,
+                "required": true, "var": true, "require_equals": true, "default_if": true,
+                "env": ["LEVEL"], "config": ["level"], "overrides": ["--color"],
+                "exclusive": true,
+                "arg": with(&arg, json!({
+                    "name": "n", "required": true, "delimiter": ",",
+                    "double_dash": "Automatic", "env": ["N"],
+                })),
+            })),
+            with(&flag, json!({
+                "name": "color", "long": ["color"], "negate": "--no-color", "bool_value": true,
+                "default": ["true"],
+            })),
+            with(&flag, json!({ "name": "manual", "long": ["manual"], "action": true })),
+            with(&flag, json!({
+                "name": "mode", "long": ["mode"],
+                "arg": with(&arg, json!({ "name": "m", "default": ["z"] })),
+            })),
+        ],
+        "args": [
+            with(&arg, json!({
+                "name": "file", "required": true, "var": true, "var_max": 7, "delimiter": ",",
+                "value_terminator": ";", "env": ["FILE", "FILE_2", "FILE_3"],
+            })),
+            with(&arg, json!({
+                "name": "last", "sigil": "+",
+                "refusal": { "class": "Excluded", "message": sigil },
+            })),
+        ],
+        "outputs": [
+            { "name": "text", "refusal": null, "framing": "Text", "default": true, "select": null },
+            { "name": "json", "refusal": null, "framing": "Json", "default": false, "select": "--color" },
+        ],
+        "select": "--level",
+        "exit_codes": [{ "code": 3, "help": "nothing found" }],
+        "allow_missing_positional": true,
+        "arg_required_else_help": true,
+        "args_conflicts_with_subcommands": true,
+        "subcommand_precedence_over_arg": true,
+    });
+    let given = serde_json::to_value(command(&cli(EVERY_FACT), &["all"])).unwrap();
+    for (name, fact) in expected.as_object().unwrap() {
+        assert_eq!(&given[name], fact, "{name}");
+    }
+    assert_eq!(given, expected);
+}
+
+/// Two nodes of which Usage keeps the last. The rules and Usage's pages do not say what they
+/// mean together.
+#[test]
+fn a_part_that_is_there_twice_refuses_what_it_can_reach() {
+    for (place, node, word) in [
+        (&ROOT, "bin \"y\"", "bin"),
+        (&ROOT, "multicall #true; multicall #false", "multicall"),
+        (&ROOT, "select \"--flag\"; select \"--flag\"", "select"),
+        (
+            &ROOT,
+            "subcommand_required #true; subcommand_required #false",
+            "subcommand_required",
+        ),
+        (
+            &ROOT,
+            "output \"o\"; output \"o\" framing=\"json\"",
+            "the output o",
+        ),
+        (
+            &COMMAND,
+            "output \"o\"; output \"o\" hide=#true",
+            "the output o",
+        ),
+        (&COMMAND, "select \"--flag\"; select \"--set\"", "select"),
+        (
+            &FLAG,
+            "overrides \"--other\"; overrides \"--gone\"",
+            "overrides",
+        ),
+        (&FLAG, "arg \"<v>\"; arg \"<w>\"", "arg"),
+        (&SWITCH, "default #true; default #false", "default"),
+        (&SWITCH, "env \"A\"; env \"B\"", "env"),
+        (
+            &GLOBAL,
+            "require_equals #true; require_equals #false",
+            "require_equals",
+        ),
+        (
+            &SET,
+            "value_optional #true; value_optional #false",
+            "value_optional",
+        ),
+        (
+            &ARG,
+            "double_dash \"preserve\"; double_dash \"optional\"",
+            "double_dash",
+        ),
+        (&ARG, "var_max 2; var_max 3", "var_max"),
+    ] {
+        let says = format!("the file gives {word} more than once in one place");
+        check_says(place, node, Class::NotSupported, &says);
+    }
+    // As a property and as a node.
+    let file =
+        "bin \"x\"; cmd \"a\" { flag \"--f\" default=#true { default #false; }; cmd \"b\"; }";
+    let (class, message) = refused(file, Some("a")).unwrap();
+    assert_eq!(class, Class::NotSupported);
+    assert!(message.contains("default more than once"), "{message}");
+    // A command below can give the flag of `a`.
+    let cli = cli(file);
+    let flag = &command(&cli, &["a"]).flags[0];
+    assert!(flag.refusal.is_some() && flag.unknown.is_none());
+}
+
+#[test]
+fn a_part_that_may_be_there_twice_is_read() {
+    // By KDL's own rule the last of two equal properties counts.
+    let cli = cli(r#"
+bin "x"
+cmd "a" help="one" help="two" {
+  help "three"
+  env "V"; env "W"
+  use "s"; use "t"
+  alias "b"; alias "c"
+  flag "--f <v>" env="ONE" env="TWO" { alias "-f"; alias "-g"; default_if "--s" "1"; default_if "--t" "2"; }
+  arg "<v>" { note "one"; note "two"; }
+}
+flagset "s" { flag "--s"; }
+flagset "t" { flag "--t"; }
+"#);
+    let a = cli.command(Some("a")).unwrap();
+    assert_eq!(a.aliases, ["b", "c"]);
+    let f = flag(a, "f");
+    assert_eq!(
+        (&f.short[..], &f.env[..]),
+        (&['f', 'g'][..], &["TWO".to_string()][..])
+    );
+}
+
+#[test]
+fn a_setting_counts_in_every_config() {
+    let one = "config { prop \"p\" { cli \"--f\"; }; }";
+    for file in [
+        format!("bin \"x\"; {one}; config {{ prop \"q\"; }}; flag \"--f\""),
+        "bin \"x\"; config { prop \"p\" { cli \"--f\"; }; prop \"p\"; }; flag \"--f\"".into(),
+    ] {
+        let cli = cli(&file);
+        assert_eq!(command(&cli, &[]).flags[0].config, ["p"], "{file}");
+    }
+}
+
+#[test]
+fn a_number_that_does_not_fit_is_refused() {
+    for most in ["4294967298", "-1", "18446744073709551618"] {
+        let says = format!("this reader cannot hold var_max {most}");
+        check_says(&ARG, &format!("var_max {most}"), Class::NotSupported, &says);
+        let file = format!("bin \"x\"; arg \"<a>...\" var_max={most}");
+        let (class, message) = refused(&file, None).unwrap();
+        assert_eq!(class, Class::NotSupported);
+        assert!(message.starts_with(&says), "{message}");
+    }
+    let cli = cli("bin \"x\"; arg \"<a>...\" var_max=4294967295");
+    assert_eq!(command(&cli, &[]).args[0].var_max, Some(4294967295));
+}
+
+#[test]
+fn words_where_usage_does_not_allow_them_are_found() {
+    let set = "bin \"x\"; flagset \"s\" { arg \"<a>\"; }; cmd \"a\" { use \"s\"; }; cmd \"b\"";
+    let (class, message) = refused(set, Some("a")).unwrap();
+    assert_eq!(class, Class::Unusable);
+    assert!(message.starts_with("Usage 7.7 has no arg"), "{message}");
+    assert_eq!(refused(set, Some("b")), None);
+    check(&SETTING, "prop \"q\"", "prop");
+}
+
+#[test]
+fn a_long_name_is_looked_up_and_shown_in_little_time_and_space() {
+    let mut file = String::from("bin \"x\"\n");
+    for n in 0..1000 {
+        file += &format!("cmd \"c{n}\" {{ cmd \"d\"; }}\n");
+    }
     let cli = cli(&file);
-    assert_eq!(cli.commands.len(), 501);
-    assert_eq!(cli.commands[500].flags.len(), 16);
+    // With a search of all commands for each of its beginnings, this one takes hours.
+    let name = format!("c999{}", " \u{e9}".repeat(1_000_000));
+    let refusal = cli.command(Some(&name)).unwrap_err();
+    assert!(refusal.message.starts_with("x has no command c999 \u{e9} "));
+    assert!(refusal.message.len() < 300, "{}", refusal.message.len());
+    let refusal = cli.command(Some("c1 e")).unwrap_err();
+    assert_eq!(refusal.message, "x has no command c1 e");
 }

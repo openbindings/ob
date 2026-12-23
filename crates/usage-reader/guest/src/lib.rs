@@ -9,7 +9,7 @@ mod unknown;
 
 use facts::*;
 use std::collections::HashSet;
-use unknown::{Note, Part, first};
+use unknown::{Note, Part, Reason, first};
 use usage::kdl::{KdlDocument, KdlError, KdlNode};
 use usage::spec::output;
 use usage::{Spec, SpecArg, SpecCommand, SpecDoubleDashChoices, SpecFlag, SpecFlagAction};
@@ -65,6 +65,7 @@ fn read(file: &[u8]) -> Result<Cli, Refusal> {
         spec: &spec,
         notes: unknown.notes,
         repeated,
+        settings: settings(&document),
         commands: Vec::new(),
     };
     reader.describe(&mut vec![&spec.cmd], &mut Vec::new());
@@ -151,8 +152,28 @@ fn find_repeated(document: &KdlDocument, path: &mut Vec<String>, found: &mut Has
     }
 }
 
+/// The settings of a file with the flags that each names. Usage keeps only the last `config`,
+/// and the last `prop` of a name. A setting counts wherever it stands.
+fn settings(document: &KdlDocument) -> Vec<(&str, Vec<&str>)> {
+    fn named<'a>(nodes: &'a [KdlNode], name: &str) -> impl Iterator<Item = &'a KdlNode> {
+        nodes.iter().filter(move |n| n.name().value() == name)
+    }
+    fn below(node: &KdlNode) -> &[KdlNode] {
+        node.children().map_or(&[], KdlDocument::nodes)
+    }
+    let mut settings = Vec::new();
+    for prop in named(document.nodes(), "config").flat_map(|config| named(below(config), "prop")) {
+        let words = named(below(prop), "cli").flat_map(KdlNode::entries);
+        let flags = words.filter_map(|e| e.value().as_string()).collect();
+        settings.push((first(prop), flags));
+    }
+    settings
+}
+
 struct Reader<'a> {
     spec: &'a Spec,
+    /// The names of the settings and the flags they name.
+    settings: Vec<(&'a str, Vec<&'a str>)>,
     notes: Vec<Note>,
     repeated: HashSet<Vec<String>>,
     commands: Vec<Command>,
@@ -270,7 +291,7 @@ impl<'a> Reader<'a> {
                 }
         };
         match self.notes.iter().find(reaches) {
-            Some(note) => Err(changes(&note.word, &typed)),
+            Some(note) => Err(changes(&note.reason, &typed)),
             None => Ok(()),
         }
     }
@@ -292,8 +313,8 @@ impl<'a> Reader<'a> {
             own.iter().any(|o| o.name == *name)
         };
         let nearest = (0..=path.len()).rev().find(declares).unwrap_or(0);
-        if let Some(word) = self.noted(&path[..nearest], &Part::Output(name.clone())) {
-            return Some(changes(&word, &self.typed(path)));
+        if let Some(reason) = self.noted(&path[..nearest], &Part::Output(name.clone())) {
+            return Some(changes(reason, &self.typed(path)));
         }
         (output.framing == output::Framing::Jsonl).then(|| {
             let message = format!(
@@ -303,10 +324,10 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn noted(&self, path: &[String], part: &Part) -> Option<String> {
+    fn noted(&self, path: &[String], part: &Part) -> Option<&Reason> {
         let mut notes = self.notes.iter();
         let note = notes.find(|note| note.path == path && note.part == *part)?;
-        Some(note.word.clone())
+        Some(&note.reason)
     }
 
     /// The flags of the last command of `chain`, then the `global` ones above that no nearer
@@ -323,25 +344,30 @@ impl<'a> Reader<'a> {
             {
                 let name = flag_name(f);
                 if flags[..nearer].iter().all(|f| f.name != name) {
-                    let unknown = self.noted(&path[..end], &Part::Flag(name));
-                    flags.push(self.flag(f, unknown));
+                    let reason = self.noted(&path[..end], &Part::Flag(name));
+                    let mut flag = self.flag(f);
+                    flag.unknown = reason.and_then(|r| r.word.clone());
+                    if let Some(reason) = reason.filter(|r| r.word.is_none()) {
+                        flag.refusal = Some(changes(reason, &self.typed(path)));
+                    }
+                    flags.push(flag);
                 }
             }
         }
         flags
     }
 
-    fn flag(&self, f: &SpecFlag, unknown: Option<String>) -> Flag {
-        let spells = |word: &String| match word.strip_prefix("--") {
-            _ if f.negate.as_ref() == Some(word) => true,
+    fn flag(&self, f: &SpecFlag) -> Flag {
+        let spells = |word: &&str| match word.strip_prefix("--") {
+            _ if f.negate.as_deref() == Some(word) => true,
             Some(long) => f.long.iter().any(|l| l == long),
             None => word.strip_prefix('-').is_some_and(|short| {
                 let mut letters = f.short.iter();
                 letters.any(|s| short == s.encode_utf8(&mut [0; 4]))
             }),
         };
-        let config = self.spec.config.props.iter();
-        let config = config.filter(|(_, setting)| setting.cli.iter().any(spells));
+        let config = self.settings.iter();
+        let config = config.filter(|(_, flags)| flags.iter().any(spells));
         let name = flag_name(f);
         let left_out = |what: &str| {
             let message = format!("flags.{name} {what} not supported");
@@ -365,7 +391,7 @@ impl<'a> Reader<'a> {
             long: f.long.clone(),
             short: f.short.clone(),
             negate: f.negate.clone(),
-            unknown,
+            unknown: None,
             global: f.global,
             required: f.required
                 && f.required_if.is_empty()
@@ -383,7 +409,7 @@ impl<'a> Reader<'a> {
             default: f.default.clone(),
             default_if: !f.default_if.is_empty(),
             env: f.env_names().map(Into::into).collect(),
-            config: config.map(|(name, _)| name.clone()).collect(),
+            config: config.map(|(name, _)| name.to_string()).collect(),
             overrides: f.overrides.clone(),
             exclusive: f.exclusive,
             action: f.action != SpecFlagAction::Set,
@@ -392,9 +418,8 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn changes(word: &str, typed: &str) -> Refusal {
-    let message = format!("Usage 7.7 has no {word}, and it could change what {typed} means");
-    Refusal::new(Class::Unusable, message)
+fn changes(reason: &Reason, typed: &str) -> Refusal {
+    reason.refuse(&format!("what {typed} means"))
 }
 
 fn flag_name(f: &SpecFlag) -> String {
