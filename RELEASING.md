@@ -6,12 +6,17 @@ and 3.2 are previews. No Rust release has been made.
 Merging source into `release/0.2` does not authorize publishing a package,
 creating a release tag, updating Homebrew, or replacing an installed binary.
 
-`Cargo.toml` keeps `publish = false`. The active tree has no release workflow
-or GoReleaser configuration. The historical GitHub Release workflow is disabled
-at the repository level as well, so a new tag does not silently resume
-automatic publication. Existing release tags and assets remain
-unchanged. The distribution check workflow stages, installs and rolls back
-archives on each runner and keeps every file there.
+`Cargo.toml` keeps `publish = false`. The one release workflow,
+`release-archives.yml`, is switched off in several independent ways, holds no
+key and has no permission to write a release.
+[Releasing the archives](docs/releasing-archives.md) describes it and what
+switching it on takes. The distribution check workflow stages, installs and
+rolls back archives on each runner and keeps every file there.
+
+The Go release workflow is gone from this branch. Commits on `main` still
+contain it, and its file asks to start on any `v*` tag. GitHub lists it as
+deleted, and nobody has shown that this stops it. Do not push a `v*` tag that
+names such a commit. Existing release tags and assets remain unchanged.
 
 ## Before the first Rust release
 
@@ -24,9 +29,10 @@ archives on each runner and keeps every file there.
    readiness alone. Repeat the rehearsal on the final pins.
 3. Review and implement Rust binary packaging, installation/upgrade behavior,
    checksums, signatures, build provenance, license notices, and the intended
-   distribution channels. The rehearsal covers staging, checksums and
-   installation locally, and it signs nothing. Do not reactivate the Go
-   publishing job as a Rust release mechanism.
+   distribution channels. The distribution rehearsal covers staging, checksums
+   and installation, and `tools/rehearse_signing.py` covers signing and
+   checking with throwaway keys. Do not reactivate the Go publishing job as a
+   Rust release mechanism.
 4. Update capability documentation and the changelog, and obtain explicit
    maintainer authorization for publication. Remove the publication hold only
    as part of that reviewed release work.

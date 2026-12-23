@@ -1,0 +1,248 @@
+name: Release archives (switched off)
+
+# Builds, signs and drafts an ob release. It is switched off, and RELEASING.md
+# holds publication. The lines marked SWITCH are the ones to change, and
+# docs/releasing-archives.md lists them with the settings they need.
+# - Only a person can start it, and it never starts on a tag, push or release.
+# - The gate job never runs (SWITCH 1), and every other job needs it.
+# - The gate also refuses while RELEASING.md says publication is disabled.
+# - No job may write a release, an attestation or a signing token (SWITCH 2, 3).
+# - No signing key is pinned (SWITCH 4), and the repository holds none.
+# When switched on it ends in a draft release, which a person publishes.
+#
+# The builds use tools/distribution.py, as the Distribution check does, and
+# ship the archives it staged and tested. The rehearsals against an earlier
+# 0.2 build, ob 0.1.0 and Homebrew stay in the Distribution check, which has
+# to pass on the pull request that sets the version.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, without the v. Start the run from its tag.
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-archives
+  cancel-in-progress: false
+
+env:
+  # SWITCH 4: the SHA256 fingerprint of the key in release-signers.
+  SIGNER_FINGERPRINT: ''
+
+jobs:
+  gate:
+    # SWITCH 1: remove this line.
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      # The checkout can leave a tag naming the commit instead of the tag
+      # object, so the tag is fetched again as it is.
+      - name: Refuse a commit that is not ready
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+        run: |
+          git fetch --force origin "+$REF:$REF"
+          python -B tools/release.py gate --version "$VERSION" --ref "$REF" --branch origin/release/0.2
+      - name: Require a passing CI run on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&status=success" --jq .total_count)
+          if [ "$runs" -lt 1 ]; then echo "CI has not passed on $COMMIT" >&2; exit 1; fi
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: gate
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            required: true
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            required: false
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            required: true
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            required: false
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            required: true
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            required: true
+    runs-on: ${{ matrix.runner }}
+    # A release goes ahead without an optional target that fails.
+    continue-on-error: ${{ !matrix.required }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Read the pinned Rust toolchain
+        id: rust-version
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          with open('rust-toolchain.toml', 'rb') as source:
+              version = tomllib.load(source)['toolchain']['channel']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('version=' + version + '\n')
+          PY
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+          targets: ${{ matrix.target }}
+      # The tool exits 1 unless the build and its execution are both native.
+      - name: Build, stage and test the archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          cargo build --locked --release --target "$TARGET"
+          binary="target/$TARGET/release/ob"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          python -B tools/distribution.py --binary "$binary" --target "$TARGET" \
+            --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native --commit "$COMMIT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: target-${{ matrix.target }}
+          path: ${{ runner.temp }}/ob-distribution/stage/candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: target-*
+          path: ${{ runner.temp }}/targets
+      - name: Collect the archives, their provenance and checksums
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          python -B tools/release.py collect --from "$RUNNER_TEMP/targets" --version "$VERSION" \
+            --commit "$COMMIT" --out "$RUNNER_TEMP/dist"
+          cat "$RUNNER_TEMP/dist/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-unsigned
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The release environment holds the signing key and waits for a reviewer.
+  # Nothing built from ob's source runs in this job.
+  sign:
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      # SWITCH 2: write, on both lines. An attestation enters a public log for good.
+      id-token: none
+      attestations: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-unsigned
+          path: ${{ runner.temp }}/dist
+      - name: Sign the checksums
+        env:
+          OB_RELEASE_SIGNING_KEY: ${{ secrets.OB_RELEASE_SIGNING_KEY }}
+        run: python -B tools/release.py sign --dist "$RUNNER_TEMP/dist" --key-variable OB_RELEASE_SIGNING_KEY
+      - name: Verify the signed files
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python -B tools/release.py verify --dist "$RUNNER_TEMP/dist" --version "$VERSION" \
+            --signers release-signers --fingerprint "$SIGNER_FINGERPRINT"
+      # GitHub signs a statement that this workflow built each listed file.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/dist/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signed
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # SWITCH 3: write, to create the draft release.
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed
+          path: ${{ runner.temp }}/dist
+      - name: Verify the files again and draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          python -B tools/release.py verify --dist "$RUNNER_TEMP/dist" --version "$VERSION" \
+            --signers release-signers --fingerprint "$SIGNER_FINGERPRINT"
+          python -B tools/release.py notes --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "v$VERSION" "$RUNNER_TEMP"/dist/* --draft --verify-tag "${prerelease[@]}" \
+            --title "ob $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

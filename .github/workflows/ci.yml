@@ -135,9 +135,21 @@ jobs:
       - run: cargo fetch --locked --manifest-path crates/usage-reader/guest/Cargo.toml
       - run: python -B tools/attribution.py --check
 
+  # The release workflow never runs, so its tools and switches are tested here.
+  release-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - run: python -B tools/test_archive_signature.py
+      - run: python -B tools/test_release.py
+
   ci:
     if: always()
-    needs: [native, attribution, advisories]
+    needs: [native, attribution, advisories, release-tools]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
