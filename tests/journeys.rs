@@ -13,6 +13,8 @@ mod http;
 mod invoke_reports;
 #[path = "journeys/lifecycle.rs"]
 mod lifecycle;
+#[path = "journeys/maintenance.rs"]
+mod maintenance;
 #[path = "journeys/media.rs"]
 mod media;
 #[path = "journeys/openapi.rs"]
