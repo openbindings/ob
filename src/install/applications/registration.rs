@@ -54,7 +54,7 @@ pub(crate) struct Claims {
 impl Claims {
     /// As much of each as a list can use; the document keeps the whole.
     const CHARACTERS: usize = 200;
-    fn of(document: &ConformantDocument) -> Self {
+    pub fn of(document: &ConformantDocument) -> Self {
         let kept = |text: &str| match text.char_indices().nth(Self::CHARACTERS) {
             Some((end, _)) => format!("{}...", &text[..end]),
             None => text.to_owned(),
