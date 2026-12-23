@@ -860,6 +860,18 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     Err(refused())
 }
 
+/// The address of a document or its absolute path, for the host's record of what
+/// this ob is. None for one from standard input, and for a path with `..`, which
+/// a link before it can lead anywhere.
+fn document_place(doc: &str) -> Option<String> {
+    let mut parts = std::path::Path::new(doc).components();
+    let climbs = !obi::is_url(doc) && parts.any(|part| part == std::path::Component::ParentDir);
+    match climbs || doc == "-" {
+        true => None,
+        false => store::document_name(doc).ok(),
+    }
+}
+
 /// This ob, if the host registered it as the tool of the call's source.
 pub(crate) fn itself() -> Option<crate::programs::Itself> {
     let itself = INVOKE_DEADLINE.try_with(|deadline| deadline.itself.borrow().clone());
@@ -1438,7 +1450,8 @@ async fn select<'a, 'ctx: 'a>(
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
-    let itself = crate::programs::registered(opts.doc, &binding.source_key());
+    let itself = document_place(opts.doc)
+        .and_then(|document| crate::programs::registered(&document, &binding.source()));
     deadline.itself.replace(itself);
     Ok(Call {
         opts,

@@ -15,12 +15,15 @@ pub(crate) struct Itself {
     pub in_memory: bool,
 }
 
-/// What the host registered as this ob: the tool of source `source` of the
-/// document `obi`, by the name that the person or the host gave it. Only the
-/// host's own record may say so. The tool's name, a file and what the document
-/// holds say nothing about it.
+/// What the host registered as this ob: the tool of `source`, in the document
+/// at `document`. Only the host's own record may say so. The tool's name, a file
+/// and what the document holds say nothing about it.
+///
+/// `document` is an address, or an absolute path in which no link was followed.
+/// `source` is what ob read there for this call. A record must match both, the
+/// source by its key, its kind and its data: a document can change where it is.
 #[cfg(not(all(unix, test)))]
-pub(crate) fn registered(_obi: &str, _source: &str) -> Option<Itself> {
+pub(crate) fn registered(_document: &str, _source: &openbindings::Source) -> Option<Itself> {
     None
 }
 #[cfg(all(unix, test))]
@@ -38,9 +41,13 @@ fn settle(mut run: Run) -> (Run, bool) {
     }
 }
 
-/// The commands that [`crate::enter`] takes in memory.
+/// The runs that [`crate::enter`] takes in memory: ob validate of the document
+/// in the run's own input. A run in memory ends only by itself, so it must have
+/// nothing to wait for. Any other word can name what it would open as this ob:
+/// a pipe, an address or this ob's own input.
 fn enterable(run: &Run) -> bool {
-    run.words.first().is_some_and(|word| word == "validate")
+    let words: Vec<_> = run.words.iter().map(String::as_str).collect();
+    matches!(words[..], ["validate", "--format", "json" | "text", "-"])
 }
 
 fn enter(entered: Entered) -> i32 {

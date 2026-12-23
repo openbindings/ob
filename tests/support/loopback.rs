@@ -20,19 +20,20 @@ use std::{
 const WORDS: &str = "OB_TEST_LOOPBACK_WORDS";
 /// A folder for what the runs record.
 const RECORD: &str = "OB_TEST_LOOPBACK_RECORD";
-/// The host's record: a document, a source, this ob's file and a delivery.
+/// The host's record: a document's place, one of its sources as it was read,
+/// this ob's file and a delivery.
 const ITSELF: &str = "OB_TEST_LOOPBACK_ITSELF";
 
 /// What [`crate::programs::registered`] is in an ordinary ob, with a record.
-pub(crate) fn registered(obi: &str, source: &str) -> Option<Itself> {
-    let record = env::var(ITSELF).ok()?;
-    let fields: Vec<_> = record.split('\u{1f}').collect();
-    let [document, key, file, delivery] = fields[..] else {
-        panic!("{record:?}")
-    };
-    (document == obi && key == source).then(|| Itself {
-        file: file.into(),
-        in_memory: delivery == "memory",
+pub(crate) fn registered(document: &str, source: &openbindings::Source) -> Option<Itself> {
+    let record: Value = serde_json::from_str(&env::var(ITSELF).ok()?).unwrap();
+    let data = source.data();
+    let data = data.map(|data| serde_json::from_str::<Value>(&data.text()).unwrap());
+    let read = json!({"kind": &*source.kind(), "data": data});
+    let same = record["document"] == document && record["key"] == source.key();
+    (same && record["source"] == read).then(|| Itself {
+        file: record["file"].as_str().unwrap().into(),
+        in_memory: record["delivery"] == "memory",
     })
 }
 
@@ -111,7 +112,7 @@ fn obi() -> Value {
     let binding = |operation: &str, data: Value| json!({"operation": operation, "source": "runtime", "data": data});
     json!({
         "openbindings": "0.2.0",
-        "operations": {"check": {}, "files": {}, "words": {}, "show": {}},
+        "operations": {"check": {}, "text": {}, "files": {}, "show": {}},
         "sources": {"runtime": {"kind": "local.usage-7.7.r1", "data": {"document": USAGE}}},
         "bindings": {
             "check.run": binding("check", json!({
@@ -121,10 +122,16 @@ fn obi() -> Value {
                 "failure": [1, 3, 4],
             })),
             // An exit status other than 0 is a failure here.
-            "files.run": binding("files", json!({
+            "text.run": binding("text", json!({
                 "command": "validate",
                 "format": "text",
-                "input": {"args": {"obi": "files"}},
+                "input": {"args": {"obi": {"const": ["-"]}}, "stdin": "document"},
+            })),
+            "files.run": binding("files", json!({
+                "command": "validate",
+                "format": "json",
+                "input": {"args": {"obi": "files"}, "stdin": "document"},
+                "failure": [1, 3, 4],
             })),
             "show.run": binding("show", json!({
                 "command": "show", "input": {"args": {"obi": "file"}},
@@ -208,7 +215,6 @@ impl Desk {
     }
     fn command(&self, by: By, obi: &str, rest: &[&str]) -> Command {
         let mut command = Command::new(self.at("own/ob"));
-        let own = self.at("own/ob").display().to_string();
         command
             .args(["invoke", obi])
             .args(rest)
@@ -224,8 +230,19 @@ impl Desk {
             By::Memory => "memory",
             By::Nothing => return command,
         };
-        command.env(ITSELF, [obi, "runtime", &own, delivery].join("\u{1f}"));
+        command.env(ITSELF, self.record(obi, delivery));
         command
+    }
+    /// A record of the source `runtime` of a document of [`obi`] at `name`.
+    fn record(&self, name: &str, delivery: &str) -> String {
+        let place = match name.starts_with("http://") {
+            true => name.into(),
+            false => self.at(name).display().to_string(),
+        };
+        let source = &obi()["sources"]["runtime"];
+        let own = self.at("own/ob");
+        json!({"document": place, "key": "runtime", "source": source, "file": own, "delivery": delivery})
+            .to_string()
     }
     fn call(&self, by: By, obi: &str, rest: &[&str]) -> Left {
         self.left(self.command(by, obi, rest).spawn().unwrap())
@@ -306,23 +323,14 @@ fn a_binding_gives_the_same_by_a_process_and_in_memory() {
         desk.same(RUNTIME, &[&check(&good)[..], more].concat(), 1);
     }
 
-    // Statuses that are no answer, with what the tool said.
-    for (files, folder, code) in [
-        (r#"["good.json"]"#, None, 0),
-        (r#"["inner.json"]"#, Some("sub"), 0),
-        (r#"["inner.json"]"#, None, 1),
-        (r#"["good.json","bad.json","missing.json"]"#, None, 1),
-        (r#"[]"#, None, 1),
-        (r#"["-","-"]"#, None, 1),
-        // No input at all.
-        (r#"["-"]"#, None, 1),
-    ] {
-        let input = format!(r#"{{"files":{files}}}"#);
-        let folder = folder.map(|folder| desk.context(&json!({"folder": desk.at(folder)})));
-        let mut words = vec!["files", "--input", &input];
-        words.extend(folder.iter().flat_map(|folder| ["--context", folder]));
-        let ended = desk.same(RUNTIME, &words, 1);
-        assert_eq!(ended.code, Some(code), "{ended:?}");
+    // A status that is no answer, a folder of its own, and no input at all.
+    let folder = desk.context(&json!({"folder": desk.at("sub")}));
+    for (input, code) in [(&*good, 0), (&bad, 1), ("{}", 1)] {
+        for more in [&[][..], &["--context", &folder]] {
+            let words = [&["text", "--input", input][..], more].concat();
+            let ended = desk.same(RUNTIME, &words, 1);
+            assert_eq!(ended.code, Some(code), "{ended:?}");
+        }
     }
 }
 
@@ -402,14 +410,32 @@ fn nothing_but_the_hosts_record_makes_a_tool_this_ob() {
     by_a_process(desk.call(By::Nothing, RUNTIME, &check), "own/ob");
     // Another document with the same text and source, beside a registered one.
     desk.write("other.obi.json", &obi().to_string());
-    let own = desk.at("own/ob").display().to_string();
-    let record = [RUNTIME, "runtime", &own, "memory"].join("\u{1f}");
+    let record = desk.record(RUNTIME, "memory");
     let other = |document: &str| {
         let mut call = desk.command(By::Nothing, document, &check);
         desk.left(call.env(ITSELF, &record).spawn().unwrap())
     };
     by_a_process(other("other.obi.json"), "own/ob");
-    by_a_process(other("./runtime.obi.json"), "own/ob");
+    // A link to the registered one, a document of its name in another folder, and
+    // a path that a link could lead elsewhere.
+    symlink(desk.at(RUNTIME), desk.at("link.obi.json")).unwrap();
+    by_a_process(other("link.obi.json"), "own/ob");
+    desk.write("sub/runtime.obi.json", &obi().to_string());
+    by_a_process(other("sub/runtime.obi.json"), "own/ob");
+    by_a_process(other("sub/../runtime.obi.json"), "own/ob");
+    for spelling in [
+        RUNTIME,
+        "./runtime.obi.json",
+        &desk.at(RUNTIME).display().to_string(),
+    ] {
+        assert_eq!(other(spelling).by(), ["memory"]);
+    }
+    // The registered document, after its source changed: here in one comment.
+    let mut changed = obi();
+    changed["sources"]["runtime"]["data"]["document"] = json!(format!("{USAGE}// new\n"));
+    desk.write(RUNTIME, &changed.to_string());
+    by_a_process(other(RUNTIME), "own/ob");
+    desk.write(RUNTIME, &obi().to_string());
     assert_eq!(other(RUNTIME).by(), ["memory"]);
     // Another source of the registered document.
     let mut two = obi();
@@ -461,6 +487,12 @@ fn what_memory_would_change_goes_to_the_same_program() {
     for rest in [
         &["check", "--input", &good, "--context", &environment][..],
         &["show", "--input", r#"{"file":"good.json"}"#],
+        &["files", "--input", r#"{"files":["good.json"]}"#],
+        &[
+            "files",
+            "--input",
+            r#"{"files":["-","good.json"],"document":"{}"}"#,
+        ],
     ] {
         let process = desk.call(By::Process, RUNTIME, rest);
         let memory = desk.call(By::Memory, RUNTIME, rest);
@@ -471,6 +503,52 @@ fn what_memory_would_change_goes_to_the_same_program() {
         );
         assert_eq!(memory.starts, ["own/ob"]);
         assert_eq!(memory, process);
+    }
+}
+
+/// The tool's words can name what a run in memory would wait for with no end, or
+/// take from this ob: they go to a process, which can be stopped and has its own.
+#[test]
+fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
+    let desk = Desk::new();
+    let pipe = std::ffi::CString::new(desk.at("pipe").to_str().unwrap()).unwrap();
+    // SAFETY: a path that ends in a zero byte.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let files = |files: &str| json!({"files": [files], "document": GOOD}).to_string();
+    let limited = |input: &str| {
+        let rest = ["files", "--input", input, "--timeout", "3s"];
+        let mut call = desk.command(By::Memory, RUNTIME, &rest);
+        // This ob's own input stays open and says nothing.
+        let mut call = call.stdin(Stdio::piped()).spawn().unwrap();
+        let open = call.stdin.take();
+        let end = Instant::now() + Duration::from_secs(30);
+        while call.try_wait().unwrap().is_none() {
+            if Instant::now() > end {
+                call.kill().unwrap();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(open);
+        desk.left(call)
+    };
+    let ended = limited(&files("pipe"));
+    assert_eq!(
+        (ended.code, ended.by()),
+        (Some(1), vec!["process"]),
+        "{ended:?}"
+    );
+    assert!(ended.err.contains("deadline"), "{ended:?}");
+    for own in ["/dev/stdin", "/dev/fd/0"] {
+        let ended = limited(&files(own));
+        assert_eq!(
+            (ended.code, ended.by()),
+            (Some(0), vec!["process"]),
+            "{ended:?}"
+        );
+        assert!(
+            ended.out.contains(r#""conclusion":"conformant""#),
+            "{ended:?}"
+        );
     }
 }
 
