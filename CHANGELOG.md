@@ -486,8 +486,8 @@ and is not kept.
 - `--prune` requires an exhaustive pull with no implementation-unsupported
   omission and none of an operation whose declaration is at fault, whatever its
   name: an unmatched binding may have moved to what the pull could not read. An
-  omitted operation that a remaining binding realizes does not count. An
-  unassessed entry stays in place while unmatched bindings can be removed.
+  operation that is declared as it should be, but that the kind cannot call, does
+  not count. An unassessed entry stays in place while unmatched bindings can be removed.
 - A prune report names each operation that lost its last binding, in text and
   in JSON. `ob help obi` shows how to remove one and check its references.
 

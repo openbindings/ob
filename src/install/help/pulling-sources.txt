@@ -63,9 +63,9 @@ What pull writes, and what it leaves to you:
 
 Pruning requires an exhaustive pull that can read every operation an
 unmatched binding may have moved to: none is implementation-unsupported, and
-none has a faulty declaration unless a binding that stays realizes it. If not,
-ob refuses (exit 3) and says what it could not read and what to correct. What
-the kind leaves out as declared does not count. Unassessed entries stay.
+none has a faulty declaration, whatever its name. If not, ob refuses (exit 3)
+and says what it could not read and what to correct. An operation the kind reads
+but cannot call as declared does not count. Unassessed entries stay in place.
 
 The report goes to standard error, or to standard output with --check.
 It lists kinds, delegates, entries and reasons for partial reads, then totals.

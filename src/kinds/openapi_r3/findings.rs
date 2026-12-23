@@ -292,14 +292,12 @@ pub(super) fn explain(
             });
         }
     }
+    if let SourceFinding::Omission(loss) = finding {
+        explained.omission_at_fault = !declared_right(loss);
+    }
     if let SourceFinding::Omission(loss) = finding
         && let Some(details) = loss.details()
     {
-        // The kind leaves these out as they are declared. A declaration in any other
-        // class is broken, even when a rule names it.
-        explained.omission_at_fault = loss.reason_code().as_str().as_deref()
-            != Some("openbindings.openapi.webhook-excluded")
-            && details.get("class").and_then(|c| c.as_str()).as_deref() != Some("excluded");
         match details
             .at("/remedy/kind")
             .and_then(JsonRef::as_str)
@@ -327,6 +325,39 @@ pub(super) fn explain(
         }
     }
     explained
+}
+
+/// Whether an excluded operation is declared as it should be, so that only calling it
+/// is out of the kind's reach. A code this does not know counts as a fault, which keeps
+/// a binding rather than losing it.
+fn declared_right(loss: &openbindings_source_pull::OmittedEntry) -> bool {
+    let details = loss.details();
+    let class = details.as_ref().and_then(|d| d.get("class")?.as_str());
+    let code = loss.reason_code().as_str();
+    let code = code
+        .as_deref()
+        .and_then(|code| code.strip_prefix("openbindings.openapi."));
+    match (code.unwrap_or_default(), class.as_deref()) {
+        (_, Some("excluded")) => true,
+        // Its own URL is broken.
+        ("server-url-unusable", _) => false,
+        (_, Some("cannotBeSent")) => true,
+        (
+            "webhook-excluded"
+            | "security-scheme-excluded"
+            | "header-parameter-unusable"
+            | "cookie-parameter-unusable"
+            | "deep-object-shape-unusable"
+            | "required-style-value-unsendable"
+            | "request-charset-unsendable"
+            | "request-representation-excluded"
+            | "form-body-non-object"
+            | "form-header-unusable"
+            | "form-part-unsendable",
+            _,
+        ) => true,
+        _ => false,
+    }
 }
 
 fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<String> {

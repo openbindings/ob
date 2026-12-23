@@ -2434,25 +2434,41 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
     let malformed = json!({"servers":[{"description":"no URL"}]});
     let host = json!({"servers":[{"url":"https://bad host.invalid"}]});
     let mixed = json!({"requestBody":{"required":true, "content":{"multipart/mixed":{}}}});
+    let digest = json!({"security":[{"digest":[]}]});
+    let login = json!({"security":[{"basic":[]}]});
+    let host_header = json!({"parameters":[{"name":"Host", "in":"header", "required":true, "schema":{"type":"string"}}]});
+    let encoded = json!({"requestBody":{"required":true, "content":{"multipart/form-data":{
+        "schema":{"type":"object", "required":["file"], "properties":{"file":{"type":"string", "contentEncoding":"base64"}}}}}}});
     for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.1")] {
-        for (id, fault, status, kept) in [
+        for (id, method, fault, status, kept) in [
             // The author may have renamed the operation, so its name rules nothing out.
-            ("other", &malformed, "invalid", true),
-            ("read", &malformed, "invalid", true),
+            ("other", "post", &malformed, "invalid", true),
+            ("read", "post", &malformed, "invalid", true),
             // This server is excluded by a rule, but only because its URL is broken.
-            ("other", &host, "excluded", true),
-            // The pull read this one, and the kind excludes it as it is declared.
-            ("read", &mixed, "excluded", false),
+            ("other", "post", &host, "excluded", true),
+            // The pull read these. They are declared as they should be, and the kind
+            // cannot call them.
+            ("read", "post", &mixed, "excluded", false),
+            ("read", "post", &digest, "excluded", false),
+            ("read", "post", &host_header, "excluded", false),
+            ("read", "trace", &login, "excluded", false),
+            ("read", "post", &encoded, "excluded", false),
         ] {
+            // Only 3.1 gives `contentEncoding` a meaning.
+            if std::ptr::eq(fault, &encoded) && kind == KIND_30 {
+                continue;
+            }
             let work = Work::new();
             let mut moved = json!({"operationId":id, "responses":{"204":{"description":"Done"}}});
             for (field, value) in fault.as_object().unwrap() {
                 moved[field] = value.clone();
             }
-            let source = json!({"document":api(version, "https://api.test", json!({"/new":{"post":moved}}))});
+            let mut description = api(version, "https://api.test", json!({"/new":{method:moved}}));
+            description["components"] = json!({"securitySchemes":{
+                "basic":{"type":"http", "scheme":"basic"}, "digest":{"type":"http", "scheme":"digest"}}});
             let before = document(
                 kind,
-                source,
+                json!({"document":description}),
                 json!({"path":"/old", "method":"get", "input":{}}),
             );
             work.file("doc.obi", before.to_string());
@@ -2482,8 +2498,62 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
             } else {
                 after["bindings"] = json!({});
                 assert_eq!(written(&work, "doc.obi"), after, "{id} {status}");
+                // Nothing in the description is wrong.
+                assert!(
+                    !notes(&prune).contains("hint: correct the OpenAPI description"),
+                    "{}",
+                    notes(&prune)
+                );
             }
         }
+    }
+}
+
+/// The author's name for one operation can be the publisher's name for another, so an omission
+/// that shares a name with a bound operation can still be what a lost binding moved to.
+#[test]
+fn prune_keeps_the_binding_of_a_moved_operation_whose_name_another_one_has() {
+    let get = |id: &str| {
+        json!({"get":{"operationId":id, "responses":{"204":{"description":"Done"}},
+        "parameters":[{"name":"id", "in":"path", "required":true, "schema":{"type":"string"}}]}})
+    };
+    let binding = |operation: &str, path: &str| {
+        json!({"operation":operation, "source":"api",
+        "data":{"path":path, "method":"get", "input":{"path":{"id":"id"}}}})
+    };
+    for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.1")] {
+        let mut moved = get("getUser");
+        moved["get"]["servers"] = json!([{"description":"no URL"}]);
+        let description = api(
+            version,
+            "https://api.test",
+            json!({"/v2/users/{id}":get("getUserV2"), "/legacy/users/{id}":moved}),
+        );
+        let doc = json!({
+            "openbindings":"0.2.0",
+            "operations":{"getUser":{}, "getUserLegacy":{}},
+            "sources":{"api":{"kind":kind, "data":{"document":description}}},
+            "bindings":{
+                "current":binding("getUser", "/v2/users/{id}"),
+                "legacy":binding("getUserLegacy", "/users/{id}")
+            }
+        });
+        let work = Work::new();
+        work.file("doc.obi", doc.to_string());
+        let check = work.run(&["source", "pull", "doc.obi", "--dry-run", "-F", "json"], 0);
+        let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+        let report = &report["sources"][0]["report"];
+        assert_eq!(report["existing"][1]["binding"], "legacy", "{report}");
+        assert_eq!(report["existing"][1]["status"], "unmatched", "{report}");
+        assert_ne!(report["existing"][0]["status"], "unmatched", "{report}");
+        assert_eq!(
+            report["omitted"][0]["existing"], "operations/getUser",
+            "{report}"
+        );
+        let prune = work.run(&["source", "pull", "doc.obi", "--prune"], 3);
+        assert_eq!(work.read("doc.obi"), doc.to_string());
+        let said = notes(&prune);
+        assert!(said.contains("\n  invalid operations/getUser"), "{said}");
     }
 }
 

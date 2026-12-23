@@ -271,7 +271,7 @@ pub(super) fn render(
             for hint in renames {
                 notes.hint(hint);
             }
-            steps.collect(doc, row, p, m, mode, has_bundle);
+            steps.collect(row, p, m, mode, has_bundle);
             let mut key_collision = false;
             let mut shown_remedies = BTreeSet::new();
             for loss in latest(p).omitted().into_iter().flatten() {
@@ -2005,15 +2005,7 @@ impl Steps {
         });
         &mut self.named[index]
     }
-    fn collect(
-        &mut self,
-        doc: &Document,
-        row: &Row,
-        p: &Pulled,
-        m: &ArgMatches,
-        mode: Mode,
-        has_bundle: bool,
-    ) {
+    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode, has_bundle: bool) {
         let key = row.key.clone();
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
@@ -2069,7 +2061,7 @@ impl Steps {
         }
         let remaining = unmatched(p).count();
         let commands = SourceCommands::new(one(m, "obi"), &row.key);
-        if !flag(m, "prune") && remaining > 0 && can_prune(row, latest(p), doc, &commands) {
+        if !flag(m, "prune") && remaining > 0 && can_prune(row, latest(p), &commands) {
             self.prune.push(key.clone());
             self.prune_count += remaining;
         }
