@@ -386,10 +386,14 @@ async fn call(
     deadline.reading.set(true);
     let proof = if let Some(args) = opts.draft {
         let args = args.clone();
-        // The draft's reader does not say where a registered document came from.
+        // The draft's reader takes no address, and does not say where a
+        // registered document came from. ob asks where that cannot be read.
         if applications::is_application(opts.doc) {
-            let about = text::visible(opts.doc).into_owned();
-            opts.asked_about.replace(Some(about));
+            let about = match applications::document(opts.doc) {
+                Ok((_, origin)) => applications::asked_about(opts.doc, Some(&origin)),
+                Err(_) => Some(text::visible(opts.doc).into_owned()),
+            };
+            opts.asked_about.replace(about);
         }
         read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
     } else {

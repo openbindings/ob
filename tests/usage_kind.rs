@@ -303,9 +303,23 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     assert_eq!(desk.starts(), 1);
     // The person's own file stays theirs.
     let own = ["invoke", "app:mine", "addNote", "--input", NOTE];
-    let own = desk.run(&own);
-    own.is(0, "\"added\"\n", "using binding addNote.notes\n");
-    assert_eq!(desk.starts(), 2);
+    for own in [&own[..], &[&own[..], &["--native-draft"]].concat()] {
+        let before = desk.starts();
+        let own = desk.run(own);
+        own.is(0, "\"added\"\n", "using binding addNote.notes\n");
+        assert_eq!(desk.starts(), before + 1);
+    }
+    let draft = [
+        "invoke",
+        "app:fetched",
+        "addNote",
+        "--input",
+        NOTE,
+        "--native-draft",
+    ];
+    let before = desk.starts();
+    assert_eq!(desk.run(&draft).code, Some(3));
+    assert_eq!(desk.starts(), before);
 }
 
 fn shown(desk: &Desk, url: &str) -> String {
