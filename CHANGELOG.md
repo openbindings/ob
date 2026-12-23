@@ -484,8 +484,9 @@ and is not kept.
   and `ob help invoking` explain how a script can address the new origin.
 - The rename hint and `ob help obi` explain how keeping an alias affects pull.
 - `--prune` requires an exhaustive pull with no implementation-unsupported
-  omission and no invalid one of an operation that an unmatched binding
-  realizes: that binding may have moved to what the pull could not read. An
+  omission and none of an operation whose declaration is at fault, whatever its
+  name: an unmatched binding may have moved to what the pull could not read. An
+  omitted operation that a remaining binding realizes does not count. An
   unassessed entry stays in place while unmatched bindings can be removed.
 - A prune report names each operation that lost its last binding, in text and
   in JSON. `ob help obi` shows how to remove one and check its references.

@@ -2068,7 +2068,8 @@ impl Steps {
             self.proposals.push(key.clone());
         }
         let remaining = unmatched(p).count();
-        if !flag(m, "prune") && remaining > 0 && can_prune(latest(p), doc) {
+        let commands = SourceCommands::new(one(m, "obi"), &row.key);
+        if !flag(m, "prune") && remaining > 0 && can_prune(row, latest(p), doc, &commands) {
             self.prune.push(key.clone());
             self.prune_count += remaining;
         }

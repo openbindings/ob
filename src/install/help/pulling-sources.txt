@@ -62,10 +62,10 @@ What pull writes, and what it leaves to you:
     judge stay unassessed, without a proposal or duplicate.
 
 Pruning requires an exhaustive pull that can read every operation an
-unmatched binding may have moved to: no omission is implementation-unsupported,
-and no invalid one is of an operation that such a binding realizes. Otherwise ob
-refuses (exit 3) and reports the limitation or omissions. Unassessed entries
-stay in place and allow pruning to proceed.
+unmatched binding may have moved to: none is implementation-unsupported, and
+none has a faulty declaration unless a binding that stays realizes it. If not,
+ob refuses (exit 3) and says what it could not read and what to correct. What
+the kind leaves out as declared does not count. Unassessed entries stay.
 
 The report goes to standard error, or to standard output with --check.
 It lists kinds, delegates, entries and reasons for partial reads, then totals.

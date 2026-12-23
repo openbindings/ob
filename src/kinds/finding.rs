@@ -52,6 +52,9 @@ pub struct FindingExplanation {
     pub omission_label: Option<String>,
     /// The location the kind identified for the cause of an omission.
     pub omission_at: Option<String>,
+    /// Whether an excluded operation's declaration is at fault, so that a
+    /// corrected description could offer it.
+    pub omission_at_fault: bool,
     /// Shared cause of omissions whose reported messages end in different remedies.
     pub omission_group: Option<String>,
     /// The cause of an omission whose resource can be supplied by bundling.

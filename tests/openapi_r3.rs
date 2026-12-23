@@ -2431,20 +2431,25 @@ fn operation_and_schema_collisions_hint_at_prefix_in_both_modes() {
 
 #[test]
 fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
-    let malformed = json!([{"description":"no URL"}]);
-    let excluded = json!([{"url":"https://bad host.invalid"}]);
+    let malformed = json!({"servers":[{"description":"no URL"}]});
+    let host = json!({"servers":[{"url":"https://bad host.invalid"}]});
+    let mixed = json!({"requestBody":{"required":true, "content":{"multipart/mixed":{}}}});
     for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.1")] {
-        for (id, servers, status, kept) in [
+        for (id, fault, status, kept) in [
+            // The author may have renamed the operation, so its name rules nothing out.
+            ("other", &malformed, "invalid", true),
             ("read", &malformed, "invalid", true),
-            // Another operation's declaration says nothing of this one.
-            ("other", &malformed, "invalid", false),
-            // The pull read this one, and the kind excludes it.
-            ("read", &excluded, "excluded", false),
+            // This server is excluded by a rule, but only because its URL is broken.
+            ("other", &host, "excluded", true),
+            // The pull read this one, and the kind excludes it as it is declared.
+            ("read", &mixed, "excluded", false),
         ] {
             let work = Work::new();
-            let moved = json!({"operationId":id, "servers":servers, "responses":{"204":{"description":"Done"}}});
-            let source =
-                json!({"document":api(version, "https://api.test", json!({"/new":{"get":moved}}))});
+            let mut moved = json!({"operationId":id, "responses":{"204":{"description":"Done"}}});
+            for (field, value) in fault.as_object().unwrap() {
+                moved[field] = value.clone();
+            }
+            let source = json!({"document":api(version, "https://api.test", json!({"/new":{"post":moved}}))});
             let before = document(
                 kind,
                 source,
@@ -2465,12 +2470,91 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
             if kept {
                 assert_eq!(work.read("doc.obi"), after.to_string());
                 let said = notes(&prune);
-                assert!(said.contains("\n  invalid operations/read: "), "{said}");
-                assert!(said.contains("/paths/~1new/get"), "{said}");
+                assert!(
+                    said.contains(&format!("\n  {status} operations/{id}")),
+                    "{said}"
+                );
+                assert!(said.contains("/paths/~1new/post"), "{said}");
+                assert!(
+                    said.contains("\nhint: correct the OpenAPI description at /paths/~1new/post"),
+                    "{said}"
+                );
             } else {
                 after["bindings"] = json!({});
                 assert_eq!(written(&work, "doc.obi"), after, "{id} {status}");
             }
+        }
+    }
+}
+
+/// A Swagger 2.0 document whose `readPot` is at `path`, and the author's binding of it
+/// under their own operation name.
+fn renamed_pot(base_path: &str, path: &str) -> Value {
+    let get =
+        |id: &str| json!({"get":{"operationId":id, "responses":{"204":{"description":"Done"}}}});
+    let mut paths = json!({"/health":get("health")});
+    if !path.is_empty() {
+        paths[path] = get("readPot");
+    }
+    let api = json!({"swagger":"2.0", "info":{"title":"Pots", "version":"1"},
+        "host":"pots.example.test", "schemes":["https"], "basePath":base_path, "paths":paths});
+    let mut doc = document(
+        KIND_20,
+        json!({"document":api}),
+        json!({"path":"/pots", "method":"get", "input":{}}),
+    );
+    let binding = doc["bindings"].as_object_mut().unwrap().remove("read.http");
+    let source = binding.as_ref().unwrap()["source"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    doc["bindings"][format!("readPot.{source}")] = binding.unwrap();
+    doc
+}
+
+#[test]
+fn prune_keeps_a_moved_and_renamed_operation_under_an_unusable_base_path() {
+    for (base_path, path, code) in [
+        ("{{Sub}}/api", "/shelf/pots", 3),
+        ("api", "/shelf/pots", 3),
+        // Nothing shows that the operation is gone while the others cannot be used.
+        ("{{Sub}}/api", "", 3),
+        // A finished description that no longer has the operation.
+        ("/api", "", 0),
+    ] {
+        let work = Work::new();
+        let before = renamed_pot(base_path, path);
+        work.file("doc.obi", before.to_string());
+        let check = work.run(&["source", "pull", "doc.obi", "--dry-run", "-F", "json"], 0);
+        let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+        let entry = &report["sources"][0]["report"]["existing"][0];
+        assert_eq!(entry["status"], "unmatched", "{report}");
+        assert_eq!(
+            notes(&check).contains("--dry-run --prune previews"),
+            code == 0
+        );
+        let prune = work.run(&["source", "pull", "doc.obi", "--prune"], code);
+        let mut after = before;
+        if code == 0 {
+            after["bindings"] = json!({});
+            assert_eq!(written(&work, "doc.obi"), after);
+            continue;
+        }
+        assert_eq!(work.read("doc.obi"), after.to_string());
+        let said = notes(&prune);
+        assert!(said.contains("operations/health"), "{said}");
+        // Correcting the description shows where the operation went, and nothing was lost.
+        if !path.is_empty() {
+            after["sources"]["api"]["data"]["document"]["basePath"] = json!("/api");
+            work.file("doc.obi", after.to_string());
+            work.run(
+                &["source", "pull", "doc.obi", "--apply=bindings/readPot.api"],
+                0,
+            );
+            let saved = written(&work, "doc.obi");
+            let binding = &saved["bindings"]["readPot.api"];
+            assert_eq!(binding["data"]["path"], path, "{saved}");
+            assert_eq!(binding["operation"], "read");
         }
     }
 }

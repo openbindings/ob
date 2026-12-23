@@ -121,6 +121,7 @@ pub(super) fn explain(
         }
         SourceFinding::Omission(loss) => match loss.reason_code().as_str().as_deref() {
             Some("openbindings.openapi.operation-description-unavailable") => {
+                let mut elsewhere = false;
                 explained.omission_at = loss.details().and_then(|d| {
                     let pointer = d.get("declaration")?.as_str()?;
                     let resource = |raw: &str| {
@@ -136,11 +137,19 @@ pub(super) fn explain(
                             resource(&doc.at(&pointer)?.as_str()?)
                         }
                     });
+                    elsewhere = file.is_some();
                     Some(match file {
                         Some(file) => format!("{pointer} (refers to {file})"),
                         None => pointer.into_owned(),
                     })
                 });
+                // The files a description lacks have one hint for the whole pull.
+                let details = loss.details();
+                let remedy = details.as_ref().and_then(|d| d.get("remedy")).filter(|r| {
+                    !elsewhere
+                        && r.get("kind").and_then(JsonRef::as_str).as_deref() == Some("description")
+                });
+                explained.hints.extend(source_remedy(remedy, hints));
             }
             Some("openbindings.openapi.webhook-excluded") => {
                 if let Some(name) = loss.details().and_then(webhook_name) {
@@ -247,6 +256,9 @@ pub(super) fn explain(
                     explained.sentence =
                         Some("some operation declarations could not be read".into());
                 }
+                let details = report.limitation().and_then(|l| l.details());
+                let remedy = details.as_ref().and_then(|d| d.get("remedy"));
+                explained.hints.extend(source_remedy(remedy, hints));
                 return explained;
             }
             let count = format!("{n} file{}", if n == 1 { "" } else { "s" });
@@ -283,6 +295,11 @@ pub(super) fn explain(
     if let SourceFinding::Omission(loss) = finding
         && let Some(details) = loss.details()
     {
+        // The kind leaves these out as they are declared. A declaration in any other
+        // class is broken, even when a rule names it.
+        explained.omission_at_fault = loss.reason_code().as_str().as_deref()
+            != Some("openbindings.openapi.webhook-excluded")
+            && details.get("class").and_then(|c| c.as_str()).as_deref() != Some("excluded");
         match details
             .at("/remedy/kind")
             .and_then(JsonRef::as_str)
