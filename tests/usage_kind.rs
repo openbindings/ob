@@ -327,6 +327,101 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     assert_eq!(desk.starts(), before);
 }
 
+/// Nothing that ob does with a fetched application makes its document the
+/// person's own: a copy of a copy, a command given or taken, a restore of
+/// another one. The file that holds its record is no document.
+#[test]
+fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let done = |args: &[&str]| {
+        let done = desk.run(args);
+        assert_eq!(done.code, Some(0), "{args:?}: {done:?}");
+        done.out
+    };
+    let facts = |name: &str| {
+        let shown = done(&["runtime", "show", name, "-F", "json"]);
+        serde_json::from_str::<Value>(&shown).unwrap()["application"].clone()
+    };
+    let asks = |name: &str| {
+        let app = format!("app:{name}");
+        let called = desk.run(&["invoke", &app, "addNote", "--input", NOTE]);
+        assert_eq!(called.code, Some(3), "{called:?}");
+        let asked = format!("app:{name} from {url} runs a program on this computer:");
+        assert!(called.err.contains(&asked), "{called:?}");
+        assert_eq!(desk.starts(), 0, "{name}");
+    };
+    done(&["runtime", "register", "fetched", &url]);
+    let origin = facts("fetched")["origin"].clone();
+    assert_eq!(origin["type"], "url");
+
+    // A copy, a copy of it, and one by the ID that a context list shows.
+    let id = facts("fetched")["id"].as_str().unwrap().to_owned();
+    let by_id = format!("app:fetched:id:{id}");
+    for (name, from) in [
+        ("copy", "app:fetched"),
+        ("second", "app:copy"),
+        ("exact", &by_id),
+    ] {
+        done(&["runtime", "register", name, from]);
+        assert_eq!(facts(name)["origin"], origin, "{name}");
+        asks(name);
+    }
+
+    // The record is written again with each command.
+    done(&["runtime", "expose", "copy", "--at", "notebook"]);
+    asks("copy");
+    let by_path = desk.run(&["notebook", "add-note", "--input", NOTE]);
+    assert_eq!(by_path.code, Some(3), "{by_path:?}");
+    done(&["runtime", "unexpose", "copy", "--at", "notebook"]);
+    assert_eq!(facts("copy")["origin"], origin);
+    asks("copy");
+
+    // A restore neither takes one over nor changes one beside it.
+    done(&["runtime", "register", "documents", &url]);
+    let refused = desk.run(&["runtime", "restore", "documents", "--yes", "--no-input"]);
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert_eq!(facts("documents")["origin"], origin);
+    asks("documents");
+    done(&["runtime", "remove", "documents"]);
+    done(&["runtime", "restore", "documents"]);
+    asks("fetched");
+
+    // The file of a registration, and a copy of that file.
+    let record = "config/applications/fetched.obi";
+    desk.write("copied.obi", &desk.read(record));
+    for file in [record, "copied.obi"] {
+        for args in [
+            &["runtime", "register", "taken", file][..],
+            &["invoke", file, "addNote", "--input", NOTE],
+        ] {
+            let refused = desk.run(args);
+            assert!(!matches!(refused.code, Some(0)), "{args:?}: {refused:?}");
+        }
+    }
+    assert_eq!(desk.starts(), 0);
+}
+
+/// The application that comes with ob runs this ob as a program, and what is
+/// wrong with a document is its answer.
+#[test]
+fn the_application_that_comes_with_ob_answers_about_a_document() {
+    let desk = Desk::new();
+    let restored = desk.run(&["runtime", "restore", "documents"]);
+    assert_eq!(restored.code, Some(0), "{restored:?}");
+    let programs = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
+    let path = format!("{}:/usr/bin:/bin", programs.parent().unwrap().display());
+    for (operations, conclusion) in [(json!({}), "conformant"), (json!([]), "non-conformant")] {
+        let document = json!({"openbindings": "0.2.0", "operations": operations});
+        let input = json!({"document": document.to_string()}).to_string();
+        let mut call = desk.ob(&["docs", "validate", "--input", &input]);
+        let answered = End::of(call.env("PATH", &path).output().unwrap());
+        assert_eq!(answered.code, Some(0), "{answered:?}");
+        let answer: Value = serde_json::from_str(&answered.out).unwrap();
+        assert_eq!(answer["conclusion"], conclusion, "{answer}");
+    }
+}
+
 fn shown(desk: &Desk, url: &str) -> String {
     format!(
         "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with 8 bytes of input",

@@ -51,7 +51,8 @@ pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
 }
 
 /// How ob names a document whose programs it asks about before one starts;
-/// None for one that is the person's own.
+/// None for one that is the person's own. Only a path or a pipe is theirs where
+/// no origin is given.
 pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<String> {
     let asked = if obi::is_url(argument) {
         text::public_url(argument).into_owned()
@@ -59,7 +60,7 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
         text::visible(argument).into_owned()
     };
     let Some(origin) = origin else {
-        return obi::is_url(argument).then_some(asked);
+        return obi::read_only(argument).then_some(asked);
     };
     origin.asks_first().then(|| match origin {
         Origin::Url {
@@ -244,6 +245,11 @@ pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Origin {
     if obi::is_url(argument) {
         return served(argument, None);
     }
+    // Every read of an application gives its origin. If one did not, no person
+    // would have vouched for the document.
+    if is_application(argument) {
+        return Origin::Supplied;
+    }
     // A pipe or a device, such as the /dev/fd path a shell gives a command's
     // output, says nothing of where its bytes came from.
     if argument == "-" || std::fs::metadata(argument).is_ok_and(|meta| !meta.is_file()) {
@@ -252,5 +258,27 @@ pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Origin {
     let path = std::path::absolute(argument).unwrap_or_else(|_| argument.into());
     Origin::File {
         location: path.to_string_lossy().into_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_without_an_origin_never_becomes_the_persons_own() {
+        for (argument, asks) in [
+            ("https://a.test/x", true),
+            ("app:acme", true),
+            ("tasks.obi", false),
+            ("-", false),
+        ] {
+            assert_eq!(asked_about(argument, None).is_some(), asks, "{argument}");
+            let loaded = obi::Versioned::from_bytes(br#"{"openbindings":"0.2.0"}"#.to_vec())
+                .loaded(argument)
+                .unwrap_or_else(|_| panic!("{argument}"));
+            assert!(loaded.origin.is_none());
+            assert_eq!(origin(argument, &loaded).asks_first(), asks, "{argument}");
+        }
     }
 }
