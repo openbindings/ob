@@ -1,8 +1,8 @@
 //! One run of a command-line tool: what the tool is given and what comes back.
 //!
 //! A [`Run`] says nothing about how it reaches the tool. That is a delivery,
-//! [`Deliver`], and [`Process`] is the one that starts a program. Another can
-//! hand the run to code in the same process. Whoever builds a run and reads its
+//! [`Deliver`]. [`Process`] starts a program, and [`Memory`] hands the run to
+//! the same program's code in this process. Whoever builds a run and reads its
 //! [`Outcome`] cannot tell which it was, because every delivery keeps the same
 //! promises:
 //!
@@ -26,7 +26,9 @@
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 use std::path::PathBuf;
 
+mod memory;
 mod process;
+pub use memory::{Entered, Memory, Messages, Output};
 pub use process::{Process, Start};
 
 /// One run of a tool.

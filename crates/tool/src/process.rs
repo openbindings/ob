@@ -32,22 +32,13 @@ pub struct Start<'a> {
 
 impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
-        let (file, folder) = self.place(&run)?;
-        let start = Start {
-            name: &run.tool.name,
+        let (file, folder) = self.settle(&run).await?;
+        let program = Program {
             file: &file,
             words: &run.words,
-            input: run.input.as_deref(),
+            stdin: run.input.as_deref(),
             folder: &folder,
             environment: run.environment.as_deref(),
-        };
-        (self.allow)(&start).await.map_err(NotStarted::Refused)?;
-        let program = Program {
-            file: start.file,
-            words: start.words,
-            stdin: start.input,
-            folder: start.folder,
-            environment: start.environment,
         };
         let limits = ob_runner::Limits {
             stdout: limits.output,
@@ -87,6 +78,24 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     }
 }
 
+impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
+    /// Everything before the start: finds the program and asks whether it may
+    /// run.
+    pub(crate) async fn settle(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {
+        let (file, folder) = self.place(run)?;
+        let start = Start {
+            name: &run.tool.name,
+            file: &file,
+            words: &run.words,
+            input: run.input.as_deref(),
+            folder: &folder,
+            environment: run.environment.as_deref(),
+        };
+        (self.allow)(&start).await.map_err(NotStarted::Refused)?;
+        Ok((file, folder))
+    }
+}
+
 impl<A> Process<A> {
     /// The file a run would start and the folder it would run in, without
     /// starting or asking anything.
@@ -117,7 +126,7 @@ impl<A> Process<A> {
     }
 }
 
-fn failed(name: &str, reason: &str) -> NotStarted {
+pub(crate) fn failed(name: &str, reason: &str) -> NotStarted {
     NotStarted::Refused(format!("{name} did not start: {reason}"))
 }
 
