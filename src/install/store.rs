@@ -275,10 +275,12 @@ impl Store {
         }
         let settings: Settings = serde_json::from_slice(head).map_err(|_| Unreadable::Invalid)?;
         settings.validate().map_err(|_| Unreadable::Invalid)?;
-        let document = crate::document_limits::validate(&body[1..])
-            .ok()
-            .and_then(|v| v.conformant())
-            .ok_or(Unreadable::Invalid)?;
+        let document = match crate::document_limits::validate(&body[1..]) {
+            Ok(validation) => validation.conformant().ok_or(Unreadable::Invalid)?,
+            // The settings need not change for an OBI of a later line.
+            Err(refusal) if crate::obi::later(&refusal) => return Err(Unreadable::Newer),
+            Err(_) => return Err(Unreadable::Invalid),
+        };
         Ok(Registration {
             id: id.to_owned(),
             settings,
@@ -437,7 +439,7 @@ enum Unreadable {
     /// Another user could have written it.
     Exposed(Problem),
     Io(io::Error),
-    /// A newer ob wrote it.
+    /// A newer ob wrote it: its settings or its OBI are of a later version.
     Newer,
     Invalid,
 }

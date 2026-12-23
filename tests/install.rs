@@ -377,9 +377,13 @@ fn a_registration_a_newer_ob_wrote_is_left_alone() {
     let (head, body) = written.split_once('\n').unwrap();
     assert_eq!(head, r#"{"version":1,"jobs":["pull"],"preferences":{}}"#);
     let later = r#"{"version":2,"jobs":["pull"],"preferences":{},"owner":"x"}"#;
+    let mut document: Value = serde_json::from_str(body).unwrap();
+    document["openbindings"] = "0.3.0".into();
     for bytes in [
         format!("{later}\n{body}"),
         format!("{later}\nnot a document this ob knows"),
+        // One whose settings gave a newer ob nothing to raise the version for.
+        format!("{head}\n{document}"),
     ] {
         fs::write(&record, &bytes).unwrap();
         let listed = s.call(&["delegate", "list", "-F", "json"], 0);

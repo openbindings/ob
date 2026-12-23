@@ -377,6 +377,17 @@ pub(crate) fn unsupported(shown: &str, refusal: &VersionRefusal) -> Problem {
     problem.hint("ob help documents says which versions this ob reads".to_owned())
 }
 
+/// Whether the refused document is of a line after the one this ob reads, so
+/// only a newer ob can have kept it: one record of ob's own state holds it.
+pub(crate) fn later(refusal: &VersionRefusal) -> bool {
+    let line = |version: &str| {
+        let mut parts = version.split('.').map(|part| part.parse::<u64>().ok());
+        Some((parts.next()??, parts.next()??))
+    };
+    // A number too large to read is of no earlier line.
+    line(refusal.declared()).is_none_or(|declared| Some(declared) > line(refusal.supported_line))
+}
+
 pub(crate) fn gated(requested: &str, status: u16) -> Problem {
     gated_with_hint(requested, status, "fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
 }
