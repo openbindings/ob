@@ -1,0 +1,25 @@
+[package]
+name = "ob-usage"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "The rules of the kind local.usage-7.7.r1, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ob-tool = { path = "../tool" }
+ob-usage-reader = { path = "../usage-reader" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+openbindings-jsonata = { git = "https://github.com/openbindings/openapi", rev = "6b4a082ab5319fb16a44badadc11a634f3240a9b" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+# The program that stands in for the tool of a case.
+[[bin]]
+name = "ob-usage-stand-in"
+path = "tests/program/stand_in.rs"
+test = false
+doc = false

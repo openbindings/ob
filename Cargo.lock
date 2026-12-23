@@ -1171,6 +1171,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-usage"
+version = "0.0.0"
+dependencies = [
+ "ob-tool",
+ "ob-usage-reader",
+ "openbindings",
+ "openbindings-jsonata",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ob-usage-reader"
 version = "0.0.0"
 dependencies = [
@@ -1227,6 +1239,8 @@ dependencies = [
  "hyper-util",
  "libc",
  "ob-compat",
+ "ob-tool",
+ "ob-usage",
  "ob-validate",
  "openbindings",
  "openbindings-context",

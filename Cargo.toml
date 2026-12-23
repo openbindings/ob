@@ -60,6 +60,9 @@ openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev 
 ob-validate = { path = "crates/validate" }
 # What ob compat --dependency and merge's report decide, apart from their words.
 ob-compat = { path = "crates/compat" }
+# One run of a local tool, and the kind that describes one with a Usage file.
+ob-tool = { path = "crates/tool" }
+ob-usage = { path = "crates/usage" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -80,7 +83,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/runner", "crates/tool", "crates/usage-reader", "crates/validate"]
+members = ["crates/compat", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
 # Exercise the full JSONata work limit within the journey timeout in debug builds.
 [profile.dev.package.wasmi]
