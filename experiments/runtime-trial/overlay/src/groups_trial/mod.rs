@@ -848,8 +848,23 @@ fn fail(problem: &Problem) -> io::Result<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{group::Revision, *};
-    use std::cell::RefCell;
+    use super::{
+        group::Revision,
+        host::{Destination, Exposure, Host, Primitive, Runtime},
+        *,
+    };
+    use openbindings::JsonValue;
+    use openbindings_invocation::{
+        BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, ContextChallenge,
+        DefaultOperationInvoker, InvocationError, OperationRequest, OutputEvent, ProviderIo,
+    };
+    use std::{
+        cell::RefCell,
+        fs,
+        future::{Ready, ready},
+        path::PathBuf,
+        pin::Pin,
+    };
 
     /// Stands where the SDK's invoker would.
     #[derive(Default)]
@@ -1031,5 +1046,336 @@ mod tests {
         assert!(copy.rows.iter().all(|row| !row.bound));
         let copy: Value = serde_json::from_str(&copy.obi).unwrap();
         assert!(copy.get("sources").is_none() && copy.get("bindings").is_none());
+    }
+
+    /// An OBI's name and the primitive granted. An edit changes both, so each
+    /// text tells whose it is.
+    type Variant = [&'static str; 2];
+    const SHARED: Variant = ["as shared", "text.count-words"];
+    const NEIGHBOR: Variant = ["neighbor", "text.sort-lines"];
+    const BY_A: Variant = ["edited by A", "text.count-lines"];
+    const BY_B: Variant = ["edited by B", "text.sort-lines"];
+
+    fn texts([name, native]: Variant) -> [String; 2] {
+        [
+            format!(r#"{{"openbindings":"0.2.0","name":"{name}","operations":{{"run":{{}}}}}}"#),
+            format!(r#"{{"expose":[{{"name":"go","operation":"run","native":"{native}"}}]}}"#),
+        ]
+    }
+
+    /// A state directory and the callers' files, in a directory of their own.
+    struct Files(tempfile::TempDir);
+    impl Files {
+        /// `notes` is [SHARED] and `lists` is [NEIGHBOR], both at revision 1.
+        fn registered() -> Self {
+            let files = Self(tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap());
+            fs::write(files.path("text"), "b two\na\n").unwrap();
+            for (name, variant) in [("notes", SHARED), ("lists", NEIGHBOR)] {
+                let [obi, grants] = files.given(texts(variant));
+                let registered = store::register(&files.state(), name, &obi, &grants).unwrap();
+                assert_eq!(registered, format!("registered {name} at revision 1\n"));
+            }
+            files
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.0.path().join(name).to_str().unwrap().to_owned()
+        }
+
+        fn state(&self) -> PathBuf {
+            self.0.path().join("state")
+        }
+
+        /// The paths of the two files a caller gives, which hold `texts`.
+        fn given(&self, texts: [String; 2]) -> [String; 2] {
+            let paths = ["obi", "grants"].map(|name| self.path(name));
+            for (path, text) in paths.iter().zip(&texts) {
+                fs::write(path, text).unwrap();
+            }
+            paths
+        }
+
+        fn copied(&self, name: &str) -> Value {
+            serde_json::from_str(&store::copy(&self.state(), name).unwrap()).unwrap()
+        }
+
+        /// Give `notes` back at the revision and with the texts that `copy`
+        /// has, edited from one variant to another.
+        fn refresh(&self, copy: &Value, from: Variant, to: Variant) -> Result<String, Problem> {
+            let edit = |member: &str, at: usize| {
+                let text = copy[member].as_str().unwrap();
+                text.replace(from[at], to[at])
+            };
+            let edited = [edit("obi", 0), edit("grants", 1)];
+            assert_eq!(edited, texts(to));
+            let [obi, grants] = self.given(edited);
+            let revision = copy["revision"].to_string();
+            store::refresh(&self.state(), "notes", &revision, &obi, &grants)
+        }
+
+        /// Every byte in the state directory.
+        fn stored(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            let mut stored: Vec<_> = fs::read_dir(self.state())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect();
+            stored.sort();
+            stored
+        }
+
+        /// The primitives that a call of `name` enters, and its answer.
+        fn answered(&self, name: &str) -> (Vec<&'static str>, String) {
+            let (state, warnings) = (self.state(), Warnings::new(false, false));
+            let words = [name, "go", &self.path("text")].map(OsString::from);
+            let groups = present(&state, &words, &warnings).unwrap();
+            let options = Options::default();
+            let (group, row, words) = resolve(&groups, &words, options).unwrap();
+            assert!(!row.bound);
+            let call = Call {
+                state: &state,
+                group,
+                row,
+                words: &words,
+                options,
+            };
+            natives::entered();
+            let answer = Compiled.invoke(&call).unwrap();
+            (natives::entered(), answer)
+        }
+
+        /// The files, the copies, the calls, the list and the catalogue all
+        /// have `notes` as given here, and `lists` as it was registered.
+        #[track_caller]
+        fn hold(&self, revision: u64, variant: Variant, answer: &str) {
+            let state = self.state();
+            let (mut listing, mut catalogue) = (String::new(), Vec::new());
+            for (name, revision, variant, answer) in [
+                ("lists", 1, NEIGHBOR, "a\nb two\n"),
+                ("notes", revision, variant, answer),
+            ] {
+                let [obi, grants] = texts(variant);
+                let mut kept = json!({"revision": revision, "obi": obi, "grants": grants});
+                let file = fs::read(state.join(format!("{name}.group.json"))).unwrap();
+                let file: Value = serde_json::from_slice(&file).unwrap();
+                assert_eq!(file, kept);
+                kept["name"] = name.into();
+                assert_eq!(self.copied(name), kept);
+                let answered = (vec![variant[1]], answer.to_owned());
+                assert_eq!(self.answered(name), answered, "{name}");
+
+                let summary = format!("revision {revision}, 1 commands");
+                let (obi, grants) = (digest(&obi), digest(&grants));
+                listing.push_str(&format!(
+                    "{name}: {summary}\n  Origin: registered\n  OBI: sha256:{obi}\n  \
+                     Grants: sha256:{grants}\n"
+                ));
+                catalogue.push([name.to_owned(), summary]);
+            }
+            assert_eq!(store::list(&state, true).unwrap(), listing);
+
+            let warnings = Warnings::new(false, false);
+            let groups = present(&state, &[], &warnings).unwrap();
+            let report = entries(&page(&groups, Options::default()), &groups).compact();
+            let report: Vec<Value> = serde_json::from_str(&report).unwrap();
+            // After the two that are built in.
+            assert_eq!(report.len(), 2 + catalogue.len());
+            for (group, [name, summary]) in report[2..].iter().zip(&catalogue) {
+                assert_eq!(group["name"], name.as_str());
+                assert_eq!(group["description"], summary.as_str());
+            }
+        }
+    }
+
+    /// Two callers copy one revision and one of them refreshes it. The other's
+    /// old copy is refused and changes nothing, and a new copy is taken.
+    #[test]
+    fn a_stale_copy_does_not_replace_a_newer_revision() {
+        let files = Files::registered();
+        files.hold(1, SHARED, "3\n");
+        let (a, b) = (files.copied("notes"), files.copied("notes"));
+        assert_eq!(a, b);
+
+        let refreshed = files.refresh(&b, SHARED, BY_B).unwrap();
+        assert_eq!(refreshed, "refreshed notes to revision 2\n");
+        files.hold(2, BY_B, "a\nb two\n");
+
+        let before = files.stored();
+        let refused = files.refresh(&a, SHARED, BY_A).unwrap_err();
+        assert_eq!(refused.status, Status::Refused);
+        assert_eq!(
+            refused.message,
+            "notes is at revision 2, not revision 1; nothing changed"
+        );
+        assert_eq!(files.stored(), before);
+        files.hold(2, BY_B, "a\nb two\n");
+
+        let a = files.copied("notes");
+        let refreshed = files.refresh(&a, BY_B, BY_A).unwrap();
+        assert_eq!(refreshed, "refreshed notes to revision 3\n");
+        files.hold(3, BY_A, "2\n");
+    }
+
+    /// The runtime trial's own toolkit, whose bindings its [Host] can follow.
+    const TRIAL_TOOLKIT: &str = include_str!("../runtime_trial/toolkit.obi.json");
+    const PROGRAM: &str = "ob:runtime-trial";
+
+    /// The CLI kind read without the host's code for it, over natives of its
+    /// own. It checks no schema and no grant.
+    struct ByHand(Vec<Primitive>);
+
+    impl CanActOnKind for ByHand {
+        fn can_act_on(&self, kind: &str) -> bool {
+            kind == host::CLI_KIND
+        }
+    }
+
+    impl BindingInvoker for ByHand {
+        type Invoke<'a> = Pin<Box<dyn Future<Output = Result<(), InvocationError>> + 'a>>;
+        type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
+
+        fn handle_invoke(
+            &self,
+            request: BindingRequest,
+            mut io: ProviderIo,
+            control: CancellationToken,
+        ) -> Self::Invoke<'_> {
+            Box::pin(async move {
+                let binding = request.interface.binding(&request.binding);
+                let data = binding.and_then(|binding| binding.data());
+                let data = data.ok_or_else(InvocationError::refused)?;
+                let data: Value = serde_json::from_str(&data.text()).unwrap();
+                let reached =
+                    |native: &&Primitive| data["argv"] == json!(["runtime", native.command, "-"]);
+                let native = self.0.iter().find(reached);
+                let native = native.ok_or_else(InvocationError::refused)?;
+                let input = io.next().await;
+                io.close_input();
+                let stdin = input
+                    .as_ref()
+                    .and_then(|input| input.at(data["stdin"].as_str()?))
+                    .and_then(|text| text.as_str())
+                    .map(|text| text.into_owned().into_bytes())
+                    .ok_or_else(InvocationError::refused)?;
+                let exit = native.run.start(stdin, control).await;
+                assert_eq!(exit.status, 0, "{}", exit.stderr);
+                let printed = String::from_utf8(exit.stdout).unwrap();
+                let value = match data["stdout"].as_str() {
+                    Some(member) => format!("{{{}:{}}}", json!(member), printed.trim_end()),
+                    None => printed,
+                };
+                io.send(JsonValue::parse(value).unwrap()).await
+            })
+        }
+
+        fn handle_preflight(&self, _: BindingRequest, _: CancellationToken) -> Self::Preflight<'_> {
+            ready(Ok(None))
+        }
+    }
+
+    /// `host` has the groups of `expected` and no others. A caller of its
+    /// routes and the SDK wired by hand, given only its documents, each look
+    /// every group up again and count by the binding, and with the answer,
+    /// that are expected.
+    async fn both_count(
+        host: &Host,
+        by_hand: &DefaultOperationInvoker<ByHand>,
+        expected: &[[&str; 3]],
+    ) {
+        let names: Vec<&str> = expected.iter().map(|[group, ..]| *group).collect();
+        assert_eq!(host.groups().collect::<Vec<_>>(), names);
+        for &[group, binding, answer] in expected {
+            let route = host.route(group, "count-words").unwrap();
+            let input = route.text("hello world").unwrap();
+            let value = input.clone();
+            let called = route.call(value, CancellationToken::new()).await.unwrap();
+            assert_eq!(called.binding, binding, "host: {group}");
+            assert_eq!(called.value.text(), answer, "host: {group}");
+
+            let document = host.document(group).unwrap().clone();
+            let request = OperationRequest::operation(document, "countWords");
+            let invocation = by_hand.invoke(request, CancellationToken::new()).unwrap();
+            let (mut sent, mut output) = invocation.split();
+            sent.send(input).await.unwrap();
+            sent.close();
+            let (mut bindings, mut outputs) = (Vec::new(), Vec::new());
+            let mut completed = false;
+            while let Some(frame) = output.next_frame().await {
+                bindings.extend(frame.binding);
+                match frame.event {
+                    OutputEvent::Output(value) => outputs.push(value.text().into_owned()),
+                    OutputEvent::Error(error) => panic!("by hand: {group}: {error:?}"),
+                    OutputEvent::Complete => completed = true,
+                    _ => {}
+                }
+            }
+            assert!(completed, "by hand: {group}");
+            assert_eq!(bindings, [binding], "by hand: {group}");
+            assert_eq!(outputs, [answer], "by hand: {group}");
+        }
+    }
+
+    /// One host answers, is given a group, and refuses a taken name and a
+    /// group that is only partly valid. Neither refusal leaves a trace.
+    #[tokio::test]
+    async fn a_live_host_adds_one_group_and_keeps_it_through_two_refusals() {
+        let mut host = Host::new(Runtime::new(PROGRAM, primitives::primitives()).unwrap());
+        let by_hand = DefaultOperationInvoker::new(ByHand(primitives::primitives()));
+        let exposures = || {
+            vec![
+                Exposure::new("count-words", "countWords", Some("text")),
+                Exposure::new("validate", "validateDocument", Some("document")),
+            ]
+        };
+        let grant = |command| Destination::new(PROGRAM, &["runtime", command, "-"]);
+        let grants = || [grant("count-words"), grant("validate")];
+        let admitted = |obi: &str| host::admit(obi.as_bytes()).unwrap();
+        // The source and the commands that the host has for its toolkit.
+        let given: Value = serde_json::from_str(TRIAL_TOOLKIT).unwrap();
+        let kept = |host: &Host| {
+            let document = host.document("toolkit").unwrap();
+            let source: Value = serde_json::from_str(&document.value().text()).unwrap();
+            assert_eq!(source, given);
+            let routes = host.routes("toolkit");
+            let commands: Vec<&str> = routes.iter().map(|route| route.command()).collect();
+            assert_eq!(commands, ["count-words", "validate"]);
+        };
+        let runtime = ["runtime", "countWords.native", "2"];
+        let toolkit = ["toolkit", "countWords.cli", r#"{"words":2}"#];
+
+        both_count(&host, &by_hand, &[runtime]).await;
+        assert!(host.document("toolkit").is_none());
+        assert!(host.routes("toolkit").is_empty());
+
+        let document = admitted(TRIAL_TOOLKIT);
+        host.register("toolkit", document, exposures(), grants())
+            .unwrap();
+        kept(&host);
+        both_count(&host, &by_hand, &[runtime, toolkit]).await;
+
+        // The binding's key alone would tell that this one had been taken.
+        let other = TRIAL_TOOLKIT.replace("countWords.cli", "countWords.other");
+        assert_ne!(other, TRIAL_TOOLKIT);
+        let refused = host.register("toolkit", admitted(&other), exposures(), grants());
+        assert_eq!(
+            refused.unwrap_err(),
+            r#""toolkit" is taken or is not a group name"#
+        );
+        kept(&host);
+
+        let mut partly = exposures();
+        partly.push(Exposure::new("gone", "missing", None));
+        let refused = host.register("other", admitted(TRIAL_TOOLKIT), partly, grants());
+        assert_eq!(
+            refused.unwrap_err(),
+            r#"other declares no operation "missing""#
+        );
+        assert!(host.document("other").is_none());
+        assert!(host.routes("other").is_empty());
+
+        kept(&host);
+        both_count(&host, &by_hand, &[runtime, toolkit]).await;
+        // The host's own natives ran for its routes alone.
+        assert_eq!(host.entered(), ["count-words"; 5]);
     }
 }

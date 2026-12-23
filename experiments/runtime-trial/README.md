@@ -1,27 +1,103 @@
-# Runtime trial: inert 33-path follow-up (AC-14)
+# Runtime trial: inert 33-path overlay and two new group tests (AC-14)
 
-**Status:** guide for a local, inert checkpoint of the 33-path overlay, under the full release hold.
-**One complete run of the 33 files is recorded, and it passed:** 26 tests in the ordinary build,
-77 in the enabled build, 23 comparisons and strict lint. It checked an uncommitted candidate, so
-the check of the commit itself is a separate step (section 1). G2 is still open, and so are both
-adoption decisions: nothing here settles any of them. This is not a feature, an API or proposed
-syntax. The source comments call this work the PD-8 trial.
+**Status:** guide for a local, inert checkpoint, under the full release hold. The overlay now has
+two new unit tests in one file, `src/groups_trial/mod.rs`. The paths stay at 33.
 
-**The trial is inert.** The follow-up changes only `experiments/runtime-trial/`. Nothing in the
+**The two new tests have passed, in a targeted run of the enabled build only.** `statecheck207.log`
+records all 9 unit tests of that file, one test that runs the built `ob` with equal groups, and
+strict lint of the `ob` binary and that test's file. The lint did not cover the unit tests.
+
+**The newest complete run is older.** It passed with the earlier 33 files: 26 tests in the ordinary
+build, 77 in the enabled build, 23 comparisons and strict lint. It checked an uncommitted candidate
+with the old `mod.rs`. **No run of both builds is recorded for the updated overlay**, so its counts
+in section 3 are expectations. The check of a commit is a separate step (section 1).
+
+G2 is still open, and so are both adoption decisions: nothing here settles any of them. This is
+not a feature, an API or proposed syntax. The source comments call this work the PD-8 trial.
+
+**The trial is inert.** The checkpoint changes only `experiments/runtime-trial/`. Nothing in the
 `ob` build reads that directory until someone applies it to a disposable checkout and also sets
 a compiler flag.
 
 | File | Contents |
 | --- | --- |
 | `hook.patch` | Unchanged. Edits to `Cargo.toml` (declares the `ob_runtime_trial` cfg) and `src/main.rs` (two gated modules and their dispatch), for base `809d6b4` |
-| `overlay/` | 33 new files: the 32 earlier paths, three of them edited, and one more test |
+| `overlay/` | 33 new files: the 32 earlier paths, four of them edited since, and one more test file |
 | `MANIFEST.txt` | The paths of those 33 files, relative to the `ob` root |
 
 The patch changes no dependency and does not touch `Cargo.lock`.
 
-## What the follow-up changes
+## What changed since the recorded 33-path run
 
-Exactly four overlay files differ from the 32-path overlay. The other 29 stay as they are.
+One overlay file was replaced: `overlay/src/groups_trial/mod.rs`. In the targeted run it was byte for
+byte the same as the `src/groups_trial/mod.rs` that was tested: the script compares the two with
+`cmp` and stops if they differ. The log gives the SHA-256 hash of the tested file. Compare your
+overlay file with it:
+
+```text
+5513f440518bb8bb383d3dd7f049e6abc121d215cfb18aa09a2fa5c42673e2ea  src/groups_trial/mod.rs
+```
+
+| | Old overlay file | Current overlay file |
+| --- | --- | --- |
+| Lines | 1035 | 1381 |
+| Unit tests in `groups_trial::tests` | 7 | 9: the same 7 and two new ones |
+| Code outside the test module | - | Read the same as the old file when the two were compared |
+
+The new lines are the two tests, their helpers and their imports. The manifest, the patch and the
+dependencies stay as they are: the crates that the tests use are already in `Cargo.toml`. The other
+source files of both modules and the 13 Rust files directly in `tests/` have the same line counts
+in the overlay and the trial. That is not a byte comparison: only `mod.rs` has one.
+
+### What the two tests are for
+
+This section is complete without other notes. The intent and limits come from `STATE-REVIEW.md`, a
+read-only review that found no blocker in either test. It compiled and ran nothing. It is older than
+the targeted run and the current overlay file, so its remarks that the overlay lacks the tests are
+out of date.
+
+**`a_stale_copy_does_not_replace_a_newer_revision`** covers the store on disk.
+
+- Callers A and B copy `notes` at revision 1. B's refresh makes it revision 2.
+- A's edit is valid but names revision 1. It must be refused for its revision, with every byte in
+  the state directory unchanged.
+- A then copies revision 2, and its refresh must make revision 3.
+- At each accepted revision, the file, the copy, the answer, the long list and the catalogue must
+  agree. The other group, `lists`, must stay as it was registered.
+
+The existing `a_refused_refresh_leaves_the_revision_that_was_active` tries only a revision that is
+too new, 2 against 1. An old revision against a newer one is new coverage.
+
+**`a_live_host_adds_one_group_and_keeps_it_through_two_refusals`** covers one in-memory `Host`.
+
+- The host first answers for its own `runtime` group. It is then given `toolkit`, and both answer.
+- It must refuse a second `toolkit`, whose document has a different binding key, and a group
+  `other`, whose third exposure names an operation that its document does not declare.
+- After both refusals, the groups, the `toolkit` document and its command names must be as before,
+  and `other` must have left nothing.
+- `countWords` is called through the host's routes and by an SDK invoker wired by hand, which is
+  given only the host's documents. Both must report the expected binding and answer.
+- The host's own natives must have been entered exactly 5 times, all `count-words`: 1 + 2 + 2.
+
+**What their pass does not show:**
+
+- **Unchanged grants or exposures.** The refused `toolkit` passes the same ones as the original, so
+  the test would miss a refusal that replaced them. The source inserts only after every check.
+- **A working `validate`.** It is listed but never called.
+- **Calls between the two refusals.** After the first, only the document and command names are
+  checked.
+- **A refreshed registration served by a `Host`.** The two tests use separate registries.
+- **`ob` itself.** The store test skips argument parsing and the `registry.refresh` primitive, and
+  its calls follow no binding. Neither test covers separate processes, exit codes or printed output.
+- **Command entries in the catalogue.** Only the group's name and summary are checked.
+- **Which primitive answers at revision 2.** `notes` and `lists` then use the same one and give the
+  same answer. Only their texts, digests and revisions tell them apart.
+
+## What the 33-path follow-up changed
+
+This earlier change is also in `overlay/`, and the recorded run covers it. It touched exactly four
+overlay files. The newer `mod.rs` above is a fifth difference from the 32-path overlay. The other
+28 files stay as they were.
 
 | File | Change |
 | --- | --- |
@@ -93,10 +169,10 @@ Never apply the trial to a working checkout. Set these four values: three absolu
 paths and a commit ID.
 
 - `REPO` is the root of the `ob` repository.
-- `COMMIT` is the ID of a local commit that contains the 33-path overlay and the matching
+- `COMMIT` is the ID of a local commit that contains the updated 33-path overlay and the matching
   manifest. This guide names none, because the recorded run used an uncommitted candidate. The
-  block below refuses the 28-path checkpoint `4255c1d` and any 32-path commit. Do not use a
-  branch name or `HEAD`, because those move.
+  block below refuses the 28-path checkpoint `4255c1d`, any 32-path commit, and a 33-path commit
+  whose `mod.rs` lacks either new test. Do not use a branch name or `HEAD`, because those move.
 - `WORKSPACE` is the directory that contains `tools/scratch_build.py`.
 - `WORK` must not exist yet. Put it in your workspace's scratch area.
 
@@ -138,6 +214,12 @@ for file in src/groups_trial/invoke.rs tests/same_sdk.rs tests/location_comparis
   grep -q OB_GROUPS_TRIAL_INPUT_DETAIL "$trial/overlay/$file" ||
     { echo "no location change: $file"; exit 1; }
 done
+# The two new unit tests, in one file.
+for name in a_stale_copy_does_not_replace_a_newer_revision \
+  a_live_host_adds_one_group_and_keeps_it_through_two_refusals; do
+  grep -q "fn $name()" "$trial/overlay/src/groups_trial/mod.rs" ||
+    { echo "no new test: $name"; exit 1; }
+done
 
 while IFS= read -r file; do
   if [ -e "$file" ] || [ -L "$file" ]; then echo "collision: $file"; exit 1; fi
@@ -158,10 +240,11 @@ EOF
 Keep the `git init`. Without it, `git apply` inside another repository can skip every path
 and still succeed.
 
-**Recorded so far:** `apply180.sh` holds this block from `cd "$WORK/ob"` onward. It was run on an
-archived copy of the uncommitted candidate, before the run in section 3. The lines above that
-`cd` compare `COMMIT` with the base and unpack it. They need a commit, so they have not been run
-for the 33 paths. Run the whole block once the commit exists.
+**Recorded so far:** `apply180.sh` holds this block from `cd "$WORK/ob"` onward, without the newer
+check for the two unit tests. It was run on an archived copy of the earlier uncommitted candidate,
+before the run in section 3. The lines above that `cd` compare `COMMIT` with the base and unpack
+it. They need a commit, and no run of them for the 33 paths is recorded. Run the whole block once
+the commit exists.
 
 The last check also compares order. In the manifest, `tests/trial_locations.rs` is the last
 line, after `tests/toolkit_recovery.rs`. The other 32 lines keep their order.
@@ -243,7 +326,8 @@ paste the next block. Set `CARGO_HOME` only if the locked dependencies are in an
 existing cache.
 
 Set the environment **before** the wrapper, then run the script in the foreground. This one
-wrapper run covers both builds and every test named here; do not start another beside it.
+wrapper run covers both builds and every test in `check.sh`, but not the two new tests. Do not
+start another beside it.
 
 ```sh
 cd "$WORKSPACE"
@@ -256,10 +340,97 @@ echo "exit $?"
 
 **Do not widen the selection.** A bare `cargo test` also runs `ob`'s other suites.
 
+### The two new tests, in a separate run
+
+`check.sh` does not select the new tests. Its `commands::tests::` step only compiles them, in the
+enabled build. Run this block after the one above has finished, in the same shell. No run of this
+script is recorded. The targeted run in section 3 passed the same two tests with a wider filter.
+
+```sh
+cat > "$WORK/units.sh" <<'EOF'
+set -eu
+: "${CARGO_TARGET_DIR:?run this under the scratch wrapper}"
+test -z "${CARGO_ENCODED_RUSTFLAGS:-}"    # it would override RUSTFLAGS
+unset OB_GROUPS_TRIAL_INPUT_DETAIL
+cd "$WORK/ob"
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg ob_runtime_trial"
+failed=0
+for name in a_stale_copy_does_not_replace_a_newer_revision \
+  a_live_host_adds_one_group_and_keeps_it_through_two_refusals; do
+  test="groups_trial::tests::$name"
+  # A name that matches nothing would still exit 0.
+  listed=$(cargo test --offline --locked --bin ob -- --list --exact "$test" |
+    grep -c ': test$') || true
+  test "$listed" -eq 1 || { echo "$test matches $listed tests, not 1"; failed=1; }
+  cargo test --offline --locked --bin ob -- --exact "$test" || failed=1
+done
+exit "$failed"
+EOF
+cd "$WORKSPACE"
+python3 tools/scratch_build.py -- /bin/bash "$WORK/units.sh" > "$WORK/units.log" 2>&1
+echo "exit $?"
+```
+
+**Look for `1 passed` twice in `units.log`, and exit 0.** With the old `mod.rs`, or without the
+flag, each `cargo test` would report `0 passed` and still exit 0. The script's count of listed tests
+is there to make that case fail.
+
+The store test makes a temporary directory in `$WORK/ob` and removes it when it ends. A run that is
+killed can leave it there.
+
 ## 3. Check the counts, not just exit 0
 
 A filter that matches nothing still passes. So does an added test built without the flag, which
-has 0 tests. The script checks this only for `trial_locations`; check the other counts yourself.
+has 0 tests. The scripts check this only for `trial_locations` and the two new unit tests; check the
+other counts yourself.
+
+### Expected, not recorded: section 2 with the updated overlay
+
+These counts are read from the source and the recorded runs. **They are not results.**
+
+| Run | Ordinary | Enabled | Basis |
+| --- | --- | --- | --- |
+| `check.sh`, tests | 26 | 77 | The script and the tests it selects are unchanged |
+| `check.sh`, comparisons | - | 23 checks | The same |
+| `units.sh`, the two new tests | - | 2, as `1 passed` twice | One exact name in each command |
+
+Keep the 2 apart from the 77. If `check.sh` gives 79, its selection was changed.
+
+### Recorded: the targeted run of the updated `mod.rs`
+
+`statecheck207.log` is the only record of the new tests. `statecheck207.sh` ran these commands, in
+the enabled build only:
+
+```sh
+export RUSTFLAGS="--cfg ob_runtime_trial"
+cargo fmt --all -- --check || failed=1
+cargo test --offline --locked --bin ob -- groups_trial::tests:: || failed=1
+cargo test --offline --locked --test groups_trial -- one_build_serves_equal_groups_that_share_an_operation_key || failed=1
+cargo clippy --offline --locked --bin ob --test groups_trial -- -D warnings || failed=1
+```
+
+They are here to show what was run; section 2 does not need them. To repeat them, put them in a
+script that starts like `units.sh` and run it under the wrapper in the same way.
+
+| Check | Result | What it covers |
+| --- | --- | --- |
+| `groups_trial::tests::` | 9 passed, 0 failed | The 7 earlier unit tests and the 2 new ones |
+| `one_build_serves_equal_groups_that_share_an_operation_key` | 1 passed of 12 | One built `ob`, run as a process, serves two registered groups that share an operation key and a command name, each with its own native |
+| Clippy with `-D warnings` | Finished with no warning or error | The `ob` binary and `tests/groups_trial.rs`. **Not the unit tests**: `--bin ob` does not compile them |
+| `cargo fmt` | No difference in the log | Formatting only |
+
+- **This is not a run of section 2.** It has no ordinary build, no 23 comparisons and none of the
+  other suites. Do not add its counts to the 26 and 77. The process test is one of the 77.
+- **It does not test section 1.** The run used a trial source tree that already had the files in
+  place. The log shows no commit and no application of the overlay. Of the overlay's files, only
+  `mod.rs` was compared with the tree.
+- **The log does not print an exit status.** The script returns a failure if any check fails, and
+  the log shows no failed check.
+
+The same script then ran other suites, after the line `Separate supplemental hosts` in the log. They
+are not evidence for the new tests; see "Separate: later supplemental suites" below.
+
+The next four records are about earlier files. None of those logs is evidence for the new tests.
 
 ### Recorded: the 28-path checkpoint
 
@@ -306,7 +477,8 @@ The other checks, and how each is known:
 - **The wrapper exited 0.** This was reported with the run; the log does not print it.
   `replay156.sh` returns a failure if the checks or the supplemental comparison below fail.
 
-The log's hashes are for the 32-path files. For the current overlay, use those in `replay180.log`.
+The log's hashes are for the 32-path files. For the 33-path files, use those in `replay180.log`,
+except for `src/groups_trial/mod.rs`, which has changed since.
 
 `trial149.log` is an earlier, partial run with the G1 edits. Its 49 tests passed, including the
 8 added ones, but it covers only the enabled build and omits `groups_trial`,
@@ -335,8 +507,8 @@ difference, so use `locrun173.log` instead.
 
 ### Recorded: the complete run of the 33-path follow-up
 
-`replay180.log` records one run of all 33 files, **including the location change**. Expect the
-same counts from section 2:
+`replay180.log` records one run of all 33 files, **including the location change** and with the old
+`mod.rs`. Its counts for section 2's `check.sh`:
 
 - **Tests:** 26 passed in the ordinary build and 77 in the enabled build. The 77 are the 74 of
   the 32-path run, with the same count for each check, and the 3 `trial_locations` tests below.
@@ -347,7 +519,9 @@ same counts from section 2:
   it. `replay180.sh` returns a failure if `check.sh` or the supplemental `host_values` checks fail.
 
 The log lists a SHA-256 hash for each of the 33 files, the manifest, the patch, `Cargo.lock` and
-the two patched files. Its hash for this guide is from before the results were written here.
+the two patched files. Its hash for this guide is from before the results were written here. Its
+hash for `src/groups_trial/mod.rs` is for the old file. The hash of the updated file is in
+`statecheck207.log` and near the top of this guide.
 
 These were unoptimized builds on one machine. The run is not evidence about HTTP or production
 use, and it tests no line, column or offset for the trial, because the trial reports none.
@@ -383,6 +557,25 @@ An earlier run, in `locrun173.log`, also passed the 5 tests but failed clippy on
 no caller that uses HTTP and no independent host. Neither run says anything about the location
 change. Do not copy the file into this overlay: preparation would refuse the extra path.
 
+### Separate: later supplemental suites
+
+The last part of `statecheck207.log` is **not about the two new tests and not in any count above**.
+It ran four test files with the flag on, and every test passed:
+
+| File | Passed | In the overlay? |
+| --- | --- | --- |
+| `host_values` | 6 | No. The earlier runs above had 5 tests |
+| `http_values` | 5 | No |
+| `same_sdk` | 4 | Yes. This repeats the enabled build's count |
+| `trial_locations` | 3 | Yes. This repeats the enabled build's count |
+
+A separate clippy run of the `ob` binary and these four files finished with no warning or error. The
+log gives a hash for each file. The run used the copies of `same_sdk` and `trial_locations` in the
+source tree, and the script did not compare those with the overlay.
+
+`host_values.rs` and `http_values.rs` are not included here, so this guide draws no conclusion from
+their results. Section 2 does not run them. Do not copy them into the overlay either.
+
 ### Read the results separately
 
 - **G1 needs all 4 tests in `no_verdict` and `runtime_undecided`.** The `intended_parity_...`
@@ -396,23 +589,26 @@ change. Do not copy the file into this overlay: preparation would refuse the ext
   located on request and that the default is unchanged for them.
 - **The 23 comparisons cover neither gap and not the detail.** They compare ordinary commands and
   the trial's markers in the two builds, with the variable unset.
+- **The two new tests are about neither G1 nor G2.** They cover registrations and refusals. Their
+  pass leaves G2 exactly as open as it was.
 
 Run as an ordinary user. As root, the test of recovery from an unreadable state directory
 passes without showing anything.
 
 ## 4. Record and roll back
 
-Keep `COMMIT`, `rustc -V`, `check.sh` and `checks.log`, with a SHA-256 hash of each of the 33
-files, the manifest and the patch. If the wrapper reports that it kept any output, record that
-path too. The two binaries belong to the temporary target; rerun the script to rebuild them.
+Keep `COMMIT`, `rustc -V`, `check.sh`, `checks.log`, `units.sh` and `units.log`, with a SHA-256
+hash of each of the 33 files, the manifest and the patch. If the wrapper reports that it kept any
+output, record that path too. The two binaries belong to the temporary target; rerun the script to
+rebuild them.
 
 **To roll back, delete `$WORK`** once you have saved what you need. `REPO` was only read.
 
 If the trial was ever applied elsewhere, reverse `hook.patch` and delete the paths in the
-manifest **of the commit that was applied**: 33 for this follow-up, 32 for the overlay before it,
-28 for `4255c1d`. An older manifest would leave added tests behind. Do this only if the collision
-check passed before the trial was applied. Otherwise the overlay may have replaced a file that
-deletion will not bring back.
+manifest **of the commit that was applied**: 33 with either version of `mod.rs`, 32 for the overlay
+before that, 28 for `4255c1d`. An older manifest would leave added tests behind. Do this only if
+the collision check passed before the trial was applied. Otherwise the overlay may have replaced a
+file that deletion will not bring back.
 
 To return to earlier behavior, prepare a new `WORK` from the earlier commit with that commit's
 own guide. Do not just remove tests from a prepared checkout: the source edits would remain. To
@@ -466,6 +662,28 @@ a graph.
 
 ## Gaps
 
+### The two new tests
+
+- **The updated overlay has no recorded run in both builds.** The newest complete run used the old
+  `mod.rs`. The targeted run covers only the enabled build, 9 unit tests and 1 process test.
+- **No recorded run applied the updated overlay with section 1.** The targeted run is tied to a
+  source tree by hashes of some of its files, not to a commit.
+- **The new checks in sections 1 and 2 have not been run:** the one for the test names and the one
+  for the listed count. `units.sh` as a whole has no recorded run.
+- **No recorded lint covers them.** The clippy steps in section 2 and in the targeted run do not
+  compile unit tests. Formatting is checked, because `cargo fmt` reads the whole file.
+- **Still open for registrations:** concurrent refresh, lock isolation, and a name that is removed
+  and registered again at revision 1.
+- **What their pass does not show** is listed with the tests' intent, near the top.
+
+### G2
+
+**G2 is open, and this checkpoint does not work on it.** By default the trial still gives one
+sentence for every fault, and the optional detail is not parity with `ob validate`. The entries on
+G2 coverage and on the detail's limits below still stand.
+
+### Earlier and general gaps
+
 - **The 33-path run is tied to no commit.** `replay180.log` identifies its files by hash. The
   comparison of a commit with the base, and its unpacking, remain to be done (section 1).
 - **Two parts of that run are not in its log.** The log does not show the output of
@@ -486,14 +704,15 @@ a graph.
   status, provided the default run has the same one. It does not check that the general sentence is
   still there with detail on.
 - **`evaluate` and `explain` were not compared in the SDK source,** which is not included here.
-- **Some trial tests are not selected:** the 7 unit tests in `groups_trial::tests`, 6 in
-  `groups_trial` (including the one for a damaged registration), and 1 each in
+- **Section 2 does not select some trial tests:** the 7 earlier unit tests in `groups_trial::tests`,
+  6 in `groups_trial` (including the one for a damaged registration), and 1 each in
   `named_validation` and `groups_validate`. Clippy compiles all but the unit tests without
-  running them.
+  running them. The 7 unit tests passed in the targeted run; it did not run the other 8.
 - **No test covers a recovery that fails partway.** That caveat was read from the source.
-- **The HTTP comparison is missing.** No file here serves or calls these operations over
-  HTTP, so nothing compares an HTTP host with `ob` or the in-process callers.
-  `generated.obi.json` came from OpenAPI, but the tests only read it as data.
+- **The overlay has no HTTP comparison.** No file in it serves or calls these operations over
+  HTTP, so nothing in it compares an HTTP host with `ob` or the in-process callers.
+  `generated.obi.json` came from OpenAPI, but the tests only read it as data. The supplemental
+  `http_values` is outside the overlay and does not fill this gap here.
 - **No independent party.** The publisher OBIs are synthetic, and the hand-wired caller
   is test code that shares its natives with `Route::call`.
 - **The core text is not included.** Documents declare OpenBindings `0.2.0` and are judged
@@ -502,5 +721,6 @@ a graph.
   `api_vs_app.rs`, `pair_ordinary.rs` and `second_pair.rs`. No check above needs them.
 - **The run records are not part of the overlay.** `id143.log`, `gap138.log`, `trial149.log`,
   `replay156.log`, `replay156.sh`, `locrun165.log`, `locrun173.log`, `apply180.sh`, `replay180.sh`,
-  `replay180.log` and `HOST-EVIDENCE.md` are kept separately. A pass supports only the behavior
-  listed above.
+  `replay180.log`, `statecheck207.sh`, `statecheck207.log`, `HOST-EVIDENCE.md` and `STATE-REVIEW.md`
+  are kept separately. You do not need them to follow sections 1 and 2; their results are summarized
+  here. A pass supports only the behavior listed above.
