@@ -659,6 +659,22 @@ fn no_command_changes_an_application() {
     );
 }
 
+/// A registered application is no file, so a file named as its operation is
+/// does not make the two look swapped. Swapped ones are still recognized.
+#[test]
+fn a_file_named_as_an_operation_is_not_the_document() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.file("open", "a file of the person's own");
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    work.run(&["invoke", "app:tasks", "open", "--preflight"], 0);
+    let swapped = work.run(&["invoke", "secret", "app:tasks"], 2);
+    assert!(
+        (swapped.err).contains("the document comes first: ob invoke app:tasks secret"),
+        "{swapped:?}"
+    );
+}
+
 /// A call that stores a sign-in reads the application while it holds the
 /// context store, and removing an application takes both the other way
 /// around, so nothing that reads one may wait for a writer.
