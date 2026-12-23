@@ -318,7 +318,7 @@ impl Documents {
         };
         entry.render(&mut text, 2);
         self.started = true;
-        let mut out = stdout();
+        let mut out = warnings.run().stdout();
         match display(&mut out, text, warnings).and_then(|()| out.flush()) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 // Keep processing later documents as before, even if stdout closed early.
@@ -346,7 +346,7 @@ impl Documents {
             format!("{},\n  \"documents\": []", self.header())
         };
         end.push_str(&closing(warnings));
-        crate::output::unless_gone(stdout().write_all(end.as_bytes()))
+        crate::output::unless_gone(warnings.run().stdout().write_all(end.as_bytes()))
     }
 }
 

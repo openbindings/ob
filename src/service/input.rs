@@ -59,6 +59,7 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
                 position,
                 Takes::Value,
                 JsonLimits::default(),
+                &crate::run::Run::default(),
             )?;
             holds = true;
             Input::Inline(v)
@@ -128,6 +129,37 @@ async fn scan(path: &str, name: &str) -> Result<bool> {
             return Ok(has_value);
         }
     }
+}
+/// The input values that the call would send, but no more than `most`, for a
+/// preflight that shows what they make of it.
+pub(super) async fn first(inputs: &mut [Input], most: usize) -> Result<Vec<JsonValue>> {
+    let mut first = Vec::new();
+    for input in inputs {
+        match input {
+            Input::Inline(value) => first.push(value.clone()),
+            Input::Stream(stream) => {
+                let mut values = Splitter {
+                    offset: stream.skipped,
+                    ..Splitter::default()
+                };
+                while first.len() < most {
+                    let bytes = stream.next().await?;
+                    let (complete, problem) = values.read(&bytes, &stream.name);
+                    first.extend(complete);
+                    if let Some(problem) = problem {
+                        return Err(problem.into());
+                    }
+                    if bytes.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        if first.len() >= most {
+            break;
+        }
+    }
+    Ok(first)
 }
 /// Write every input value in order.
 pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Result<()> {

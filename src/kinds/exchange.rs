@@ -238,6 +238,22 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
     }
 }
 
+/// Record that a program is about to start, which may have an effect whatever
+/// it does. The returned function takes that back when it did not start.
+pub fn program_starting() -> impl FnOnce() {
+    let state = DISPATCHES.try_with(Rc::clone).ok();
+    if let Some(state) = &state {
+        state.count.set(state.count.get() + 1);
+        state.effects.set(state.effects.get() + 1);
+        state.last_may_have_taken_effect.set(true);
+    }
+    move || {
+        if let Some(state) = state {
+            state.unsent();
+        }
+    }
+}
+
 /// Register the native client's cancellation step for the active dispatch.
 pub fn finish_dispatch_on_deadline(finish: impl FnOnce() + 'static) {
     let _ = DISPATCHES.try_with(|state| {

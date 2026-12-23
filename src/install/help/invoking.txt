@@ -70,9 +70,9 @@ object lacks and those it holds that the challenge does not ask for.
 
 See the kind's help for how sign-in uses remembered client IDs.
 
-If a kind would run something the source or binding names, ob describes it
-and asks. --yes grants that approval even with --no-input. A kind may ask
-for approvals --yes does not give. Its help says which.
+Some calls run a program here. If ob fetched the OBI from a URL, it shows
+what would run and asks. --yes grants that approval. See 'ob help programs'.
+A kind may ask for approvals --yes does not give. Its help says which.
 
 --timeout covers the whole call, including document reads and delegates.
 The clock pauses for a person answering a challenge, confirming execution
@@ -84,10 +84,10 @@ and says nothing was sent. After dispatch a deadline gives ERR_CANCELLED
 and exits 1. A deadline awaiting a preflight answer exits 4.
 
 Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
-SIGHUP (exit 129) and SIGTERM (exit 143) do the same. A signal ignored when
-ob started stays ignored. ob says whether the call may have taken effect.
-If not, it says that nothing was sent or that each attempt asked for no
-change or was rejected.
+SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same.
+A signal ignored when ob started stays ignored. ob says whether the call may
+have taken effect. If not, it says that nothing was sent or run, or that each
+attempt asked for no change or was rejected.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit. The call's deadline can shorten

@@ -380,6 +380,48 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                     std::future::pending::<()>().await;
                 }
+                // The deadline leaves a complete response in hand, and Ctrl-C
+                // arrives before ob takes its next turn. A signal that ob
+                // missed would let the call complete. Or the response in hand
+                // asks for context, so the call ends as cancelled.
+                "interrupt-after-answer" | "context-after-answer" => {
+                    let open = dispatch_open();
+                    let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let flag = passed.clone();
+                    crate::kinds::finish_dispatch_on_deadline(move || flag.set(true));
+                    crate::service::expire_invocation();
+                    std::future::poll_fn(|_| match passed.get() {
+                        true => std::task::Poll::Ready(()),
+                        false => std::task::Poll::Pending,
+                    })
+                    .await;
+                    if mode == "context-after-answer" {
+                        crate::kinds::dispatch_status(Some(401));
+                        crate::service::answered_by_deadline();
+                        open(true);
+                        return Err(InvocationError::cancelled());
+                    }
+                    crate::service::answered_by_deadline();
+                    // SAFETY: only the isolated fixture process receives this signal.
+                    #[cfg(unix)]
+                    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                // Work that takes a moment to end, as a local program does,
+                // when ob drops the call.
+                "wait-with-cleanup" => {
+                    struct Running;
+                    impl Drop for Running {
+                        fn drop(&mut self) {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            std::fs::write("cleaned-up", "").unwrap();
+                        }
+                    }
+                    let _running = Running;
+                    dispatch();
+                    io.send(output("1")).await?;
+                    std::future::pending::<()>().await;
+                }
                 "challenge-after-input" => {
                     let first = io
                         .next()
@@ -637,12 +679,17 @@ impl BindingInvoker for Fixture {
     }
 }
 fn dispatch() {
+    dispatch_open()(true);
+}
+
+/// A request on its way, until the result is given what became of it.
+fn dispatch_open() -> impl FnOnce(bool) {
     let request = crate::kinds::MaskedRequest {
         full: "POST /".into(),
         preview: None,
         without_query: None,
     };
-    crate::kinds::dispatch_started("https://service.test", &request, false, None, || true)(true);
+    crate::kinds::dispatch_started("https://service.test", &request, false, None, || true)
 }
 
 /// A binding whose data is `secured:<alternatives>[@<origin>]` or

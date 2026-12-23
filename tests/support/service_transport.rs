@@ -45,6 +45,11 @@ pub(super) fn request(url: String) -> Response {
             include_bytes!("../fixtures/validate/acme-tasks.obi.json"),
         ),
         "https://partners.example.com/.well-known/openbindings" => (401, b""),
+        // What a test wrote as `echo` in the folder ob runs in.
+        "https://test.example/echo" => {
+            generated = std::fs::read_to_string("echo").unwrap();
+            (200, generated.as_bytes())
+        }
         "https://test.example/" => (200, br#"{"openbindings":"0.2.0","operations":{}}"#),
         "https://test.example/denied" | "https://test.example/denied?ticket=fixture-private" => {
             (403, b"")

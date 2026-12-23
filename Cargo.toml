@@ -41,10 +41,10 @@ similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
 openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "326d7f2b91a9aa0d88ad3f319024997627f4dbf8" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "01cfcc7c955368dbb66855041a16c13339a26904" }
 # When re-pinning the client, recheck the response states used by rejected_gzip.
-dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "afc7a4a57317212e3e88028a19af5992954bda60" }
-dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "afc7a4a57317212e3e88028a19af5992954bda60" }
+dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "aedaef3058025247c3dd7f18eccd2675a04e3076" }
+dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "aedaef3058025247c3dd7f18eccd2675a04e3076" }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"
@@ -62,6 +62,9 @@ ob-validate = { path = "crates/validate" }
 ob-compat = { path = "crates/compat" }
 # What the commands of a registered application are, and what their words mean.
 ob-expose = { path = "crates/expose" }
+# One run of a local tool, and the kind that describes one with a Usage file.
+ob-tool = { path = "crates/tool" }
+ob-usage = { path = "crates/usage" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -82,7 +85,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/expose", "crates/validate"]
+members = ["crates/compat", "crates/expose", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
 # Exercise the full JSONata work limit within the journey timeout in debug builds.
 [profile.dev.package.wasmi]

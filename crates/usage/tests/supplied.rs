@@ -1,0 +1,46 @@
+//! What supplies a flag that a call leaves out can stand on the flag or on its
+//! value (rules 4.5, 4.6 and 8.2).
+use ob_usage::{Binding, read};
+use openbindings::JsonValue;
+
+/// The words of a call that gives nothing, or why there is none.
+fn words(file: &str, data: &str) -> Result<Vec<String>, String> {
+    let cli = read(file.as_bytes()).unwrap();
+    let data = JsonValue::parse(data).unwrap();
+    let binding = Binding::new(&cli, Some(data.view())).map_err(|refusal| refusal.message)?;
+    let run = binding.run(None, None).map_err(|refusal| refusal.message)?;
+    Ok(run.words)
+}
+
+#[test]
+fn a_required_flag_that_something_else_supplies_can_be_left_out() {
+    let call = |flag: &str| words(&format!("bin \"t\"\nflag {flag}"), "{}");
+    let needed = Err("t needs flags.level".into());
+    assert_eq!(call(r#""--level <n>" required=#true"#), needed);
+    for supplied in [
+        r#""--level <n>" required=#true default="1""#,
+        r#""--level <n>" required=#true default="""#,
+        r#""--level <n>" required=#true env="LEVEL""#,
+        r#""--level" required=#true { arg "<n>" default="1"; }"#,
+        r#""--level" required=#true { arg "<n>" env="LEVEL"; }"#,
+    ] {
+        assert_eq!(call(supplied), Ok(vec![]), "{supplied}");
+    }
+}
+
+/// A variable can choose another output, so the call says which it wants.
+#[test]
+fn an_output_that_something_else_could_change_is_asked_for() {
+    for flag in [
+        r#""--format <name>" env="FORMAT""#,
+        r#""--format" { arg "<name>" env="FORMAT"; }"#,
+        r#""--format" { arg "<name>" default="json"; }"#,
+    ] {
+        let file = format!(
+            "bin \"t\"\nflag {flag}\noutput \"text\" default=#true\n\
+             output \"json\" framing=\"json\"\nselect \"--format\"\n"
+        );
+        let asked = vec!["--format".into(), "text".into()];
+        assert_eq!(words(&file, "{}"), Ok(asked), "{flag}");
+    }
+}

@@ -33,6 +33,7 @@
 //! kind's explanation of an ended call ([Provider::explain]) or a source finding
 //! ([Provider::explain_finding]), and a reader for descriptions the kind recognises.
 
+mod declared;
 mod description;
 pub use description::*;
 mod diagnosed;
@@ -43,17 +44,19 @@ mod input;
 mod invoke;
 mod openapi_r3;
 mod provider;
+mod usage_r1;
 
 pub use diagnosed::{
     CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown, credential_parts,
     forms as mask_forms,
 };
 
-pub use exchange::RedirectConsent;
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
-    dispatch_started, field_display, may_ask, observe_attempt, observe_call, unconnected,
+    dispatch_started, field_display, may_ask, observe_attempt, observe_call, program_starting,
+    unconnected,
 };
+pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;
@@ -70,6 +73,8 @@ pub use provider::{
     ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error, kind_code,
     kind_remedy,
 };
+
+pub use usage_r1::{Planned, Programs, register as register_usage};
 
 #[derive(Clone, Default)]
 pub struct Registry {

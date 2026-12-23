@@ -1,0 +1,18 @@
+name "ob"
+bin "ob"
+version "0.2.0"
+
+cmd "validate" effect="read" help="Check a document" {
+  arg "<obi>..." help="Paths, URLs, or - for standard input"
+  flag "-F --format <format>" help="Output format"
+
+  output "text" default=#true help="Findings, then one line per document"
+  output "json" media_type="application/json" framing="json" help="One report"
+  select "--format"
+
+  exit_code 0 "every document conforms"
+  exit_code 1 "a document is non-conformant"
+  exit_code 2 "a failure"
+  exit_code 3 "refused: another version"
+  exit_code 4 "no verdict"
+}

@@ -151,15 +151,6 @@ fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
     }
 }
 
-/// Whether two documents' bytes are one identity: the same borrowed bytes,
-/// or, where either is an owned copy with no identity of its own, equal bytes.
-fn same_bytes(a: Cow<'_, [u8]>, b: Cow<'_, [u8]>) -> bool {
-    match (&a, &b) {
-        (Cow::Borrowed(a), Cow::Borrowed(b)) => std::ptr::eq(*a, *b),
-        _ => a == b,
-    }
-}
-
 /// Where a request's carried credential lives in the context.
 pub fn credential_path(origin: &str, scheme: &str) -> String {
     let escape = |token: &str| token.replace('~', "~0").replace('/', "~1");

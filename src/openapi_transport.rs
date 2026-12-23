@@ -207,11 +207,20 @@ impl Native {
                 let outcome =
                     execute_tracked(&client, &request, cancellation, &progress, &mut report).await;
                 if deadline_cancelled.is_some_and(|flag| flag.get()) {
-                    // The pinned client checks cancellation while waiting for
-                    // headers, reading the body and decoding it. Finish only
-                    // the local wait, then let invoke report the deadline.
                     crate::kinds::dispatch_status(outcome.status());
-                    std::future::pending::<()>().await;
+                    // The pinned client checks cancellation while waiting for
+                    // headers, reading the body and decoding it. It can also
+                    // hold a complete response while the rest of the request
+                    // is still being sent: the call finishes with that.
+                    if outcome.error().is_none()
+                        && outcome.body_state() == Some(BodyState::Complete)
+                    {
+                        service::answered_by_deadline();
+                    } else {
+                        // Finish only the local wait, then let invoke report
+                        // the deadline.
+                        std::future::pending::<()>().await;
+                    }
                 }
                 (outcome, Some((dispatched, progress)))
             }
@@ -788,6 +797,61 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// Without --timeout, ob's total ends the rest of an upload whose service
+    /// answered early and stopped reading, and the complete response stands.
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn the_total_during_an_upload_keeps_a_complete_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const LENGTH: usize = 8 << 20;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = serde_json::json!({"openapi":"3.1.0","info":{"title":"t","version":"1"},
+            "servers":[{"url":format!("http://{}", listener.local_addr().unwrap())}],
+            "paths":{"/":{"post":{"operationId":"put",
+                "requestBody":{"content":{"application/octet-stream":{}}},
+                "responses":{"200":{"description":"done"}}}}}});
+        let limits = Limits {
+            body_bytes: LENGTH,
+            ..Limits::default()
+        };
+        let document = Document::parse(source.to_string(), None, limits).unwrap();
+        let body: Arc<[u8]> = vec![b'x'; LENGTH].into();
+        let request = document.operation_id("put").unwrap().request();
+        let request = request.raw_body(body).prepare().unwrap();
+        let limits = RequestLimits {
+            connect: CONNECT_LIMIT,
+            total: Some(Duration::from_secs(2)),
+        };
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nkept";
+            stream.write_all(answer).await.unwrap();
+            stream
+        };
+        let native = Native::default();
+        let call = Exchange::observe(false, async {
+            native
+                .execute_with(
+                    request,
+                    Cancellation::default(),
+                    Ok(Route::Direct),
+                    limits,
+                    Client::builder(),
+                    TransportReport::default(),
+                )
+                .await
+        });
+        let (_stream, outcome) = tokio::join!(serve, call);
+        assert!(outcome.error().is_none() && !outcome.cancelled());
+        assert_eq!(outcome.raw(), Some(&b"kept"[..]));
+        assert_eq!(outcome.upload(), UploadState::Incomplete);
+        assert_eq!(limits.reached(&outcome, Duration::from_secs(2)), None);
     }
 
     /// A transport that sends nothing: it checks each request with

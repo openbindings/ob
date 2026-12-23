@@ -752,6 +752,34 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     assert!(!yes.stdout.is_empty());
 }
 
+/// ob asks no delegate by running a program, so a binding that would run one
+/// neither takes the place of an API nor competes with it.
+#[test]
+fn a_delegate_may_also_offer_a_command_line_tool() {
+    let api: Value = serde_json::from_str(&callable(job_contract::pull())).unwrap();
+    let mut both = api.clone();
+    both["sources"]["cli"] =
+        json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\""}});
+    for key in api["operations"].as_object().unwrap().keys() {
+        both["bindings"][format!("{key}.cli")] =
+            json!({"operation": key, "source": "cli", "preference": 1});
+    }
+    let mut only = both.clone();
+    let bindings = only["bindings"].as_object_mut().unwrap();
+    bindings.retain(|_, binding| binding["source"] == "cli");
+
+    let s = Install::new();
+    let add = ["delegate", "add", "-", "--job", "pull"];
+    s.input(&add, both.to_string().as_bytes(), 0);
+    let refused = s.input(&add, only.to_string().as_bytes(), 3);
+    let why = "is bound through local.usage-7.7.r1, whose calls execute, and ob runs nothing to ask a delegate";
+    assert!(
+        text(&refused.stderr).contains(why),
+        "{}",
+        text(&refused.stderr)
+    );
+}
+
 /// Choice 76: delegate add's report carries each warning it prints: the
 /// comparisons it could not decide, their causes as details, and that ob
 /// could never ask the delegate to describe a kind.

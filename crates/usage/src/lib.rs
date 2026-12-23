@@ -1,0 +1,164 @@
+//! The rules of the kind `local.usage-7.7.r1`: from the data of a source and a
+//! binding and one input value to one [`ob_tool::Run`], and from its outcome to
+//! an output value.
+//!
+//! This crate finds no tool, starts nothing and asks nobody. That belongs to
+//! whoever delivers the run. Numbers in the comments, such as 4.5, are those of
+//! the kind's rules.
+//!
+//! Private to the ob workspace (`publish = false`), not an API commitment.
+mod answer;
+mod command;
+mod context;
+mod data;
+mod value;
+mod words;
+
+pub use answer::{Failure, NO_STATUS, OUTPUT, STATUS};
+pub use command::Framing;
+pub use ob_usage_reader::{Cli, read};
+
+use command::{Command, Reading};
+use data::Data;
+use ob_tool::{Run, Tool};
+use openbindings::{JsonRef, JsonValue};
+use std::{collections::BTreeSet, fmt};
+
+/// The name that a source gives as its kind.
+pub const KIND: &str = "local.usage-7.7.r1";
+
+/// Why nothing was run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub class: Class,
+    /// Why, as a whole sentence without its period.
+    pub message: String,
+}
+
+/// Where a refusal comes from (11.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Source or binding data that the rules do not allow.
+    NotValid,
+    /// A binding that does not fit the file.
+    Unusable,
+    /// Something that this version of the kind leaves out.
+    Excluded,
+    /// The input value, or a member of context in the wrong form.
+    CannotBeSent,
+    /// A decision or a limit of ob.
+    NotSupported,
+}
+
+impl Refusal {
+    fn new(class: Class, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self { class, message }
+    }
+    fn cannot(message: impl Into<String>) -> Self {
+        Self::new(Class::CannotBeSent, message)
+    }
+}
+impl From<ob_usage_reader::Refusal> for Refusal {
+    fn from(refusal: ob_usage_reader::Refusal) -> Self {
+        let class = match refusal.class {
+            ob_usage_reader::Class::NotValid => Class::NotValid,
+            ob_usage_reader::Class::Unusable => Class::Unusable,
+            ob_usage_reader::Class::Excluded => Class::Excluded,
+            ob_usage_reader::Class::NotSupported => Class::NotSupported,
+        };
+        Self::new(class, refusal.message)
+    }
+}
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Refusal {}
+
+/// The text of the Usage file in a source's data, for [`read`].
+pub fn document(source: Option<JsonRef<'_>>) -> Result<String, Refusal> {
+    data::document(source)
+}
+
+/// One binding that a call can use, checked against its file.
+#[derive(Debug)]
+pub struct Binding<'a> {
+    command: Command<'a>,
+    data: Data<'a>,
+    reading: Reading<'a>,
+}
+
+impl<'a> Binding<'a> {
+    /// Check a binding's data by every rule that needs no input value.
+    pub fn new(cli: &'a Cli, data: Option<JsonRef<'a>>) -> Result<Self, Refusal> {
+        let data = Data::read(data)?;
+        let command = Command::find(cli, data.command.as_deref())?;
+        let reading = command.reading(&data)?;
+        data.check_places(&command)?;
+        Ok(Self {
+            command,
+            data,
+            reading,
+        })
+    }
+
+    /// The program and the command, such as `git log`.
+    pub fn command(&self) -> &str {
+        self.command.said()
+    }
+
+    /// How standard output is read.
+    pub fn framing(&self) -> Framing {
+        self.reading.framing
+    }
+
+    /// The members of the operation's input that a map for `input` places, if
+    /// the binding has one.
+    pub fn placed(&self) -> Option<BTreeSet<&str>> {
+        self.data.placed()
+    }
+
+    /// The refusal for a member that the operation takes and the map does not
+    /// place (4.1).
+    pub fn unplaced(member: &str) -> Refusal {
+        let message = format!("the operation takes {member}, and input has no place for it");
+        Refusal::new(Class::Unusable, message)
+    }
+
+    /// The run for one input value and binding context.
+    pub fn run(
+        &self,
+        input: Option<&JsonValue>,
+        context: Option<JsonRef<'_>>,
+    ) -> Result<Run, Refusal> {
+        let (words, input) = self.words(input)?;
+        Ok(Run {
+            words,
+            input,
+            ..self.surroundings(context)?
+        })
+    }
+
+    /// A run without words or input: the tool, and what context says of where
+    /// it runs. Enough to look for the tool before there is an input value.
+    pub fn surroundings(&self, context: Option<JsonRef<'_>>) -> Result<Run, Refusal> {
+        let context = context::read(context)?;
+        Ok(Run {
+            tool: Tool {
+                name: self.command.cli.bin.clone(),
+                program: context.program,
+            },
+            words: Vec::new(),
+            input: None,
+            folder: context.folder,
+            environment: context.environment,
+        })
+    }
+}
+
+/// The refusal of a second input value (3.1).
+pub fn second_input() -> Refusal {
+    Refusal::cannot("a call takes one input value, and a second one was given")
+}

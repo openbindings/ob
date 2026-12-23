@@ -10,7 +10,8 @@ mod invoke;
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 pub(crate) use invoke::{
-    ContextNeed, confirm_call, has_deadline, invocation_checkpoint, refresh_preflight,
+    ContextNeed, allow_program, answered_by_deadline, confirm_call, has_deadline,
+    invocation_checkpoint, itself, refresh_preflight, runs_inside,
 };
 mod oauth;
 use oauth::Renewal;

@@ -17,6 +17,7 @@ Exit status
        a source and may have written changes
   129  invoke cancelled by SIGHUP (Unix)
   130  cancelled
+  131  invoke cancelled by SIGQUIT (Unix)
   143  invoke cancelled by SIGTERM (Unix)
 
 Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble. Statuses 3

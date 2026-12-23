@@ -41,6 +41,14 @@ package whose archive lacks its own license terms fails until its upstream
 text, from the commit it was published from, is stored in
 `tools/attribution/retrieved`.
 
+`crates/usage-reader/src/guest.wasm` is compiled from `crates/usage-reader/guest`,
+which has its own `Cargo.lock`. After changing either, or `src/facts.rs` beside the
+module, run `python3 crates/usage-reader/guest/build.py`, then
+`python3 tools/attribution.py`. With `--check` the first only compares, which
+confirms that the committed module is what its source and lock file build. Rust's
+output also depends on the host, so do both on an Apple silicon Mac, as CI does.
+CI also reads that lock file for license notices and advisories.
+
 The Rust command tree and its help pages live in `src/commands/`, with
 argument-only rules in `src/syntax.rs` and the dispatch from each command to its
 handler in `src/main.rs`. [The surface notes](docs/rust-command-surface.md) say
@@ -55,7 +63,7 @@ not add a stub that prints a successful-looking result.
 CI runs formatting, Clippy, tests, release builds, and release-binary smoke
 checks on Linux, macOS, and Windows. One Ubuntu job runs
 `cargo deny check advisories`, which fails on a known vulnerability or a yanked
-version in `Cargo.lock`; `deny.toml` holds the policy. The required `ci` result
+version in either `Cargo.lock`; `deny.toml` holds the policy. The required `ci` result
 fails if any mandatory job fails, is cancelled, or is skipped. CI needs only
 this repository, its locked Cargo dependencies and the public RustSec
 advisories; it does not check out Go SDKs or trigger a project-wide integration
