@@ -21,7 +21,7 @@
       },
       "output": {
         "type": "object",
-        "description": "The report of ob validate, format version 1"
+        "description": "What ob found, with the conclusion and each finding"
       }
     }
   },
@@ -29,7 +29,7 @@
     "ob": {
       "kind": "local.usage-7.7.r1",
       "data": {
-        "document": "name \"ob\"\nbin \"ob\"\ncmd \"validate\" {\n  flag \"-F --format <format>\"\n  arg \"[obi]...\" var=#true\n  output \"text\" default=#true\n  output \"json\" framing=\"json\"\n  select \"--format\"\n}\n"
+        "document": "name \"ob\"\nbin \"ob\"\ncmd \"runtime\" {\n  cmd \"validate-document\" {\n    output \"json\" framing=\"json\"\n  }\n}\n"
       }
     }
   },
@@ -38,16 +38,8 @@
       "operation": "validate",
       "source": "ob",
       "data": {
-        "command": "validate",
-        "format": "json",
+        "command": "runtime validate-document",
         "input": {
-          "args": {
-            "obi": {
-              "const": [
-                "-"
-              ]
-            }
-          },
           "stdin": "document"
         },
         "failure": [

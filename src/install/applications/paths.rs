@@ -39,6 +39,11 @@ pub(super) fn fixed(word: &str) -> bool {
     FIXED.contains(&word)
 }
 
+/// Whether ob keeps a first word back that need be no command of its own.
+pub(super) fn kept(word: &str) -> bool {
+    KEPT.contains(&word) || names::kept(word)
+}
+
 /// One or more words, each shaped as an application's name is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
@@ -54,10 +59,7 @@ impl Path {
     /// Whether ob has a command there now, or keeps the words for one.
     pub fn reserved(&self) -> bool {
         let first = self.0[0].as_str();
-        fixed(first)
-            || KEPT.contains(&first)
-            || names::kept(first)
-            || crate::commands::root().find_subcommand(first).is_some()
+        fixed(first) || kept(first) || crate::commands::root().find_subcommand(first).is_some()
     }
 }
 impl TryFrom<Vec<String>> for Path {

@@ -64,6 +64,12 @@ pub(crate) fn plain(text: &str) -> bool {
                 | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}')
     })
 }
+/// Whether no shell reads anything into this text, even one that is given it as code, as bash's
+/// `compgen -W` is. Any other word works when it is typed, but is never suggested.
+pub(crate) fn inert(text: &str) -> bool {
+    let own = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+,".contains(c);
+    text.chars().all(own)
+}
 /// Whether a member's name can be part of an option's.
 pub(crate) fn nameable(name: &str, top: bool) -> bool {
     !name.is_empty()

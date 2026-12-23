@@ -23,7 +23,10 @@ use std::{
 struct Options<'a> {
     draft: Option<&'a ArgMatches>,
     native_hops: Cell<bool>,
+    /// The document as messages name it.
     doc: &'a str,
+    /// The document as ob reads it, which may say which registration it is.
+    exact: &'a str,
     operation: &'a str,
     bindings: Vec<String>,
     inputs: Vec<String>,
@@ -73,7 +76,8 @@ impl<'a> Options<'a> {
         Self {
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
-            doc: arg(m, "obi"),
+            doc: applications::called(arg(m, "obi")),
+            exact: arg(m, "obi"),
             operation: arg(m, "operation"),
             bindings: many("binding"),
             inputs: many("input"),
@@ -198,7 +202,10 @@ async fn conformant(
             rules(&loaded.validation)
         ),
     )
-    .hint(format!("ob validate {} lists the findings", copyable(name)));
+    .hint(format!(
+        "ob validate {} lists the findings",
+        copyable(applications::called(name))
+    ));
     error.details = crate::findings::first(&loaded);
     error.hints.extend(loaded.limit_hint());
     Err(error)
@@ -388,8 +395,8 @@ async fn call(
         let args = args.clone();
         // The draft's reader takes no address, and does not say where a
         // registered document came from. ob asks where that cannot be read.
-        if applications::is_application(opts.doc) {
-            let about = match applications::document(opts.doc) {
+        if applications::is_application(opts.exact) {
+            let about = match applications::document(opts.exact) {
                 Ok((_, origin)) => applications::asked_about(opts.doc, Some(&origin)),
                 Err(_) => Some(text::visible(opts.doc).into_owned()),
             };
@@ -397,7 +404,7 @@ async fn call(
         }
         read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
     } else {
-        conformant(opts.doc, deadline, warnings)
+        conformant(opts.exact, deadline, warnings)
             .await
             .map(|(proof, origin)| {
                 let asked = applications::asked_about(opts.doc, origin.as_ref());
@@ -1262,7 +1269,7 @@ impl<'a> StartingContext<'a> {
     /// deciding whether to skip a candidate or when starting the chosen call.
     /// Explicit one-call context bypasses both lookups.
     async fn key_for_lookup(&self, binding: &Binding) -> Result<Option<store::Key>> {
-        let doc = self.opts.doc;
+        let doc = self.opts.exact;
         if doc == "-" {
             return Ok(None);
         }
@@ -2765,7 +2772,7 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        store::Key::from_source(self.opts.doc, &self.binding.source()).map(Some)
+        store::Key::from_source(self.opts.exact, &self.binding.source()).map(Some)
     }
     async fn context(
         &self,

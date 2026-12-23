@@ -89,8 +89,9 @@ pub(crate) enum Origin {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shortened: bool,
     },
-    /// It came inside this ob, under this name.
-    Bundled { name: String },
+    /// It came inside a distribution of ob, under this name. The digest that
+    /// it shipped is the registration's.
+    Bundled { name: String, distribution: String },
     /// Given as bytes by the person who registered it, from a pipe or a
     /// device.
     Piped,

@@ -4,8 +4,9 @@ use openbindings::{JsonKind, JsonValue};
 
 /// What an option takes. The schema decides it, never the word.
 ///
-/// A word that the schema lets be read in one way is taken. One that can be read in two ways
-/// is refused, as [`Refusal::Two`](crate::Refusal::Two).
+/// Where any text is taken, a word that could also be a number or null is refused, as
+/// [`Refusal::Two`](crate::Refusal::Two). An option that takes JSON reads `404` as a number,
+/// even if the schema admits text as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Takes {
     /// The word is the text.

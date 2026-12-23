@@ -607,15 +607,12 @@ fn every_suggested_value_is_taken() {
             "size":{"anyOf":[{"enum":["small","10"]},{"type":"integer"}]}}}"#,
         "",
     );
-    assert_eq!(
-        complete(&all, &["op", "--sort", ""]),
-        ["created", "\"null\""]
-    );
+    assert_eq!(complete(&all, &["op", "--sort", ""]), ["created"]);
     assert_eq!(
         complete(&all, &["op", "--sort="]),
-        ["--sort=created", "--sort=-created", "--sort=\"null\""]
+        ["--sort=created", "--sort=-created"]
     );
-    assert_eq!(complete(&all, &["op", "--size", ""]), ["small", "\"10\""]);
+    assert_eq!(complete(&all, &["op", "--size", ""]), ["small"]);
     for option in all.command("op").unwrap().members(None).options {
         for choice in &option.choices {
             value(&all, &[&format!("--{}={choice}", option.name)]);
@@ -856,5 +853,52 @@ fn a_usage_file_gives_both_spellings_and_no_impossible_alias() {
             r#"list-tasks: the alias "list things""#,
             r#"list-tasks: the alias "--input""#
         ]
+    );
+}
+
+#[test]
+fn completion_offers_no_word_that_a_shell_acts_on() {
+    let all = expose(&format!(
+        r#""operations":{{"op":{{"aliases":["a;b","a/b:c"],"input":{{"type":"object","properties":{{
+            "x$(touch${{IFS}}ran)":{{"enum":["v"]}},"y`ran`":{{"type":"object","properties":{{"z":{{}}}}}},
+            "~":{{}},"*":{{}},"été":{{}},"@at,+%":{{}},
+            "v":{{"enum":["ok","$(ran)","a b","a|b","'","\"","\\","{{a,b}}","a=b","!1"]}}}}}}}},
+            "$(ran)":{{}}}},{BOUND}"#
+    ));
+    assert_eq!(complete(&all, &[""]), ["op", "a/b:c"]);
+    assert_eq!(
+        complete(&all, &["op", ""]),
+        ["--@at,+%", "--v", "--input", "--help"]
+    );
+    assert_eq!(complete(&all, &["op", "--v", ""]), ["ok"]);
+    assert_eq!(complete(&all, &["op", "--v="]), ["--v=ok"]);
+    // Nothing goes back to the shell because it was typed before the Tab key.
+    assert!(complete(&all, &["op", "--x$(touch${IFS}ran)="]).is_empty());
+    assert!(complete(&all, &["op", "--y`ran`."]).is_empty());
+    // Typed, each of them works.
+    assert_eq!(
+        value(
+            &all,
+            &[
+                "--x$(touch${IFS}ran)=v",
+                "--y`ran`.z=1",
+                "--été=1",
+                "--v=$(ran)"
+            ]
+        ),
+        r#"{"x$(touch${IFS}ran)":"v","y`ran`":{"z":1},"été":1,"v":"$(ran)"}"#
+    );
+}
+
+#[test]
+fn the_other_way_to_give_an_item_of_a_list_is_a_list() {
+    let all = op(
+        r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":["string","integer"]}}}}"#,
+        "",
+    );
+    let message = refused(&all, &["--ids", "5"]).to_string();
+    assert!(
+        message.ends_with(r#"use --input '{"ids": [...]}'"#),
+        "{message}"
     );
 }

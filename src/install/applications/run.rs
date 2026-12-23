@@ -5,8 +5,9 @@
 //! statuses is that command's. Help and refusals are given here, and need no
 //! more than the document.
 use super::{
-    Store, argument,
+    Registration, Store, argument, bundled,
     commands::leads,
+    exactly,
     exposure::{Address, Exposure as Exposed},
     names,
     paths::{self, Path},
@@ -41,7 +42,8 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
         .collect();
     let short = given == ["-h"];
     if short || given.is_empty() || given == ["--help"] || given == ["help"] {
-        return match root_page(root, short, &applications().0) {
+        let (all, unread) = applications();
+        return match root_page(root, short, &all, unread) {
             Some(page) => Words::Page(page),
             None => Words::Ob(args),
         };
@@ -74,9 +76,29 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     let asked = match find(&all, named) {
         Found::Nothing => {
             let advised = |(words, _): &(&str, _)| words.split(' ').next() == Some(first);
+            // Its record may be gone, or may never have been there.
+            if !known(first)
+                && let Some((bundled, path)) = bundled::leading(named)
+            {
+                let mut message = format!(
+                    "ob has no {path} command. {} comes with ob and starts with one",
+                    argument(bundled.name)
+                );
+                if let Some(unread) = unread {
+                    message.push_str(&format!(". Of those registered, {unread}"));
+                }
+                let hint = format!("ob runtime restore {} brings it back", bundled.name);
+                let usage = refused(message, hint);
+                return Words::Refused { usage, invoke };
+            }
             return match unread {
-                Some(unread) if !known(first) && !crate::REMOVED.iter().any(advised) => {
-                    let message = format!("ob has no {first} command that it can read: {unread}");
+                // A command ob gained since may be an application's here.
+                Some(unread) if !paths::kept(first) && !crate::REMOVED.iter().any(advised) => {
+                    let message = if known(first) {
+                        format!("ob {first} may be the command of an application: {unread}")
+                    } else {
+                        format!("ob has no {first} command that it can read: {unread}")
+                    };
                     let hint = "ob runtime list shows each application and what is wrong".into();
                     let usage = refused(message, hint);
                     Words::Refused { usage, invoke }
@@ -139,7 +161,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
         Ok((Asked::Call(operation, inputs), facts)) => {
             invoke.extend(inputs.iter().map(|input| format!("--input={input}")));
             // What follows is a name, whatever it starts with.
-            invoke.extend(["--".to_owned(), argument(&facts.registration.name)]);
+            invoke.extend(["--".to_owned(), exactly(&facts.registration)]);
             invoke.extend(operation);
             let program = args.into_iter().take(1);
             Words::Ob(
@@ -207,18 +229,25 @@ fn find<'a>(all: &'a [Facts], words: &[String]) -> Found<'a> {
 }
 
 /// ob's own page with the commands of applications, where there are any.
-fn root_page(root: &Command, short: bool, all: &[Facts]) -> Option<String> {
-    every(all).next()?;
+fn root_page(root: &Command, short: bool, all: &[Facts], unread: Option<String>) -> Option<String> {
+    let mut end = String::new();
+    if every(all).next().is_some() {
+        let paths = paths_of(every(all));
+        end = format!("\nCommands of registered applications:\n{paths}");
+    }
+    if let Some(why) = unread {
+        let why = text::visible(&why);
+        end.push_str(&format!("\nob cannot tell every command: {why}\n"));
+    }
+    if end.is_empty() {
+        return None;
+    }
     let page = if short {
         commands::root_summary()
     } else {
         root.clone().render_long_help().to_string()
     };
-    Some(format!(
-        "{}\n\nCommands of registered applications:\n{}",
-        page.trim_end(),
-        paths_of(every(all))
-    ))
+    Some(format!("{}\n{end}", page.trim_end()))
 }
 fn below(all: &[Facts], above: &[String]) -> String {
     let path = above.join(" ");
@@ -276,8 +305,8 @@ enum Asked {
     Call(Option<String>, Vec<String>),
 }
 
-fn conformant(name: &str) -> Option<ConformantDocument> {
-    let argument = argument(name);
+fn conformant(registration: &Registration) -> Option<ConformantDocument> {
+    let argument = exactly(registration);
     let read = crate::obi::local(&argument).and_then(|read| read.loaded(&argument));
     read.ok()?.validation.conformant()
 }
@@ -307,7 +336,7 @@ fn command(
     let name = &facts.registration.name;
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
-    let Some(document) = conformant(name) else {
+    let Some(document) = conformant(&facts.registration) else {
         // ob invoke reads the same document, and says what is wrong with it.
         return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
     };
@@ -632,6 +661,38 @@ mod tests {
             let words = ["validate", "it"];
             assert!(matches!(read(root, &words), Words::Ob(args) if args[1..] == words));
         }
+    }
+
+    /// What a record that ob cannot read may hold is never run as another
+    /// thing, and the list of commands says that it is not whole.
+    #[test]
+    fn a_command_ob_gains_is_not_taken_for_one_it_cannot_read() {
+        let unread = || (vec![], Some("mine.obi is damaged".to_owned()));
+        let later = commands::root()
+            .subcommand(Command::new("trace"))
+            .subcommand(Command::new("login"));
+        let read = |words: &[&str]| {
+            let args = std::iter::once("ob").chain(words.iter().copied());
+            among(&later, args.map(OsString::from).collect(), unread)
+        };
+        let Words::Refused { usage, .. } = read(&["trace"]) else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            usage.message,
+            "ob trace may be the command of an application: mine.obi is damaged"
+        );
+        // No application can have these.
+        for words in [&["login"][..], &["validate", "it"]] {
+            assert!(matches!(read(words), Words::Ob(_)), "{words:?}");
+        }
+        let Words::Page(page) = read(&["--help"]) else {
+            panic!("a page");
+        };
+        assert!(
+            page.ends_with("\nob cannot tell every command: mine.obi is damaged\n"),
+            "{page}"
+        );
     }
 
     #[test]

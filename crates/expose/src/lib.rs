@@ -12,8 +12,9 @@
 //! - An option's name is the path to a member of the input, joined by dots, with each member
 //!   spelled in the same way: `--payload.due-date`. There are no positional arguments, since a
 //!   schema gives its members no order.
-//! - The schema decides how a word becomes a value, never the word. A word that can be read in
-//!   two ways is refused.
+//! - The schema decides how a word becomes a value, never the word. Where that is text, or text
+//!   or a number, a word that can be read in two ways is refused. Where it is several other
+//!   types, or the schema says nothing, the word is JSON: `404` is a number, `"404"` is text.
 //! - `--input` gives the whole input as structured values, and stands alone. A value that no
 //!   option can express can be given there.
 //! - After a command's name, only `--help`, `-h` and `--input` belong to the host. It takes its
@@ -26,7 +27,10 @@
 //!
 //! - **Escape text.** Names, descriptions, choices, defaults and reasons come from the document
 //!   as they are. They can hold line breaks, escape sequences and marks that reverse text.
-//!   Only an option's name and a completion word never do.
+//!   Only an option's name and a completion word never do. A shell can still act on an
+//!   option's name, as on any text here. It cannot act on a completion word, which holds only
+//!   the letters A to Z, digits, `=` and `- _ . / : @ % + ,`. Other names and values are not
+//!   suggested, and work when typed. A candidate's description is text like any other.
 //! - **Keep its own words first.** An operation can be called `--help`. A first word that starts
 //!   with a hyphen is the host's, unless it comes after `--`.
 //! - **Call nothing in `callable`.** Help, listing and completion ask it. It must answer without
@@ -49,7 +53,7 @@ pub use refusal::Refusal;
 pub use usage::Usage;
 pub use value::Takes;
 
-use names::{folded, plain, shown};
+use names::{folded, inert, plain, shown};
 use openbindings::{
     Binding, ConformantDocument, JsonKind, JsonValue, Operation, PreparationLimits,
 };
@@ -124,6 +128,7 @@ pub struct Opt {
     /// Whether the schema marks it deprecated.
     pub deprecated: bool,
     word: Word,
+    place: command::Place,
 }
 
 /// What the words ask for.
@@ -149,7 +154,7 @@ pub enum Input {
 /// Something that can come next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
-    /// The whole word. It holds nothing that a terminal would not show as it is.
+    /// The whole word. It holds nothing that a terminal hides or a shell acts on.
     pub word: String,
     /// What the document says of it, as it is.
     pub description: Option<String>,
@@ -219,7 +224,7 @@ impl Exposure {
                 .iter()
                 .flat_map(|entry| {
                     let fits = |name: &&String| {
-                        name.starts_with(partial.as_str()) && !name.starts_with('-') && plain(name)
+                        name.starts_with(partial.as_str()) && !name.starts_with('-') && inert(name)
                     };
                     // The exact key only for somebody who is typing it.
                     let own = [&entry.name, &entry.key].into_iter().find(fits);

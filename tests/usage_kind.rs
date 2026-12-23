@@ -2,6 +2,7 @@
 //! tool is a script that records each start beside itself.
 #![cfg(unix)]
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -277,9 +278,13 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     let (facts, document) = record.split_once('\n').unwrap();
     let mut facts: Value = serde_json::from_str(facts).unwrap();
     facts["origin"] = json!({"type": "supplied"});
+    // Its check has to fit, as if ob had written the record.
+    facts.as_object_mut().unwrap().remove("check");
+    let line = facts.to_string();
+    let check = format!("{:x}", Sha256::digest(&line));
     desk.write(
         "config/applications/called.obi",
-        &format!("{facts}\n{document}"),
+        &format!("{{\"check\":\"sha256:{check}\",{}\n{document}", &line[1..]),
     );
     let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
     for (name, about) in [

@@ -226,7 +226,11 @@ impl Problem {
 
 /// The name findings and reports use for an argument (spine, R7).
 pub(crate) fn name(argument: &str) -> &str {
-    if argument == "-" { "<stdin>" } else { argument }
+    if argument == "-" {
+        "<stdin>"
+    } else {
+        applications::called(argument)
+    }
 }
 
 /// Admitted source bytes are retained even when the declared version is refused.

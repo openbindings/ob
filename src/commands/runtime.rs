@@ -328,6 +328,9 @@ fn cmd_restore() -> Command {
         "ob runtime restore [options] <name>",
     )
     .arg(positional("name", true, false))
+    .arg(text("at").value_name("path"))
+    .arg(boolean("yes"))
+    .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_RESTORE: &str = r####"Bring back an application that comes with ob
@@ -338,19 +341,25 @@ Register an application that comes inside ob, as it came, with the
 commands it starts with. It needs no network and works when ob's record of
 the application, or of any other, is damaged. It is an application like
 any other: that it comes with ob gives it no permission. ob comes with
-one, as an example: documents, below ob docs. No other application can
-be registered under that name or below that path.
+one, as an example: documents, below ob docs.
 
 What is stored for the application stays, and so do other commands you
-gave it. Where ob cannot read its record, it keeps the damaged file beside
-the new one, and the new registration has nothing stored for it. Every
-other application stays as it is. If one of them has a command that this
-one starts with, ob refuses and changes nothing.
+gave it. Where ob cannot read its record at all, it keeps the damaged file
+beside the new one. If the saved document is whole and this ob comes with
+another version, ob says what differs and replaces it only after a yes.
+
+Every other application stays as it is. If one of them has the name or a
+command that this one starts with, ob refuses and changes nothing. --at
+gives this one a command at another path.
 
 Arguments:
   <name>    The name of an application that comes with ob
 
 Options:
+      --at <path>          Give it commands below this path, and not the
+                           ones it starts with
+      --yes                Replace a whole document with another version
+      --no-input           Ask nothing, even at a terminal
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
@@ -358,12 +367,16 @@ Examples:
   # Add it, or bring it back
   ob runtime restore documents
 
+  # With its operations below ob papers
+  ob runtime restore documents --at papers
+
 Exit status:
   0    restored
   2    bad arguments, no such application comes with ob, or ob cannot use
        its directory of applications
   3    refused, nothing changed: its name or a command it starts with
-       belongs to another application (ERR_APPLICATION)
+       belongs to another application, or the saved document is whole and
+       another version (ERR_APPLICATION)
   See 'ob help exit-codes'."####;
 
 /// For programs, and for bindings above all: a person has ob validate, so no

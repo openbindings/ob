@@ -3,11 +3,16 @@
 //! sign-in and no other way to run than a document of anyone's. They are part
 //! of the program, so they are here whatever has happened to ob's files.
 use super::{
-    Origin,
+    Origin, Registration,
     exposure::{Address, Exposure},
     paths::Path,
+    registration::fingerprint,
 };
 use openbindings::ConformantDocument;
+
+/// This build of ob. Another that comes with applications of its own has
+/// another name here, so that theirs are never taken for these.
+pub(super) const DISTRIBUTION: &str = "ob";
 
 pub(super) struct Bundled {
     pub name: &'static str,
@@ -26,13 +31,29 @@ pub(super) static ALL: [Bundled; 1] = [Bundled {
 pub(super) fn named(name: &str) -> Option<&'static Bundled> {
     ALL.iter().find(|bundled| bundled.name == name)
 }
-/// The application whose own commands leave no room for `path`.
-pub(super) fn keeper(path: &Path) -> Option<&'static Bundled> {
+/// Whether this ob comes with exactly the document that is registered, as the
+/// record says. A name proves nothing, since anyone may use it.
+pub(super) fn current(registration: &Registration) -> bool {
+    ALL.iter().any(|bundled| {
+        registration.origin == bundled.origin()
+            && registration.digest == fingerprint(bundled.document.as_bytes())
+    })
+}
+/// The application that starts with a command at `path`, above it or below.
+pub(super) fn holder(path: &Path) -> Option<&'static Bundled> {
     let holds = |bundled: &&Bundled| {
         let mut own = bundled.exposures().into_iter();
         own.any(|own| own.address.overlaps(path))
     };
     ALL.iter().find(holds)
+}
+/// The application whose command these words start with, and that command.
+pub(super) fn leading(words: &[String]) -> Option<(&'static Bundled, Path)> {
+    ALL.iter().find_map(|bundled| {
+        let mut own = bundled.exposures().into_iter();
+        let own = own.find(|own| words.starts_with(own.address.words()))?;
+        Some((bundled, own.address))
+    })
 }
 impl Bundled {
     pub fn document(&self) -> ConformantDocument {
@@ -51,6 +72,7 @@ impl Bundled {
     pub fn origin(&self) -> Origin {
         Origin::Bundled {
             name: self.name.into(),
+            distribution: DISTRIBUTION.into(),
         }
     }
 }
