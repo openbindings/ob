@@ -1,4 +1,5 @@
 //! The commands as a Usage 7.7.0 file, for programs that read one.
+use crate::command::LISTING;
 use crate::{Command, Exposure, Opt, Takes};
 use std::fmt::Write;
 
@@ -33,7 +34,7 @@ impl Exposure {
             let name = &entry.name;
             if let Some(reason) = &entry.unavailable {
                 file.leave(name, &format!("cannot be called: {reason}"));
-            } else if name.starts_with('-') || name.contains(char::is_whitespace) {
+            } else if !nameable(name) {
                 file.leave(name, "a binding could not name this command");
             } else if let Some(command) = self.command(name) {
                 file.command(&command, levels);
@@ -71,8 +72,12 @@ impl File {
             line.push_str(" deprecated=\"The author recommends another operation.\"");
         }
         self.line(&format!("{line} {{"));
-        for alias in &entry.aliases {
-            self.line(&format!("alias {}", quoted(alias)));
+        let key = Some(&entry.key).filter(|key| **key != entry.name);
+        for alias in key.into_iter().chain(&entry.aliases) {
+            match nameable(alias) {
+                true => self.line(&format!("alias {}", quoted(alias))),
+                false => self.leave(&entry.name, &format!("the alias {alias:?}")),
+            }
         }
         if let Some(text) = entry
             .description
@@ -84,7 +89,7 @@ impl File {
         self.line(
             "flag \"--input <json>\" var=#true exclusive=#true help=\"The whole input, as JSON\"",
         );
-        self.options(command, None, levels, true, &[]);
+        self.options(command, None, levels, true, &[], &mut { LISTING });
         self.line("}");
     }
     /// `needed` is whether the object around these members has to be given.
@@ -95,15 +100,19 @@ impl File {
         levels: usize,
         needed: bool,
         above: &[&str],
+        left: &mut usize,
     ) {
-        let members = command.members(below);
+        let members = command.listing(below, left);
         let name = &command.entry.name;
+        if members.cut {
+            self.leave(name, "more options, since the schema is very large");
+        }
         for (other, _) in &members.others {
             self.leave(name, &format!("the member {other:?} has no option"));
         }
         for option in &members.options {
             if !option
-                .name
+                .exact
                 .chars()
                 .all(|c| c.is_alphanumeric() || "-_.".contains(c))
             {
@@ -128,7 +137,14 @@ impl File {
                     .copied()
                     .chain([option.name.as_str()])
                     .collect();
-                self.options(command, Some(&option.name), levels - 1, needed_here, &above);
+                self.options(
+                    command,
+                    Some(&option.name),
+                    levels - 1,
+                    needed_here,
+                    &above,
+                    left,
+                );
             } else {
                 self.leave(name, &format!("options below --{}", option.name));
             }
@@ -137,17 +153,18 @@ impl File {
     fn option(&mut self, option: &Opt, needed: bool, above: &[&str]) {
         let switch = option.takes == Takes::Boolean && !option.many;
         let takes = match option.takes {
-            Takes::Text => "text",
+            Takes::Text | Takes::TextOrNumber => "text",
             Takes::Number => "number",
             Takes::Boolean => "boolean",
             Takes::Json => "json",
         };
+        let mut names = format!("--{}", option.name);
+        if option.exact != option.name {
+            _ = write!(names, " --{}", option.exact);
+        }
         let mut line = match switch {
-            true => format!(
-                "flag {} bool_value=#true",
-                quoted(&format!("--{}", option.name))
-            ),
-            false => format!("flag {}", quoted(&format!("--{} <{takes}>", option.name))),
+            true => format!("flag {} bool_value=#true", quoted(&names)),
+            false => format!("flag {}", quoted(&format!("{names} <{takes}>"))),
         };
         if option.many {
             line.push_str(" var=#true");
@@ -195,6 +212,11 @@ impl File {
             self.line("}");
         }
     }
+}
+
+/// Whether a binding of the Usage kind could name this command.
+fn nameable(name: &str) -> bool {
+    !name.starts_with('-') && !name.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
 /// The first line of a description that has any text.

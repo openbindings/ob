@@ -1,6 +1,6 @@
 //! Hand-made documents that are hard to turn into commands. No operation here means anything to
 //! the crate, and nothing is called.
-use ob_expose::{Exposure, Input, Read, Refusal, Takes};
+use ob_expose::{Command, Exposure, Input, Read, Refusal, Takes};
 use openbindings::{JsonKind, PreparationLimits, validate_document};
 
 fn expose(rest: &str) -> Exposure {
@@ -124,7 +124,7 @@ fn nothing_is_guessed_or_dropped() {
     assert_eq!(with(&["--payload", "{}"]), overlap());
     assert_eq!(
         with(&["--payload.titel", "x"]),
-        Refusal::Option("payload.titel".into())
+        Refusal::Option("payload.titel".into(), vec![])
     );
     assert_eq!(
         with(&["--limit", "--draft"]),
@@ -215,11 +215,11 @@ fn a_union_is_typed_only_when_every_branch_reads_the_word_alike() {
     assert_eq!(options[1].kinds, [JsonKind::Number, JsonKind::String]);
     assert_eq!(options[0].choices, ["AL", "AK", "AM"]);
     assert_eq!(
-        value(&all, &["--size", "10", "--note=null"]),
-        r#"{"size":10,"note":"null"}"#
+        value(&all, &["--size", "10", "--note=n"]),
+        r#"{"size":10,"note":"n"}"#
     );
     assert_eq!(
-        refused(&all, &["--size", "small"]),
+        refused(&all, &["--size", "tiny"]),
         not("size", Takes::Json, &[JsonKind::Number, JsonKind::String])
     );
     assert_eq!(value(&all, &["--made.gt", "3"]), r#"{"made":{"gt":3}}"#);
@@ -261,7 +261,10 @@ fn an_input_that_is_no_object_is_given_whole() {
     ] {
         let all = op(input, "");
         assert_eq!(read(&all, &["op"]).unwrap(), "call op", "{input}");
-        assert_eq!(refused(&all, &["--x=1"]), Refusal::Option("x".into()));
+        assert_eq!(
+            refused(&all, &["--x=1"]),
+            Refusal::Option("x".into(), vec![])
+        );
         let given = read(&all, &["op", "--input", "1"]).unwrap();
         assert_eq!(given, r#"call op given ["1"]"#);
     }
@@ -309,9 +312,9 @@ fn names_are_the_documents_own() {
     );
     assert_eq!(
         read(&all, &["issue"]),
-        Err(Refusal::Command(Some("issue".into())))
+        Err(Refusal::Command(Some("issue".into()), vec![]))
     );
-    assert_eq!(read(&all, &[]), Err(Refusal::Command(None)));
+    assert_eq!(read(&all, &[]), Err(Refusal::Command(None, vec![])));
     assert_eq!(
         complete(&all, &["issues.list"]),
         ["issues.list", "issues.list-for-repo"]
@@ -447,7 +450,7 @@ fn hostile_schemas_end() {
         ));
     }
     let deep = format!("--payload.{}title=x", "parent.".repeat(100));
-    assert!(matches!(refused(&all, &[&deep]), Refusal::Option(_)));
+    assert!(matches!(refused(&all, &[&deep]), Refusal::Option(..)));
 }
 
 #[test]
@@ -524,4 +527,334 @@ fn a_usage_file_describes_the_commands_and_says_what_it_lacks() {
         );
     }
     assert_eq!(usage.left_out, ["op: options below --payload.parent"]);
+}
+
+#[test]
+fn a_word_with_one_reading_is_taken_and_one_with_two_is_refused() {
+    let all = op(
+        r#"{"type":"object","properties":{
+            "title":{"oneOf":[{"type":"string"},{"type":"integer"}]},
+            "size":{"anyOf":[{"enum":["small","10"]},{"type":"integer"}]},
+            "body":{"type":["string","null"]},
+            "count":{"type":["integer","null"]},
+            "state":{"enum":["open",null]},
+            "metadata":{"anyOf":[{"type":"object","additionalProperties":{"type":"string"}},{"enum":[""]}]},
+            "label":{"type":["string","object"]}}}"#,
+        "",
+    );
+    for (word, taken) in [
+        ("--title=Bug", r#"{"title":"Bug"}"#),
+        ("--title=05", r#"{"title":"05"}"#),
+        ("--title=true", r#"{"title":"true"}"#),
+        (
+            r#"--title="Bug" is broken"#,
+            r#"{"title":"\"Bug\" is broken"}"#,
+        ),
+        (r#"--title="404""#, r#"{"title":"404"}"#),
+        (r#"--title="\"Bug\"""#, r#"{"title":"\"Bug\""}"#),
+        ("--size=small", r#"{"size":"small"}"#),
+        ("--size=12", r#"{"size":12}"#),
+        (r#"--size="10""#, r#"{"size":"10"}"#),
+        ("--body=404", r#"{"body":"404"}"#),
+        (r#"--body="null""#, r#"{"body":"null"}"#),
+        ("--count=null", r#"{"count":null}"#),
+        ("--state=null", r#"{"state":null}"#),
+        ("--state=open", r#"{"state":"open"}"#),
+        ("--metadata=", r#"{"metadata":""}"#),
+        (r#"--metadata={"a":"b"}"#, r#"{"metadata":{"a":"b"}}"#),
+        (r#"--label="bug""#, r#"{"label":"bug"}"#),
+    ] {
+        assert_eq!(value(&all, &[word]), taken, "{word}");
+    }
+    for word in [
+        "--title=404",
+        "--title=1e5",
+        "--title= 7",
+        "--size=10",
+        "--body=null",
+    ] {
+        assert!(
+            matches!(refused(&all, &[word]), Refusal::Two { .. }),
+            "{word}"
+        );
+    }
+    // Quotes that the text does not need may belong to it.
+    for word in [r#"--title="Bug""#, r#"--body="Bug""#] {
+        assert!(
+            matches!(refused(&all, &[word]), Refusal::Quotes(_)),
+            "{word}"
+        );
+    }
+    // Any text beside an object has to be JSON, so a slip in the JSON is not sent as text.
+    for word in [r#"--label={"a":1"#, "--label=bug"] {
+        assert!(
+            matches!(refused(&all, &[word]), Refusal::Value(..)),
+            "{word}"
+        );
+    }
+    let message = refused(&all, &["--title", "404"]).to_string();
+    assert_eq!(
+        message,
+        r#"the value of --title can be read as text or as a number. For the text, put double quotes inside the word: --title '"..."'. For a number, use --input '{"title": ...}'"#
+    );
+}
+
+#[test]
+fn every_suggested_value_is_taken() {
+    let all = op(
+        r#"{"type":"object","properties":{
+            "sort":{"enum":["created","-created","x\n\u001b[2J","null",null]},
+            "size":{"anyOf":[{"enum":["small","10"]},{"type":"integer"}]}}}"#,
+        "",
+    );
+    assert_eq!(
+        complete(&all, &["op", "--sort", ""]),
+        ["created", "\"null\""]
+    );
+    assert_eq!(
+        complete(&all, &["op", "--sort="]),
+        ["--sort=created", "--sort=-created", "--sort=\"null\""]
+    );
+    assert_eq!(complete(&all, &["op", "--size", ""]), ["small", "\"10\""]);
+    for option in all.command("op").unwrap().members(None).options {
+        for choice in &option.choices {
+            value(&all, &[&format!("--{}={choice}", option.name)]);
+        }
+    }
+}
+
+#[test]
+fn names_are_spelled_for_a_command_line_and_the_exact_ones_work_too() {
+    let all = expose(
+        r#""operations":{
+            "listTasks":{"input":{"type":"object","required":["dueDate"],"properties":{
+                "dueDate":{"type":"string"},"teamID":{"type":"string"},"Input":{"type":"string"},
+                "per_page":{"type":"integer"},"itemName":{"type":"string"},"item-name":{"type":"string"},
+                "Owner":{"type":"object","properties":{"userName":{"type":"string"},"help":{"type":"string"}}}}}},
+            "GetCharges":{},"issues_list-for-repo":{},"alerts.active":{},"listURLs":{},"getOAuth2Token":{},
+            "makeOne":{},"make-one":{},"addUser":{},"other":{"aliases":["add-user"]}},
+           "sources":{"s":{"kind":"x@1"}},"bindings":{"b":{"operation":"listTasks","source":"s"}}"#,
+    );
+    let named = |key: &str| {
+        let entry = all.entries().iter().find(|e| e.key == key).unwrap();
+        entry.name.clone()
+    };
+    for (key, name) in [
+        ("listTasks", "list-tasks"),
+        ("GetCharges", "get-charges"),
+        ("issues_list-for-repo", "issues_list-for-repo"),
+        ("alerts.active", "alerts.active"),
+        ("listURLs", "list-urls"),
+        ("getOAuth2Token", "get-oauth2token"),
+        // Two that meet stay exact, and so does one that meets an alias.
+        ("makeOne", "makeOne"),
+        ("make-one", "make-one"),
+        ("addUser", "addUser"),
+    ] {
+        assert_eq!(named(key), name);
+        for word in [key, name] {
+            assert_eq!(all.command(word).unwrap().entry.key, key);
+        }
+    }
+    let command = all.command("list-tasks").unwrap();
+    let options = command.members(None).options;
+    let names: Vec<_> = options.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "due-date",
+            "team-id",
+            "Input",
+            "per_page",
+            "itemName",
+            "item-name",
+            "owner"
+        ]
+    );
+    let given = [
+        "list-tasks",
+        "--dueDate=d",
+        "--team-id=t",
+        "--itemName=1",
+        "--item-name=2",
+        "--owner.userName=u",
+        "--Owner.help=h",
+        "--Input=i",
+    ];
+    assert_eq!(
+        read(&all, &given).unwrap(),
+        r#"call listTasks {"dueDate":"d","teamID":"t","itemName":"1","item-name":"2","Owner":{"userName":"u","help":"h"},"Input":"i"}"#
+    );
+    let twice = read(&all, &["listTasks", "--dueDate=d", "--due-date=e"]);
+    assert_eq!(twice, Err(Refusal::Again("due-date".into())));
+    assert_eq!(
+        read(&all, &["listTasks"]),
+        Err(Refusal::Missing(vec!["due-date".into()]))
+    );
+    // Completion keeps to the spelling that was begun.
+    assert_eq!(complete(&all, &["list"]), ["list-tasks", "list-urls"]);
+    assert_eq!(complete(&all, &["listT"]), ["listTasks"]);
+    assert_eq!(complete(&all, &["listTasks", "--dueD"]), ["--dueDate"]);
+    assert_eq!(
+        complete(&all, &["listTasks", "--Owner.u"]),
+        ["--Owner.user-name"]
+    );
+    // A near miss names the command or option, and runs nothing.
+    let near = |words: &[&str]| read(&all, words).unwrap_err().to_string();
+    assert_eq!(
+        near(&["getCharges"]),
+        r#"there is no command "getCharges". There is get-charges"#
+    );
+    assert_eq!(
+        near(&["Issues_List_For_Repo"]),
+        r#"there is no command "Issues_List_For_Repo". There is issues_list-for-repo"#
+    );
+    assert_eq!(
+        near(&["list-tasks", "--per-page=1"]),
+        r#"this command has no option "--per-page". There is --per_page"#
+    );
+    assert_eq!(
+        near(&["list-tasks", "--owner-username=1"]),
+        r#"this command has no option "--owner-username". There is --owner.user-name"#
+    );
+    assert_eq!(
+        near(&["list-tasks", "--due"]),
+        r#"this command has no option "--due""#
+    );
+}
+
+#[test]
+fn one_operation_can_be_read_without_the_others() {
+    let text = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"listTasks":{{"aliases":["ls"],"input":{{"type":"object","properties":{{"n":{{"type":"integer"}}}}}}}},"op":{{}}}},{BOUND}}}"#
+    )
+    .replace(r#""operation":"op""#, r#""operation":"listTasks""#);
+    let document = validate_document(text.as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    let limits = PreparationLimits::default();
+    let command = |key: &str| Command::new(&document, key, &limits, |_| Ok(()));
+    let one = command("listTasks").unwrap();
+    assert_eq!(
+        (one.entry.key.as_str(), one.entry.name.as_str()),
+        ("listTasks", "list-tasks")
+    );
+    let all = Exposure::new(&document, limits, |_| Ok(()));
+    for words in [
+        &[][..],
+        &["--n=1"],
+        &["--help"],
+        &["--n"],
+        &["x"],
+        &["--input", "-"],
+    ] {
+        let whole = [&["listTasks"], words].concat();
+        assert_eq!(
+            format!("{:?}", one.read(&owned(words))),
+            format!("{:?}", all.read(&owned(&whole)))
+        );
+        assert_eq!(
+            one.complete(&owned(words)),
+            if words.is_empty() {
+                vec![]
+            } else {
+                all.complete(&owned(&whole))
+            }
+        );
+    }
+    // A saved key never leads to another operation.
+    for other in ["list-tasks", "ls", "gone"] {
+        assert!(command(other).is_none());
+    }
+}
+
+#[test]
+fn a_required_member_is_missed_in_every_schema() {
+    let all = op(
+        r#"{"required":["id"],"properties":{"id":{"type":"string"}}}"#,
+        "",
+    );
+    assert_eq!(refused(&all, &[]), Refusal::Missing(vec!["id".into()]));
+    // Beyond the limit nothing is known, so nothing is sent without --input.
+    let many: Vec<_> = (0..5_001)
+        .map(|n| format!(r#""m{n}":{{"type":"string"}}"#))
+        .collect();
+    let all = op(
+        &format!(
+            r#"{{"type":"object","required":["m0"],"properties":{{{}}}}}"#,
+            many.join(",")
+        ),
+        "",
+    );
+    assert!(all.command("op").unwrap().unread.is_some());
+    for words in [&[][..], &["--m0=x"]] {
+        assert!(matches!(refused(&all, words), Refusal::Unread(_)));
+    }
+    assert!(read(&all, &["op", "--input", "{}"]).is_ok());
+}
+
+#[test]
+fn a_name_never_carries_control_characters() {
+    let all = expose(&format!(
+        r#""operations":{{"op":{{"input":{{"type":"object","required":["to\u202eken"],"properties":{{"to\u202eken":{{}},"na\u200bme":{{}},"name":{{}}}}}}}},
+            "\u001b[2J":{{}},"list\n  wipe-all":{{}},"--yes":{{}}}},{BOUND}"#
+    ));
+    assert_eq!(complete(&all, &[""]), ["op"]);
+    let members = all.command("op").unwrap().members(None);
+    let names: Vec<_> = members.options.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["name"]);
+    let message = refused(&all, &[]).to_string();
+    assert!(message.contains(r"to\u{202e}ken"), "{message}");
+}
+
+#[test]
+fn help_and_completion_of_a_hostile_schema_are_bounded() {
+    // Every member is the whole again, so two levels would look at 320 * 320 * 320 of them.
+    let members: Vec<_> = (0..320)
+        .map(|n| format!(r##""m{n}":{{"$ref":"#/schemas/L"}}"##))
+        .collect();
+    let all = op(
+        r##"{"$ref":"#/schemas/L"}"##,
+        &format!(
+            r#""L":{{"type":"object","properties":{{{}}}}}"#,
+            members.join(",")
+        ),
+    );
+    let started = std::time::Instant::now();
+    let members = all.command("op").unwrap().members(None);
+    assert!(members.cut && members.options.len() > 100);
+    assert!(complete(&all, &["op", ""]).len() > 100);
+    assert!(refused(&all, &["--x"]).to_string().contains("no option"));
+    println!("{:?}", started.elapsed());
+    // What is not listed still works.
+    assert_eq!(value(&all, &["--m319.m0={}"]), r#"{"m319":{"m0":{}}}"#);
+    // Nothing is listed that is too deep to be used.
+    let deepest = vec!["m0"; 32].join(".");
+    let below = all.command("op").unwrap().members(Some(&deepest));
+    assert!(below.cut && below.options.is_empty());
+}
+
+#[test]
+fn a_usage_file_gives_both_spellings_and_no_impossible_alias() {
+    let all = expose(
+        r#""operations":{"op":{},"listTasks":{"aliases":["list things","--input","ls"],
+            "input":{"type":"object","properties":{"dueDate":{"type":"string"}}}}},
+           "sources":{"s":{"kind":"x@1"}},
+           "bindings":{"b":{"operation":"op","source":"s"},"c":{"operation":"listTasks","source":"s"}}"#,
+    );
+    let usage = all.usage("ob", &["acme"], 1);
+    assert!(
+        usage
+            .text
+            .contains("cmd \"list-tasks\" {\nalias \"listTasks\"\nalias \"ls\"\n")
+    );
+    assert!(usage.text.contains(r#"flag "--due-date --dueDate <text>""#));
+    assert_eq!(
+        usage.left_out,
+        [
+            r#"list-tasks: the alias "list things""#,
+            r#"list-tasks: the alias "--input""#
+        ]
+    );
 }

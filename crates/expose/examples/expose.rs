@@ -1,7 +1,7 @@
 //! Try the commands of an interface document. Nothing is called.
 //!
 //! ```text
-//! expose <obi> list | count | help <command> [option] | usage | read <word>... | complete <word>...
+//! expose <obi> list | count | names | help <command> [option] | usage | read <word>... | complete <word>...
 //! ```
 use ob_expose::{Command, Exposure, Input, Opt, Read, Takes};
 use openbindings::{JsonKind, JsonLimits, PreparationLimits, validate_document_with_limits};
@@ -40,6 +40,7 @@ fn main() {
             count(&all);
             println!("listed in {listed:?}, counted in {:?}", started.elapsed());
         }
+        ("names", _) => names(&all),
         ("help", [name, below @ ..]) => {
             help(
                 &all.command(name).expect("a command"),
@@ -119,6 +120,73 @@ fn line(option: &Opt) {
         format!(" [{}]", notes.join("; "))
     };
     println!("      --{}{takes}   {text}{notes}", option.name);
+}
+
+/// How names are spelled, for commands and then for members at any depth.
+fn names(all: &Exposure) {
+    let commands = all
+        .entries()
+        .iter()
+        .map(|e| (e.key.clone(), e.name.clone()));
+    let mut members = BTreeSet::new();
+    let mut options = (0, 0);
+    let mut together = BTreeSet::new();
+    for entry in all.entries() {
+        let command = all.command(&entry.key).expect("a listed command");
+        let mut walk = vec![(None, 0)];
+        while let Some((below, deep)) = walk.pop() {
+            for option in command.members(below.as_deref()).options {
+                options.0 += 1;
+                options.1 += usize::from(option.name != option.exact);
+                let last = |path: &str| path.rsplit('.').next().unwrap_or_default().to_owned();
+                let names = (last(&option.exact), last(&option.name));
+                if names.0 == names.1 && names.0.contains(|c: char| c.is_ascii_uppercase()) {
+                    together.insert(format!("{} --{}", entry.key, option.exact));
+                }
+                members.insert(names);
+                if option.members && deep < 5 {
+                    walk.push((Some(option.name), deep + 1));
+                }
+            }
+        }
+    }
+    spelled("commands", commands.collect());
+    spelled("distinct members", members);
+    println!(
+        "options {}, {} spelled differently; kept exact: {together:?}",
+        options.0, options.1
+    );
+}
+fn spelled(what: &str, names: BTreeSet<(String, String)>) {
+    let capital = |key: &str| key.contains(|c: char| c.is_ascii_uppercase());
+    let changed: Vec<_> = names.iter().filter(|(key, name)| key != name).collect();
+    let kept: Vec<_> = names
+        .iter()
+        .filter(|(key, name)| key == name && capital(key))
+        .collect();
+    // Two capitals in a row, or one after a digit: the spelling may join words.
+    let odd: Vec<_> = changed
+        .iter()
+        .filter(|(key, _)| {
+            key.as_bytes().windows(2).any(|two| {
+                two[1].is_ascii_uppercase()
+                    && (two[0].is_ascii_uppercase() || two[0].is_ascii_digit())
+            })
+        })
+        .collect();
+    println!(
+        "{what}: {}, {} change, {} kept exact {kept:?}",
+        names.len(),
+        changed.len(),
+        kept.len()
+    );
+    println!("  look odd: {}", odd.len());
+    for (key, name) in odd.iter().take(12) {
+        println!("    {key} -> {name}");
+    }
+    for (key, name) in changed.iter().step_by(changed.len() / 5 + 1) {
+        println!("  {key} -> {name}");
+    }
 }
 
 fn count(all: &Exposure) {
@@ -231,7 +299,9 @@ fn only_object(option: &Opt) -> bool {
 }
 fn text_or_other(option: &Opt) -> bool {
     let has = |kind| option.kinds.contains(&kind);
-    option.takes == Takes::Json && has(JsonKind::String) && !has(JsonKind::Object)
+    matches!(option.takes, Takes::Json | Takes::TextOrNumber)
+        && has(JsonKind::String)
+        && !has(JsonKind::Object)
 }
 /// How many operations have, among the options help shows, one that takes text or another type.
 fn mixed(command: &Command) -> bool {
@@ -261,6 +331,9 @@ impl Walk<'_> {
         if members.others.iter().any(|(_, r)| *r || !self.needed) {
             self.json.insert("a member without an option");
         }
+        if members.cut {
+            self.json.insert("not listed to the end");
+        }
         for option in members.options {
             if self.needed && !option.required {
                 continue;
@@ -277,7 +350,7 @@ impl Walk<'_> {
             // A union of an object with something else needs JSON for the something else.
             if option.members && only_object(&option) {
                 self.below(Some(&option.name), deep + 1);
-            } else if option.takes == Takes::Json {
+            } else if matches!(option.takes, Takes::Json | Takes::TextOrNumber) {
                 self.json.insert(match (option.many, only_object(&option)) {
                     _ if option.kinds.len() == 6 => "a value without a stated type",
                     (true, true) => "a list of objects",
