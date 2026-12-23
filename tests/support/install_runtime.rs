@@ -677,8 +677,16 @@ fn a_delegates_frames_end_in_their_first_terminal_or_an_unknown_outcome() {
     // What the caller sees last: complete, or an error and what it says.
     const FAILURE: Option<&str> = Some(r#"{"code":"example.exchange.failed","data":null}"#);
     const UNKNOWN: Option<&str> = Some(r#"{"code":"ERR_TRANSPORT_CLOSED"}"#);
+    // Name, frames, how the carrying call ends, outputs, last thing seen.
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        End,
+        usize,
+        Option<&'static str>,
+    );
     #[rustfmt::skip]
-    let cases: [(&str, &[&str], End, usize, Option<&str>); 12] = [
+    let cases: [Case; 12] = [
         ("outputs, then complete", &[OUTPUT, COMPLETE], End::Orderly, 1, None),
         ("outputs, then an error with its null data", &[OUTPUT, FAILED], End::Orderly, 1, FAILURE),
         ("input_closed is not an outcome", &[CLOSED, OUTPUT, COMPLETE], End::Orderly, 1, None),
