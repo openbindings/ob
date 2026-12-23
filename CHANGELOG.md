@@ -169,6 +169,12 @@ and is not kept.
 
 - Stopped OpenAPI redirects name the next step for a credential-origin stop or a Location the service needs to correct.
 
+- A service can answer in full before it has read the whole request. `ob invoke`
+  then waits for the rest of the request to be sent. If the `--timeout`
+  deadline passes first, the call finishes with the response it already holds
+  and its usual exit code. A redirect still pending at the deadline is not
+  followed.
+
 - OpenAPI transport failures and in-flight deadlines give a next step for the request method. A deadline also names --timeout.
 
 - OpenAPI help shows how to select the top-level servers from the embedded description.

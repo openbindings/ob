@@ -239,9 +239,11 @@ pub(super) fn run(
                     },
                 ),
             ));
+            // One listener for the whole call, so that no signal falls between two turns of the loop.
+            let mut interrupted = std::pin::pin!(cancellation_signal(&deadline));
             // The losing call future is dropped before an interruption reads its dispatch evidence.
-            tokio::select! { biased;
-                signal = cancellation_signal(&deadline) => {
+            loop { tokio::select! { biased;
+                signal = &mut interrupted => {
                     let status = signal?;
                     control.cancel();
                     drop(work);
@@ -262,28 +264,34 @@ pub(super) fn run(
                     }
                     error.report.diagnostic = deadline.reprompt_diagnostic.take();
                     deadline.describe_in_flight(&mut error, None);
-                    Err(error)
+                    break Err(error);
                 }
                 _ = deadline.passed() => {
                     if deadline.dispatches.finish_on_deadline() {
-                        // Let the native transport recover the headers it
-                        // had already received. It stops at the transport.
-                        std::future::poll_fn(|cx| {
-                            let _ = std::future::Future::poll(work.as_mut(), cx);
-                            std::task::Poll::Ready(())
+                        // Let the native transport recover what it had already
+                        // received. It stops at the transport unless that is
+                        // a complete response.
+                        let ended = std::future::poll_fn(|cx| {
+                            std::task::Poll::Ready(std::future::Future::poll(work.as_mut(), cx))
                         }).await;
+                        if deadline.answered.get() {
+                            match ended {
+                                std::task::Poll::Ready(result) => break deadline.answer(&opts, result),
+                                std::task::Poll::Pending => continue,
+                            }
+                        }
                     }
                     control.cancel();
                     drop(work);
                     deadline.dispatches.interrupted();
-                    Err(if deadline.reading.get() {
+                    break Err(if deadline.reading.get() {
                         deadline.read_error(opts.doc)
                     } else {
                         deadline_error(&opts, &deadline)
-                    })
+                    });
                 }
-                result = &mut work => result,
-            }
+                result = &mut work => break deadline.answer(&opts, result),
+            } }
         })
         .map_err(|mut error| {
             opts.report_changes(&mut error.report.diagnostic);
@@ -844,6 +852,16 @@ pub(crate) fn has_deadline() -> bool {
         .unwrap_or(false)
 }
 
+/// The exchange the deadline ended already held its complete response, so the
+/// call finishes with that and no longer runs against the clock. The adapter
+/// sends nothing after an exchange that was cancelled.
+pub(crate) fn answered_by_deadline() {
+    let _ = INVOKE_DEADLINE.try_with(|deadline| {
+        deadline.answered.set(true);
+        deadline.end.set(None);
+    });
+}
+
 pub(crate) fn document_read_status(status: Option<u16>) {
     let _ = INVOKE_DEADLINE.try_with(|deadline| {
         if deadline.reading.get() {
@@ -870,6 +888,8 @@ struct Deadline {
     reading: Cell<bool>,
     read_status: Cell<Option<u16>>,
     waiting_for_lock: Cell<bool>,
+    /// The deadline passed with a complete response in hand.
+    answered: Cell<bool>,
     kind: RefCell<Option<String>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // The outer deadline checks other bindings only if it can offer another call.
@@ -879,6 +899,17 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
+    /// The call's result. A response the deadline left in hand that could only
+    /// lead to another request, such as a redirect, missed the deadline.
+    fn answer(&self, opts: &Options<'_>, result: Result<u8>) -> Result<u8> {
+        match result {
+            Err(error) if self.answered.get() && error.code == "ERR_CANCELLED" => {
+                Err(deadline_error(opts, self))
+            }
+            result => result,
+        }
+    }
+
     fn read_error(&self, name: &str) -> Error {
         let mut error = fetch::deadline_while_reading(name);
         let status = self.read_status.get();
@@ -969,6 +1000,7 @@ impl Deadline {
             reading: Cell::new(false),
             read_status: Cell::new(None),
             waiting_for_lock: Cell::new(false),
+            answered: Cell::new(false),
             kind: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),

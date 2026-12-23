@@ -6041,3 +6041,141 @@ fn a_swagger_content_type_header_on_an_omitted_body_is_refused_unsent() {
         server.empty();
     }
 }
+
+/// More of a request than a connection holds while its peer reads nothing.
+const HELD_UPLOAD: usize = 8 << 20;
+
+/// A service that answers `POST /read` once it has the request's header, then
+/// reads none of the content. It says when it has answered, holds the
+/// connection until told to stop, and returns how many connections it had.
+fn answers_early(
+    work: &Work,
+    answer: &'static str,
+) -> (
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    JoinHandle<usize>,
+) {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let operation = json!({"operationId":"read",
+        "requestBody":{"content":{"application/json":{}}},
+        "responses":{"200":{"description":"Done","content":{"application/json":{}}}}});
+    let doc = document(
+        KIND_31,
+        json!({"document":api("3.1.1", &origin, json!({"/read":{"post":operation}}))}),
+        json!({"path":"/read","method":"post"}),
+    );
+    work.file("call.obi.json", doc.to_string());
+    work.file(
+        "input.json",
+        json!({"body":"x".repeat(HELD_UPLOAD)}).to_string(),
+    );
+    let (answered, told) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (mut head, mut byte) = (vec![], [0]);
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        stream.write_all(answer.as_bytes()).unwrap();
+        answered.send(()).unwrap();
+        let _ = held.recv();
+        listener.set_nonblocking(true).unwrap();
+        1 + std::iter::from_fn(|| listener.accept().ok()).count()
+    });
+    (told, release, server)
+}
+
+const HELD_CALL: &[&str] = &["invoke", "call.obi.json", "read", "--input", "@input.json"];
+
+/// A service may answer in full before it has read the whole request. When
+/// the deadline ends the rest of the upload, the call finishes with the
+/// response ob already holds.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_deadline_during_the_upload_keeps_a_complete_response() {
+    const KEPT: &str =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 6\r\n\r\n\"kept\"";
+    for (frames, printed) in [
+        (&[][..], "\"kept\"\n"),
+        (&["--frames"][..], "{\"kind\":\"complete\"}\n"),
+    ] {
+        let work = Work::new();
+        let (_told, release, server) = answers_early(&work, KEPT);
+        let output = work
+            .ob(&[HELD_CALL, &["--timeout", "5s"], frames].concat())
+            .output()
+            .unwrap();
+        drop(release);
+        assert_eq!(server.join().unwrap(), 1, "nothing is sent again");
+        expect(&output, 0);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("\"kept\""), "{stdout}");
+        assert!(stdout.ends_with(printed), "{stdout}");
+    }
+}
+
+/// A redirect the deadline left in hand would need another request, and a
+/// body cut short is no answer: both miss the deadline, and nothing more is
+/// sent.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_deadline_during_the_upload_follows_no_redirect_and_keeps_no_partial_body() {
+    for answer in [
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /read\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n\"kept\"",
+    ] {
+        let work = Work::new();
+        let (_told, release, server) = answers_early(&work, answer);
+        let output = work
+            .ob(&[HELD_CALL, &["--timeout", "5s"]].concat())
+            .output()
+            .unwrap();
+        drop(release);
+        assert_eq!(server.join().unwrap(), 1, "{answer}");
+        expect(&output, 1);
+        assert!(output.stdout.is_empty(), "{answer}");
+        let said = notes(&output);
+        assert!(
+            said.contains("the 5s deadline for the call passed; the call may have taken effect"),
+            "{answer}: {said}"
+        );
+        assert!(said.contains("(ERR_CANCELLED)"), "{answer}: {said}");
+    }
+}
+
+/// Ctrl-C ends the call even when the response is complete and only the
+/// upload is left.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_interrupt_during_the_upload_reports_cancellation() {
+    let work = Work::new();
+    let (told, release, server) = answers_early(
+        &work,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 6\r\n\r\n\"kept\"",
+    );
+    let child = work
+        .ob(&[HELD_CALL, &["--timeout", "60s"]].concat())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    told.recv_timeout(Duration::from_secs(30)).unwrap();
+    // SAFETY: the child is not waited for yet, so its id is its own.
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let output = child.wait_with_output().unwrap();
+    drop(release);
+    assert_eq!(server.join().unwrap(), 1);
+    expect(&output, 130);
+    assert!(output.stdout.is_empty());
+    let said = notes(&output);
+    assert!(said.contains("cancelled by SIGINT"), "{said}");
+}
