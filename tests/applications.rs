@@ -324,10 +324,10 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     let unknown = json!({"type": "unknown"});
     let text = document(&origin);
     work.piped(&["runtime", "register", "piped", "-"], &text, 0);
-    assert_eq!(facts("piped"), (unknown.clone(), json!(true)));
+    assert_eq!(facts("piped"), (unknown.clone(), json!(false)));
     if cfg!(unix) {
         work.piped(&["runtime", "register", "device", "/dev/stdin"], &text, 0);
-        assert_eq!(facts("device"), (unknown, json!(true)));
+        assert_eq!(facts("device"), (unknown, json!(false)));
     }
     work.file("tasks.obi", &text);
     work.run(&["runtime", "register", "file", "tasks.obi"], 0);

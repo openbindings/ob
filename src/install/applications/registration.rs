@@ -78,11 +78,12 @@ pub(crate) enum Origin {
     Unknown,
 }
 impl Origin {
-    /// Whether the person may not have seen the document: it was fetched, or
-    /// nobody knows from where. Saving it changes nothing of that, so what a
-    /// runtime asks before it uses a fetched document it asks of a saved one.
+    /// Whether the runtime fetched the document from an address. Saving it
+    /// changes nothing of that, so what a runtime asks before it uses a
+    /// fetched document it asks of a saved one. Bytes the person piped in are
+    /// theirs to vouch for, as they are in a call that reads them.
     pub fn fetched(&self) -> bool {
-        !matches!(self, Self::File { .. })
+        matches!(self, Self::Url { .. })
     }
 }
 
@@ -137,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_file_counts_as_seen() {
+    fn only_what_the_runtime_fetched_counts_as_fetched() {
         let location = String::from("x");
         assert!(
             !Origin::File {
@@ -146,6 +147,6 @@ mod tests {
             .fetched()
         );
         assert!(Origin::Url { location }.fetched());
-        assert!(Origin::Unknown.fetched());
+        assert!(!Origin::Unknown.fetched());
     }
 }

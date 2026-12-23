@@ -75,7 +75,7 @@
           }
         },
         "fetched": {
-          "description": "Whether ob treats the document as one the person may not have seen: it was fetched, or its origin is unknown.",
+          "description": "Whether ob fetched the document from a URL when it was registered.",
           "type": "boolean"
         },
         "digest": {
