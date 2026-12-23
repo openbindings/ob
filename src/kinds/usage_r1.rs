@@ -20,6 +20,7 @@ use openbindings_kind_description::{
 use serde_json::json;
 use std::{
     cell::RefCell,
+    collections::HashMap,
     future::{Future, Ready, ready},
     io,
     path::PathBuf,
@@ -142,21 +143,24 @@ fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
 
 struct Usage<P> {
     programs: P,
-    /// The last file that was read. Reading one starts a WebAssembly module, and
-    /// a command asks about the same source several times.
-    read: RefCell<Option<(String, Rc<Cli>)>>,
+    /// The files that were read. Reading one starts a WebAssembly module, which
+    /// can take seconds for a large file, and a command asks about the same
+    /// source several times.
+    read: RefCell<HashMap<String, Result<Rc<Cli>, Refusal>>>,
 }
 
 impl<P: Programs> Usage<P> {
     fn cli(&self, source: Option<JsonRef<'_>>) -> Result<Rc<Cli>, Refusal> {
         let text = ob_usage::document(source)?;
-        let mut read = self.read.borrow_mut();
-        if let Some((_, cli)) = read.as_ref().filter(|(before, _)| *before == text) {
-            return Ok(cli.clone());
+        let mut files = self.read.borrow_mut();
+        if let Some(read) = files.get(&text) {
+            return read.clone();
         }
-        let cli = Rc::new(ob_usage::read(text.as_bytes())?);
-        *read = Some((text, cli.clone()));
-        Ok(cli)
+        let read = ob_usage::read(text.as_bytes())
+            .map(Rc::new)
+            .map_err(Refusal::from);
+        files.insert(text, read.clone());
+        read
     }
 
     fn with_binding<T>(
