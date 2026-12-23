@@ -643,6 +643,8 @@ and is not kept.
   `openbindings.openapi.media-unmatched` and keeps it as written. While the
   body is optional, `--check` gives no verdict for it (exit 4) instead of
   reporting drift (exit 1).
+- A command whose standard error cannot be written, such as when its reader
+  went away, keeps its exit status and its result. A failure no longer exits 0.
 
 - OpenAPI pull preserves established schema names for newly offered inputs
   and outputs when the correspondence is unambiguous. An unrelated update

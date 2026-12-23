@@ -568,6 +568,58 @@ fn a_reader_that_went_away_leaves_the_answer() {
     assert!(said.contains(" (CONTEXT_REQUIRED)\n"), "{said}");
 }
 
+/// Standard error's reader going away (`ob ... 2>&1 >out | head -1`) changes
+/// neither the exit status nor the result: a failure is never a success.
+#[test]
+fn an_error_output_no_one_reads_leaves_the_status_and_the_result() {
+    let dir = Dir::new();
+    let no = r#"{"openbindings":"0.2.0","operations":{"one":{"x":1}}}"#;
+    dir.put("no.obi.json", no);
+    dir.put("s.obi.json", &service("http://127.0.0.1:9"));
+    for (args, status) in [
+        // Wrong words, and what is not there.
+        (&["vlidate"][..], 2),
+        (&["validate", "--nope"], 2),
+        (&["validate", "missing.json"], 2),
+        (&["validate", "missing.json", "-F", "json"], 2),
+        (&["show", "one.obi.json", "onw"], 2),
+        (&["fmt", "missing.json"], 2),
+        (&["kind", "local.openapi-3.1.r4"], 1),
+        (&["bundle", "missing.json"], 2),
+        (&["source", "pull", "missing.json"], 2),
+        (&["delegate", "add", "one.obi.json"], 2),
+        // Answers, each with an error, a hint or a warning beside it. The
+        // documents after it are checked too.
+        (&["validate", "no.obi.json"], 1),
+        (&["validate", "missing.json", "no.obi.json"], 2),
+        (&["merge", "one.obi.json", "no.obi.json", "--dry-run"], 3),
+        (&["fmt", "one.obi.json", "--check"], 1),
+        (&["fmt", "one.obi.json", "--dry-run"], 0),
+        // Calls that end before a request.
+        (&["invoke", "s.obi.json", "absent"], 2),
+        (&["invoke", "s.obi.json", "secret", "--preflight"], 3),
+        (&["invoke", "s.obi.json", "secret", "-F", "json"], 3),
+    ] {
+        let read = dir.command(env!("CARGO_BIN_EXE_ob")).args(args).output();
+        let read = read.unwrap();
+        assert_eq!(read.status.code(), Some(status), "{args:?}: {read:?}");
+        assert!(!read.stderr.is_empty(), "{args:?}: nothing to leave unread");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut unread = dir.command(env!("CARGO_BIN_EXE_ob"));
+        let unread = unread.args(args).stderr(writer).output().unwrap();
+        assert_eq!(unread.status.code(), Some(status), "{args:?}");
+        assert_eq!(unread.stdout, read.stdout, "{args:?}");
+    }
+    // The change is made, though its summary goes nowhere.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut init = dir.command(env!("CARGO_BIN_EXE_ob"));
+    let init = init.args(["init", "new.obi.json"]).stderr(writer).output();
+    assert_eq!(init.unwrap().status.code(), Some(0));
+    assert!(dir.text("new.obi.json").contains("0.2.0"));
+}
+
 /// Each write to standard error of a run, whose standard error is a socket
 /// that keeps them apart.
 fn writes(dir: &Dir, args: &[&str]) -> Vec<String> {

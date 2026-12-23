@@ -107,19 +107,25 @@ pub(crate) fn written<S: AsRef<str>>(files: &[S]) -> Option<String> {
 
 /// Standard error, each text formatted to it written at once, so the lines
 /// of runs that share it never mix. A partial write is the system's.
+///
+/// No write to it fails. There is nowhere left to say so, and the run does
+/// what it does when nobody reads the text (`2>/dev/null`): its exit status
+/// stays its answer.
 pub(crate) struct Stderr(io::StderrLock<'static>);
 pub(crate) fn stderr() -> Stderr {
     Stderr(io::stderr().lock())
 }
 impl Write for Stderr {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes)
+        let _ = self.0.write_all(bytes);
+        Ok(bytes.len())
     }
     fn write_fmt(&mut self, text: fmt::Arguments<'_>) -> io::Result<()> {
-        self.0.write_all(text.to_string().as_bytes())
+        self.write_all(text.to_string().as_bytes())
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        let _ = self.0.flush();
+        Ok(())
     }
 }
 
@@ -390,7 +396,7 @@ impl Warnings {
         Ok(())
     }
     /// Takes a warning a command prints as it goes, on standard error at
-    /// once: a closed standard error leaves nothing to tell.
+    /// once.
     pub(crate) fn warn(&self, warning: impl Into<Warning>) {
         self.add(warning);
         let _ = self.print_added(&mut stderr());
