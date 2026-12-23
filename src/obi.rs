@@ -256,6 +256,12 @@ impl Versioned {
 /// that uses the process's own streams and folder: a path, `-`, or a
 /// registered application.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
+    local_for(argument, &Run::default())
+}
+
+/// [`local`] for a command that takes its streams and folder from `run`. An
+/// application's document keeps where it came from.
+fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
     if is_application(argument) {
         let (bytes, origin) = applications::document(argument)?;
         return Ok(Versioned {
@@ -263,10 +269,7 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
             ..Versioned::from_bytes(bytes)
         });
     }
-    Ok(Versioned::from_bytes(local_bytes(
-        argument,
-        &Run::default(),
-    )?))
+    Ok(Versioned::from_bytes(local_bytes(argument, run)?))
 }
 
 /// Whether an argument names a document that ob reads and never writes: a
@@ -308,8 +311,7 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
         if !is_url(argument) {
-            let bytes = local_bytes(argument, self.warnings.run())?;
-            return Ok(Versioned::from_bytes(bytes));
+            return local_for(argument, self.warnings.run());
         }
         let served = self.network.document(argument)?;
         for warning in served.warnings() {
