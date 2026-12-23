@@ -7,6 +7,7 @@
 use ob_compat::{
     changes::{Change, TooLarge, differences},
     dependency::{Checked, Serving, Unresolved, check, resolve},
+    roles::Roles,
 };
 use openbindings::{ConformantDocument, Document, JsonValue};
 use openbindings_schema_comparison::{
@@ -375,6 +376,51 @@ fn the_dependency_is_the_declaring_documents() {
         assert_eq!(out.status.code(), Some(2), "{error}");
         assert!(error.contains("no dependency named"), "{error}");
         assert_eq!(error.contains("give it second"), swapped, "{error}");
+    }
+}
+
+// ---- The role each operation is checked in
+
+/// An operation's role is what the candidate does with it, and --check-as
+/// decides only for one it neither binds nor consumes.
+#[test]
+fn an_operation_is_checked_in_the_role_the_document_gives_it() {
+    let operation = json!({"output": {"type": "string"}});
+    let operations = json!({
+        "bound": operation, "used": operation, "both": operation, "neither": operation,
+    });
+    let mut document = needing(bound(doc(operations), "bound"), "used");
+    document["bindings"]["b.both"] = json!({"operation": "both", "source": "g"});
+    document["dependencies"]["e"] = json!({"operation": "both"});
+    let text = document.to_string();
+    let candidate = admitted(&text);
+    for (named, fallback) in [
+        ("realized", OperationRole::Realized),
+        ("consumed", OperationRole::Consumed),
+        ("both", OperationRole::Both),
+    ] {
+        let roles = Roles::new(&candidate, fallback);
+        let args = ["--check-as", named, "-F", "json"];
+        let out = Files::new(&text, &text).ob("compat", &args);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        for (key, role) in [
+            ("bound", OperationRole::Realized),
+            ("used", OperationRole::Consumed),
+            ("both", OperationRole::Both),
+            ("neither", fallback),
+        ] {
+            let operation = candidate.operation(key).unwrap();
+            assert_eq!(roles.get(&operation), role, "{key} --check-as {named}");
+            assert_eq!(roles.undeclared(&operation), key == "neither");
+            let words = match role {
+                OperationRole::Realized => json!(["realized"]),
+                OperationRole::Consumed => json!(["consumed"]),
+                OperationRole::Both => json!(["realized", "consumed"]),
+            };
+            let mut rows = report["operations"].as_array().unwrap().iter();
+            let row = rows.find(|row| row["operation"] == key).unwrap();
+            assert_eq!(row["checkedAs"], words, "{key} --check-as {named}");
+        }
     }
 }
 

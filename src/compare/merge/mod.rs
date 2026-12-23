@@ -458,7 +458,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         ours: &ours,
         // An operation <obi> neither realizes nor consumes is checked both
         // ways, compat's default (choice 5).
-        roles: &Roles::new(&ours.doc, "both"),
+        roles: &Roles::new(&ours.doc, Role::Both),
         choice: if args.get_flag("ours") {
             Choice::Ours
         } else if args.get_flag("theirs") {
