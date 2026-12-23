@@ -4852,6 +4852,67 @@ fn a_3x_optional_patch_media_survives_refresh_and_pull_check_reports_its_withdra
     }
 }
 
+/// A DELETE whose description no longer declares the author's request media.
+/// Pull reports the binding at its media and offers no proposal, so applying
+/// every proposal cannot move the call to the type that is left. The binding
+/// has either its own input map or native input. With an optional body the
+/// binding still serves calls that leave the body out, so the check gives no
+/// verdict (exit 4). With a required body it refuses every call, a definite
+/// no (exit 1). Neither run changes the document.
+#[test]
+fn a_3x_delete_media_the_description_withdrew_is_reported_and_never_replaced() {
+    const CHOSEN: &str = "application/vnd.notes+json";
+    for (kind, version) in [(KIND_31, "3.1.1"), (openbindings_openapi::KIND_32, "3.2.0")] {
+        for (required, status) in [(false, 4), (true, 1)] {
+            for member in [Some("change"), None] {
+                let work = Work::new();
+                let case = format!("{version} required={required} {member:?}");
+                let described = api(
+                    version,
+                    PATCH_ORIGIN,
+                    json!({"/items":{"delete":{"operationId":"read",
+                        "requestBody":{"required":required,
+                            "content":{"application/json":{"schema":{"type":"object"}}}},
+                        "responses":{"204":{"description":"Done"}}}}}),
+                );
+                let mut data = json!({"path":"/items", "method":"delete", "media":CHOSEN});
+                if let Some(member) = member {
+                    data["input"] = json!({"body":member});
+                }
+                let doc = document(kind, json!({"document":described}), data).to_string();
+                work.file("doc.obi", &doc);
+                let pull = |more: &[&str], code| {
+                    let args = [&["source", "pull", "doc.obi", "api"][..], more].concat();
+                    let output = work.run(&args, code);
+                    assert_eq!(work.read("doc.obi"), doc, "{case} {more:?}");
+                    output
+                };
+                let check = pull(&["--check", "-F", "json"], status);
+                let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+                let entry = &report["sources"][0]["report"]["existing"][0];
+                assert_eq!(entry["status"], "unassessed", "{case}: {entry}");
+                assert_eq!(
+                    entry["reasonCode"], "openbindings.openapi.media-unmatched",
+                    "{case}: {entry}"
+                );
+                assert_eq!(
+                    entry["details"]["remedy"]["target"], "/media",
+                    "{case}: {entry}"
+                );
+                assert!(entry["proposal"].is_null(), "{case}: {entry}");
+                let shown = String::from_utf8(pull(&["--check"], status).stdout).unwrap();
+                let applied = notes(&pull(&["--apply"], 0)).to_owned();
+                for said in [shown, applied] {
+                    assert!(
+                        said.contains("bindings/read.http") && said.contains(CHOSEN),
+                        "{case}: {said}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Once a refresh withdraws the media chosen for a required PATCH body, in
 /// either order of the declarations, the refresh names the binding, which
 /// keeps its media. The kind check finds it at its media, preflight refuses
