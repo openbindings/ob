@@ -5,13 +5,13 @@ use crate::{
     json::quoted,
     obi,
 };
+use ob_validate::verdict;
 use openbindings::{
-    ConformantDocument, Example, ExternalSchemas, InputError, JsonKind, JsonLimits,
-    JsonPrefixError, JsonRef, JsonValue, NoVerdict, Operation, Pointer, PreparationFailure,
-    PreparationFailureKind, PreparedSchema, ResolutionFailureKind, Schema, UndefinedResult,
-    ValueOutcome, ValueProblem, ValueProblemDetails,
+    ConformantDocument, ExternalSchemas, InputError, JsonKind, JsonLimits, JsonPrefixError,
+    JsonRef, JsonValue, NoVerdict, Operation, Pointer, PreparationFailure, PreparationFailureKind,
+    ResolutionFailureKind, Schema, UndefinedResult, ValueOutcome, ValueProblem,
+    ValueProblemDetails,
 };
-use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 use std::{
     borrow::Cow,
     io::{self, Read},
@@ -466,9 +466,9 @@ impl Problem {
     }
 }
 
-/// One side of an operation, prepared once for all its values; `None` when
-/// the operation states no schema there.
-pub(crate) struct Side(Option<Result<PreparedSchema<DefaultValidator>, PreparationFailure>>);
+/// One side of an operation, prepared once for all its values
+/// ([verdict::prepare]). [Side::check] words a full check of one.
+pub(crate) struct Side(verdict::Prepared);
 
 impl Side {
     fn new(schema: Option<Schema>) -> Self {
@@ -476,14 +476,7 @@ impl Side {
     }
 
     pub(crate) fn with_resources(schema: Option<Schema>, resources: &ExternalSchemas) -> Self {
-        Self(schema.map(|schema| {
-            schema.prepare_with_control(
-                &DefaultEvaluator::new(),
-                resources,
-                &crate::document_limits::preparation(),
-                &openbindings::NeverCancelled,
-            )
-        }))
+        Self(verdict::prepare(schema, resources))
     }
 
     pub(crate) fn input(operation: &Operation) -> Self {
@@ -504,8 +497,7 @@ impl Side {
 
     /// Whether the value is established to fail; the cheap check.
     pub(crate) fn fails(&self, value: &JsonValue) -> bool {
-        matches!(&self.0, Some(Ok(prepared))
-            if matches!(prepared.evaluate(value), ValueOutcome::Fails { .. }))
+        verdict::fails(&self.0, value)
     }
 }
 
@@ -856,19 +848,7 @@ fn pointer_order(a: &Pointer, b: &Pointer) -> std::cmp::Ordering {
 /// How many example values of a conformant document fail their schemas.
 pub(crate) fn failing_examples(document: &ConformantDocument) -> usize {
     let mut failing = 0;
-    for operation in document.operations() {
-        let examples = operation.examples().unwrap_or_default();
-        let inputs: Vec<_> = examples.iter().filter_map(Example::input).collect();
-        let outputs: Vec<_> = examples.iter().filter_map(Example::output).collect();
-        if !inputs.is_empty() {
-            let side = Side::input(&operation);
-            failing += inputs.iter().filter(|value| side.fails(value)).count();
-        }
-        if !outputs.is_empty() {
-            let side = Side::output(&operation);
-            failing += outputs.iter().filter(|value| side.fails(value)).count();
-        }
-    }
+    verdict::each_failing_example(document, |_, _, _| failing += 1);
     failing
 }
 

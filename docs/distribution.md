@@ -99,7 +99,7 @@ builds as expected. The limits below list what they leave untested.
 ## In CI
 
 The `Distribution check` workflow runs on pull requests to `release/0.2`
-that change `src/`, the Cargo manifest or lock file, the toolchain pin,
+that change `src/`, `crates/`, the Cargo manifest or lock file, the toolchain pin,
 `LICENSE`, the tool, its tests, the workflow or `ci.yml`, whose action pins
 the tests compare. It reads the repository with read-only permissions, uses
 no secrets, uploads nothing and pins its actions to the commits `ci.yml`

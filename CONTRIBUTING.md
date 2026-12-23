@@ -21,8 +21,8 @@ neighboring SDK checkout is required for these commands:
 
 ```sh
 cargo fmt --all -- --check
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
@@ -66,7 +66,7 @@ they stay out. A new one needs no change there. One test writes to the real
 credential store, so skip it here too:
 
 ```sh
-cargo test --locked -- --ignored --skip native_credential_store_ --test-threads=4
+cargo test --locked --workspace -- --ignored --skip native_credential_store_ --test-threads=4
 ```
 
 ## Architecture and releases

@@ -42,9 +42,9 @@ jobs:
           toolchain: ${{ steps.rust-version.outputs.version }}
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Every test binary runs, so one that fails hides no other's failures.
-      - run: cargo test --locked --no-fail-fast
+      - run: cargo test --locked --workspace --no-fail-fast
       # Every opt-in (#[ignore]) test runs here, on each system it compiles for,
       # with the build the step above made. A new one in any target or crate
       # joins by itself. Only these are left out, by name:
