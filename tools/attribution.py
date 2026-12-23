@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate ob's third-party attribution inventory without network access.
+"""Regenerate ob's third-party attribution inventory from the locked dependencies.
 
 This follows the SDK's tools/attribution.py, with one inventory for the binary.
 
@@ -12,10 +12,12 @@ This follows the SDK's tools/attribution.py, with one inventory for the binary.
   start with LICENSE, UNLICENSE, COPYING, COPYRIGHT, NOTICE or THIRD-PARTY, have
   NOTICE or NOTICES as a word, or are AUTHORS. That includes the notices of the
   evaluator module that openbindings-jsonata embeds.
-* A package has its own terms when a license file at its root, or in a license
-  directory there, holds the wording of a license. An AUTHORS or NOTICE file, a
-  third-party notice, a vendored directory's license and a file that only names
-  a license do not count.
+* A package has its own terms when a license file at its root holds the wording of
+  a license. Its name may add only words of the package's declared license, as in
+  LICENSE-MIT, and .txt or .md. Another license file, such as LICENSE-vendored or
+  one in LICENSES, counts only if a root license file so named points to it. An
+  AUTHORS or NOTICE file, a third-party notice, a vendored directory's license and
+  a file that only names a license do not count.
 * A Git package without its own terms also takes the license and notice files at
   the root of its repository.
 * A registry package without its own terms also takes its exact name and
@@ -25,14 +27,17 @@ This follows the SDK's tools/attribution.py, with one inventory for the binary.
 * A package still without its own terms is an error, so a new gap fails --check.
 * SHA-256 covers the original bytes. The rendered text has LF line ends.
 
-The two generated files are never inputs. Notices found only in source comments
-are not collected. This inventory does not cover the Rust standard library and makes no claim that the texts satisfy any license. Fetch
-sources first with `cargo fetch --locked`. --check writes nothing.
+Notices found only in source comments are not collected. This inventory does not
+cover the Rust standard library and makes no claim that the texts satisfy any
+license.
+
+After a dependency or Cargo.lock changes, run `python3 tools/attribution.py`. It
+lets Cargo fetch what the lock file names, unless CARGO_NET_OFFLINE is set, and
+rewrites both files. --check reads only fetched sources and writes nothing.
 """
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -49,10 +54,10 @@ PREAMBLE = (
     'distribution targets, including build dependencies conservatively. Declared license expressions '
     'are metadata, not a replacement for the reproduced terms.\n'
 )
-LICENSE = r'(un)?licen[cs]e|copying|copyright'
+LICENSE = r'(?:un)?licen[cs]e|copying|copyright'
 LICENSE_DIRECTORY = re.compile(r'\.?licen[cs]es?', re.I)
 NOTICE = re.compile(rf'{LICENSE}|third[-_]?party|(.*[-_. ])?notices?([-_. ]|$)|authors(\.(txt|md))?$', re.I)
-THIRD_PARTY = re.compile(r'third[-_ ]?party', re.I)
+POINTED = re.compile(rf'(?:{LICENSE})[^/]*|{LICENSE_DIRECTORY.pattern}/[^/]+', re.I)
 # Wording from the operative text of a license, which a pointer to one lacks.
 TERMS = re.compile(
     r'permission is hereby granted|permission to use, copy, modify|redistribution and use in source and binary'
@@ -94,15 +99,18 @@ def is_notice(path):
     return bool(NOTICE.match(name) or any(LICENSE_DIRECTORY.fullmatch(d) for d in directories))
 
 
-def has_own_terms(notices):
-    """Whether a license file of the package itself, not of something it vendors, holds license wording."""
-    for path, data, _ in notices:
-        *directories, name = path.removeprefix('repository/').removeprefix('upstream/').split('/')
-        licensed = LICENSE_DIRECTORY.fullmatch(directories[0]) if directories else re.match(LICENSE, name, re.I)
-        text = ' '.join(data.decode('utf-8', 'replace').split())
-        if licensed and len(directories) < 2 and not THIRD_PARTY.search(name) and TERMS.search(text):
-            return True
-    return False
+def names_own_license(path, declared):
+    named = re.fullmatch(rf'(?:{LICENSE})([^/]*)', path.removeprefix('repository/'), re.I)
+    words = re.compile(r'[a-z]+|[0-9]+')
+    return bool(named) and set(words.findall(named[1].lower())) <= {*words.findall((declared or '').lower()), 'txt', 'md'}
+
+
+def has_own_terms(notices, declared):
+    """Whether a stored text, or a license file that is the package's own, holds license wording."""
+    texts = {path: ' '.join(data.decode('utf-8', 'replace').split()) for path, data, _ in notices}
+    own = {path for path in texts if names_own_license(path, declared)}
+    pointed = {path for path in texts if POINTED.fullmatch(path) and any(path in texts[file] for file in own)}
+    return any(TERMS.search(texts[path]) for path in own | pointed | {path for path, _, url in notices if url})
 
 
 def notices_of(package, stored):
@@ -113,24 +121,24 @@ def notices_of(package, stored):
         raise ValueError(f"unsupported source for {package['name']}: {origin}")
     paths = {p.relative_to(source).as_posix(): p for p in source.rglob('*') if p.is_file()}
     notices = [(path, paths[path].read_bytes(), None) for path in sorted(paths) if is_notice(path)]
-    if not has_own_terms(notices):
+    if not has_own_terms(notices, package['license']):
         if origin.startswith('git+'):
             notices += [(f'repository/{p.name}', p.read_bytes(), None) for p in sorted(repository_root(source).iterdir())
                         if p.is_file() and re.match(rf'{LICENSE}|notice', p.name, re.I)]
         else:
             notices += retrieved(package, source, stored)
-    if not has_own_terms(notices):
+    if not has_own_terms(notices, package['license']):
         raise ValueError(f"no license terms for {package['name']} {package['version']}. Add its upstream text, pinned to "
                          'the commit it was published from, to tools/attribution/retrieved')
     return notices
 
 
-def closure(target):
+def closure(target, offline=True):
     result = subprocess.run(
-        ['cargo', 'metadata', '--offline', '--locked', '--format-version', '1', '--filter-platform', target],
-        cwd=ROOT, env=dict(os.environ, CARGO_NET_OFFLINE='true'), capture_output=True, text=True, encoding='utf-8')
+        ['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', target, *['--offline'] * offline],
+        cwd=ROOT, capture_output=True, text=True, encoding='utf-8')
     if result.returncode:
-        raise ValueError(f'cargo metadata failed for {target}. Run `cargo fetch --locked` first.\n{result.stderr.rstrip()}')
+        raise ValueError(f'cargo metadata failed for {target}:\n{result.stderr.rstrip()}')
     graph = json.loads(result.stdout)
     packages = {p['id']: p for p in graph['packages']}
     nodes = {n['id']: n for n in graph['resolve']['nodes']}
@@ -176,7 +184,7 @@ def main():
     try:
         packages = {}
         for target in sorted(TARGETS):
-            packages.update(closure(target))
+            packages.update(closure(target, offline=check))
         outputs = generate(packages.values(), supplements(RETRIEVED))
     except (OSError, ValueError, KeyError) as error:
         sys.exit(f'Attribution error:\n{error}')

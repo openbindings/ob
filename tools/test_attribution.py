@@ -75,13 +75,18 @@ class Attribution(unittest.TestCase):
     def test_only_the_packages_own_terms_close_a_gap(self):
         for number, files in enumerate([
                 ['AUTHORS'], ['NOTICE'], ['THIRD-PARTY-NOTICES.txt'], ['LICENSE-THIRD-PARTY'], ['vendor/LICENSE'],
-                ['vendor/LICENSES/MIT.txt'], {'LICENSE': b'Licensed under MIT. See the repository.'}]):
+                ['vendor/LICENSES/MIT.txt'], ['LICENSE-vendored'], ['LICENSES/MIT.txt'], ['.licenses/Someone-MIT'], ['license.rs'],
+                ['LICENSE-Apache-2.0'], {'LICENSE': b'Licensed under MIT. See the repository.'}]):
             with self.subTest(files=files):
                 package = self.package(f'gap{number}', files)
                 with self.assertRaisesRegex(ValueError, 'no license terms'):
                     self.paths(package)
                 self.assertEqual(self.paths(package, self.stored(f'gap{number}')), [*files, 'upstream/LICENSE'])
-        for number, file in enumerate(['LICENSE', 'UNLICENSE', 'COPYING.md', '.licenses/Someone-MIT', 'LICENSES/MIT.txt']):
+        for number, file in enumerate(['LICENSE-other-bits', '.licenses/Someone-MIT']):
+            with self.subTest(pointed=file):
+                files = {'LICENSE': f'See {file}.'.encode(), file: TEXT}
+                self.assertEqual(self.paths(self.package(f'pointed{number}', files)), sorted(files))
+        for number, file in enumerate(['LICENSE', 'UNLICENSE', 'COPYING.md', 'license-mit', 'LICENSE.MIT.txt']):
             with self.subTest(file=file):
                 self.assertEqual(self.paths(self.package(f'own{number}', [file])), [file])
 
