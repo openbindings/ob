@@ -949,6 +949,12 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     let add = page_text(&["source", "add"]);
     assert!(add.contains("--replace --check &&\n"));
     assert!(help::rows(&add).iter().any(|row| row.0 == "--check"));
+    // --pull writes additions alone, so its row says where the rest waits.
+    let row = help::rows(&add).into_iter().find(|row| row.0 == "--pull");
+    assert!(row.is_some_and(|row| {
+        row.1
+            .contains("Changes and removals wait for ob source pull")
+    }));
     assert!(pull.contains("Use --dry-run to preview the combined edit in source order"));
     for page in ["exit-codes", "pulling-sources"] {
         let prose = topic(page)

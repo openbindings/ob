@@ -1,0 +1,12 @@
+[package]
+name = "ob-compat"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "What ob decides of two documents, shared in the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }

@@ -235,6 +235,32 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["delegate", "roles"],
             "ob delegate --help states the jobs and their rule",
         ),
+        // What 0.1 called these jobs, each row ahead of its group's.
+        (
+            vec!["operation", "exec", "tasks.obi.json", "listTasks"],
+            "ob invoke <obi> <operation> calls an operation",
+        ),
+        (
+            vec!["op", "exec", "tasks.obi.json", "listTasks"],
+            "ob invoke <obi> <operation> calls an operation",
+        ),
+        (
+            vec!["create", "openapi.json", "-o", "tasks.obi.json"],
+            "ob init <obi> starts a document; ob source add <obi> <key> --from <description> --pull fills it from an OpenAPI description",
+        ),
+        (
+            vec!["sync", "tasks.obi.json"],
+            "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle",
+        ),
+        (
+            vec!["info"],
+            "ob --version prints ob's version and the OpenBindings release it applies",
+        ),
+        (
+            vec!["format"],
+            "ob fmt <obi> formats a document; ob kind lists the kinds this ob supports",
+        ),
+        (vec!["formats"], "ob kind lists the kinds this ob supports"),
         // Section 3's rows of choice 79, each before a spelling guess.
         (
             vec!["context", "rm", "tasks.obi.json", "httpApi"],
@@ -1183,25 +1209,31 @@ fn only_the_runs_warnings_write_a_warning_line() {
     }
 }
 
-/// ob's code but for its tests: each file's path under src, and its text.
+/// ob's code but for its tests, its own crates' included: each file's path
+/// under src or, for a crate's, under the repository, and its text.
 fn code() -> Vec<(std::path::PathBuf, String)> {
     fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.is_dir() {
+            if path.is_dir() && !path.ends_with("tests") {
                 sources(&path, found);
             } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tests.rs") {
                 found.push(path);
             }
         }
     }
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = root.join("src");
     let mut found = Vec::new();
     sources(&src, &mut found);
+    let own = found.len();
+    sources(&root.join("crates"), &mut found);
+    assert!(own > 0 && found.len() > own);
     let read = |path: std::path::PathBuf| {
         let text = std::fs::read_to_string(&path).unwrap();
         let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-        (path.strip_prefix(&src).unwrap().to_owned(), code.to_owned())
+        let shown = path.strip_prefix(&src).or_else(|_| path.strip_prefix(root));
+        (shown.unwrap().to_owned(), code.to_owned())
     };
     found.into_iter().map(read).collect()
 }

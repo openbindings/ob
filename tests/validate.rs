@@ -4102,6 +4102,60 @@ error: <stdin> has no value at /my cases/1 (ERR_DOCUMENT_UNREADABLE)\nhint: give
     );
 }
 
+/// A document from 0.1, the released line before this one, is refused as it
+/// is, with the commands that make a new one; they are run here as given.
+#[test]
+fn a_refused_0_1_document_names_the_steps_to_a_new_one() {
+    let dir = Dir::new();
+    let old = r##"{"openbindings": "0.1.0", "operations": {"listTasks": {}},
+"sources": {"api": {"format": "openapi@3.1", "location": "openapi.json"}},
+"bindings": {"listTasks.api": {"operation": "listTasks", "source": "api", "ref": "#/paths/~1tasks/get"}}}"##;
+    dir.write("old.json", old);
+    dir.write(
+        "openapi.json",
+        r#"{"openapi": "3.1.0", "info": {"title": "Tasks", "version": "1"},
+"servers": [{"url": "https://api.example.com"}],
+"paths": {"/tasks": {"get": {"operationId": "listTasks", "responses": {"200": {"description": "Tasks"}}}}}}"#,
+    );
+    let hints = [
+        "ob does not convert 0.1 documents; make a new one from an OpenAPI description with ob init <new-obi>, then ob source add <new-obi> <key> --from <description> --pull",
+        "ob kind lists the source kinds this ob supports; a 0.1 source of another kind has no built-in replacement",
+    ];
+    let error = "old.json declares OpenBindings 0.1.0, outside the 0.2 line this ob reads, so it is not checked";
+    let text = format!(
+        "error: {error} (ERR_UNSUPPORTED_VERSION)\nhint: {}\nhint: {}\n",
+        hints[0], hints[1]
+    );
+    for args in [
+        &["validate", "old.json"][..],
+        &["show", "old.json"],
+        &["source", "pull", "old.json"],
+        &["invoke", "old.json", "listTasks"],
+    ] {
+        let run = dir.run(args);
+        assert_eq!(
+            (run.code, run.stderr.as_str()),
+            (3, text.as_str()),
+            "{args:?}"
+        );
+    }
+    let run = dir.run(&["init", "new.json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let run = dir.run(&[
+        "source",
+        "add",
+        "new.json",
+        "api",
+        "--from",
+        "openapi.json",
+        "--pull",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(dir.run(&["show", "new.json", "listTasks"]).code, 0);
+    assert_eq!(dir.run(&["validate", "new.json", "--kinds"]).code, 0);
+    assert_eq!(fs::read_to_string(dir.0.join("old.json")).unwrap(), old);
+}
+
 /// An external schema keeps its warning, located in the file, but no
 /// ob bundle command, which changes whole documents; the empty pointer
 /// selects the whole file, its columns counted in characters.

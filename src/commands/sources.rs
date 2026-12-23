@@ -1,4 +1,4 @@
-// Generated from the ob surface draft's help pages by gen_ob_surface.py; do not edit by hand.
+// Help pages and arguments, edited by hand; docs/rust-command-surface.md says how.
 use super::*;
 
 pub(super) fn commands() -> Vec<Command> {
@@ -103,7 +103,6 @@ that served the description after redirects.
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
 Use --replace to refresh a source and --dry-run to preview the change.
 Use --replace --check to test for a change without writing.
-With --pull, ob checks and pulls the source in one write.
 
 See 'ob help adding-sources' for source data, context and replacement.
 
@@ -132,8 +131,8 @@ Options:
       --keep-context           Keep stored context for the same kind if
                                new data cannot redirect a credential,
                                as with the built-in OpenAPI kinds
-      --pull                   Pull what the source offers in the same
-                               write
+      --pull                   Pull the source's additions in the same write.
+                               Changes and removals wait for ob source pull.
       --prefix <prefix>        With --pull, store the prefix for later pulls
       --yes                    Approve running what the source or binding
                                names, without asking

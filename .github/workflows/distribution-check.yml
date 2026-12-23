@@ -25,6 +25,7 @@ on:
       - rust-toolchain.toml
       - LICENSE
       - src/**
+      - crates/**
 
 permissions:
   contents: read

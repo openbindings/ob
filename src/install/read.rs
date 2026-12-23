@@ -90,6 +90,22 @@ fn read(argument: &str, command: &str, warnings: &Warnings) -> Result<obi::Loade
         .read(argument)
         .map_err(|mut error| {
             error.message = text::visible(&error.message).into_owned();
+            // A tool supplies its own OBI, so neither a missing one nor one
+            // from another line is the reader's to write with ob init.
+            if error.code == "ERR_UNSUPPORTED_VERSION" {
+                error.hints = vec![
+                    "a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)".to_owned(),
+                ];
+            } else if !obi::is_url(argument)
+                && error
+                    .unread
+                    .as_ref()
+                    .is_some_and(|unread| unread.reason == obi::Unread::NotFound)
+            {
+                error.hints = vec![
+                    "check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run".to_owned(),
+                ];
+            }
             error
         })
 }

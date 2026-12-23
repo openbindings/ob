@@ -1,6 +1,5 @@
-// The command surface: one clap Command per page of the surface draft. The
-// family modules are generated from the draft's help pages; this module holds
-// the helpers they call and assembles the root.
+// The command surface: one clap Command per help page. The family modules hold
+// the pages; this module holds the helpers they call and assembles the root.
 mod documents;
 mod help;
 mod service;
@@ -224,7 +223,6 @@ fn leaf(
     );
     let page = if usage.starts_with("ob source add ") {
         page.replace("The exact kind; asked at a terminal when\n                               omitted", "Exact kind, prompted at a terminal if omitted")
-            .replace("Pull what the source offers in the same\n                               write", "Pull the source in the same write")
             .replace("With --check, print nothing; answer\n                               through the exit status", "With --check, return only the exit status")
     } else {
         page

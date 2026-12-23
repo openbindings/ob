@@ -1,5 +1,6 @@
 use super::{profile::*, *};
 use crate::json::{Json, Members};
+use ob_compat::dependency::{Checked, Serving, Unresolved, resolve};
 use openbindings::Dependency;
 
 struct BindingRow {
@@ -18,26 +19,19 @@ impl BindingRow {
         ])
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Answer {
-    Cannot,
-    Undecided,
-    Serves,
-}
-impl Answer {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Cannot => "cannot-serve",
-            Self::Undecided => "no-verdict",
-            Self::Serves => "serves",
-        }
+/// The report's word for what an operation, or the dependency, answers.
+fn serving_word(serving: Serving) -> &'static str {
+    match serving {
+        Serving::Cannot => "cannot-serve",
+        Serving::Undecided => "no-verdict",
+        Serving::Serves => "serves",
     }
-    fn status(self) -> Status {
-        match self {
-            Self::Cannot => Status::No,
-            Self::Undecided => Status::NoVerdict,
-            Self::Serves => Status::Done,
-        }
+}
+fn serving_status(serving: Serving) -> Status {
+    match serving {
+        Serving::Cannot => Status::No,
+        Serving::Undecided => Status::NoVerdict,
+        Serving::Serves => Status::Done,
     }
 }
 /// The merge that copies a missing operation in: its arguments.
@@ -79,7 +73,7 @@ struct Entry {
     row: Row,
     remedies: Option<Remedies>,
     bindings: Vec<BindingRow>,
-    serving: Option<Answer>,
+    serving: Option<Serving>,
     /// The identified operation has no bindings, whether or not a
     /// dependency consumes it, as the interfaces use the word (choices 5,
     /// 74).
@@ -96,13 +90,7 @@ struct Entry {
     unserved: bool,
 }
 impl Entry {
-    fn new(
-        row: Row,
-        doc: &Side,
-        roles: &Roles,
-        dep: Option<&Dependency>,
-        args: &ArgMatches,
-    ) -> Self {
+    fn new(row: Row, doc: &Side, roles: &Roles, dep: Option<&Checked>, args: &ArgMatches) -> Self {
         let operation = row
             .provided
             .as_deref()
@@ -128,29 +116,26 @@ impl Entry {
             defaulted,
             unserved: defaulted && serves && dep.is_none(),
         };
-        if let Some(d) = dep {
-            if let Some(op) = &operation {
-                result.bindings = op
+        if let Some(checked) = dep {
+            // ob_compat's answer for the operation, from the SDK's
+            // comparison and kind match.
+            let candidate = (result.row.provided.as_deref())
+                .and_then(|key| checked.candidates().iter().find(|c| c.operation() == key));
+            if let Some(candidate) = candidate {
+                result.bindings = candidate
                     .bindings()
-                    .into_iter()
-                    .map(|binding| {
+                    .iter()
+                    .map(|(binding, meets)| {
                         let source = binding.source();
-                        let kind = source.kind();
                         BindingRow {
                             key: binding.key().into(),
                             source: source.key().into(),
-                            meets: d.accepts_kind(&kind),
-                            kind: kind.into_owned(),
+                            kind: source.kind().into_owned(),
+                            meets: *meets,
                         }
                     })
                     .collect();
-                result.serving = Some(
-                    match (result.bindings.iter().any(|b| b.meets), result.row.verdict) {
-                        (true, Verdict::Compatible) => Answer::Serves,
-                        (true, Verdict::Indeterminate) => Answer::Undecided,
-                        _ => Answer::Cannot,
-                    },
-                );
+                result.serving = Some(candidate.serving());
             }
         } else if !doc.doc.is_native_draft()
             && result.row.provided.is_none()
@@ -237,7 +222,7 @@ impl Entry {
             object.push(("remedies", remedies.json()));
         }
         if let Some(serving) = self.serving {
-            object.push(("serving", Json::string(serving.as_str())));
+            object.push(("serving", Json::string(serving_word(serving))));
             object.push((
                 "bindings",
                 Json::Array(self.bindings.iter().map(BindingRow::json).collect()),
@@ -253,10 +238,11 @@ impl Entry {
 /// the candidate first, then the document that declares the dependency
 /// (choice 79).
 fn dependency(contract: &Side, candidate: &Side, key: &str) -> Result<Dependency> {
-    if let Some(dep) = contract.doc.dependency(key) {
-        return Ok(dep);
-    }
-    if candidate.doc.dependency(key).is_some() {
+    let unresolved = match resolve(&contract.doc, &candidate.doc, key) {
+        Ok(dep) => return Ok(dep),
+        Err(unresolved) => unresolved,
+    };
+    if unresolved == Unresolved::DeclaredByCandidate {
         return Err(trouble(format!(
             "no dependency named {} in {}\nhint: {} declares {}; give it second: ob compat {} {} --dependency {}",
             crate::json::quoted(key),
@@ -312,8 +298,15 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         keys.insert(d.operation_key().into_owned());
     }
     let roles = Roles::new(&provided.doc, arg(args, "check-as"));
-    // In the shared contract's document order (profile::interface).
-    let rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
+    // In the shared contract's document order (profile::interface). A
+    // dependency's operation is ob_compat's check alone.
+    let (checked, rows) = match &dep {
+        Some(d) => {
+            let (checked, rows) = dependency_interface(&required, &provided, d)?;
+            (Some(checked), rows)
+        }
+        None => (None, interface(&required, &provided, &keys, &roles)?),
+    };
     // <obi>'s operations that no published name of the shared contract
     // identifies, which are never checked (an added operation is
     // compatible, the profile says): listed only when every operation of
@@ -334,15 +327,11 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()
-        .map(|r| Entry::new(r, &provided, &roles, dep.as_ref(), args))
+        .map(|r| Entry::new(r, &provided, &roles, checked.as_ref(), args))
         .collect();
-    let answer = entries
-        .iter()
-        .filter_map(|e| e.serving)
-        .max()
-        .unwrap_or(Answer::Cannot);
+    let answer = checked.as_ref().map_or(Serving::Cannot, Checked::answer);
     let status = if dep.is_some() {
-        answer.status()
+        serving_status(answer)
     } else {
         status(verdict)
     };
@@ -375,7 +364,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                 of,
             },
             dep.as_ref(),
-            answer,
+            checked.as_ref(),
         )
     };
     match shown {
@@ -609,7 +598,7 @@ fn json(
     verdict: Verdict,
     additional: Option<&[String]>,
     dep: Option<&Dependency>,
-    answer: Answer,
+    answer: Serving,
 ) -> Members {
     let mut object = vec![
         ("document", Json::string(&provided.name)),
@@ -636,7 +625,7 @@ fn json(
         if let Some(kinds) = d.kinds() {
             fields.push(("kinds", Json::Array(kinds.map(Json::string).collect())));
         }
-        fields.push(("answer", Json::string(answer.as_str())));
+        fields.push(("answer", Json::string(serving_word(answer))));
         object.push(("dependency", Json::Object(fields)));
     }
     object
@@ -655,7 +644,7 @@ fn show(
     entries: &[Entry],
     summary: Summary<'_>,
     dep: Option<&Dependency>,
-    answer: Answer,
+    checked: Option<&Checked>,
 ) -> io::Result<()> {
     let Summary {
         verdict,
@@ -766,10 +755,17 @@ fn show(
             name(verdict)
         )?;
     }
-    if let Some(d) = dep {
+    if let (Some(d), Some(checked)) = (dep, checked) {
         writeln!(out)?;
         let key = text::visible(d.key());
-        if let Some(entry) = entries.iter().find(|e| e.serving == Some(Answer::Serves)) {
+        // The operation ob_compat names: the first that serves, in the
+        // candidate's order, which is the rows' order too.
+        let serves = checked.first_serving().and_then(|candidate| {
+            entries
+                .iter()
+                .find(|e| e.row.provided.as_deref() == Some(candidate.operation()))
+        });
+        if let Some(entry) = serves {
             let bindings = entry
                 .bindings
                 .iter()
@@ -791,7 +787,7 @@ fn show(
                 text::visible(entry.row.provided.as_deref().unwrap_or("-")),
                 text::visible(&bindings)
             )?;
-        } else if answer == Answer::Undecided {
+        } else if checked.answer() == Serving::Undecided {
             writeln!(
                 out,
                 "answer: no verdict for {key}, because {}",
@@ -812,7 +808,7 @@ fn show(
 fn why(entries: &[Entry]) -> String {
     let reasons: Vec<String> = entries
         .iter()
-        .filter(|e| e.serving != Some(Answer::Serves))
+        .filter(|e| e.serving != Some(Serving::Serves))
         .map(|e| {
             let Some(key) = e.row.provided.as_deref() else {
                 return e

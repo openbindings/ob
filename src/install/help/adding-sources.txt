@@ -115,10 +115,10 @@ errors and use credentials may change. A changed kind takes a new name.
 
 --pull runs ob source pull's plain pull of the source in the same write, once
 its check passes. Additions are written, conflicts left out and reported, and
-proposals listed for ob source pull --apply. A refused pull writes nothing,
-not even the source, and a kind this ob cannot pull refuses --pull before
-anything runs. --dry-run shows both changes in one diff, --context and --yes
-serve both steps, and -F json adds the pull's report as pull.
+changes and removals listed, to wait for ob source pull. A refused pull writes
+nothing, not even the source, and a kind this ob cannot pull refuses --pull
+before anything runs. --dry-run shows both changes in one diff, --context and
+--yes serve both steps, and -F json adds the pull's report as pull.
 
 To refresh a document whose operations you chose, give --replace without
 --pull. Check the offers with ob source pull --check, then take the ones you
