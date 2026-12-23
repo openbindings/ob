@@ -41,6 +41,14 @@ jobs:
         with:
           toolchain: ${{ steps.rust-version.outputs.version }}
           components: rustfmt, clippy
+      # The inventory covers every distribution target, so one host is enough.
+      # Fetching brings the other targets' sources, which the tool reads offline.
+      - name: Check third-party attribution
+        if: runner.os == 'Linux'
+        run: |
+          python -B tools/test_attribution.py
+          cargo fetch --locked
+          python -B tools/attribution.py --check
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test binary runs, so one that fails hides no other's failures.

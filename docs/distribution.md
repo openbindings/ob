@@ -168,7 +168,8 @@ inspection, with `report.json` at its top. Delete it when you are done.
 
 - Nothing is signed, and no signature is verified.
 - The archive carries the first-party `LICENSE` only. It bundles no
-  dependency licenses or third-party notices.
+  dependency licenses or third-party notices. `THIRD-PARTY-NOTICES.txt` in the
+  repository holds the dependencies' texts, and no archive includes it yet.
 - The 0.1 document, settings and project are synthetic sentinels. The Go 0.1
   release wrote none of them.
 - Without `--predecessor`, the upgrade replaces the build with a copy of
