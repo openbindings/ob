@@ -125,12 +125,11 @@ async fn receive<F: Future<Output = Outcome>>(
 ) -> Result<(), Failure> {
     let carrying = |error: InvocationError| Err(Failure::Carrying(error.into()));
     let mut stop = Some(stop);
-    let mut terminal = None;
     while let Some(event) = wire.next().await {
         let inner = match event {
             // A frame ob cannot read is named by where it fails the output
             // schema ob holds for invokeBinding.
-            OutputEvent::Output(value) if terminal.is_none() => match decode(&value) {
+            OutputEvent::Output(value) => match decode(&value) {
                 Ok(inner) => inner,
                 Err(_) => {
                     let why = "it is not an output frame ob reads";
@@ -142,27 +141,31 @@ async fn receive<F: Future<Output = Outcome>>(
                 }
             },
             OutputEvent::Error(error) => return carrying(error),
-            OutputEvent::Complete => {
-                return terminal.unwrap_or_else(|| carrying(InvocationError::frame_protocol()));
-            }
             OutputEvent::InputClosed => OutputEvent::InputClosed,
             _ => return carrying(InvocationError::frame_protocol()),
         };
-        match inner {
+        let result = match inner {
             // The caller's side refusing a value is about the binding
             // invoked, as the delegate's answer is.
-            OutputEvent::Output(value) => caller.send(value).await.map_err(Failure::Answered)?,
-            OutputEvent::InputClosed => close_input(&mut stop),
-            OutputEvent::Complete => {
-                terminal = Some(Ok(()));
-                close_input(&mut stop);
+            OutputEvent::Output(value) => {
+                caller.send(value).await.map_err(Failure::Answered)?;
+                continue;
             }
-            OutputEvent::Error(error) => {
-                terminal = Some(Err(Failure::Answered(error)));
+            OutputEvent::InputClosed => {
                 close_input(&mut stop);
+                continue;
             }
+            OutputEvent::Complete => Ok(()),
+            OutputEvent::Error(error) => Err(Failure::Answered(error)),
             _ => return carrying(InvocationError::frame_protocol()),
-        }
+        };
+        // The first terminal frame is the invocation's result. What arrives
+        // after it, a failure to carry the rest included, does not belong to
+        // the invocation. ob waits for the carrying call's next event, so a
+        // delegate that ends there is not cut off.
+        close_input(&mut stop);
+        while let Some(OutputEvent::InputClosed) = wire.next().await {}
+        return result;
     }
     carrying(InvocationError::transport_closed())
 }
