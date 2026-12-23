@@ -860,6 +860,17 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     Err(refused())
 }
 
+/// This ob, if the host registered it as the tool of the call's source.
+pub(crate) fn itself() -> Option<crate::programs::Itself> {
+    let itself = INVOKE_DEADLINE.try_with(|deadline| deadline.itself.borrow().clone());
+    itself.ok().flatten()
+}
+
+/// Whether the attempt's run is delivered in memory, with no program to stop.
+pub(crate) fn runs_inside(inside: bool) {
+    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.inside.set(inside));
+}
+
 /// A synchronous store operation inside invoke shares the call's clock.
 pub(super) fn lock_time_left() -> Result<Option<Duration>> {
     INVOKE_DEADLINE
@@ -953,6 +964,10 @@ struct Deadline {
     kind: RefCell<Option<String>>,
     /// The call runs a program instead of sending something.
     runs: Cell<bool>,
+    /// This ob, if the host registered it as the tool of the binding's source.
+    itself: RefCell<Option<crate::programs::Itself>>,
+    /// The program is this ob, and it runs in memory.
+    inside: Cell<bool>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // The outer deadline checks other bindings only if it can offer another call.
     selected: Cell<Option<(Binding, Rc<Registry>)>>,
@@ -1023,10 +1038,13 @@ impl Deadline {
     /// How far ob stopped a program that it had started.
     fn describe_stop(&self, error: &mut Error) {
         if self.runs.get() && self.dispatches.any() {
-            error.details.push(
-                "ob stopped the program and its process group. Something the program started separately may still run"
-                    .into(),
-            );
+            let stopped = match self.inside.get() {
+                true => "The command ran inside this ob, which waited until it had ended",
+                false => {
+                    "ob stopped the program and its process group. Something the program started separately may still run"
+                }
+            };
+            error.details.push(stopped.into());
         }
     }
 
@@ -1087,6 +1105,8 @@ impl Deadline {
             answered: RefCell::default(),
             kind: RefCell::default(),
             runs: Cell::default(),
+            itself: RefCell::default(),
+            inside: Cell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
             emitted: Cell::new(false),
@@ -1418,6 +1438,8 @@ async fn select<'a, 'ctx: 'a>(
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
+    let itself = crate::programs::registered(opts.doc, &binding.source_key());
+    deadline.itself.replace(itself);
     Ok(Call {
         opts,
         operation: op.key().to_owned(),

@@ -1,9 +1,54 @@
-//! How ob runs the local tools that a call names: as programs on this computer.
-use crate::{kinds, service, text};
-use ob_tool::{Deliver, Limits, NotStarted, Outcome, Process, Run, Start};
-use std::{cell::Cell, env, path::PathBuf};
+//! How ob runs the local tools that a call names: as programs on this computer,
+//! or inside itself where the tool is this ob by the host's own word.
+use crate::{kinds, run, service, text};
+use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start};
+use std::{cell::Cell, env, io, path::PathBuf};
 
 pub(crate) struct Local;
+
+/// This ob as the tool of a source, and how a run reaches it.
+#[derive(Clone, Debug)]
+pub(crate) struct Itself {
+    /// The program file of this ob, which a process is started from and which a
+    /// person is shown either way.
+    pub file: PathBuf,
+    pub in_memory: bool,
+}
+
+/// What the host registered as this ob: the tool of source `source` of the
+/// document `obi`, by the name that the person or the host gave it. Only the
+/// host's own record may say so. The tool's name, a file and what the document
+/// holds say nothing about it.
+#[cfg(not(all(unix, test)))]
+pub(crate) fn registered(_obi: &str, _source: &str) -> Option<Itself> {
+    None
+}
+#[cfg(all(unix, test))]
+pub(crate) use crate::loopback::registered;
+
+/// Turns the tool into a program file if it is this ob, and says whether ob may
+/// run it inside itself. A program file that the caller names is the tool.
+fn settle(mut run: Run) -> (Run, bool) {
+    match service::itself() {
+        Some(itself) if run.tool.program.is_none() => {
+            run.tool.program = Some(itself.file);
+            (run, itself.in_memory)
+        }
+        _ => (run, false),
+    }
+}
+
+/// The commands that [`crate::enter`] takes in memory.
+fn enterable(run: &Run) -> bool {
+    run.words.first().is_some_and(|word| word == "validate")
+}
+
+fn enter(entered: Entered) -> i32 {
+    let args = std::iter::once("ob".to_owned()).chain(entered.words);
+    let input = io::Cursor::new(entered.input.unwrap_or_default());
+    let run = run::Run::given(entered.folder, input, entered.output, entered.messages);
+    crate::enter(args.map(Into::into).collect(), run).into()
+}
 
 fn delivery<A>(allow: A) -> Process<A> {
     Process {
@@ -14,19 +59,31 @@ fn delivery<A>(allow: A) -> Process<A> {
 
 impl kinds::Programs for Local {
     fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {
-        delivery(()).place(run)
+        delivery(()).place(&settle(run.clone()).0)
     }
 }
 
 impl Deliver for Local {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+        let (run, in_memory) = settle(run);
         let starting = Cell::new(None);
         let delivery = delivery(async |start: &Start<'_>| {
             service::allow_program(start).await?;
             starting.set(Some(kinds::program_starting()));
             Ok(())
         });
-        let ended = delivery.deliver(run, limits).await;
+        let memory = Memory {
+            program: delivery,
+            enter,
+        };
+        // Chosen here, before anything starts, and never again for this run.
+        let in_memory = in_memory && enterable(&run) && memory.takes(&run);
+        service::runs_inside(in_memory);
+        let ended = if in_memory {
+            memory.deliver(run, limits).await
+        } else {
+            memory.program.deliver(run, limits).await
+        };
         if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
             take_back();
         }

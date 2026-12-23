@@ -37,7 +37,6 @@ impl Run {
     /// that the reader left, and the run goes on to its answer, as a process
     /// does. Between two writes nothing stops a run, and a failed write to
     /// `stderr` changes nothing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no command calls ob yet"))]
     pub(crate) fn given(
         folder: PathBuf,
         stdin: impl Read + 'static,

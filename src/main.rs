@@ -18,6 +18,9 @@ use openbindings_cli::{document_limits, kinds};
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;
+#[cfg(all(unix, test))]
+#[path = "../tests/support/loopback.rs"]
+mod loopback;
 mod names;
 mod native;
 mod network;
@@ -341,6 +344,8 @@ fn enter(args: Vec<OsString>, run: Run) -> u8 {
         run.is_process() || args.get(1).is_some_and(|word| word == "validate"),
         "only ob validate can be entered in memory"
     );
+    #[cfg(all(unix, test))]
+    loopback::entered(&args, &run);
     let run = Rc::new(run);
     let failure = match command(args, &run) {
         Ok(code) => match run.finish() {
