@@ -85,7 +85,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         }))
         .with_plan(Rc::new(move |request, input| {
             let planned = plan.plan(request, input);
-            planned.map_err(|(error, said)| (error, explanation(&said)))
+            planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
         }))
         .with_explanation(Rc::new(move |end, _| match end {
             CallEnd::Invocation { control, .. } => {

@@ -87,7 +87,7 @@ type Plan = Rc<
     dyn Fn(
         &BindingRequest,
         &[JsonValue],
-    ) -> std::result::Result<super::Planned, (InvocationError, Explanation)>,
+    ) -> std::result::Result<super::Planned, Box<(InvocationError, Explanation)>>,
 >;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
@@ -913,7 +913,7 @@ impl Provider {
         &self,
         request: &BindingRequest,
         input: &[JsonValue],
-    ) -> Option<std::result::Result<super::Planned, (InvocationError, Explanation)>> {
+    ) -> Option<std::result::Result<super::Planned, Box<(InvocationError, Explanation)>>> {
         self.plan.as_ref().map(|plan| plan(request, input))
     }
 

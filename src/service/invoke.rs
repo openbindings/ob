@@ -3111,7 +3111,10 @@ impl Call<'_> {
         let mut request = BindingRequest::new(self.binding.document().clone(), self.binding.key());
         request.context = context.cloned();
         let planned = self.provider.plan(&request, &values).transpose();
-        planned.map_err(|(error, why)| terminal(&error, true, false, self, None, Some(&why)))
+        planned.map_err(|refused| {
+            let (error, why) = *refused;
+            terminal(&error, true, false, self, None, Some(&why))
+        })
     }
 
     async fn show_prediction(

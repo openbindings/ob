@@ -605,6 +605,7 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
         .env("TMPDIR", d.dir.path())
         .env(task_fixture::KIND_ENV, d.kind)
         .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
+        .env("OB_SERVICE_FIXTURE_HTTP", "1")
         .output()
         .unwrap();
     Run::from_output(out)
