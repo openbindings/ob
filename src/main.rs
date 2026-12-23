@@ -51,6 +51,7 @@ mod warnings;
 use clap::error::ErrorKind;
 use command_id::CommandId;
 use exit::Status;
+use install::applications::run::Words;
 use std::{
     borrow::Cow,
     io::{self, IsTerminal, Write},
@@ -337,14 +338,25 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
-    let args = syntax::end_of_help_options(args);
+    let mut command = commands::root();
+    let args = match install::applications::run::words(&command, args) {
+        Words::Ob(args) => syntax::end_of_help_options(args),
+        Words::Page(page) => return print(page),
+        Words::Refused { usage, invoke } => {
+            let (json, frames) = syntax::invoke_usage_options(&command, &invoke);
+            return if json || frames {
+                service::invoke_usage(usage, frames, json)
+            } else {
+                usage_error(usage)
+            };
+        }
+    };
     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
     let words: Vec<_> = args
         .iter()
         .skip(1)
         .map(|arg| arg.to_string_lossy())
         .collect();
-    let mut command = commands::root();
     let (json_usage, frames_usage) = syntax::invoke_usage_options(&command, &words);
     let (source_json, source_quiet) = syntax::source_usage_options(&command, &words);
     let usage_error = |usage, source| {

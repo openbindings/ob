@@ -1,8 +1,11 @@
 //! Applications registered with this ob: what `app:<name>` means wherever a
 //! command takes an OBI, and the `ob runtime` commands.
 pub(super) mod commands;
+mod exposure;
 mod names;
+mod paths;
 mod registration;
+pub(crate) mod run;
 mod store;
 
 use super::folder::Unreadable;
@@ -40,9 +43,9 @@ fn trouble(message: String) -> Problem {
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
     let (store, name) = found(argument)?;
-    let (registration, bytes) =
+    let (facts, bytes) =
         (store.document(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
-    Ok((bytes, registration.origin))
+    Ok((bytes, facts.registration.origin))
 }
 
 /// The context store's key for an `app:` argument.
@@ -51,8 +54,8 @@ pub(crate) fn key(argument: &str) -> Result<String> {
         return Ok(argument.to_owned());
     }
     let (store, name) = found(argument)?;
-    let registration = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
-    Ok(key_of(&registration))
+    let facts = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
+    Ok(key_of(&facts.registration))
 }
 fn key_of(registration: &Registration) -> String {
     format!("{PREFIX}{ID}{}", registration.id)
@@ -83,11 +86,10 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
         return Ok(None);
     };
     let mut unread = false;
-    let names = store.names(|_| ()).map_err(|_| ())?;
-    for name in names {
-        match store.facts(&name) {
-            Ok(registration) if registration.id == id => return Ok(Some((store, name))),
-            Ok(_) | Err(Unreadable::Missing) => {}
+    for (name, facts) in store.all(|_| ()).map_err(|_| ())? {
+        match facts {
+            Ok(facts) if facts.registration.id == id => return Ok(Some((store, name))),
+            Ok(_) => {}
             Err(_) => unread = true,
         }
     }

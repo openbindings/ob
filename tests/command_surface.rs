@@ -1209,14 +1209,17 @@ fn only_the_runs_warnings_write_a_warning_line() {
     }
 }
 
-/// ob's code but for its tests, its own crates' included: each file's path
+/// ob's code, its own crates' included, but for tests and the example programs,
+/// which are no part of ob: each file's path
 /// under src or, for a crate's, under the repository, and its text.
 fn code() -> Vec<(std::path::PathBuf, String)> {
     fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.is_dir() && !path.ends_with("tests") {
-                sources(&path, found);
+            if path.is_dir() {
+                if !path.ends_with("tests") && !path.ends_with("examples") {
+                    sources(&path, found);
+                }
             } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tests.rs") {
                 found.push(path);
             }

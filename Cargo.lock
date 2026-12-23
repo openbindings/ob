@@ -1207,6 +1207,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "ob-compat",
+ "ob-expose",
  "ob-validate",
  "openbindings",
  "openbindings-context",
