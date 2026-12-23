@@ -365,11 +365,12 @@ using binding listTasks.api
 `--check` exits 1 when the source would change and 0 when it would not. A pull
 adds new entries. It does not update or delete existing ones unless you pass
 `--apply` or `--prune`, and it exits 0 either way. If a path in the description
-moved, its operation cannot be called until you run `ob source pull` with
-`--apply`. `ob source pull tasks.obi.json --check` exits 1 while anything is
-left to update, and `ob help pulling-sources` describes the rest. Replacing a
-changed source also removes the credentials stored for it, and `ob` says so.
-Add `--keep-context` to keep them.
+moved, its operation cannot be called until the binding has the new path.
+`--apply` changes it if the operation kept its `operationId`. Otherwise, change
+it yourself in the binding's `data`. `ob source pull tasks.obi.json --check`
+exits 1 while anything is left to update, and `ob help pulling-sources`
+describes the rest. Replacing a changed source also removes the credentials
+stored for it, and `ob` says so. Add `--keep-context` to keep them.
 
 ## Use your own description
 

@@ -176,6 +176,10 @@ descriptions and transforms. The specification's [migration
 page](https://github.com/openbindings/spec/blob/7f9d9b6980325d4ad90e7696ff857af7a2d15cf2/MIGRATING-0.1-TO-0.2.md#from-01)
 maps each 0.1 field to its 0.2 form.
 
+If you write a transform as a JSONata expression, `ob source pull --check` exits
+4 every time, because `ob` cannot judge the expression. Check that binding
+yourself when the API changes.
+
 ## 5. Compare the operations
 
 ```console
@@ -306,7 +310,7 @@ Replacing a changed description removes the stored credential, unless you add
 | `ob operation add`, `rename` or `remove`, `ob source remove` | Edit the file, then `ob validate x.json` |
 | `ob validate x.json --strict` | `ob validate x.json`, which has no `--strict` or `--skip-roles` |
 | `ob compat target.json candidate.json` | `ob compat candidate.json target.json`. **The order is reversed.** |
-| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all`. Add `--dry-run` to look first. |
+| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all` or `--yes`. Add `--dry-run` to look first. |
 | `ob diff a.json b.json` | `git diff`, or `ob compat` for what matters to callers |
 | `ob fetch <url>` | `ob show <url> -F json > x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |
@@ -321,23 +325,37 @@ error. It gets the answer to the opposite question.
 ### Replace `ob sync`
 
 ```sh
-ob source add x.json api --from api.json --replace
-ob source pull x.json api --apply
-ob source pull x.json --check
+ob source add x.json api --from api.json --replace &&
+  ob source pull x.json api --apply &&
+  ob source pull x.json --check
 ```
 
-Run all three.
+Keep the `&&`. Without it, a script can exit 0 when `api.json` is missing.
 
-1. The first takes in the new description. If a path moved, calls to that
-   operation are refused until the second command has run. Adding `--pull` here
-   is not enough. That brings in new operations but updates no existing one,
-   and it still exits 0. If you have stored credentials, add `--keep-context`.
+1. The first command takes in the new description. If you have stored
+   credentials, add `--keep-context`. Adding `--pull` here does not replace the
+   second command. It updates no existing operation and still exits 0.
 2. The second adds new operations and updates existing ones, even where that can
    break a caller. Run it with `--dry-run` first to see the change.
-3. The third exits 1 if anything is left, and names it. The second command
-   exits 0 and leaves two things for you to decide. An output change that breaks
-   callers has to be accepted by name, such as `--apply=schemas/Task`. The
-   binding of an operation the API no longer has is removed with `--prune`.
+3. The third exits 1 if anything is left, and names it. Stop there and have
+   someone look.
+
+What to do with an entry that is left:
+
+- **An output change that breaks callers.** Accept it with `ob source pull x.json
+  api --apply=schemas/Task`, using the entry's own name.
+- **An operation it cannot find.** Calls to it are refused. First check whether
+  the API moved or renamed it. Without an unchanged `operationId`, a move looks
+  like one removal and one addition. If it moved, change the path in that
+  binding's `data`, and delete the second copy of the operation and its binding
+  that `--apply` added. Only if it is really gone, run `ob source pull x.json api
+  --prune`.
+
+Then run the third command again.
+
+Read the output even when the exit status is 0. If you wrote an operation by
+hand and the API offers one with the same name and other schemas, `ob` prints a
+conflict and leaves the API's version out, but does not exit 1 for it.
 
 ### Check exit statuses
 
