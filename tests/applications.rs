@@ -40,6 +40,12 @@ fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
     facts["id"].as_str().unwrap().to_owned()
 }
 
+/// Puts a record beside another one, as closed to other users as that is.
+fn beside(work: &Work, from: &str, name: &str, text: &str) {
+    fs::copy(work.record(from), work.record(name)).unwrap();
+    fs::write(work.record(name), text).unwrap();
+}
+
 struct Work(tempfile::TempDir);
 impl Work {
     fn new() -> Self {
@@ -466,7 +472,7 @@ fn a_record_that_was_changed_uses_no_sign_in() {
     let copy = whole.replacen(r#""name":"tasks""#, r#""name":"copy""#, 1);
     assert_ne!(copy, whole);
     for fits in [false, true] {
-        fs::write(work.record("copy"), &copy).unwrap();
+        beside(&work, "tasks", "copy", &copy);
         if fits {
             rewrite(&work, "copy", |_| {});
             for name in ["app:tasks", "app:copy"] {
@@ -474,7 +480,11 @@ fn a_record_that_was_changed_uses_no_sign_in() {
                 assert!(run.err.contains("have the same ID"), "{run:?}");
             }
         } else {
-            call("app:copy", 2);
+            let run = call("app:copy", 2);
+            assert!(
+                (run.err).contains("copy.obi is not a valid registration record"),
+                "{run:?}"
+            );
             call("app:tasks", 0);
         }
         let removed = work.run(&["runtime", "remove", "copy"], 0);
