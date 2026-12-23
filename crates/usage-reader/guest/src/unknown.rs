@@ -268,6 +268,14 @@ fn reach(
     word: String,
     unknown: &mut Unknown,
 ) -> Result<(), Refusal> {
+    // A node that was taken out itself is an unknown word, and stands for all that is in it.
+    let blank = |n: &&KdlNode| {
+        let span = n.span();
+        text[span.offset()..][..span.len()].trim().is_empty()
+    };
+    if around.iter().any(blank) {
+        return Ok(());
+    }
     let is = |name: &'static str| move |n: &&&KdlNode| n.name().value() == name;
     let mut part = None;
     for (at, node) in around.iter().enumerate().rev() {

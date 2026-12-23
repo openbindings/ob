@@ -554,6 +554,20 @@ fn an_unknown_word_where_the_kind_does_not_look_changes_nothing() {
 }
 
 #[test]
+fn a_word_in_an_unknown_node_reaches_what_that_node_reaches() {
+    let declared = "flagset \"s\" { flag \"--s\" glow=1; }";
+    let unknown = "config { prop \"p\" { flag \"--n\" glow=1 global=#true; }; }";
+    for (first, second) in [(declared, unknown), (unknown, declared)] {
+        let cli = cli(&format!(
+            "bin \"x\"; {first}; {second}; cmd \"a\" {{ use \"s\"; cmd \"b\"; }}"
+        ));
+        assert!(cli.unknown_setting);
+        let refused = |path: &[&str]| command(&cli, path).refusal.is_some();
+        assert!(!refused(&[]) && refused(&["a"]) && !refused(&["a", "b"]));
+    }
+}
+
+#[test]
 fn several_values_of_a_default_are_not_unknown_words() {
     let cli = cli("bin \"x\"\narg \"<a>...\" { default { \"glow\"; include }; }\n");
     assert_eq!(command(&cli, &[]).args[0].default, ["glow", "include"]);

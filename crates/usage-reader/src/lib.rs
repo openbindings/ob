@@ -26,7 +26,7 @@ static MODULE: &[u8] = include_bytes!("guest.wasm");
 
 /// The longest file: twice the longest known, which describes mise in 256 KB.
 const FILE_BYTES: usize = 512 << 10;
-/// Steps of the interpreter. The mise file takes 1.7 billion.
+/// Steps of the interpreter. The mise file takes 1.3 billion.
 const WORK: u64 = 4_000_000_000;
 /// The mise file takes 10 MiB.
 const MEMORY_BYTES: usize = 32 << 20;
