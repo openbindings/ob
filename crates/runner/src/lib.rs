@@ -37,6 +37,9 @@ pub struct Program<'a> {
     pub folder: &'a Path,
     /// All the variables it sees. `None` gives it this process's own.
     pub environment: Option<&'a [(String, String)]>,
+    /// One variable more, a name and a value. It takes the place of any other
+    /// of its name.
+    pub mark: Option<(&'a str, &'a str)>,
 }
 
 #[derive(Clone, Copy, Debug)]

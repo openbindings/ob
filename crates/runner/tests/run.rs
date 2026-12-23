@@ -94,6 +94,7 @@ async fn probe(
         stdin: Some(stdin),
         folder: folder.path(),
         environment: None,
+        mark: None,
     };
     run(&program, &limits).await
 }
@@ -229,6 +230,7 @@ fn no_input_is_not_an_empty_input() {
                 stdin,
                 folder: folder.path(),
                 environment: None,
+                mark: None,
             };
             let ended = run(&program, &Limits::default()).await.unwrap();
             assert_eq!(ended.stdout, expected.as_bytes());
@@ -246,10 +248,23 @@ fn a_given_environment_is_all_the_program_sees() {
         let mut own: Vec<_> = std::env::vars_os().collect();
         // macOS takes these away from its own programs.
         own.retain(|(name, _)| !name.to_string_lossy().starts_with("DYLD_"));
-        for (environment, expected) in [
-            (Some(&given[..]), b"EMPTY=\0ONLY=this = one\0".to_vec()),
-            (Some(&[][..]), Vec::new()),
-            (None, listed(own)),
+        let mut marked = own.clone();
+        marked.push(("EMPTY".into(), "mark".into()));
+        for (environment, mark, expected) in [
+            (
+                Some(&given[..]),
+                None,
+                b"EMPTY=\0ONLY=this = one\0".to_vec(),
+            ),
+            (Some(&[][..]), None, Vec::new()),
+            (None, None, listed(own)),
+            // In the place of one that was given, and beside the program's own.
+            (
+                Some(&given[..]),
+                Some(("EMPTY", "mark")),
+                b"EMPTY=mark\0ONLY=this = one\0".to_vec(),
+            ),
+            (None, Some(("EMPTY", "mark")), listed(marked)),
         ] {
             let program = Program {
                 file: Path::new("/usr/bin/env"),
@@ -257,6 +272,7 @@ fn a_given_environment_is_all_the_program_sees() {
                 stdin: None,
                 folder: folder.path(),
                 environment,
+                mark,
             };
             let ended = run(&program, &Limits::default()).await.unwrap();
             let mut seen: Vec<_> = ended.stdout.split_inclusive(|&byte| byte == 0).collect();
@@ -402,6 +418,7 @@ fn what_cannot_start_says_so() {
             stdin: Some(b"input"),
             folder,
             environment: None,
+            mark: None,
         };
         match run(&program, &Limits::default()).await {
             Err(Failure::NotStarted(why)) => why,
@@ -476,6 +493,7 @@ async fn sh(folder: &Folder, script: &str, limits: &Limits) -> Result<Ended, Fai
         stdin: None,
         folder: folder.path(),
         environment: None,
+        mark: None,
     };
     run(&program, limits).await
 }
@@ -500,6 +518,7 @@ fn a_file_that_is_no_program_is_refused() {
                 stdin: None,
                 folder: folder.path(),
                 environment: None,
+                mark: None,
             };
             let result = run(&program, &Limits::default()).await;
             assert!(
@@ -515,6 +534,7 @@ fn a_file_that_is_no_program_is_refused() {
             stdin: None,
             folder: folder.path(),
             environment: Some(&[("X".into(), "x".into())]),
+            mark: None,
         };
         let ended = run(&program, &Limits::default()).await.unwrap();
         let script = format!("{}|a b|x\n", program.file.display());
@@ -535,6 +555,7 @@ fn a_folder_this_user_may_not_enter_is_to_blame() {
             stdin: None,
             folder: &closed,
             environment: None,
+            mark: None,
         };
         let result = run(&program, &Limits::default()).await;
         assert!(

@@ -26,6 +26,9 @@ impl promises::Bench for Programs {
     fn tool(&self) -> Tool {
         self.0.clone()
     }
+    fn adds(&self) -> Option<(String, String)> {
+        Some((ob_tool::DEPTH.into(), "1".into()))
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

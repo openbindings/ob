@@ -400,6 +400,8 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
         let given: BTreeSet<_> = environment
             .iter()
             .map(|(n, v)| format!("{n}={v}"))
+            // The count of the programs around it, which ob adds.
+            .chain([format!("{}=1", ob_tool::DEPTH)])
             .collect();
         let seen: BTreeSet<_> = saw("variables").split('\0').map(str::to_owned).collect();
         same("variables", given == seen)?;

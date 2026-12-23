@@ -1,6 +1,7 @@
 use crate::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tail};
 use ob_runner::{Cause, Failure, NotFound, Program};
 use std::{
+    cell::Cell,
     env,
     ffi::OsString,
     io,
@@ -30,8 +31,34 @@ pub struct Start<'a> {
     pub environment: Option<&'a [(String, String)]>,
 }
 
+/// The variable that a process gets beside those of its run: how many runs it
+/// is inside, itself included. A host reads it from its own surroundings, so a
+/// host that is started again by its own tool finds out, and calls in a circle
+/// come to an end. A program that clears it starts the count again.
+pub const DEPTH: &str = "OB_PROGRAM_DEPTH";
+/// How deep a run may be inside others.
+const DEEPEST: usize = 8;
+thread_local! {
+    /// The runs in this process that this thread is inside.
+    pub(crate) static INSIDE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How deep a run of `name` started here would be, unless that is too deep.
+pub(crate) fn depth(name: &str) -> Result<usize, NotStarted> {
+    let around = env::var(DEPTH).ok().and_then(|depth| depth.parse().ok());
+    let depth = around.unwrap_or(0_usize).saturating_add(INSIDE.get());
+    if depth >= DEEPEST {
+        return Err(failed(
+            name,
+            &format!("this call is already inside {depth} others, so they may go in a circle"),
+        ));
+    }
+    Ok(depth + 1)
+}
+
 impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+        let depth = depth(&run.tool.name)?.to_string();
         let (file, folder) = self.settle(&run).await?;
         let program = Program {
             file: &file,
@@ -39,6 +66,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
             stdin: run.input.as_deref(),
             folder: &folder,
             environment: run.environment.as_deref(),
+            mark: Some((DEPTH, &depth)),
         };
         let limits = ob_runner::Limits {
             stdout: limits.output,

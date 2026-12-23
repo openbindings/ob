@@ -14,6 +14,10 @@ pub trait Bench {
         self.asking(async |_: &Start<'_>| Ok(()))
     }
     fn tool(&self) -> Tool;
+    /// The variable that the delivery gives beside those of the run.
+    fn adds(&self) -> Option<(String, String)> {
+        None
+    }
 }
 
 /// Every promise in turn. Needs a tokio runtime with its I/O and time drivers.
@@ -110,7 +114,9 @@ async fn the_tool_gets_exactly_the_run(bench: &impl Bench) {
                 };
                 assert_eq!(ended.status, Status::Exit(0));
                 let folder_seen = folder.unwrap_or(&own_folder).display();
-                let environment_seen = environment.unwrap_or(&own_environment);
+                let mut environment_seen = environment.unwrap_or(&own_environment).clone();
+                environment_seen.extend(bench.adds());
+                environment_seen.sort_unstable();
                 let expected =
                     format!("{words:?}\n{input:?}\nfalse\n{folder_seen}\n{environment_seen:?}");
                 let saw = fs::read_to_string(record.path().join("saw")).unwrap();

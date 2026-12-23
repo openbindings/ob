@@ -217,6 +217,39 @@ fn an_obi_from_a_file_or_a_pipe_runs_its_program_once_without_a_question() {
     desk.run(&yes).is(0, "\"added\"\n", using);
 }
 
+/// A tool that calls ob for its own operation comes to an end: ob counts the
+/// programs around a call, also where the call gives all of the variables.
+#[test]
+fn calls_in_a_circle_come_to_an_end() {
+    let desk = Desk::new();
+    let path = format!("{}:/usr/bin:/bin", desk.path("").display());
+    let all = json!({"environment": {"PATH": path, "OB_CONFIG_DIR": desk.path("config")}});
+    desk.write("all.json", &all.to_string());
+    for context in ["", " --context @all.json"] {
+        let _ = fs::remove_file(desk.path("starts"));
+        let again = format!(
+            "#!/bin/sh\ncd '{}'\necho $OB_PROGRAM_DEPTH >> starts\nexec '{}' invoke notes.obi.json addNote --input '{NOTE}'{context} 2>> said\n",
+            desk.path("").display(),
+            env!("CARGO_BIN_EXE_ob"),
+        );
+        desk.write("notes", &again);
+        let ended = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", NOTE]);
+        assert_ne!(ended.code, Some(0), "{ended:?}");
+        assert_eq!(desk.read("starts"), "1\n2\n3\n4\n5\n6\n7\n8\n");
+        let refusal =
+            "notes did not start: this call is already inside 8 others, so they may go in a circle";
+        assert!(desk.read("said").contains(refusal), "{ended:?}");
+        fs::remove_file(desk.path("said")).unwrap();
+    }
+    // The refusal itself: nothing started, and it says so.
+    let _ = fs::remove_file(desk.path("starts"));
+    let mut deep = desk.ob(&["invoke", "notes.obi.json", "addNote", "--input", NOTE]);
+    let refused = End::of(deep.env("OB_PROGRAM_DEPTH", "8").output().unwrap());
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(refused.err.contains("ERR_REFUSED"), "{refused:?}");
+    assert_eq!(desk.starts(), 0);
+}
+
 /// A registered copy is asked about as its original is, whatever its name and
 /// path, and one that a call registered is asked about too.
 #[test]

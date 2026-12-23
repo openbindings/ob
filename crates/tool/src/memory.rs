@@ -1,9 +1,8 @@
 use crate::{
     Deliver, Limits, NotStarted, NotWhole, Outcome, Process, Run, Start, Status, Tail,
-    process::failed,
+    process::{INSIDE, depth, failed},
 };
 use std::{
-    cell::Cell,
     io::{self, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
@@ -34,12 +33,6 @@ pub struct Entered {
     pub messages: Messages,
 }
 
-/// How deep a run in memory may be inside others.
-const DEPTH: usize = 8;
-thread_local! {
-    static INSIDE: Cell<usize> = const { Cell::new(0) };
-}
-
 impl<A, E> Memory<A, E> {
     /// Whether this delivery can carry `run` without a difference. The
     /// variables of a process are the same for all of its threads, and a folder
@@ -61,10 +54,8 @@ where
         if !self.takes(&run) {
             return Err(failed(name, "it needs a process with these surroundings"));
         }
-        let depth = INSIDE.get() + 1;
-        if depth > DEPTH {
-            return Err(failed(name, "ob is already inside itself too often"));
-        }
+        depth(name)?;
+        let inside = INSIDE.get() + 1;
         let (_, folder) = self.program.settle(&run).await?;
         let Run {
             tool, words, input, ..
@@ -84,7 +75,7 @@ where
         let enter = self.enter.clone();
         // The stack of a main thread. One that overflows ends the whole process.
         let thread = thread::Builder::new().stack_size(8 << 20).spawn(move || {
-            INSIDE.set(depth);
+            INSIDE.set(inside);
             // A program that panics exits with 101.
             let status = catch_unwind(AssertUnwindSafe(|| enter(entered)));
             let _ = done.send(status.unwrap_or(101));

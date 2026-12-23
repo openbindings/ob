@@ -251,17 +251,18 @@ impl Image {
         let variable = |(name, value): (OsString, OsString)| {
             CString::new([name.into_vec(), value.into_vec()].join(&b'='))
         };
-        match program.environment {
-            None => {
-                for one in env::vars_os() {
-                    texts.push(variable(one)?);
-                }
-            }
-            Some(given) => {
-                for (name, value) in given {
-                    texts.push(variable((name.into(), value.into()))?);
-                }
-            }
+        let given: Vec<(OsString, OsString)> = match program.environment {
+            None => env::vars_os().collect(),
+            Some(given) => (given.iter())
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        };
+        let marked = |name: &OsString| program.mark.is_some_and(|(mark, _)| name == mark);
+        for one in given.into_iter().filter(|(name, _)| !marked(name)) {
+            texts.push(variable(one)?);
+        }
+        if let Some((name, value)) = program.mark {
+            texts.push(variable((name.into(), value.into()))?);
         }
         let list = |texts: &[CString]| {
             let texts = texts.iter().map(|text| text.as_ptr());
@@ -401,6 +402,7 @@ mod tests {
                     stdin: None,
                     folder: folder.path(),
                     environment: None,
+                    mark: None,
                 };
                 let mut runtime = tokio::runtime::Builder::new_current_thread();
                 let runtime = runtime.enable_all().build().unwrap();
@@ -425,6 +427,7 @@ mod tests {
             stdin: None,
             folder: folder.path(),
             environment: None,
+            mark: None,
         };
         let running = Running::start(&program, Limits::default().stop).unwrap();
         process::waitpid(Some(pid(&running.child)), process::WaitOptions::empty()).unwrap();
