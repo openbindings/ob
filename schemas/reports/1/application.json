@@ -61,6 +61,14 @@
             "name": {
               "type": "string"
             },
+            "distribution": {
+              "description": "For one that came inside ob, which build of ob that was.",
+              "type": "string"
+            },
+            "current": {
+              "description": "For one that came inside ob, whether this ob comes with the same document.",
+              "type": "boolean"
+            },
             "servedBy": {
               "description": "For a URL, the one that answered, where a redirect led to another. It has no credentials, query or fragment.",
               "type": "string"
