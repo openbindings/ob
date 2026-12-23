@@ -15,7 +15,8 @@ commands on this page. Build 0.2 from source instead. You need Git, Python 3.9
 or later for the practice service, and [Rust installed through
 rustup](https://www.rust-lang.org/tools/install). The checkout pins the Rust
 version, and rustup fetches that version on the first build. The first build
-also downloads the dependencies.
+also downloads the dependencies. A bare Linux system needs a C compiler as
+well, such as the one in the `build-essential` package on Debian and Ubuntu.
 
 ```sh
 git clone https://github.com/openbindings/ob.git
@@ -110,6 +111,9 @@ service. It listens only on your own machine, at port 4010.
 python3 tasks_service.py
 ```
 
+If it says that port 4010 is in use, stop the program that is using it. An
+earlier copy of the service is the usual cause.
+
 Back in the first terminal, start a document and add the service's
 description to it.
 
@@ -137,8 +141,10 @@ api   local.openapi-3.1.r3   read in full
 added 4 operations, 1 schema and 4 bindings
 ```
 
-The report names everything it added. An item it left out would be listed as
-omitted, with the reason. Check the result, and see it as a whole:
+The report names everything it added. A binding connects an operation to the
+part of a source that carries it out, here one HTTP request. An item it left
+out would be listed as omitted, with the reason. Check the result, and see it as
+a whole:
 
 ```console
 $ ob validate tasks.obi.json --kinds
@@ -249,7 +255,17 @@ $ cat response.json
 {"id":"t_3","title":"Oil the hinge"}
 ```
 
-A failed output check cannot undo the request that was already sent.
+A failed output check cannot undo the request that was already sent. Without
+the input check, a bad value goes to the service, and the service has to refuse
+it:
+
+```console
+$ ob invoke tasks.obi.json createTask --input '{"payload":{}}'
+using binding createTask.api
+sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+error: POST /tasks: http://127.0.0.1:4010 answered with status 400: The final status 400 is not a 2xx (OA31-117). The service's response content may explain the status; the call did not succeed (openbindings.openapi.status)
+  content: {"error": "send a JSON object with a title"}
+```
 
 ### Call an operation that needs sign-in
 
@@ -334,9 +350,24 @@ api   local.openapi-3.1.r3   read in full
 added 1 operation and 1 binding
 ```
 
+The practice service already has this operation, so you can call it. It returns
+no content.
+
+```console
+$ ob invoke tasks.obi.json deleteTask --input '{"id":"t_1"}'
+using binding deleteTask.api
+sending DELETE to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+$ ob invoke tasks.obi.json listTasks
+using binding listTasks.api
+[{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"}]
+```
+
 `--check` exits 1 when the source would change and 0 when it would not. A pull
-adds new entries. It does not overwrite or delete existing ones unless you pass
-`--apply` or `--prune`. `ob help pulling-sources` describes both. Replacing a
+adds new entries. It does not update or delete existing ones unless you pass
+`--apply` or `--prune`, and it exits 0 either way. If a path in the description
+moved, its operation cannot be called until you run `ob source pull` with
+`--apply`. `ob source pull tasks.obi.json --check` exits 1 while anything is
+left to update, and `ob help pulling-sources` describes the rest. Replacing a
 changed source also removes the credentials stored for it, and `ob` says so.
 Add `--keep-context` to keep them.
 

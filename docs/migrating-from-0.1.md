@@ -23,7 +23,8 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 | Interface documents written as YAML | Interface documents must be JSON. API descriptions can still be YAML. |
 
 If a row you depend on has no equivalent, stay on 0.1 for that work. The two
-versions can run side by side.
+versions can run side by side, if you [keep their files
+apart](#2-build-02-and-keep-its-files-apart).
 
 ## What 0.1 left on your machine
 
@@ -46,12 +47,12 @@ cp "$(command -v ob)" ~/bin/ob-0.1
 export PATH="$HOME/bin:$PATH"
 ```
 
-ob 0.1 has no version command. The help page tells them apart. This line is
-only in 0.1:
+Check that you saved the right one. 0.1 prints its version with `ob info`,
+which 0.2 does not have.
 
 ```console
-$ ob-0.1 --help | grep codegen
-  codegen     Generate a typed client from an OpenBindings interface
+$ ob-0.1 info | head -n 1
+OpenBindings CLI v0.1.0
 ```
 
 If you no longer have the 0.1 program, the [v0.1.0
@@ -61,12 +62,34 @@ archive.
 
 ## 2. Build 0.2 and keep its files apart
 
+**Never run a 0.1 command that writes on a 0.2 document.** 0.2 refuses 0.1
+documents, but 0.1 does not refuse 0.2 ones. `sync`, `create -o`, `conform`,
+`merge --all`, `operation add`, `rename` and `remove`, and `source add` and
+`remove` each rewrote a 0.2 document in our tests and exited 0. All but `source
+remove` left a file that 0.2 rejects. Plain `ob-0.1 sync` does it too, while
+reporting `0 source(s) synced, 1 skipped`.
+
+To keep the two sets of files apart:
+
+- Put 0.2 documents in a folder of their own, and point 0.1 scripts only at the
+  old one. A script that runs `ob sync` on every JSON file in a folder would
+  damage a 0.2 document there.
+- Call the old program `ob-0.1`. In a new terminal, plain `ob` can be 0.1
+  again. `ob --version` works only in 0.2.
+- Commit or copy a 0.2 document before you change it, so you can restore it. If
+  only `sync` touched it, deleting the `"format": ""` it added to each source
+  repairs it.
+
 Follow [Install](getting-started.md#install) to build 0.2 and put it on your
 `PATH`. Then give 0.2 a folder of its own while you try it.
 
 ```sh
 export OB_CONFIG_DIR="$HOME/ob-0.2-trial"
 ```
+
+This lasts until you close the terminal. Run it again in each new one.
+Otherwise 0.2 uses its normal folder and your system's credential store, and
+does not find what you stored during the trial.
 
 ```console
 $ ob --version
@@ -76,12 +99,16 @@ ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 7f9d9b6)
 The rest of this page uses the practice service from [Getting
 started](getting-started.md#from-an-openapi-description-to-a-call), so you can
 try every step before touching your own project. With `tasks.openapi.json` in
-an empty folder and the service running, these commands make a 0.1 project:
+an empty folder and the service running, these commands make a 0.1 project.
+Without `--yes`, `create` asks several questions first.
 
 ```sh
 ob-0.1 init
-ob-0.1 create tasks.openapi.json -o interface.json
+ob-0.1 create tasks.openapi.json -o interface.json --yes
 ```
+
+The steps below put the new document beside the old one to compare them. They
+run no 0.1 command that writes.
 
 For your own project, skip those two and put your file's name in place of
 `interface.json`.
@@ -266,16 +293,20 @@ Replacing a changed description removes the stored credential, unless you add
 
 | 0.1 | 0.2 |
 | --- | --- |
+| `ob init` | Nothing to set up. In 0.2, `ob init x.json` starts a document and needs the file name. |
+| `ob info` | `ob --version` |
 | `ob create api.json -o x.json` | `ob init x.json`, then `ob source add x.json api --from api.json --pull` |
-| `ob sync x.json` | `ob source add x.json api --from api.json --replace --pull` |
+| `ob sync x.json` | Three commands. See [Replace `ob sync`](#replace-ob-sync). |
 | `ob sync x.json -o y.json --pure` | Not needed. 0.2 adds no `x-ob` fields. |
 | `ob status x.json` | `ob source add x.json api --from api.json --replace --check` for a changed description, and `ob source pull x.json --check` for the document's entries |
+| `ob conflicts x.json` | `ob source pull x.json --check` lists each entry that differs from the source |
 | `ob operation exec x.json op` | `ob invoke x.json op` |
+| `ob binding exec --input <json>` | No equivalent for a binding given as JSON. `ob invoke x.json op --binding <key>` calls through one binding of a document. |
 | `ob operation list`, `ob source list` | `ob show x.json` |
 | `ob operation add`, `rename` or `remove`, `ob source remove` | Edit the file, then `ob validate x.json` |
 | `ob validate x.json --strict` | `ob validate x.json`, which has no `--strict` or `--skip-roles` |
 | `ob compat target.json candidate.json` | `ob compat candidate.json target.json`. **The order is reversed.** |
-| `ob merge target.json source.json` | `ob merge target.json source.json`, with different options |
+| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all`. Add `--dry-run` to look first. |
 | `ob diff a.json b.json` | `git diff`, or `ob compat` for what matters to callers |
 | `ob fetch <url>` | `ob show <url> -F json > x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |
@@ -284,14 +315,43 @@ Replacing a changed description removes the stored credential, unless you add
 | `-o file` on any command | `> file` |
 | `-F yaml` | `-F json`, on commands that have a report |
 
-Check exit statuses too. 0.1 used 1 for most failures and 2
-for some mistakes in a command. In 0.2, 1 is
-a definite no or a failed call, 2 is a mistake in the command or a file it
-cannot read, 3 is a refusal and 4 is no verdict. `ob help exit-codes` has the
-details.
-
 A script that runs `ob compat` with the arguments in the 0.1 order gets no
 error. It gets the answer to the opposite question.
+
+### Replace `ob sync`
+
+```sh
+ob source add x.json api --from api.json --replace
+ob source pull x.json api --apply
+ob source pull x.json --check
+```
+
+Run all three.
+
+1. The first takes in the new description. If a path moved, calls to that
+   operation are refused until the second command has run. Adding `--pull` here
+   is not enough. That brings in new operations but updates no existing one,
+   and it still exits 0. If you have stored credentials, add `--keep-context`.
+2. The second adds new operations and updates existing ones, even where that can
+   break a caller. Run it with `--dry-run` first to see the change.
+3. The third exits 1 if anything is left, and names it. The second command
+   exits 0 and leaves two things for you to decide. An output change that breaks
+   callers has to be accepted by name, such as `--apply=schemas/Task`. The
+   binding of an operation the API no longer has is removed with `--prune`.
+
+### Check exit statuses
+
+0.1 used 1 for most failures and 2 for some mistakes in a command. In 0.2:
+
+| Status | Meaning |
+| --- | --- |
+| 1 | A definite no, or a call that failed |
+| 2 | A mistake in the command, a file it cannot read, or a service it could not reach, so nothing was sent |
+| 3 | A refusal |
+| 4 | No verdict |
+
+A script that tries again when a service is down has to look for 2, where 0.1
+gave 1. `ob help exit-codes` has the details.
 
 ## Go back to 0.1
 
@@ -332,14 +392,13 @@ $ rm -r "$OB_CONFIG_DIR"
 
 If you ran 0.2 without `OB_CONFIG_DIR`, use the same `ob context remove`
 commands, then delete the `ob` folder named under [What 0.1 left on your
-machine](#what-01-left-on-your-machine). The `openbindings` folder beside it
-belongs to 0.1. Leave it.
+machine](#what-01-left-on-your-machine). Leave the `openbindings` folder in the
+same table. It belongs to 0.1, and on macOS it is in a different place.
 
 Two limits on going back:
 
 - Nothing turns a 0.2 document into a 0.1 one. Keep `interface.json` until you
   are sure you no longer need it, and repeat by hand any change you made only
   in the 0.2 document.
-- Do not run 0.1 commands that write on a 0.2 document. 0.1 does not always
-  refuse one. For example, `ob-0.1 merge` can rewrite it in a mixture of both
-  formats.
+- 0.1 damages 0.2 documents. Once plain `ob` means 0.1 again, [keep it away from
+  them](#2-build-02-and-keep-its-files-apart).
