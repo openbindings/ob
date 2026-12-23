@@ -242,6 +242,12 @@ fn holds(list: &[JsonValue], value: &JsonValue) -> bool {
     list.iter().any(|v| v.semantic_eq(value) == Some(true))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every step that this thread has taken, whatever limit it counts towards.
+    pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Reads shapes in one operation's schema environment.
 pub(crate) struct Reader(pub SchemaEnvironment);
 impl Reader {
@@ -259,6 +265,8 @@ impl Reader {
             work = 0;
         }
         *left -= share - work;
+        #[cfg(test)]
+        STEPS.set(STEPS.get() + share - work);
         match shape {
             None if *left == 0 => None,
             None => Some(Shape {

@@ -29,6 +29,8 @@ pub enum Refusal {
         member: String,
         /// The JSON types that the schema admits.
         kinds: Vec<JsonKind>,
+        /// Whether the member is a list, and the value one item of it.
+        many: bool,
     },
     /// The option's value has double quotes around text that is taken without them.
     Quotes(String),
@@ -110,7 +112,9 @@ impl fmt::Display for Refusal {
                 option,
                 member,
                 kinds,
+                many,
             } => {
+                let value = if *many { "[...]" } else { "..." };
                 let mut others = kinds.clone();
                 others.retain(|kind| *kind != JsonKind::String);
                 let others = listed(&others, "");
@@ -121,7 +125,7 @@ impl fmt::Display for Refusal {
                     f,
                     "the value of --{option} can be read as text or as {others}. For the text, \
                      put double quotes inside the word: --{option} '\"...\"'. For {others}, use \
-                     --{above} '{{{member}: ...}}'"
+                     --{above} '{{{member}: {value}}}'"
                 )
             }
             Self::Quotes(name) => write!(

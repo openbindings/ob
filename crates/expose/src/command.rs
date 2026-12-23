@@ -1,4 +1,4 @@
-use crate::names::{folded, members, nameable, plain};
+use crate::names::{folded, inert, members, nameable};
 use crate::shape::{Node, Reader, Shape, Types};
 use crate::value::{Fault, Word, like_an_option};
 use crate::{Candidate, Entry, Input, Members, Opt, Read, Refusal, Takes, spellings};
@@ -7,6 +7,7 @@ use openbindings::{
     PreparationLimits,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// Members in one option's path. A schema that contains itself has no longest path.
 const DEPTH: usize = 32;
@@ -23,11 +24,17 @@ pub struct Command {
 }
 
 /// One place in the input.
-struct Place {
+#[derive(Clone)]
+pub(crate) struct Place {
     node: Node,
     /// The members on the way to it, as options spell them and as the document does.
     name: Vec<String>,
     exact: Vec<String>,
+}
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.exact)
+    }
 }
 impl Place {
     fn below(&self, name: &str, exact: &str, node: Node) -> Self {
@@ -80,6 +87,7 @@ impl Command {
     }
 
     /// What the command takes: at the top of its input, or below the option with this name.
+    /// Each call looks the name up from the top, so do not make one for every option of a list.
     pub fn members(&self, below: Option<&str>) -> Members {
         self.listing(below, &mut { LISTING })
     }
@@ -88,8 +96,15 @@ impl Command {
             None => self.top(),
             Some(name) => self.find(name),
         };
-        let listed = self.input.as_ref().zip(place);
-        listed.map_or_else(Members::default, |(input, place)| list(input, &place, left))
+        place.map_or_else(Members::default, |place| self.list(&place, left))
+    }
+    /// What is below an option that was listed. Unlike a name, it need not be looked up.
+    pub(crate) fn below(&self, option: &Opt, left: &mut usize) -> Members {
+        self.list(&option.place, left)
+    }
+    fn list(&self, place: &Place, left: &mut usize) -> Members {
+        let input = self.input.as_ref();
+        input.map_or_else(Members::default, |input| list(input, place, left))
     }
     fn top(&self) -> Option<Place> {
         Some(Place {
@@ -224,6 +239,14 @@ impl Command {
     /// What can stand in place of the last word after the command's name or path. That word
     /// may be empty.
     pub fn complete(&self, words: &[String]) -> Vec<Candidate> {
+        let mut found = self.candidates(words);
+        found.retain(|candidate| match candidate.word.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => inert(name) && inert(value),
+            _ => inert(&candidate.word),
+        });
+        found
+    }
+    fn candidates(&self, words: &[String]) -> Vec<Candidate> {
         let Some((partial, given)) = words.split_last() else {
             return vec![];
         };
@@ -301,11 +324,9 @@ impl Command {
         let left = &mut { LISTING };
         let mut found = vec![];
         for option in self.listing(below, left).options {
-            let name = option.members.then(|| option.name.clone());
+            let below = option.members.then(|| self.below(&option, left).options);
             found.push(option);
-            if let Some(name) = name {
-                found.extend(self.listing(Some(&name), left).options);
-            }
+            found.extend(below.into_iter().flatten());
         }
         found
     }
@@ -313,7 +334,7 @@ impl Command {
         let choices = self.option(name).map(|(_, option)| option.choices);
         let choices = choices.into_iter().flatten();
         choices
-            .filter(|choice| choice.starts_with(partial) && plain(choice))
+            .filter(|choice| choice.starts_with(partial))
             .map(|choice| Candidate {
                 word: format!("{before}{choice}"),
                 description: None,
@@ -430,6 +451,7 @@ fn option(input: &Reader, place: &Place, required: bool, left: &mut usize) -> Op
         default: shape.default,
         deprecated: shape.deprecated,
         word,
+        place: place.clone(),
     })
 }
 impl Opt {
@@ -442,6 +464,7 @@ impl Opt {
                 option: name(),
                 member: self.exact.rsplit('.').next().unwrap_or_default().into(),
                 kinds: self.kinds.clone(),
+                many: self.many,
             },
         })
     }
@@ -569,5 +592,41 @@ fn put(members: &mut Vec<(String, Given)>, path: &[String], value: JsonValue, ma
         Given::Value(_) => {}
         Given::Items(items) => items.push(value),
         Given::Object(inner) => put(inner, rest, value, many),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Exposure, shape::STEPS};
+    use openbindings::{PreparationLimits, validate_document};
+
+    /// The steps in the schema that one press of the Tab key takes, and the words it gives.
+    fn tab(members: usize) -> (usize, usize) {
+        let all: Vec<_> = (0..members)
+            .map(|n| format!(r##""m{n}":{{"$ref":"#/schemas/S"}}"##))
+            .collect();
+        let text = format!(
+            r##"{{"openbindings":"0.2.0","operations":{{"op":{{"input":{{"type":"object","properties":{{{}}}}}}}}},
+                "schemas":{{"S":{{"type":"object","properties":{{"a":{{}}}}}}}},
+                "sources":{{"s":{{"kind":"x@1"}}}},"bindings":{{"b":{{"operation":"op","source":"s"}}}}}}"##,
+            all.join(",")
+        );
+        let document = validate_document(text.as_bytes()).unwrap();
+        let document = document.conformant().unwrap();
+        let all = Exposure::new(&document, PreparationLimits::default(), |_| Ok(()));
+        let command = all.command("op").unwrap();
+        STEPS.set(0);
+        let words = command.complete(&[String::new()]).len();
+        (STEPS.get(), words)
+    }
+
+    #[test]
+    fn a_wide_object_is_read_once_and_not_once_for_each_member() {
+        for members in [1_000, 2_000, 4_000] {
+            let (steps, words) = tab(members);
+            // Each member, and the one below it, with --input and --help.
+            assert_eq!(words, 2 * members + 2);
+            assert!(steps <= 10 * members, "{members} members, {steps} steps");
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! The commands as a Usage 7.7.0 file, for programs that read one.
 use crate::command::LISTING;
-use crate::{Command, Exposure, Opt, Takes};
+use crate::{Command, Exposure, Members, Opt, Takes};
 use std::fmt::Write;
 
 /// A Usage file, and what it could not say.
@@ -89,20 +89,21 @@ impl File {
         self.line(
             "flag \"--input <json>\" var=#true exclusive=#true help=\"The whole input, as JSON\"",
         );
-        self.options(command, None, levels, true, &[], &mut { LISTING });
+        let left = &mut { LISTING };
+        let members = command.listing(None, left);
+        self.options(command, members, levels, true, &[], left);
         self.line("}");
     }
     /// `needed` is whether the object around these members has to be given.
     fn options(
         &mut self,
         command: &Command,
-        below: Option<&str>,
+        members: Members,
         levels: usize,
         needed: bool,
         above: &[&str],
         left: &mut usize,
     ) {
-        let members = command.listing(below, left);
         let name = &command.entry.name;
         if members.cut {
             self.leave(name, "more options, since the schema is very large");
@@ -139,7 +140,7 @@ impl File {
                     .collect();
                 self.options(
                     command,
-                    Some(&option.name),
+                    command.below(option, left),
                     levels - 1,
                     needed_here,
                     &above,
