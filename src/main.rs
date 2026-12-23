@@ -60,6 +60,29 @@ use std::{
 /// Commands the surface removed or renamed, each with the hint the draft
 /// gives (spine, section 3, "Help and completion").
 const REMOVED: &[(&str, &str)] = &[
+    // The first row that matches answers, so a group's own rows precede it.
+    (
+        "operation exec",
+        "ob invoke <obi> <operation> calls an operation",
+    ),
+    ("op exec", "ob invoke <obi> <operation> calls an operation"),
+    (
+        "create",
+        "ob init <obi> starts a document; ob source add <obi> <key> --from <description> --pull fills it from an OpenAPI description",
+    ),
+    (
+        "sync",
+        "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates the document from a newer description, and exits 1 if something is left for you to settle",
+    ),
+    (
+        "info",
+        "ob --version prints ob's version and the OpenBindings release it applies",
+    ),
+    (
+        "format",
+        "ob fmt <obi> formats a document; ob kind lists the kinds this ob supports",
+    ),
+    ("formats", "ob kind lists the kinds this ob supports"),
     (
         "set",
         "edit the document in your editor, then run ob validate; ob help obi shows how",

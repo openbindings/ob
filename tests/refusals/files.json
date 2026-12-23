@@ -46,6 +46,7 @@
   "document-version-invalid/invalid-version.obi": {"value": {"openbindings": "soon"}},
   "document-version-type/version-type.obi": {"value": {"openbindings": 2}},
   "document-version-unreadable/not-json.obi": {"value": "{\"openbindings\":"},
+  "document-version-0.1/old.obi": {"value": {"openbindings": "0.1.0", "operations": {}}},
   "document-version-unsupported/future.obi": {"value": {"openbindings": "9.0.0"}},
   "invoke-401/api.json": {"value": {"openapi": "3.1.0", "info": {"title": "Local audit", "version": "1"}, "servers": [{"url": "http://127.0.0.1:19940"}], "paths": {"/401": {"get": {"operationId": "read", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "string"}}}}}}}}}},
   "invoke-404/api.json": {"value": {"openapi": "3.1.0", "info": {"title": "Local audit", "version": "1"}, "servers": [{"url": "http://127.0.0.1:19940"}], "paths": {"/404": {"get": {"operationId": "read", "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "string"}}}}}}}}}},

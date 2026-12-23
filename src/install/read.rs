@@ -90,6 +90,17 @@ fn read(argument: &str, command: &str, warnings: &Warnings) -> Result<obi::Loade
         .read(argument)
         .map_err(|mut error| {
             error.message = text::visible(&error.message).into_owned();
+            // A tool supplies its own OBI, so a missing one is not ob init's to start.
+            if !obi::is_url(argument)
+                && error
+                    .unread
+                    .as_ref()
+                    .is_some_and(|unread| unread.reason == obi::Unread::NotFound)
+            {
+                error.hints = vec![
+                    "check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run".to_owned(),
+                ];
+            }
             error
         })
 }

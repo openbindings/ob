@@ -358,15 +358,23 @@ pub(crate) fn judge(
 /// The refusal of a document from another line, which `shown` names as
 /// text shows it (STYLE S3).
 pub(crate) fn unsupported(shown: &str, refusal: &VersionRefusal) -> Problem {
-    Problem::new(
+    let problem = Problem::new(
         Status::Refused,
         "ERR_UNSUPPORTED_VERSION",
         format!(
             "{shown} declares OpenBindings {}, outside the {} line this ob reads, so it is not checked",
-            text::visible(refusal.declared()), refusal.supported_line
+            text::visible(refusal.declared()),
+            refusal.supported_line
         ),
-    )
-    .hint("ob help documents says which versions this ob reads".to_owned())
+    );
+    // 0.1 is the released line before this one. ob converts nothing from it,
+    // so the next step is a new document, where a supported kind allows one.
+    if refusal.declared().starts_with("0.1.") {
+        return problem
+            .hint("ob does not convert 0.1 documents; make a new one from an OpenAPI description with ob init <new-obi>, then ob source add <new-obi> <key> --from <description> --pull".to_owned())
+            .hint("ob kind lists the source kinds this ob supports; a 0.1 source of another kind has no built-in replacement".to_owned());
+    }
+    problem.hint("ob help documents says which versions this ob reads".to_owned())
 }
 
 pub(crate) fn gated(requested: &str, status: u16) -> Problem {

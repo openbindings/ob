@@ -4130,6 +4130,23 @@ fn registrations_open_to_other_users_are_refused() {
     );
 }
 
+/// A delegate's OBI comes from the tool, so a missing one is never a
+/// document for ob init to start, whether typed as a path or as a command.
+#[test]
+fn a_missing_delegate_obi_does_not_suggest_ob_init() {
+    let s = Install::new();
+    for given in ["missing.obi.json", "exec:foo"] {
+        let out = s.call(&["delegate", "add", given, "--job", "pull"], 2);
+        assert_eq!(
+            text(&out.stderr),
+            format!(
+                "error: {given} does not exist (ERR_DOCUMENT_UNREADABLE)\n\
+                 hint: check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run\n"
+            )
+        );
+    }
+}
+
 #[test]
 fn registration_refusals_and_usage_errors_read_as_every_command_does() {
     let s = Install::new();

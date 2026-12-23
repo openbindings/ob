@@ -85,6 +85,7 @@
 {"name": "document-version-invalid", "args": ["show", "invalid-version.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"invalid-version.obi": "document-version-invalid/invalid-version.obi"}}
 {"name": "document-version-missing", "args": ["show", "unversioned.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"unversioned.obi": "context-empty-choice/answer.json"}}
 {"name": "document-version-type", "args": ["show", "version-type.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"version-type.obi": "document-version-type/version-type.obi"}}
+{"name": "document-version-0.1", "args": ["validate", "old.obi"], "files": {"old.obi": "document-version-0.1/old.obi"}}
 {"name": "document-version-unreadable", "args": ["show", "not-json.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"not-json.obi": "document-version-unreadable/not-json.obi"}}
 {"name": "document-version-unsupported", "args": ["show", "future.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"future.obi": "document-version-unsupported/future.obi"}}
 {"name": "document-wrong-media", "args": ["show", "http://127.0.0.1:19940/wrong-media"], "files": {}}

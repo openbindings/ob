@@ -235,6 +235,32 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["delegate", "roles"],
             "ob delegate --help states the jobs and their rule",
         ),
+        // What 0.1 called these jobs, each row ahead of its group's.
+        (
+            vec!["operation", "exec", "tasks.obi.json", "listTasks"],
+            "ob invoke <obi> <operation> calls an operation",
+        ),
+        (
+            vec!["op", "exec", "tasks.obi.json", "listTasks"],
+            "ob invoke <obi> <operation> calls an operation",
+        ),
+        (
+            vec!["create", "openapi.json", "-o", "tasks.obi.json"],
+            "ob init <obi> starts a document; ob source add <obi> <key> --from <description> --pull fills it from an OpenAPI description",
+        ),
+        (
+            vec!["sync", "tasks.obi.json"],
+            "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates the document from a newer description, and exits 1 if something is left for you to settle",
+        ),
+        (
+            vec!["info"],
+            "ob --version prints ob's version and the OpenBindings release it applies",
+        ),
+        (
+            vec!["format"],
+            "ob fmt <obi> formats a document; ob kind lists the kinds this ob supports",
+        ),
+        (vec!["formats"], "ob kind lists the kinds this ob supports"),
         // Section 3's rows of choice 79, each before a spelling guess.
         (
             vec!["context", "rm", "tasks.obi.json", "httpApi"],
