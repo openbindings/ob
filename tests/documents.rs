@@ -1501,13 +1501,22 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
     let unread = |cause: &str| {
         format!("error: cannot read {url}: {cause} (ERR_DOCUMENT_UNREADABLE)\n{read_step}\n")
     };
-    for (var, value, shown) in [
+    // Windows variable names ignore case, so there ob finds this one by the
+    // spelling it tries first, and names it so.
+    let lowercase = if cfg!(windows) {
+        "HTTP_PROXY"
+    } else {
+        "http_proxy"
+    };
+    for (var, named, value, shown) in [
         (
             "http_proxy",
+            lowercase,
             "ftp://joe:secret@proxy.example",
             "ftp://proxy.example",
         ),
         (
+            "ALL_PROXY",
             "ALL_PROXY",
             "socks5://127.0.0.1:1080",
             "socks5://127.0.0.1:1080",
@@ -1517,7 +1526,7 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
             2,
             "",
             &unread(&format!(
-                "{var} names the proxy {shown}, and ob uses only http and https proxies"
+                "{named} names the proxy {shown}, and ob uses only http and https proxies"
             )),
         );
     }
