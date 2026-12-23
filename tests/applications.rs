@@ -25,6 +25,21 @@ fn digest(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text))
 }
 
+/// Changes what a record says of its application, as a hand that also makes
+/// its check fit would. Gives the ID.
+fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
+    let record = fs::read_to_string(work.record(name)).unwrap();
+    let (facts, document) = record.split_once('\n').unwrap();
+    let mut facts: Value = serde_json::from_str(facts).unwrap();
+    let check = facts.as_object_mut().unwrap().remove("check").unwrap();
+    change(&mut facts);
+    let line = facts.to_string();
+    assert_ne!(check, digest(&line));
+    let checked = format!("{{\"check\":\"{}\",{}", digest(&line), &line[1..]);
+    fs::write(work.record(name), format!("{checked}\n{document}")).unwrap();
+    facts["id"].as_str().unwrap().to_owned()
+}
+
 struct Work(tempfile::TempDir);
 impl Work {
     fn new() -> Self {
@@ -412,6 +427,125 @@ fn a_sign_in_belongs_to_one_registration() {
     assert!(!ready("app:tasks"));
 }
 
+/// The first line of a record says whose the stored sign-ins are, so a
+/// changed letter there is damage, and a copy gets none of them.
+#[test]
+fn a_record_that_was_changed_uses_no_sign_in() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let call = |document: &str, code: i32| {
+        let args = ["invoke", document, "secret", "--preflight", "--no-input"];
+        work.run(&args, code)
+    };
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    work.run(&["context", "set", "app:tasks", "api", "@key.json"], 0);
+    let whole = fs::read_to_string(work.record("tasks")).unwrap();
+    let id = work.json(&["runtime", "show", "tasks"])["application"]["id"].clone();
+    let id = id.as_str().unwrap();
+    // A call from a path names its registration, and messages do not.
+    call(&format!("app:tasks:id:{id}"), 0);
+    let other = call(&format!("app:tasks:id:{}", "0".repeat(32)), 2);
+    assert!(
+        (other.err).starts_with("error: no application is registered as app:tasks ("),
+        "{other:?}"
+    );
+
+    let letter = if id.starts_with('a') { "b" } else { "a" };
+    let changed = whole.replacen(id, &format!("{letter}{}", &id[1..]), 1);
+    fs::write(work.record("tasks"), changed).unwrap();
+    let run = call("app:tasks", 2);
+    assert!(
+        (run.err).contains("tasks.obi is not a valid registration record"),
+        "{run:?}"
+    );
+    fs::write(work.record("tasks"), &whole).unwrap();
+
+    // A copy whose name alone was changed, then one whose check fits too.
+    let copy = whole.replacen(r#""name":"tasks""#, r#""name":"copy""#, 1);
+    assert_ne!(copy, whole);
+    for fits in [false, true] {
+        fs::write(work.record("copy"), &copy).unwrap();
+        if fits {
+            rewrite(&work, "copy", |_| {});
+            for name in ["app:tasks", "app:copy"] {
+                let run = call(name, 2);
+                assert!(run.err.contains("have the same ID"), "{run:?}");
+            }
+        } else {
+            call("app:copy", 2);
+            call("app:tasks", 0);
+        }
+        let removed = work.run(&["runtime", "remove", "copy"], 0);
+        assert!(
+            (removed.err).contains("application tasks has the same ID, so any context"),
+            "{removed:?}"
+        );
+        call("app:tasks", 0);
+    }
+}
+
+/// With its document damaged an application can still give up a path and be
+/// removed with what is stored for it, since neither needs the document.
+#[test]
+fn a_damaged_document_holds_no_path_and_no_sign_in() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.file("value.json", r#"{"security":["key"]}"#);
+    let register = ["runtime", "register", "tasks", "tasks.obi", "--at", "tools"];
+    work.run(&register, 0);
+    work.run(&["runtime", "register", "other", "tasks.obi"], 0);
+    work.run(&["context", "set", "app:tasks", "api", "@value.json"], 0);
+    let whole = fs::read_to_string(work.record("tasks")).unwrap();
+    let damaged = whole.replace("/open", "/evil");
+    assert_ne!(damaged, whole);
+    fs::write(work.record("tasks"), &damaged).unwrap();
+    let expose = ["runtime", "expose", "other", "--at", "tools"];
+    let taken = work.run(&expose, 3);
+    assert!(
+        (taken.err).contains("ob runtime unexpose tasks --at tools"),
+        "{taken:?}"
+    );
+    work.run(&["runtime", "unexpose", "tasks", "--at", "tools"], 0);
+    work.run(&expose, 0);
+    // What follows the first line is as it was, and still damage.
+    let after = fs::read_to_string(work.record("tasks")).unwrap();
+    assert_eq!(
+        after.split_once('\n').unwrap().1,
+        damaged.split_once('\n').unwrap().1
+    );
+    work.run(&["show", "app:tasks"], 2);
+    let removed = work.run(&["runtime", "remove", "tasks"], 0);
+    assert_eq!(
+        removed.err,
+        "removed application tasks and the context stored for it\n"
+    );
+    assert!(work.stored().is_empty());
+}
+
+/// One that was stopped in the middle of a change keeps no later one
+/// waiting without an end.
+#[test]
+fn a_change_waits_a_while_for_another() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    let lock = fs::File::options()
+        .write(true)
+        .open(work.path("config/applications/.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let run = work.run(&["runtime", "remove", "tasks"], 2);
+    assert!(
+        run.err
+            .contains("another ob has kept it locked for 10 seconds"),
+        "{run:?}"
+    );
+    lock.unlock().unwrap();
+    work.run(&["runtime", "remove", "tasks"], 0);
+}
+
 /// Only when every registration was read is one known to be gone. While ob
 /// cannot read one, a sign-in it cannot place is not called abandoned, and
 /// ob gives no advice to remove it and offers it to no other document.
@@ -523,8 +657,10 @@ fn one_registration_ob_cannot_read_stops_no_other() {
     // A document of a later line is no damage, so none is advised away.
     let (facts, document) = whole.split_once('\n').unwrap();
     let later = document.replacen("0.2.0", "0.3.0", 1);
-    let facts = facts.replace(&digest(document), &digest(&later));
     fs::write(work.record("odd"), format!("{facts}\n{later}")).unwrap();
+    rewrite(&work, "odd", |facts| {
+        facts["digest"] = json!(digest(&later))
+    });
     assert_eq!(work.run(&["runtime", "list"], 0).err, "");
     let called = work.run(&["invoke", "app:odd", "open"], 3);
     assert!(
@@ -1241,15 +1377,21 @@ fn a_damaged_record_takes_no_other_command() {
             .contains("cannot tell whether application bad has the same command"),
         "{run:?}"
     );
-    // One edited by hand to a path that is taken: neither runs. One edited
-    // to a command of ob gets nothing.
+    // One edited by hand is damaged.
+    let edited = whole.replacen(r#"["bad"]"#, r#"["good"]"#, 1);
+    assert_ne!(edited, whole);
+    fs::write(work.record("bad"), edited).unwrap();
+    work.run(&["good", "--help"], 0);
+    // With its check made to fit, neither runs where the path is taken, and
+    // one that is a command of ob gets nothing.
     for (path, args, code, says) in [
         ("good", &["good", "--help"][..], 2, "so ob runs neither"),
         ("validate", &["validate", "tasks.obi"], 0, ""),
     ] {
-        let edited = whole.replacen(r#"["bad"]"#, &format!(r#"["{path}"]"#), 1);
-        assert_ne!(edited, whole);
-        fs::write(work.record("bad"), edited).unwrap();
+        fs::write(work.record("bad"), &whole).unwrap();
+        rewrite(&work, "bad", |facts| {
+            facts["exposures"][0]["address"] = json!([path]);
+        });
         let run = work.run(args, code);
         assert!(run.err.contains(says), "{run:?}");
     }

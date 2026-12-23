@@ -5,7 +5,12 @@
 //! call that stores a sign-in reads the application while it holds the
 //! context store's lock, and removing an application takes the two locks the
 //! other way around.
-use super::{exposure::Exposure, names, paths::Path, registration::Registration};
+use super::{
+    exposure::Exposure,
+    names,
+    paths::Path,
+    registration::{Registration, fingerprint},
+};
 use crate::{
     install::folder::{Folder, READ, Records, Unreadable, WRITE},
     obi::Problem,
@@ -19,7 +24,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Problem>;
-type Record<T> = std::result::Result<T, Unreadable>;
+pub(super) type Record<T> = std::result::Result<T, Unreadable>;
 
 static APPLICATIONS: Records = Records {
     folder: "applications",
@@ -44,6 +49,19 @@ struct Line<F> {
     version: RecordVersion,
     #[serde(flatten)]
     facts: F,
+}
+
+/// What a record starts with. The fingerprint of the rest of its first line
+/// follows, so that a changed letter of an ID, a path or an origin is damage
+/// that ob sees, as one of the document is.
+const CHECK: &str = "{\"check\":\"";
+/// The facts of a first line, if they are those ob wrote.
+fn checked(line: &[u8]) -> Option<Vec<u8>> {
+    let rest = line.strip_prefix(CHECK.as_bytes())?;
+    let end = rest.iter().position(|&byte| byte == b'"')?;
+    let facts = rest[end..].strip_prefix(b"\",")?;
+    let facts = [b"{", facts].concat();
+    (fingerprint(&facts).as_bytes() == &rest[..end]).then_some(facts)
 }
 
 pub(super) struct Store(Folder);
@@ -89,17 +107,44 @@ impl Store {
     }
     /// The facts of one registration and its document's exact bytes.
     pub fn document(&self, name: &str) -> Record<(Facts, Vec<u8>)> {
-        let (facts, rest) = self.opened(name)?;
-        let mut bytes = Vec::new();
-        rest.take(crate::document_limits::BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(Unreadable::Io)?;
+        let (facts, bytes) = self.followed(name, crate::document_limits::BYTES as u64 + 1)?;
         if !facts.registration.is_of(&bytes) {
             return Err(Unreadable::Invalid);
         }
         Ok((facts, bytes))
     }
-    fn opened(&self, name: &str) -> Record<(Facts, BufReader<File>)> {
+    /// The facts of one registration and all that follows them, which may no
+    /// longer be its document: for a change of the facts alone.
+    pub fn whatever_follows(&self, name: &str) -> Record<(Facts, Vec<u8>)> {
+        self.followed(name, u64::MAX)
+    }
+    fn followed(&self, name: &str, limit: u64) -> Record<(Facts, Vec<u8>)> {
+        let (facts, rest) = self.opened(name)?;
+        let mut bytes = Vec::new();
+        (rest.take(limit).read_to_end(&mut bytes)).map_err(Unreadable::Io)?;
+        Ok((facts, bytes))
+    }
+    /// The ID a record gives, whatever else in it is damaged. It says which
+    /// stored sign-ins are meant, and not that the record may use them.
+    pub fn id(&self, name: &str) -> Record<Option<String>> {
+        #[derive(Deserialize)]
+        struct Identified {
+            id: String,
+        }
+        let (line, _) = self.line(name)?;
+        let found = serde_json::from_slice(&line).map(|Identified { id }| id);
+        let shaped = |id: &String| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        Ok(found.ok().filter(shaped))
+    }
+    /// Another registration whose record gives the same ID, as a copy of the
+    /// file does.
+    pub fn twin(&self, name: &str, id: &str) -> Result<Option<String>> {
+        let same =
+            |other: &String| other != name && matches!(self.id(other), Ok(Some(its)) if its == id);
+        Ok(self.names(|_| ())?.into_iter().find(same))
+    }
+    /// The first line, without its end, and what follows it.
+    fn line(&self, name: &str) -> Record<(Vec<u8>, BufReader<File>)> {
         let file = (self.0.open(&self.path(name)).map_err(Unreadable::Exposed)?).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 Unreadable::Missing
@@ -112,13 +157,18 @@ impl Store {
         ((&mut file).take(FACTS))
             .read_until(b'\n', &mut line)
             .map_err(Unreadable::Io)?;
-        if line.pop() != Some(b'\n') {
-            return Err(Unreadable::Invalid);
+        match line.pop() {
+            Some(b'\n') => Ok((line, file)),
+            _ => Err(Unreadable::Invalid),
         }
+    }
+    fn opened(&self, name: &str) -> Record<(Facts, BufReader<File>)> {
+        let (line, file) = self.line(name)?;
         if crate::storage::newer(&line) {
             return Err(Unreadable::Newer);
         }
-        (serde_json::from_slice::<Line<Facts>>(&line).ok())
+        checked(&line)
+            .and_then(|line| serde_json::from_slice::<Line<Facts>>(&line).ok())
             .map(|line| line.facts)
             // A copy under another name would share the other's sign-ins.
             .filter(|facts| facts.registration.name == name)
@@ -170,7 +220,9 @@ impl Writing {
         folder
             .replace(&self.path(&facts.registration.name), |file| {
                 let version = RecordVersion;
-                serde_json::to_writer(&mut *file, &Line { version, facts })?;
+                let line = serde_json::to_vec(&Line { version, facts })?;
+                write!(file, "{CHECK}{}\",", fingerprint(&line))?;
+                file.write_all(&line[1..])?;
                 file.write_all(b"\n")?;
                 file.write_all(document)
             })

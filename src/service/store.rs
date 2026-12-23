@@ -1721,6 +1721,16 @@ impl Store {
         }
         Ok((entries, unlisted))
     }
+    /// The sources that something is stored for under a document's key, as far
+    /// as the records say.
+    pub(super) fn sources_of(&self, document: &str) -> Result<Vec<String>> {
+        let (found, unlisted) =
+            self.scan(None, |key, _, _, _, _| Ok((key.document, key.source)))?;
+        let unread = unlisted.into_iter().filter_map(|record| record.stored_for);
+        Ok((found.into_iter().chain(unread))
+            .filter_map(|(of, source)| (of == document).then_some(source))
+            .collect())
+    }
     /// The keys of the records stored for `key`'s source and entry under
     /// another document: where its context was kept before the document
     /// was moved or copied (Decision panel 2026-12-02, item 55).

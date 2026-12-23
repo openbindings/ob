@@ -45,6 +45,7 @@ pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
     let (store, name) = found(argument)?;
     let (facts, bytes) =
         (store.document(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
+    of_its_own(&store, &facts.registration)?;
     Ok((bytes, facts.registration.origin))
 }
 
@@ -55,10 +56,44 @@ pub(crate) fn key(argument: &str) -> Result<String> {
     }
     let (store, name) = found(argument)?;
     let facts = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
-    Ok(key_of(&facts.registration))
+    of_its_own(&store, &facts.registration)?;
+    Ok(key_of(&facts.registration.id))
 }
-fn key_of(registration: &Registration) -> String {
-    format!("{PREFIX}{ID}{}", registration.id)
+fn key_of(id: &str) -> String {
+    format!("{PREFIX}{ID}{id}")
+}
+/// Refuses an application whose ID another one has too. ob gives each its
+/// own, so one is a copy, and nobody can tell whose the stored sign-ins are.
+fn of_its_own(store: &Store, registration: &Registration) -> Result<()> {
+    let name = &registration.name;
+    let Some(twin) = store.twin(name, &registration.id)? else {
+        return Ok(());
+    };
+    // One that ob cannot read is no application, so it stands in nobody's way.
+    if store.facts(&twin).is_err() {
+        return Ok(());
+    }
+    let message = format!(
+        "{} and {} have the same ID, so ob uses neither",
+        argument(name),
+        argument(&twin)
+    );
+    let hint = "ob runtime remove <name> removes the copy, and leaves what is stored";
+    Err(trouble(message).hint(hint.into()))
+}
+
+/// The argument for one registration alone: its name, which messages show,
+/// and its ID, so that a later one of the name is not taken for it.
+fn exactly(registration: &Registration) -> String {
+    format!("{PREFIX}{}:{ID}{}", registration.name, registration.id)
+}
+fn exact(argument: &str) -> Option<(&str, &str)> {
+    let (name, id) = argument.strip_prefix(PREFIX)?.split_once(':')?;
+    Some((name, id.strip_prefix(ID)?))
+}
+/// An argument as messages show it, without the ID that [exactly] adds.
+pub(crate) fn called(argument: &str) -> &str {
+    exact(argument).map_or(argument, |(name, _)| &argument[..PREFIX.len() + name.len()])
 }
 
 /// A context store key as a person types it: the application's name, or the
@@ -99,14 +134,19 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
 /// The store and the name of the application an `app:` argument names.
 fn found(argument: &str) -> Result<(Store, String)> {
     let rest = argument.strip_prefix(PREFIX).unwrap_or(argument);
-    let found = if rest.starts_with(ID) {
+    let found = if let Some((name, id)) = exact(argument) {
+        // What is wrong with a record that is there is for its reader to say.
+        let another =
+            |store: &Store| matches!(store.facts(name), Ok(facts) if facts.registration.id != id);
+        (Store::read()?.filter(|store| !another(store))).map(|store| (store, name.to_owned()))
+    } else if rest.starts_with(ID) {
         held(argument).unwrap_or_default()
     } else if names::shaped(rest) {
         Store::read()?.map(|store| (store, rest.to_owned()))
     } else {
         None
     };
-    found.ok_or_else(|| absent(argument))
+    found.ok_or_else(|| absent(called(argument)))
 }
 
 fn absent(argument: &str) -> Problem {

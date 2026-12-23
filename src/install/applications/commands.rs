@@ -5,7 +5,7 @@ use super::{
     names, origin,
     paths::Path,
     repairs, run,
-    store::Facts,
+    store::{Facts, Record},
     trouble, unreadable,
 };
 use crate::{
@@ -161,20 +161,23 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> R
 }
 
 /// Reads one application for a change, held against every other writer.
-fn changing(name: &str) -> Result<(super::store::Writing, Facts, Vec<u8>)> {
+fn changing(
+    name: &str,
+    read: impl Fn(&Store, &str) -> Record<(Facts, Vec<u8>)>,
+) -> Result<(super::store::Writing, Facts, Vec<u8>)> {
     if !names::shaped(name) || Store::read()?.is_none() {
         return Err(absent(&argument(name)));
     }
     let store = Store::write()?;
     let (facts, document) =
-        (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
+        read(&store, name).map_err(|unread| unreadable(&store, name, unread))?;
     Ok((store, facts, document))
 }
 
 pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer> {
     let name = arg(args, "name")?;
     let path = path(args, "runtime expose")?;
-    let (store, mut facts, bytes) = changing(name)?;
+    let (store, mut facts, bytes) = changing(name, Store::document)?;
     let mut warnings = Vec::new();
     let operation = match args.get_one::<String>("operation") {
         None => None,
@@ -225,7 +228,8 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
 pub(in crate::install) fn unexpose(args: &ArgMatches) -> Result<Answer> {
     let name = arg(args, "name")?;
     let path = path(args, "runtime unexpose")?;
-    let (store, mut facts, bytes) = changing(name)?;
+    // A damaged document keeps no path from another application.
+    let (store, mut facts, bytes) = changing(name, Store::whatever_follows)?;
     let before = facts.exposures.len();
     facts.exposures.retain(|exposure| exposure.address != path);
     let summary = if facts.exposures.len() == before {
@@ -350,19 +354,24 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
         return nothing();
     }
     let store = Store::write()?;
-    let sources = match store.document(name) {
-        Ok((facts, document)) => {
-            let sources = source_keys(&document);
-            Some((super::key_of(&facts.registration), sources))
-        }
+    let id = match store.id(name) {
+        Ok(id) => id,
         Err(Unreadable::Missing) => return nothing(),
         // Closing the file is all it needs, and then ob can tell what is
         // stored for the application.
         Err(unread @ Unreadable::Exposed(_)) => return Err(unreadable(&store, name, unread)),
         Err(_) => None,
     };
-    let forget = || match &sources {
-        Some((key, sources)) => crate::service::forget(key, sources),
+    let twin = match &id {
+        Some(id) => store.twin(name, id)?,
+        None => None,
+    };
+    let key = id.filter(|_| twin.is_none()).map(|id| super::key_of(&id));
+    // A record in the context store that ob cannot read may not say its
+    // source, and the document does.
+    let sources = (store.document(name)).map_or(vec![], |(_, document)| source_keys(&document));
+    let forget = || match &key {
+        Some(key) => crate::service::forget(key, &sources),
         None => Ok(0),
     };
     // The record goes last, so a failure leaves an application that can be
@@ -382,12 +391,14 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
             .hints(vec!["ob context list shows what is stored".into()]),
         ),
     }
-    if sources.is_none() {
+    if key.is_none() {
+        let why = match twin {
+            Some(twin) => format!("application {twin} has the same ID"),
+            None => format!("ob could not read the registration of {name}"),
+        };
         warnings.push(
-            Warning::new(format!(
-                "ob could not read the registration of {name}, so any context stored for it stays"
-            ))
-            .hints(vec!["ob context list shows what is stored".into()]),
+            Warning::new(format!("{why}, so any context stored for it stays"))
+                .hints(vec!["ob context list shows what is stored".into()]),
         );
     }
     let mut summary = format!("removed application {name}");

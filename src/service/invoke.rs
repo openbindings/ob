@@ -22,7 +22,10 @@ use std::{
 struct Options<'a> {
     draft: Option<&'a ArgMatches>,
     native_hops: Cell<bool>,
+    /// The document as messages name it.
     doc: &'a str,
+    /// The document as ob reads it, which may say which registration it is.
+    exact: &'a str,
     operation: &'a str,
     bindings: Vec<String>,
     inputs: Vec<String>,
@@ -69,7 +72,8 @@ impl<'a> Options<'a> {
         Self {
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
-            doc: arg(m, "obi"),
+            doc: applications::called(arg(m, "obi")),
+            exact: arg(m, "obi"),
             operation: arg(m, "operation"),
             bindings: many("binding"),
             inputs: many("input"),
@@ -193,7 +197,10 @@ async fn conformant(
             rules(&loaded.validation)
         ),
     )
-    .hint(format!("ob validate {} lists the findings", copyable(name)));
+    .hint(format!(
+        "ob validate {} lists the findings",
+        copyable(applications::called(name))
+    ));
     error.details = crate::findings::first(&loaded);
     error.hints.extend(loaded.limit_hint());
     Err(error)
@@ -369,7 +376,7 @@ async fn call(
         let args = args.clone();
         read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
     } else {
-        conformant(opts.doc, deadline, warnings).await
+        conformant(opts.exact, deadline, warnings).await
     };
     let mut proof = match proof {
         Err(error)
@@ -1091,7 +1098,7 @@ impl<'a> StartingContext<'a> {
     /// deciding whether to skip a candidate or when starting the chosen call.
     /// Explicit one-call context bypasses both lookups.
     async fn key_for_lookup(&self, binding: &Binding) -> Result<Option<store::Key>> {
-        let doc = self.opts.doc;
+        let doc = self.opts.exact;
         if doc == "-" {
             return Ok(None);
         }
@@ -2586,7 +2593,7 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        store::Key::from_source(self.opts.doc, &self.binding.source()).map(Some)
+        store::Key::from_source(self.opts.exact, &self.binding.source()).map(Some)
     }
     async fn context(
         &self,
