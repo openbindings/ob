@@ -142,13 +142,18 @@ fn service() -> (String, mpsc::Receiver<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (send, seen) = mpsc::channel();
-    let served = document(&origin);
+    let (served, address) = (document(&origin), origin.clone());
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let request = Request::read(&stream);
             let path = request.line.split(' ').nth(1).unwrap().to_owned();
+            let mut location = String::new();
             let (status, body) = match path.split('?').next().unwrap() {
+                "/moved" => {
+                    location = format!("Location: {address}/tasks.obi?token=SECRET\r\n");
+                    (302, "")
+                }
                 "/open" => (200, "[1]"),
                 "/secret" if request.field("x-key") == Some("k-1") => (200, "\"told\""),
                 "/secret" => (401, ""),
@@ -158,7 +163,7 @@ fn service() -> (String, mpsc::Receiver<Request>) {
             let _ = send.send(request);
             write!(
                 stream,
-                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -317,7 +322,8 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
         (facts["origin"].clone(), facts["fetched"].clone())
     };
     let url = format!("{origin}/tasks.obi?token=SECRET#part");
-    let fetched = json!({"type": "url", "location": format!("{origin}/tasks.obi")});
+    let location = format!("{origin}/tasks.obi");
+    let fetched = json!({"type": "url", "location": location, "shortened": true});
     let said = work.run(&["runtime", "register", "fetched", &url], 0);
     assert!(!said.err.contains("SECRET"), "{said:?}");
     assert_eq!(facts("fetched"), (fetched.clone(), json!(true)));
@@ -326,13 +332,31 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     work.run(&["runtime", "register", "again", "app:fetched"], 0);
     assert_eq!(facts("again"), (fetched, json!(true)));
 
-    let unknown = json!({"type": "unknown"});
+    // Who answered is kept too, and shown.
+    let moved = format!("{origin}/moved");
+    work.run(&["runtime", "register", "moved", &moved], 0);
+    let from = json!({"type": "url", "location": moved, "servedBy": location});
+    assert_eq!(facts("moved"), (from, json!(true)));
+    let record = fs::read_to_string(work.record("moved")).unwrap();
+    assert!(!record.contains("SECRET"));
+    let shown = work.run(&["runtime", "show", "moved"], 0).out;
+    assert!(
+        shown.contains(&format!("{moved}, served by {location}\n")),
+        "{shown}"
+    );
+    let shown = work.run(&["runtime", "show", "fetched"], 0).out;
+    assert!(
+        shown.contains(&format!("{location} (its query is left out)\n")),
+        "{shown}"
+    );
+
+    let piped = json!({"type": "piped"});
     let text = document(&origin);
     work.piped(&["runtime", "register", "piped", "-"], &text, 0);
-    assert_eq!(facts("piped"), (unknown.clone(), json!(false)));
+    assert_eq!(facts("piped"), (piped.clone(), json!(false)));
     if cfg!(unix) {
         work.piped(&["runtime", "register", "device", "/dev/stdin"], &text, 0);
-        assert_eq!(facts("device"), (unknown, json!(false)));
+        assert_eq!(facts("device"), (piped, json!(false)));
     }
     work.file("tasks.obi", &text);
     work.run(&["runtime", "register", "file", "tasks.obi"], 0);
@@ -899,7 +923,7 @@ fn no_command_hides_another() {
             "tasks",
             "tasks.obi",
             "--at",
-            "docs check",
+            "papers check",
         ],
         0,
     );
@@ -911,31 +935,40 @@ fn no_command_hides_another() {
     for (path, message) in [
         (
             "validate",
-            "validate cannot lead to an application: ob validate is a command of ob",
+            "validate cannot lead to an application: ob keeps the word validate for itself",
         ),
         (
             "context mine",
-            "context mine cannot lead to an application: ob context is a command of ob",
+            "context mine cannot lead to an application: ob keeps the word context for itself",
         ),
         (
             "runtime",
-            "runtime cannot lead to an application: ob runtime is a command of ob",
+            "runtime cannot lead to an application: ob keeps the word runtime for itself",
         ),
         (
             "help",
-            "help cannot lead to an application: ob help is a command of ob",
+            "help cannot lead to an application: ob keeps the word help for itself",
+        ),
+        // Free today, and what people would take for ob's own.
+        (
+            "login",
+            "login cannot lead to an application: ob keeps the word login for itself",
         ),
         (
-            "docs",
-            "ob docs cannot stand beside ob docs check, which leads to every operation of app:tasks",
+            "ob-tasks all",
+            "ob-tasks all cannot lead to an application: ob keeps the word ob-tasks for itself",
         ),
         (
-            "docs check",
-            "ob docs check is taken: it leads to every operation of app:tasks",
+            "papers",
+            "ob papers cannot stand beside ob papers check, which leads to every operation of app:tasks",
         ),
         (
-            "docs check all",
-            "ob docs check all cannot stand beside ob docs check, which leads to every operation of app:tasks",
+            "papers check",
+            "ob papers check is taken: it leads to every operation of app:tasks",
+        ),
+        (
+            "papers check all",
+            "ob papers check all cannot stand beside ob papers check, which leads to every operation of app:tasks",
         ),
         // Its own path: a later document could have an operation of the name.
         (
@@ -956,7 +989,7 @@ fn no_command_hides_another() {
     }
     // Beside another below the same word there is room, and advice that ob
     // gives about a word is no command.
-    for path in ["docs format", "status"] {
+    for path in ["papers format", "status"] {
         work.run(
             &["runtime", "expose", "other", "listTasks", "--at", path],
             0,
@@ -967,15 +1000,15 @@ fn no_command_hides_another() {
             .out
             .contains("--status <text>")
     );
-    let docs = work.run(&["docs", "--help"], 0).out;
+    let papers = work.run(&["papers", "--help"], 0).out;
     assert!(
-        docs.contains("\n  docs check    every operation of app:tasks\n  docs format   \"listTasks\" of app:other\n"),
-        "{docs}"
+        papers.contains("\n  papers check    every operation of app:tasks\n  papers format   \"listTasks\" of app:other\n"),
+        "{papers}"
     );
-    let run = work.run(&["docs", "nope"], 2);
+    let run = work.run(&["papers", "nope"], 2);
     assert_eq!(
         run.err,
-        "error: ob docs has no command \"nope\"\nhint: ob docs --help lists the commands\n"
+        "error: ob papers has no command \"nope\"\nhint: ob papers --help lists the commands\n"
     );
 }
 

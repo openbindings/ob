@@ -26,6 +26,14 @@ const FIXED: [&str; 15] = [
     "completion",
     "help",
 ];
+/// Words that people would take for ob's own, so no new path starts with one.
+/// A path that an application already has stays, as it does beside a command
+/// that ob gains later.
+const KEPT: [&str; 10] = [
+    "login", "logout", "auth", "account", "update", "upgrade", "install", "trust", "config",
+    "version",
+];
+
 /// Whether a first word is ob's, whatever a record says.
 pub(super) fn fixed(word: &str) -> bool {
     FIXED.contains(&word)
@@ -46,7 +54,10 @@ impl Path {
     /// Whether ob has a command there now, or keeps the words for one.
     pub fn reserved(&self) -> bool {
         let first = self.0[0].as_str();
-        fixed(first) || crate::commands::root().find_subcommand(first).is_some()
+        fixed(first)
+            || KEPT.contains(&first)
+            || names::kept(first)
+            || crate::commands::root().find_subcommand(first).is_some()
     }
 }
 impl TryFrom<Vec<String>> for Path {
@@ -144,7 +155,11 @@ mod tests {
         for word in FIXED {
             assert!(root.find_subcommand(word).is_some(), "{word}");
         }
-        for text in ["acme", "docs validate", "status", "acme invoke"] {
+        for word in KEPT {
+            assert!(path(word).reserved() && !fixed(word), "{word}");
+        }
+        assert!(path("ob-documents check").reserved());
+        for text in ["acme", "docs validate", "status", "acme login"] {
             assert!(!path(text).reserved(), "{text}");
         }
     }

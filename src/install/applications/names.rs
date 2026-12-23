@@ -19,7 +19,14 @@ pub(super) fn refusal(name: &str) -> Option<String> {
             crate::json::quoted(name)
         ));
     }
-    device(name).then(|| format!("Windows keeps the name {name} for a device"))
+    if device(name) {
+        return Some(format!("Windows keeps the name {name} for a device"));
+    }
+    kept(name).then(|| format!("ob keeps the name {name} for itself"))
+}
+/// Whether ob keeps a word back for what may come with it later.
+pub(super) fn kept(word: &str) -> bool {
+    word.starts_with("ob-") || word == "runtime"
 }
 
 /// Windows opens a device for a file of one of these names, whatever its
@@ -59,6 +66,10 @@ mod tests {
         for name in ["con", "nul", "com1", "lpt0"] {
             assert!(refusal(name).unwrap().contains("Windows"), "{name}");
         }
+        for name in ["runtime", "ob-documents", "ob-"] {
+            assert!(refusal(name).unwrap().contains("for itself"), "{name}");
+        }
+        assert_eq!(refusal("ob"), None);
         assert_eq!(refusal("com"), None);
         assert_eq!(refusal("com10"), None);
         // A name is no command, so one of ob's is as good as another.

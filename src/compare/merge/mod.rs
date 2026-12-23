@@ -1414,7 +1414,7 @@ fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocume
         text: doc.as_bytes().into(),
         validation,
         within: None,
-        saved: None,
+        origin: None,
     };
     // Both documents conform, so any rule the result does not meet is one
     // the merge broke: the guard's sentence (STYLE S4), without a code.

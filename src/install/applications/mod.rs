@@ -146,21 +146,31 @@ fn repairs(name: &str, unread: Unreadable) -> Vec<String> {
     }
 }
 
+/// The origin of a document read from the URL `asked`, which a redirect to
+/// `last` answered, if one did.
+pub(crate) fn served(asked: &str, last: Option<&str>) -> Origin {
+    let location = text::uncredentialed(asked).into_owned();
+    let served_by = last.map(|last| text::uncredentialed(last).into_owned());
+    Origin::Url {
+        shortened: asked.split('#').next() != Some(&*location),
+        served_by: served_by.filter(|served_by| *served_by != location),
+        location,
+    }
+}
+
 /// Where the document a command read came from. A saved one keeps the origin
 /// it was registered with, so it is still a fetched one if it was then.
 pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Origin {
-    if let Some(saved) = &loaded.saved {
-        return saved.clone();
+    if let Some(origin) = &loaded.origin {
+        return origin.clone();
     }
     if obi::is_url(argument) {
-        return Origin::Url {
-            location: text::uncredentialed(argument).into_owned(),
-        };
+        return served(argument, None);
     }
     // A pipe or a device, such as the /dev/fd path a shell gives a command's
     // output, says nothing of where its bytes came from.
-    if argument == "-" || !std::fs::metadata(argument).is_ok_and(|meta| meta.is_file()) {
-        return Origin::Unknown;
+    if argument == "-" || std::fs::metadata(argument).is_ok_and(|meta| !meta.is_file()) {
+        return Origin::Piped;
     }
     let path = std::path::absolute(argument).unwrap_or_else(|_| argument.into());
     Origin::File {

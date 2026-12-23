@@ -264,7 +264,7 @@ Arguments:
                  alias. Without it, all of them go below the path
 
 Options:
-      --at <path>          The words after ob, such as tasks or "docs check"
+      --at <path>          The words after ob, such as tasks or "notes check"
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
