@@ -1153,6 +1153,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-expose"
+version = "0.0.0"
+dependencies = [
+ "openbindings",
+]
+
+[[package]]
 name = "ob-validate"
 version = "0.0.0"
 dependencies = [

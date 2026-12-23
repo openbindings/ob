@@ -80,7 +80,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/validate"]
+members = ["crates/compat", "crates/expose", "crates/validate"]
 
 # Exercise the full JSONata work limit within the journey timeout in debug builds.
 [profile.dev.package.wasmi]
