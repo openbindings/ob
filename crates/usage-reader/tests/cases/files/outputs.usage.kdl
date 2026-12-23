@@ -1,0 +1,66 @@
+// Commands that declare what they print.
+name "Outputs"
+bin "o"
+exit_code 0 "fine"
+exit_code 1 "everywhere: a problem"
+
+cmd "report" {
+  flag "--format <f>"
+  output "text" default=#true
+  output "json" media_type="application/json" framing="json"
+  output "lines" framing="jsonl"
+  select "--format"
+  exit_code 1 "a problem was found"
+}
+cmd "status" {
+  flag "--json"
+  output "text" default=#true
+  output "json" framing="json" select="--json"
+  output "table"
+}
+cmd "export" {
+  flag "--as <f>"
+  output "xml" media_type="application/xml"
+  output "json" framing="json"
+  select "--as"
+}
+cmd "events" { output "lines" framing="jsonl" default=#true; }
+cmd "plain"
+cmd "deep" {
+  flag "--format <f>" global=#true
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+  cmd "less" { output "json" hide=#true; }
+  cmd "all"
+}
+cmd "always" { output "json" framing="json"; }
+cmd "asked" { flag "--json"; output "json" framing="json" select="--json"; }
+cmd "from-variable" {
+  flag "--format <f>" env="O_FORMAT"
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+}
+cmd "odd-default" {
+  flag "--format <f>" default="json"
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+}
+cmd "switch-variable" {
+  flag "--json" env="O_JSON" negate="--no-json"
+  output "text" default=#true
+  output "json" framing="json" select="--json"
+}
+cmd "stuck-variable" {
+  flag "--json" env="O_JSON"
+  output "text" default=#true
+  output "json" framing="json" select="--json"
+}
+cmd "same-default" {
+  flag "--format <f>" default="text"
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+}

@@ -14,7 +14,6 @@ crate-type = ["cdylib"]
 [dependencies]
 # Usage 7.7.0, unmodified. Its default features only write documentation.
 usage-lib = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032d266a1d4fcc861e9b818", default-features = false }
-semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

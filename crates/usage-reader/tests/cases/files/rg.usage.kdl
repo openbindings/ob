@@ -1,0 +1,8 @@
+name "ripgrep"
+bin "rg"
+flag "-n --line-number"
+flag "-e --regexp <pattern>" var=#true allow_hyphen_values=#true
+arg "[path]..."
+exit_code 0 "a line matched"
+exit_code 1 "no line matched"
+exit_code 2 "an error"

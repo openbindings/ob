@@ -1,16 +1,16 @@
-//! Reads one Usage file with Usage's own parser and writes the facts a call needs.
+//! Reads one Usage file with Usage's own parser and writes the facts that a call needs.
 //!
 //! It runs as a WebAssembly module with no imports, so it reaches no file, process,
 //! environment or clock, whatever the parser tries. It parses no command line, which is
 //! where Usage would run the commands a file names.
 #[path = "../../src/facts.rs"]
 mod facts;
+mod unknown;
 
 use facts::*;
 use std::collections::HashSet;
-use std::path::Path;
-use usage::error::UsageErr;
-use usage::kdl::KdlDocument;
+use unknown::{Note, Part, first};
+use usage::kdl::{KdlDocument, KdlError, KdlNode};
 use usage::spec::output;
 use usage::{Spec, SpecArg, SpecCommand, SpecDoubleDashChoices, SpecFlag, SpecFlagAction};
 
@@ -33,49 +33,115 @@ unsafe extern "C" fn reader_read(file: *const u8, length: usize) -> u64 {
     ((answer.as_ptr() as u64) << 32) | answer.len() as u64
 }
 
-fn read(file: &[u8]) -> Result<Cli, Error> {
-    let text = str::from_utf8(file).map_err(|e| Error::Invalid {
-        line: Some(line(file, e.valid_up_to())),
-        message: "The text is not UTF-8".into(),
+fn read(file: &[u8]) -> Result<Cli, Refusal> {
+    let text = str::from_utf8(file).map_err(|error| not_usage(&error))?;
+    let document: KdlDocument = text.parse().map_err(|error: KdlError| {
+        let first = error.diagnostics.first();
+        first.map_or_else(
+            || not_usage(&error),
+            |d| not_usage(&at_line(text, d.span.offset(), &d.to_string())),
+        )
     })?;
-    // With a path, a relative include is a file that cannot be opened, as an absolute one is.
-    let spec = Spec::parse_str_with_path(text, Path::new("file")).map_err(|e| refusal(file, e))?;
-    if let Some(least) = &spec.min_usage_version
-        && !supported(least)
-    {
-        return Err(Error::Version(least.clone()));
+    edition(text, &document)?;
+    includes(&document, "")?;
+    let (spec, unknown) = unknown::read(text, &document)?;
+    if spec.multicall {
+        return excluded(
+            "this file picks a command from the program's own name: multicall is not supported",
+        );
     }
-    let mut commands = Vec::new();
-    describe(&spec, &mut vec![&spec.cmd], &mut commands);
-    // Usage keeps the last of several commands with one name and does not say so.
+    if spec.bin.is_empty() {
+        let message = "this file does not name its program: bin is missing";
+        return Err(Refusal::new(Class::NotValid, message));
+    }
+    if spec.bin.contains(['/', '\\']) {
+        let bin = &spec.bin;
+        let message = format!("bin is {bin}, and it must be a program name without a path");
+        return Err(Refusal::new(Class::NotValid, message));
+    }
     let mut repeated = HashSet::new();
-    if let Ok(document) = text.parse() {
-        find_repeated(&document, &mut Vec::new(), &mut repeated);
-    }
-    for command in &mut commands {
-        command.repeated = repeated.contains(&command.path);
-    }
+    find_repeated(&document, &mut Vec::new(), &mut repeated);
+    let mut reader = Reader {
+        spec: &spec,
+        notes: unknown.notes,
+        repeated,
+        commands: Vec::new(),
+    };
+    reader.describe(&mut vec![&spec.cmd], &mut Vec::new());
     Ok(Cli {
-        bin: Some(spec.bin.clone()).filter(|bin| !bin.is_empty()),
-        multicall: spec.multicall,
-        commands,
+        bin: spec.bin.clone(),
+        unknown_setting: unknown.setting,
+        commands: reader.commands,
     })
 }
 
-/// Add the path of every command that `document`, which declares the commands below `path`,
-/// has more than once.
-fn find_repeated(document: &KdlDocument, path: &mut Vec<String>, found: &mut HashSet<Vec<String>>) {
-    let mut seen = HashSet::new();
-    for node in document
-        .nodes()
-        .iter()
-        .filter(|n| n.name().value() == "cmd")
-    {
-        let Some(name) = node.get(0).and_then(|name| name.as_string()) else {
+fn at_line(text: &str, at: usize, reason: &str) -> String {
+    let line = 1 + text.bytes().take(at).filter(|b| *b == b'\n').count();
+    format!("line {line}: {reason}")
+}
+
+fn not_usage(reason: &dyn std::fmt::Display) -> Refusal {
+    let message = format!("document is not a Usage file: {reason}");
+    Refusal::new(Class::NotValid, message)
+}
+
+fn excluded<T>(message: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal::new(Class::Excluded, message))
+}
+
+/// Refuse a file for a later Usage than 7.7.0. Usage itself only logs a warning.
+fn edition(text: &str, document: &KdlDocument) -> Result<(), Refusal> {
+    let number = |part: &str| {
+        let digits = part.bytes().all(|b| b.is_ascii_digit());
+        part.parse::<u64>().ok().filter(|_| digits)
+    };
+    let nodes = document.nodes().iter();
+    for node in nodes.filter(|n| n.name().value() == "min_usage_version") {
+        // Usage says what is wrong when this is not text.
+        let Some(least) = node.get(0).and_then(|least| least.as_string()) else {
             continue;
         };
-        path.push(name.into());
-        if !seen.insert(name) {
+        let Some(mut parts) = least.split('.').map(number).collect::<Option<Vec<_>>>() else {
+            let reason = format!("min_usage_version is {least}, which is not a version");
+            return Err(not_usage(&at_line(text, node.span().offset(), &reason)));
+        };
+        while parts.last() == Some(&0) {
+            parts.pop();
+        }
+        if parts > vec![7, 7] {
+            let message = format!("this file needs Usage {least}, and this kind reads 7.7.0");
+            return Err(Refusal::new(Class::NotValid, message));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse `include`. Usage opens the file that it names.
+fn includes(document: &KdlDocument, parent: &str) -> Result<(), Refusal> {
+    for node in document.nodes() {
+        let name = node.name().value();
+        // The nodes in `default` are values.
+        if name == "include" && parent != "default" {
+            let other = node.get("file").and_then(|file| file.as_string());
+            let other = other.unwrap_or(first(node));
+            return excluded(format!(
+                "this file includes another file, {other}: include is not supported"
+            ));
+        }
+        node.children()
+            .map_or(Ok(()), |below| includes(below, name))?;
+    }
+    Ok(())
+}
+
+/// Add the path of every command that `document`, which declares the commands below `path`,
+/// has more than once. Usage keeps the last one and does not say so.
+fn find_repeated(document: &KdlDocument, path: &mut Vec<String>, found: &mut HashSet<Vec<String>>) {
+    let mut seen = HashSet::new();
+    let command = |n: &&KdlNode| n.name().value() == "cmd";
+    for node in document.nodes().iter().filter(command) {
+        path.push(first(node).into());
+        if !seen.insert(first(node)) {
             found.insert(path.clone());
         }
         if let Some(below) = node.children() {
@@ -85,163 +151,279 @@ fn find_repeated(document: &KdlDocument, path: &mut Vec<String>, found: &mut Has
     }
 }
 
-fn refusal(file: &[u8], error: UsageErr) -> Error {
-    let (at, message) = match &error {
-        UsageErr::FileError(_, path) => return Error::OtherFile(path.display().to_string()),
-        UsageErr::InvalidInput(message, span, _) => (Some(span.offset()), message.clone()),
-        UsageErr::KdlError(kdl) => {
-            let first = kdl.diagnostics.first();
-            let message = first.map_or_else(|| kdl.to_string(), ToString::to_string);
-            (first.map(|d| d.span.offset()), message)
+struct Reader<'a> {
+    spec: &'a Spec,
+    notes: Vec<Note>,
+    repeated: HashSet<Vec<String>>,
+    commands: Vec<Command>,
+}
+
+impl<'a> Reader<'a> {
+    /// Add the last command of `chain`, which starts at the program, and those below it.
+    /// `path` has the names of all but the first.
+    fn describe(&mut self, chain: &mut Vec<&'a SpecCommand>, path: &mut Vec<String>) {
+        let (command, below) = (chain[chain.len() - 1], &chain[1..]);
+        let flags = self.flags(chain, path);
+        let outputs = output::effective_outputs_ref(self.spec, below.iter().copied());
+        let outputs = outputs.into_iter().map(|o| Output {
+            refusal: self.output_refusal(chain, path, &o),
+            framing: match o.framing {
+                output::Framing::Text => Framing::Text,
+                output::Framing::Json => Framing::Json,
+                output::Framing::Jsonl => Framing::Jsonl,
+            },
+            name: o.name,
+            default: o.default,
+            select: o.select,
+        });
+        let exit_codes = usage::effective_exit_codes_ref(self.spec, below.iter().copied());
+        let exit_codes = exit_codes.into_iter().map(|e| ExitCode {
+            code: e.code,
+            help: e.help,
+        });
+        let described = Command {
+            path: path.clone(),
+            aliases: [&command.aliases[..], &command.hidden_aliases].concat(),
+            refusal: self.command_refusal(chain, path).err(),
+            mount: !command.mounts.is_empty(),
+            flags,
+            args: command.args.iter().map(arg).collect(),
+            outputs: outputs.collect(),
+            select: output::effective_select_ref(self.spec, below),
+            exit_codes: exit_codes.collect(),
+            allow_missing_positional: command.allow_missing_positional,
+            arg_required_else_help: command.arg_required_else_help,
+            args_conflicts_with_subcommands: command.args_conflicts_with_subcommands,
+            subcommand_precedence_over_arg: command.subcommand_precedence_over_arg,
+        };
+        self.commands.push(described);
+        for subcommand in command.subcommands.values() {
+            chain.push(subcommand);
+            path.push(subcommand.name.clone());
+            self.describe(chain, path);
+            path.pop();
+            chain.pop();
         }
-        _ => (None, error.to_string()),
-    };
-    Error::Invalid {
-        line: at.map(|at| line(file, at)),
-        message,
     }
-}
 
-fn line(file: &[u8], at: usize) -> usize {
-    1 + file.iter().take(at).filter(|b| **b == b'\n').count()
-}
-
-/// Whether 7.7.0 is enough. Usage only logs a warning when it is not. As there, `7` and
-/// `7.7` leave out zeros.
-fn supported(least: &str) -> bool {
-    let core = least.find(['-', '+']).unwrap_or(least.len());
-    let zeros = match least[..core].matches('.').count() {
-        0 => ".0.0",
-        1 => ".0",
-        _ => "",
-    };
-    semver::Version::parse(&format!("{}{zeros}{}", &least[..core], &least[core..]))
-        .is_ok_and(|least| least <= semver::Version::new(7, 7, 0))
-}
-
-/// Add the last command of `chain`, which starts at the program, and those below it.
-fn describe<'a>(spec: &'a Spec, chain: &mut Vec<&'a SpecCommand>, commands: &mut Vec<Command>) {
-    let (command, below) = (chain[chain.len() - 1], &chain[1..]);
-    let program = below.is_empty();
-    let undescribed = [
-        ("clause", command.clause.is_some()),
-        (
-            "default_subcommand",
-            program && spec.default_subcommand.is_some(),
-        ),
-        ("external_subcommand", command.external_subcommand),
-        ("mount", !command.mounts.is_empty()),
-        ("restart_token", command.restart_token.is_some()),
-    ];
-    commands.push(Command {
-        path: below.iter().map(|c| c.name.clone()).collect(),
-        aliases: [&command.aliases[..], &command.hidden_aliases].concat(),
-        repeated: false,
-        flags: flags(spec, chain),
-        args: command.args.iter().map(arg).collect(),
-        outputs: output::effective_outputs_ref(spec, below.iter().copied())
-            .into_iter()
-            .map(|o| Output {
-                framing: match o.framing {
-                    output::Framing::Text => Framing::Text,
-                    output::Framing::Json => Framing::Json,
-                    output::Framing::Jsonl => Framing::Jsonl,
-                },
-                name: o.name,
-                default: o.default,
-                select: o.select,
-            })
-            .collect(),
-        select: output::effective_select_ref(spec, below),
-        exit_codes: usage::effective_exit_codes_ref(spec, below.iter().copied())
-            .into_iter()
-            .map(|e| ExitCode {
-                code: e.code,
-                help: e.help,
-            })
-            .collect(),
-        subcommand_required: command.subcommand_required,
-        subcommand_precedence_over_arg: command.subcommand_precedence_over_arg,
-        arg_required_else_help: command.arg_required_else_help,
-        undescribed: named(&undescribed),
-    });
-    for subcommand in command.subcommands.values() {
-        chain.push(subcommand);
-        describe(spec, chain, commands);
-        chain.pop();
+    /// The program and the names after it, as a person types them.
+    fn typed(&self, path: &[String]) -> String {
+        [std::slice::from_ref(&self.spec.bin), path]
+            .concat()
+            .join(" ")
     }
-}
 
-/// The flags in scope as Usage's parser resolves them. That list is in the order of their
-/// spellings and has one flag for each name, so this puts back the declared order from the
-/// command up, and every flag where the command gives one name to several.
-fn flags(spec: &Spec, chain: &[&SpecCommand]) -> Vec<Flag> {
-    let mut resolved = usage::available_flags(chain);
-    let mut take = |name: &str| {
-        let at = resolved.iter().position(|f| f.name == name)?;
-        Some(flag(spec, &resolved.swap_remove(at)))
-    };
-    let (command, above) = chain.split_last().expect("a chain starts at the program");
-    let own = command.flags.iter().filter_map(|f| {
-        let taken = take(&f.name);
-        let names = command.flags.iter().filter(|other| other.name == f.name);
-        if names.count() > 1 {
-            Some(flag(spec, f))
-        } else {
-            taken
+    fn command_refusal(&self, chain: &[&SpecCommand], path: &[String]) -> Result<(), Refusal> {
+        let (typed, command) = (self.typed(path), chain[path.len()]);
+        let unusable = |message| Err(Refusal::new(Class::Unusable, message));
+        let mut declared = (1..=path.len()).map(|end| &path[..end]);
+        if let Some(twice) = declared.find(|path| self.repeated.contains(*path)) {
+            let twice = twice.join(" ");
+            return unusable(format!(
+                "the file declares {twice} twice, so it cannot tell which is meant"
+            ));
         }
-    });
-    let mut flags: Vec<_> = own.collect();
-    let above = above.iter().rev().flat_map(|command| &command.flags);
-    flags.extend(above.filter(|f| f.global).filter_map(|f| take(&f.name)));
-    flags
+        // The program's own mount adds commands beside the declared ones and changes none.
+        let mut mounts = path.len().min(1)..=path.len();
+        if let Some(end) = mounts.find(|end| !chain[*end].mounts.is_empty()) {
+            let typed = self.typed(&path[..end]);
+            return excluded(format!(
+                "{typed} finds its commands by running another program: mount is not supported"
+            ));
+        }
+        if command.clause.is_some() {
+            return excluded(format!(
+                "{typed} repeats groups of arguments: clause is not supported"
+            ));
+        }
+        if command.restart_token.is_some() {
+            return excluded(format!(
+                "{typed} can start its arguments again: restart_token is not supported"
+            ));
+        }
+        if command.external_subcommand {
+            return excluded(format!(
+                "{typed} passes words on to other programs: external_subcommand is not supported"
+            ));
+        }
+        if let (true, Some(name)) = (path.is_empty(), &self.spec.default_subcommand) {
+            return excluded(format!(
+                "{typed} on its own can mean {typed} {name}: default_subcommand is not \
+                 supported, so name the command"
+            ));
+        }
+        if command.subcommand_required {
+            let names: Vec<_> = command.subcommands.keys().map(String::as_str).collect();
+            let names = names.join(", ");
+            return unusable(format!("{typed} needs one of its own commands: {names}"));
+        }
+        let reaches = |note: &&Note| {
+            path.starts_with(&note.path)
+                && match &note.part {
+                    Part::Command => true,
+                    Part::Arg => path == note.path,
+                    Part::Flag(name) => {
+                        let global = |f: &SpecFlag| f.global && flag_name(f) == *name;
+                        path == note.path || chain[note.path.len()].flags.iter().any(global)
+                    }
+                    Part::Output(_) => false,
+                }
+        };
+        match self.notes.iter().find(reaches) {
+            Some(note) => Err(changes(&note.word, &typed)),
+            None => Ok(()),
+        }
+    }
+
+    fn output_refusal(
+        &self,
+        chain: &[&SpecCommand],
+        path: &[String],
+        output: &usage::SpecOutput,
+    ) -> Option<Refusal> {
+        let name = &output.name;
+        // The nearest declaration is the one that counts.
+        let declares = |end: &usize| {
+            let own = if *end == 0 {
+                &self.spec.outputs
+            } else {
+                &chain[*end].outputs
+            };
+            own.iter().any(|o| o.name == *name)
+        };
+        let nearest = (0..=path.len()).rev().find(declares).unwrap_or(0);
+        if let Some(word) = self.noted(&path[..nearest], &Part::Output(name.clone())) {
+            return Some(changes(&word, &self.typed(path)));
+        }
+        (output.framing == output::Framing::Jsonl).then(|| {
+            let message = format!(
+                "the output {name} is JSON Lines, one value per line: jsonl is not supported"
+            );
+            Refusal::new(Class::Excluded, message)
+        })
+    }
+
+    fn noted(&self, path: &[String], part: &Part) -> Option<String> {
+        let mut notes = self.notes.iter();
+        let note = notes.find(|note| note.path == path && note.part == *part)?;
+        Some(note.word.clone())
+    }
+
+    /// The flags of the last command of `chain`, then the `global` ones above that no nearer
+    /// flag replaces. Usage's library would merge a nearer flag into the `global` one, and
+    /// Usage's text says that the nearer declaration is the one that counts.
+    fn flags(&self, chain: &[&SpecCommand], path: &[String]) -> Vec<Flag> {
+        let mut flags: Vec<Flag> = Vec::new();
+        for end in (0..=path.len()).rev() {
+            let nearer = flags.len();
+            for f in chain[end]
+                .flags
+                .iter()
+                .filter(|f| end == path.len() || f.global)
+            {
+                let name = flag_name(f);
+                if flags[..nearer].iter().all(|f| f.name != name) {
+                    let unknown = self.noted(&path[..end], &Part::Flag(name));
+                    flags.push(self.flag(f, unknown));
+                }
+            }
+        }
+        flags
+    }
+
+    fn flag(&self, f: &SpecFlag, unknown: Option<String>) -> Flag {
+        let spells = |word: &String| match word.strip_prefix("--") {
+            _ if f.negate.as_ref() == Some(word) => true,
+            Some(long) => f.long.iter().any(|l| l == long),
+            None => word.strip_prefix('-').is_some_and(|short| {
+                let mut letters = f.short.iter();
+                letters.any(|s| short == s.encode_utf8(&mut [0; 4]))
+            }),
+        };
+        let config = self.spec.config.props.iter();
+        let config = config.filter(|(_, setting)| setting.cli.iter().any(spells));
+        let name = flag_name(f);
+        let left_out = |what: &str| {
+            let message = format!("flags.{name} {what} not supported");
+            Some(Refusal::new(Class::Excluded, message))
+        };
+        let several = |a: &SpecArg| a.var || a.value_names.len() > 1;
+        Flag {
+            refusal: if f.count {
+                left_out("counts how often it is given: count is")
+            } else if f.var && f.arg.is_none() {
+                left_out("can be given several times without a value: that is")
+            } else if f.value_optional {
+                left_out("can be given with or without a value: value_optional is")
+            } else if f.default_missing.is_some() {
+                left_out("can be given with or without a value: default_missing is")
+            } else if f.arg.as_ref().is_some_and(several) {
+                left_out("takes several words at once: that is")
+            } else {
+                None
+            },
+            long: f.long.clone(),
+            short: f.short.clone(),
+            negate: f.negate.clone(),
+            unknown,
+            global: f.global,
+            required: f.required
+                && f.required_if.is_empty()
+                && f.required_if_eq.is_empty()
+                && f.required_if_eq_all.is_empty()
+                && f.required_unless.is_empty()
+                && f.required_unless_all.is_empty(),
+            var: f.var,
+            arg: f.arg.as_ref().map(|a| Arg {
+                refusal: None,
+                ..arg(a)
+            }),
+            require_equals: f.require_equals,
+            bool_value: f.bool_value,
+            default: f.default.clone(),
+            default_if: !f.default_if.is_empty(),
+            env: f.env_names().map(Into::into).collect(),
+            config: config.map(|(name, _)| name.clone()).collect(),
+            overrides: f.overrides.clone(),
+            exclusive: f.exclusive,
+            action: f.action != SpecFlagAction::Set,
+            name,
+        }
+    }
 }
 
-fn flag(spec: &Spec, f: &SpecFlag) -> Flag {
-    let spells = |word: &String| match word.strip_prefix("--") {
-        _ if f.negate.as_ref() == Some(word) => true,
-        Some(long) => f.long.iter().any(|l| l == long),
-        None => f
-            .short
-            .iter()
-            .any(|s| word.strip_prefix('-') == Some(s.encode_utf8(&mut [0; 4]))),
-    };
-    let config = spec.config.props.iter();
-    let config = config.filter(|(_, setting)| setting.cli.iter().any(spells));
-    Flag {
-        name: f.name.clone(),
-        short: f.short.clone(),
-        long: f.long.clone(),
-        negate: f.negate.clone(),
-        global: f.global,
-        required: f.required,
-        var: f.var,
-        var_min: f.var_min,
-        var_max: f.var_max,
-        count: f.count,
-        arg: f.arg.as_ref().map(arg),
-        require_equals: f.require_equals,
-        value_optional: f.value_optional,
-        default_missing: f.default_missing.clone(),
-        bool_value: f.bool_value,
-        default: f.default.clone(),
-        env: f.env_names().map(Into::into).collect(),
-        overrides: f.overrides.clone(),
-        exclusive: f.exclusive,
-        config: config.map(|(name, _)| name.clone()).collect(),
-        undescribed: named(&[
-            ("action", f.action != SpecFlagAction::Set),
-            ("default_if", !f.default_if.is_empty()),
-        ]),
-    }
+fn changes(word: &str, typed: &str) -> Refusal {
+    let message = format!("Usage 7.7 has no {word}, and it could change what {typed} means");
+    Refusal::new(Class::Unusable, message)
+}
+
+fn flag_name(f: &SpecFlag) -> String {
+    let short = || f.short.first().map(char::to_string);
+    let name = f.long.first().cloned().or_else(short);
+    name.unwrap_or_else(|| f.name.clone())
 }
 
 fn arg(a: &SpecArg) -> Arg {
+    let left_out = |what: &str| {
+        let message = format!("args.{} {what} is not supported", a.name);
+        Some(Refusal::new(Class::Excluded, message))
+    };
     Arg {
         name: a.name.clone(),
-        required: a.required,
+        refusal: if a.sigil.is_some() {
+            left_out("is marked by a prefix: sigil")
+        } else if a.double_dash == SpecDoubleDashChoices::Preserve {
+            left_out("keeps -- as a value: double_dash=\"preserve\"")
+        } else {
+            None
+        },
+        required: a.required
+            && a.required_if.is_empty()
+            && a.required_if_eq.is_empty()
+            && a.required_if_eq_all.is_empty()
+            && a.required_unless.is_empty()
+            && a.required_unless_all.is_empty(),
         var: a.var,
-        var_min: a.var_min,
         var_max: a.var_max,
         delimiter: a.delimiter,
         value_terminator: a.value_terminator.clone(),
@@ -255,9 +437,4 @@ fn arg(a: &SpecArg) -> Arg {
         default: a.default.clone(),
         env: a.env_names().map(Into::into).collect(),
     }
-}
-
-fn named(constructs: &[(&str, bool)]) -> Vec<String> {
-    let declared = constructs.iter().filter(|(_, declared)| *declared);
-    declared.map(|(name, _)| (*name).into()).collect()
 }

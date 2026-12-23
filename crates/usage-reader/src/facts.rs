@@ -1,106 +1,106 @@
-//! What a Usage file says that a call needs, under Usage's own names. The module in
-//! `guest/` writes these as JSON and this crate reads them back, and both compile this file.
+//! What the kind `local.usage-7.7.r1` needs from a Usage file. The module in `guest/` writes
+//! these as JSON and this crate reads them back, and both compile this file.
 use serde::{Deserialize, Serialize};
 
 /// The command line that one Usage file describes.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Cli {
-    /// The program's name, where the file gives one. It is a name, not a location.
-    pub bin: Option<String>,
-    /// Whether the name it is run under can choose the command.
-    pub multicall: bool,
-    /// Every command, each before its subcommands. The first is the program itself. Where a
-    /// file declares one command twice, Usage keeps the later one and so does this list.
+    /// The program's name. It holds no path separator and does not say where the program is.
+    pub bin: String,
+    /// Whether `config` has a word that Usage 7.7.0 does not have. It may be a setting for any
+    /// flag, beside those that [`Flag::config`] names.
+    pub unknown_setting: bool,
+    /// Every command, each before the commands below it. The first is the program itself.
+    /// [`Cli::command`] finds the one that a binding names.
     pub commands: Vec<Command>,
 }
 
-/// One command, with everything that reaches it from the commands above it.
+/// One command.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Command {
     /// The names that select it, from the program down. Empty for the program itself.
     pub path: Vec<String>,
-    /// Other words that select it in place of the last of those names.
+    /// Other words that the tool accepts for the last of those names.
     pub aliases: Vec<String>,
-    /// Whether the file declares it more than once. This is the last declaration.
-    pub repeated: bool,
-    /// The flags it accepts after its name: its own in declared order, then the `global`
-    /// flags of the commands above it. Flags may share a name, with each other or with an
-    /// argument.
+    /// Why no binding can use it.
+    pub refusal: Option<Refusal>,
+    /// Whether the tool finds more commands below it by running another program.
+    pub mount: bool,
+    /// The flags that can follow its name: its own in the file's order, then the `global` ones
+    /// of the commands above it, nearest command first. A nearer flag replaces a `global` one
+    /// of the same name. Two flags here can still share a name, and can share a spelling.
     pub flags: Vec<Flag>,
-    /// Its positional arguments in declared order.
+    /// Its arguments in the file's order.
     pub args: Vec<Arg>,
-    /// The outputs it can write.
+    /// The outputs it can write, inherited ones included and hidden ones left out.
     pub outputs: Vec<Output>,
-    /// The flag whose value names the output, as the file spells it.
+    /// The spelling of the flag whose value names the output.
     pub select: Option<String>,
-    /// The exit codes the file describes.
+    /// What the file says about exit statuses.
     pub exit_codes: Vec<ExitCode>,
-    /// Whether it cannot run without one of its subcommands.
-    pub subcommand_required: bool,
-    /// Whether the name of a subcommand selects it even where an argument could take the word.
-    pub subcommand_precedence_over_arg: bool,
-    /// Whether it prints its help when no word follows its name.
+    /// The properties of Usage with these names.
+    pub allow_missing_positional: bool,
     pub arg_required_else_help: bool,
-    /// Constructs declared on this command that change what a word of its command line
-    /// means and that this crate names without describing: `clause`, `default_subcommand`,
-    /// `external_subcommand`, `mount` and `restart_token`.
-    pub undescribed: Vec<String>,
+    pub args_conflicts_with_subcommands: bool,
+    pub subcommand_precedence_over_arg: bool,
 }
 
 /// A flag.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Flag {
-    /// The name Usage gives it: its own, or its first long or short spelling.
+    /// Its first long spelling, or its first letter when it has no long one, without hyphens.
     pub name: String,
-    /// Spellings of one letter, without the hyphen.
-    pub short: Vec<char>,
-    /// Long spellings, without the hyphens.
+    /// Its long spellings, without hyphens.
     pub long: Vec<String>,
+    /// Its spellings of one letter, without the hyphen.
+    pub short: Vec<char>,
     /// The spelling that turns it off, hyphens included.
     pub negate: Option<String>,
-    /// Whether the commands below accept it too.
+    /// Why a call cannot give it.
+    pub refusal: Option<Refusal>,
+    /// A word in its declaration that Usage 7.7.0 does not have. The command that declares it
+    /// is refused, and so are the commands below when it is `global`. A call of another
+    /// command below is refused if it gives this flag.
+    pub unknown: Option<String>,
+    /// Whether the commands below accept it after their own names too.
     pub global: bool,
-    /// Whether it must be given.
+    /// Whether it must be given whatever else is.
     pub required: bool,
-    /// Whether it may be repeated, with the least and the most times where the file says so.
+    /// Whether it can be given several times.
     pub var: bool,
-    pub var_min: Option<usize>,
-    pub var_max: Option<usize>,
-    /// Whether what counts is how often it is given.
-    pub count: bool,
     /// The value it takes. A flag without one is a switch.
     pub arg: Option<Arg>,
-    /// Whether a value must be attached with `=`.
+    /// Whether the value must be attached with `=`.
     pub require_equals: bool,
-    /// Whether it may be given without its value, and the value it then has.
-    pub value_optional: bool,
-    pub default_missing: Option<String>,
     /// Whether this switch accepts `=true` and `=false`.
     pub bool_value: bool,
-    /// What the program uses when the flag is absent.
+    /// What the tool uses when it is not given.
     pub default: Vec<String>,
+    /// Whether another flag can supply its value.
+    pub default_if: bool,
     /// The environment variables that supply it, first to last.
     pub env: Vec<String>,
-    /// The flags it silently replaces when it comes later.
+    /// The settings in the file's `config` that name one of its spellings.
+    pub config: Vec<String>,
+    /// The spellings of flags that it replaces.
     pub overrides: Vec<String>,
     /// Whether it must be given alone.
     pub exclusive: bool,
-    /// The settings in the file's `config` that name one of its spellings.
-    pub config: Vec<String>,
-    /// As on [`Command`]: `action`, for a flag that prints help or a version, and
-    /// `default_if`.
-    pub undescribed: Vec<String>,
+    /// Whether it prints help or a version instead of running the command.
+    pub action: bool,
 }
 
-/// A positional argument, or the value of a flag.
+/// An argument, or the value of a flag.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Arg {
+    /// Its name, or the first of several.
     pub name: String,
-    /// Whether it must be given.
+    /// Why a call cannot give it.
+    pub refusal: Option<Refusal>,
+    /// Whether it must be given whatever else is.
     pub required: bool,
-    /// Whether it takes several words, with the fewest and the most where the file says so.
+    /// Whether it takes several words, and the most it takes.
     pub var: bool,
-    pub var_min: Option<usize>,
     pub var_max: Option<usize>,
     /// The character that splits one word into several values.
     pub delimiter: Option<char>,
@@ -110,7 +110,7 @@ pub struct Arg {
     pub sigil: Option<String>,
     /// What it does with `--`.
     pub double_dash: DoubleDash,
-    /// What the program uses when it is absent.
+    /// What the tool uses when it is not given.
     pub default: Vec<String>,
     /// The environment variables that supply it, first to last.
     pub env: Vec<String>,
@@ -134,10 +134,12 @@ pub enum DoubleDash {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Output {
     pub name: String,
+    /// Why a call cannot read it.
+    pub refusal: Option<Refusal>,
     pub framing: Framing,
     /// Whether the command writes it when nothing selects another.
     pub default: bool,
-    /// The switch that selects it, as the file spells it.
+    /// The spelling of the switch that selects it.
     pub select: Option<String>,
 }
 
@@ -152,27 +154,38 @@ pub enum Framing {
     Jsonl,
 }
 
-/// An exit code and what the file says it means.
+/// An exit status and what the file says it means.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ExitCode {
     pub code: i64,
     pub help: String,
 }
 
-/// Why a file was not read.
+/// Why something cannot be used, in the words that `ob` shows.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub enum Error {
-    /// It is not a Usage file. The message is Usage's own, and the line counts from 1.
-    Invalid {
-        line: Option<usize>,
-        message: String,
-    },
-    /// It asks for a Usage version that is later than 7.7.0 or that is not a version.
-    Version(String),
-    /// It takes part of its content from this other file. No other file is opened.
-    OtherFile(String),
-    /// It is too long or too deeply nested, or takes too much work or memory to read.
-    Limit,
-    /// The reader stopped on it without an answer.
-    Failed,
+pub struct Refusal {
+    pub class: Class,
+    pub message: String,
+}
+
+/// The kind's classes of refusal that this crate gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Class {
+    /// Data that the kind's rules do not allow.
+    NotValid,
+    /// A binding that does not fit the file.
+    Unusable,
+    /// Something that this version of the kind leaves out.
+    Excluded,
+    /// A limit of this reader, or a file that Usage's own reader refuses and the rules do not.
+    NotSupported,
+}
+
+impl Refusal {
+    pub(crate) fn new(class: Class, message: impl Into<String>) -> Self {
+        Self {
+            class,
+            message: message.into(),
+        }
+    }
 }
