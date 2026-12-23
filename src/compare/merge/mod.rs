@@ -810,12 +810,12 @@ impl Merge<'_> {
         affected: &BTreeSet<String>,
     ) -> Result<()> {
         let rows =
-            profile::interface(self.from, self.ours, keys, self.roles, false).map_err(|err| {
-                match err {
+            profile::interface(self.from, self.ours, keys, self.roles).map_err(
+                |err| match err {
                     Error::Diagnostic(_, message) => Error::Diagnostic(Status::Refused, message),
                     other => other,
-                }
-            })?;
+                },
+            )?;
         for group in rows.chunk_by(|a, b| a.required == b.required) {
             let row = &group[0];
             if group.len() > 1 {

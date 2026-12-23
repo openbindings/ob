@@ -1145,6 +1145,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-compat"
+version = "0.0.0"
+dependencies = [
+ "openbindings",
+ "openbindings-schema-comparison",
+]
+
+[[package]]
 name = "ob-validate"
 version = "0.0.0"
 dependencies = [
@@ -1191,6 +1199,7 @@ dependencies = [
  "http",
  "hyper-util",
  "libc",
+ "ob-compat",
  "ob-validate",
  "openbindings",
  "openbindings-context",

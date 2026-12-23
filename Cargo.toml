@@ -58,6 +58,8 @@ getrandom = "0.4"
 openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
 # What plain ob validate decides of a document, apart from its presentation.
 ob-validate = { path = "crates/validate" }
+# What ob compat --dependency and merge's report decide, apart from their words.
+ob-compat = { path = "crates/compat" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -78,7 +80,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/validate"]
+members = ["crates/compat", "crates/validate"]
 
 # Exercise the full JSONata work limit within the journey timeout in debug builds.
 [profile.dev.package.wasmi]
