@@ -891,6 +891,33 @@ mod tests {
     /// The source holds data the kind carries none of; op.bare holds none.
     const LENIENT: &str = r#""bindingData":{"type":"object"}"#;
 
+    /// No built-in kind has a check that only a pull makes, so this says what
+    /// one would get: a command that can run for each form of an argument.
+    #[test]
+    fn a_check_that_a_pull_makes_names_a_command_that_can_run() {
+        let unchecked = Unchecked {
+            at: "",
+            what: "target",
+            why: "is elsewhere".into(),
+            pull_checks: true,
+            code: None,
+        };
+        for (argument, pull) in [
+            ("doc.obi", "ob source pull doc.obi"),
+            ("app:acme", "ob show app:acme -F json | ob source pull -"),
+            (
+                "https://a.test/obi",
+                "ob show https://a.test/obi -F json | ob source pull -",
+            ),
+        ] {
+            let said = unchecked_binding(argument, "it", "api", &["b"], &unchecked, true);
+            assert!(
+                said.ends_with(&format!("; {pull} api --check checks it")),
+                "{said}"
+            );
+        }
+    }
+
     /// Describes `named` with `schemas`, counting how often it is asked.
     struct Supplier {
         named: &'static str,

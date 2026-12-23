@@ -1182,6 +1182,8 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             )
             .to_string(),
         );
+        work.run(&["runtime", "remove", "saved"], 0);
+        work.run(&["runtime", "register", "saved", "doc"], 0);
         for options in [&["--frames"][..], &["--preflight"][..]] {
             let args = [
                 &["invoke", "doc", "read", "--binding", "read.http", "-Fjson"][..],
@@ -1190,6 +1192,12 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             .concat();
             let output = work.run(&args, 2);
             assert!(notes(&output).contains("ob source pull doc api --check"));
+            // No pull writes to a saved copy, so its hint asks for one.
+            let mut saved = args.clone();
+            saved[1] = "app:saved";
+            let hint = work.run(&saved, 2);
+            assert!(notes(&hint).contains("with a local copy, ob source pull '<obi>' api --check"));
+            assert!(!notes(&hint).contains("ob source pull app:"));
             let report: Value =
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
             assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
