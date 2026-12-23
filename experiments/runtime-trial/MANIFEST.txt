@@ -17,12 +17,16 @@ tests/experimental_surface.rs
 tests/generated.obi.json
 tests/groups_trial.rs
 tests/groups_validate.rs
+tests/location_comparison.rs
 tests/named_validation.rs
+tests/no_verdict.rs
+tests/ordinary_names.rs
 tests/pair.obi.json
 tests/pair_graph/runner.rs
 tests/pair_installed.rs
 tests/pair_ordinary/shared.rs
 tests/project_api.rs
+tests/runtime_undecided.rs
 tests/same_sdk.rs
 tests/second.obi.json
 tests/toolkit_recovery.rs

@@ -463,6 +463,8 @@ pub struct Answer {
 pub enum Stopped {
     /// The input does not satisfy the operation's schema. Nothing was called.
     Input,
+    /// The schema gives no verdict on the input. Nothing was called.
+    InputUndecided,
     /// The call ran and its answer is not usable. It is not repeated.
     Output(&'static str),
     /// The invocation's own failure. The diagnostic is for the host alone.
@@ -505,10 +507,12 @@ impl Route<'_> {
         let document = &self.group.document;
         let operation = document.operation(&self.exposure.operation);
         let operation = operation.expect("an exposed operation is declared");
-        if let Some(value) = &value
-            && !satisfies(operation.input(), value)
-        {
-            return Err(Stopped::Input);
+        if let Some(value) = &value {
+            match satisfies(operation.input(), value) {
+                Some(true) => {}
+                Some(false) => return Err(Stopped::Input),
+                None => return Err(Stopped::InputUndecided),
+            }
         }
         let invoker = DefaultOperationInvoker::new(Cli {
             runtime: self.runtime,
@@ -527,10 +531,13 @@ impl Route<'_> {
         }
         input.close();
         let answer = one_value(&mut output).await?;
-        if !satisfies(operation.output(), &answer.value) {
-            return Err(Stopped::Output("it does not satisfy the output schema"));
+        match satisfies(operation.output(), &answer.value) {
+            Some(true) => Ok(answer),
+            Some(false) => Err(Stopped::Output("it does not satisfy the output schema")),
+            None => Err(Stopped::Output(
+                "whether it satisfies the output schema could not be decided",
+            )),
         }
-        Ok(answer)
     }
 }
 
@@ -558,11 +565,15 @@ where
     Ok(Answer { binding, value })
 }
 
-/// Whether `value` is established to satisfy `schema`. No verdict is a no.
-fn satisfies(schema: Option<Schema>, value: &JsonValue) -> bool {
-    match verdict::prepare(schema, &ExternalSchemas::default()) {
-        None => true,
-        Some(Ok(schema)) => matches!(schema.evaluate(value), ValueOutcome::Satisfies),
-        Some(Err(_)) => false,
+/// Whether `value` satisfies `schema`; `None` where neither is established,
+/// which no caller may take for a yes.
+fn satisfies(schema: Option<Schema>, value: &JsonValue) -> Option<bool> {
+    let Some(prepared) = verdict::prepare(schema, &ExternalSchemas::default()) else {
+        return Some(true);
+    };
+    match prepared.ok()?.evaluate(value) {
+        ValueOutcome::Satisfies => Some(true),
+        ValueOutcome::Fails { .. } => Some(false),
+        _ => None,
     }
 }

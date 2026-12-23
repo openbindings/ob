@@ -202,6 +202,9 @@ fn problem(call: &Call<'_>, stopped: Stopped) -> Problem {
         Stopped::Input => trouble(format!(
             "{command} was not called: the input does not satisfy its schema"
         )),
+        Stopped::InputUndecided => trouble(format!(
+            "{command} was not called: whether the input satisfies its schema could not be decided"
+        )),
         Stopped::Output(why) => {
             trouble(format!("{command} ran, but its answer is unusable: {why}"))
         }
