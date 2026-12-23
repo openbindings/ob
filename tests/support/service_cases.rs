@@ -32,7 +32,7 @@ fn service_driver() {
     let id = command_id::CommandId::from_path(&path).unwrap();
     if let Err(msg) = syntax::validate(id, &matches, &cmd) {
         // As ob prints it, with the hint that follows.
-        let status = crate::usage_error(syntax::refusal(&path, msg)).unwrap();
+        let status = crate::usage_error(syntax::refusal(&path, msg), &Default::default()).unwrap();
         std::process::exit(i32::from(status));
     }
     std::process::exit(i32::from(

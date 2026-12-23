@@ -1,14 +1,16 @@
 //! Draft reports keep rule evidence separate from optional instance checks.
 use super::*;
 use crate::native::{self, Chains, Inputs};
+use crate::run::Run;
 use openbindings::native_draft::{Assessment, Entry};
 
 pub(super) fn run(m: &ArgMatches, paths: &[String], output: &mut Output<'_>) -> io::Result<Status> {
-    let inputs = Inputs::read(m, false).and_then(|i| Ok((i, Inputs::schemas(m)?)));
+    let from = output.warnings.run();
+    let inputs = Inputs::read(m, false, from).and_then(|i| Ok((i, Inputs::schemas(m, from)?)));
     let mut status = Status::Done;
     for path in paths {
         let checked = match &inputs {
-            Ok((inputs, schemas)) => match inputs.assess(path) {
+            Ok((inputs, schemas)) => match inputs.assess(path, from) {
                 Ok(a) => document(path, m, &a, schemas, output)?,
                 Err(e) => output.problem(native::first(path), &e)?,
             },
@@ -91,7 +93,7 @@ fn document(
     let name = m.get_one::<String>("operation");
     let status = match a.conformant() {
         Some(proof) if examples || name.is_some() => {
-            let checked = match instances(path, m, &proof, schemas) {
+            let checked = match instances(path, m, &proof, schemas, output.warnings.run()) {
                 Ok(checked) => checked,
                 Err(problem) => return output.problem(entry, &problem),
             };
@@ -130,6 +132,7 @@ fn instances(
     m: &ArgMatches,
     proof: &ConformantDocument,
     schemas: &openbindings::ExternalSchemas,
+    from: &Run,
 ) -> Result<Vec<Checked>, Problem> {
     let examples = m.get_flag("examples");
     let ops = match m.get_one::<String>("operation") {
@@ -202,11 +205,15 @@ fn instances(
                 let args = strings(m, side);
                 let mut index = 0;
                 for (n, arg) in args.iter().enumerate() {
-                    let items =
-                        values::read(arg, &format!("--{side}"), values::position(n, args.len()))
-                            .map_err(|e| {
-                                Problem::new(Status::Trouble, "ERR_INPUT_UNREADABLE", e.message)
-                            })?;
+                    let items = values::read(
+                        arg,
+                        &format!("--{side}"),
+                        values::position(n, args.len()),
+                        from,
+                    )
+                    .map_err(|e| {
+                        Problem::new(Status::Trouble, "ERR_INPUT_UNREADABLE", e.message)
+                    })?;
                     for value in items {
                         check(&value, None, index);
                         index += 1;

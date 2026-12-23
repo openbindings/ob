@@ -41,7 +41,11 @@ fn fixture_cli() {
         .unwrap();
     if let Err(e) = syntax::validate(id, m, command) {
         // As ob prints it, with the hint that follows.
-        let status = crate::usage_error(syntax::refusal(&format!("ob source {sub}"), e)).unwrap();
+        let status = crate::usage_error(
+            syntax::refusal(&format!("ob source {sub}"), e),
+            &Default::default(),
+        )
+        .unwrap();
         std::process::exit(i32::from(status));
     }
     assert!(sources::handles(id));

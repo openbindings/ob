@@ -95,7 +95,7 @@ impl Output<'_> {
         if self.quiet || self.report.is_some() || self.gone.get() {
             return Ok(());
         }
-        match writeln!(crate::output::stdout(), "{}", text::visible(line)) {
+        match writeln!(self.warnings.run().stdout(), "{}", text::visible(line)) {
             Err(error) if crate::output::gone(&error) => {
                 self.gone.set(true);
                 Ok(())
@@ -111,12 +111,12 @@ impl Output<'_> {
         if self.quiet || unread {
             return Ok(());
         }
-        crate::output::diagnostic(&mut crate::output::stderr(), label, text)
+        crate::output::diagnostic(&mut self.warnings.run().stderr(), label, text)
     }
 
     fn error(&self, line: &str, details: &[String], hints: &[String]) -> io::Result<()> {
         let hints = if self.quiet { &[] } else { hints };
-        let mut err = crate::output::stderr();
+        let mut err = self.warnings.run().stderr();
         crate::output::message(&mut err, "error", text::visible(line), details, hints)
     }
 
@@ -1014,7 +1014,7 @@ fn check_values(
         let arguments = strings(matches, side);
         for (index, value) in arguments.iter().enumerate() {
             let position = values::position(index, arguments.len());
-            match values::read(value, &format!("--{side}"), position) {
+            match values::read(value, &format!("--{side}"), position, output.warnings.run()) {
                 Ok(read) => values.extend(read),
                 Err(unread) => {
                     // A bad argument, before any document was read: the run

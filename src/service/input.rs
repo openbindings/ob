@@ -59,6 +59,7 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
                 position,
                 Takes::Value,
                 JsonLimits::default(),
+                &crate::run::Run::default(),
             )?;
             holds = true;
             Input::Inline(v)

@@ -2,7 +2,7 @@
 //! input, or a URL, judged by the SDK's document validation. A URL is read
 //! by ob's one network policy (`network`): an origin at its well-known path,
 //! any other URL as given.
-use crate::{exit::Status, json::Json, network, output::Warnings, text};
+use crate::{exit::Status, json::Json, network, output::Warnings, run::Run, text};
 use openbindings::{DocumentValidation, VersionRefusal};
 use std::{
     io::{self, Read},
@@ -238,16 +238,20 @@ impl Versioned {
     }
 }
 
-/// A document argument that is a path or `-`, read without fetching.
+/// A document argument that is a path or `-`, read without fetching, for a
+/// command that uses the process's own streams and folder.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
-    Ok(Versioned::from_bytes(local_bytes(argument)?))
+    Ok(Versioned::from_bytes(local_bytes(
+        argument,
+        &Run::default(),
+    )?))
 }
 
-pub(crate) fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<Vec<u8>, Problem> {
     if argument == "-" {
-        admitted(io::stdin().lock())
+        admitted(run.stdin())
     } else {
-        open(argument).and_then(admitted)
+        open(run.path(argument)).and_then(admitted)
     }
     .map_err(|error| unreadable(argument, &error))
 }
@@ -273,7 +277,8 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
         if !is_url(argument) {
-            return local(argument);
+            let bytes = local_bytes(argument, self.warnings.run())?;
+            return Ok(Versioned::from_bytes(bytes));
         }
         let served = self.network.document(argument)?;
         for warning in served.warnings() {
@@ -291,7 +296,7 @@ impl<'a> Reader<'a> {
     /// for an origin the document its well-known path serves (R1).
     pub(crate) fn bytes(&mut self, argument: &str) -> Result<Vec<u8>, Problem> {
         if !is_url(argument) {
-            return local_bytes(argument);
+            return local_bytes(argument, self.warnings.run());
         }
         if network::is_origin(argument) {
             return Ok(self.versioned(argument)?.text.to_vec());

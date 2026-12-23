@@ -4,6 +4,7 @@ use crate::{
     findings::{Limit, Place, admission_limit_for, types},
     json::quoted,
     obi,
+    run::Run,
 };
 use ob_validate::verdict;
 use openbindings::{
@@ -51,13 +52,14 @@ pub(crate) fn read(
     argument: &str,
     option: &str,
     position: Option<usize>,
+    run: &Run,
 ) -> Result<Vec<JsonValue>, Unread> {
     let label = label(option, position, argument);
     if argument == "-" {
-        return sequence(io::stdin().lock(), "standard input", &label);
+        return sequence(run.stdin(), "standard input", &label);
     }
     if let Some(path) = file(argument) {
-        let opened = obi::open(path).map_err(|error| unreadable(option, path, &error))?;
+        let opened = obi::open(run.path(path)).map_err(|error| unreadable(option, path, &error))?;
         return sequence(opened, &crate::text::visible(path), &label);
     }
     Ok(vec![inline(
@@ -66,6 +68,7 @@ pub(crate) fn read(
         position,
         Takes::Value,
         JsonLimits::default(),
+        run,
     )?])
 }
 
@@ -76,7 +79,7 @@ pub(crate) fn one(argument: &str, option: &str, takes: Takes) -> Result<JsonValu
     let label = label(option, None, argument);
     match referenced(argument, option, limits.max_bytes)? {
         Some(text) => parse_with_limits(text, &label, limits),
-        None => inline(argument, option, None, takes, limits),
+        None => inline(argument, option, None, takes, limits, &Run::default()),
     }
 }
 
@@ -114,10 +117,11 @@ pub(crate) fn inline(
     position: Option<usize>,
     takes: Takes,
     limits: JsonLimits,
+    run: &Run,
 ) -> Result<JsonValue, Unread> {
     let label = label(option, position, argument);
     parse_with_limits(argument.into(), &label, limits).map_err(|mut unread| {
-        if let Some(specific) = hint(option, argument, takes) {
+        if let Some(specific) = hint(option, argument, takes, run) {
             unread.hint = Some(specific);
         }
         unread
@@ -263,13 +267,13 @@ pub(crate) enum Takes {
 /// a value, how a JSON string is written, when the text does not begin as an
 /// object, an array or a string would. The text itself is never repeated: a
 /// value can be a secret. A positional argument is shown alone.
-fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
+fn hint(option: &str, argument: &str, takes: Takes, run: &Run) -> Option<String> {
     let flag = if option.starts_with("--") {
         format!("{option} ")
     } else {
         String::new()
     };
-    if std::path::Path::new(argument).is_file() {
+    if run.path(argument).is_file() {
         let file = crate::text::shell(&format!("@{argument}")).into_owned();
         return Some(format!("{flag}{file} reads the file"));
     }
@@ -1509,7 +1513,7 @@ mod tests {
         // does for its leading `@`.
         let reads = crate::text::shell(&format!("@{file}")).into_owned();
         let unread = |argument: &str| {
-            let error = read(argument, "--input", Some(2)).expect_err("not JSON");
+            let error = read(argument, "--input", Some(2), &Run::default()).expect_err("not JSON");
             (error.message, error.hint)
         };
         assert_eq!(
@@ -1531,9 +1535,12 @@ mod tests {
             );
         }
         // A schema or kind data is never a string; a positional is shown alone.
-        assert_eq!(hint("--data", "target", Takes::Object), None);
         assert_eq!(
-            hint("<schema>", file, Takes::Object),
+            hint("--data", "target", Takes::Object, &Run::default()),
+            None
+        );
+        assert_eq!(
+            hint("<schema>", file, Takes::Object, &Run::default()),
             Some(format!("{reads} reads the file"))
         );
     }
@@ -1563,7 +1570,7 @@ mod tests {
             (" ", format!("{label} holds no JSON value")),
         ] {
             std::fs::write(&path, text).unwrap();
-            let error = read(&argument, "--input", None).expect_err("unread");
+            let error = read(&argument, "--input", None, &Run::default()).expect_err("unread");
             assert_eq!(error.message, message, "{text:?}");
             assert_eq!(
                 error.hint.as_deref(),
