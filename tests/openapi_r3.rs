@@ -6145,6 +6145,12 @@ fn a_deadline_during_the_upload_follows_no_redirect_and_keeps_no_partial_body() 
             "{answer}: {said}"
         );
         assert!(said.contains("(ERR_CANCELLED)"), "{answer}: {said}");
+        assert!(
+            said.contains("\n  POST /read to http://127.0.0.1:"),
+            "{answer}: {said}"
+        );
+        let step = "Check the service's state before sending it again.";
+        assert!(said.contains(step), "{answer}: {said}");
     }
 }
 

@@ -207,6 +207,7 @@ impl Native {
                 let outcome =
                     execute_tracked(&client, &request, cancellation, &progress, &mut report).await;
                 if deadline_cancelled.is_some_and(|flag| flag.get()) {
+                    crate::kinds::dispatch_status(outcome.status());
                     // The pinned client checks cancellation while waiting for
                     // headers, reading the body and decoding it. It can also
                     // hold a complete response while the rest of the request
@@ -218,7 +219,6 @@ impl Native {
                     } else {
                         // Finish only the local wait, then let invoke report
                         // the deadline.
-                        crate::kinds::dispatch_status(outcome.status());
                         std::future::pending::<()>().await;
                     }
                 }

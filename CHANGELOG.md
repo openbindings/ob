@@ -173,7 +173,7 @@ and is not kept.
   then waits for the rest of the request to be sent. If the `--timeout`
   deadline passes first, the call finishes with the response it already holds
   and its usual exit code. A redirect still pending at the deadline is not
-  followed.
+  followed, and the error names the request and its next step.
 
 - OpenAPI transport failures and in-flight deadlines give a next step for the request method. A deadline also names --timeout.
 

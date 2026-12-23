@@ -367,10 +367,10 @@ impl BindingInvoker for Fixture {
                 }
                 // The deadline leaves a complete response in hand, and Ctrl-C
                 // arrives before ob takes its next turn. A signal that ob
-                // missed would let the call complete.
-                #[cfg(unix)]
-                "interrupt-after-answer" => {
-                    let _open = dispatch_open();
+                // missed would let the call complete. Or the response in hand
+                // asks for context, so the call ends as cancelled.
+                "interrupt-after-answer" | "context-after-answer" => {
+                    let open = dispatch_open();
                     let passed = std::rc::Rc::new(std::cell::Cell::new(false));
                     let flag = passed.clone();
                     crate::kinds::finish_dispatch_on_deadline(move || flag.set(true));
@@ -380,8 +380,15 @@ impl BindingInvoker for Fixture {
                         false => std::task::Poll::Pending,
                     })
                     .await;
+                    if mode == "context-after-answer" {
+                        crate::kinds::dispatch_status(Some(401));
+                        crate::service::answered_by_deadline();
+                        open(true);
+                        return Err(InvocationError::cancelled());
+                    }
                     crate::service::answered_by_deadline();
                     // SAFETY: only the isolated fixture process receives this signal.
+                    #[cfg(unix)]
                     assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 }

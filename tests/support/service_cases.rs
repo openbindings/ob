@@ -1217,6 +1217,23 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
     }
 }
 
+/// A complete response that only asks for context, or for another request,
+/// misses the deadline. The error names the request that got it, although its
+/// exchange is over.
+#[test]
+fn a_deadline_that_leaves_more_to_ask_for_names_the_answered_request() {
+    let d = Dir::new();
+    d.echo("context-after-answer", "fixture.echo", "");
+    let call = ["invoke", "echo", "echo", "--timeout", "60s", "-Fjson"];
+    let run = d.run(&call, "");
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{}", run.err);
+    let report: serde_json::Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_CANCELLED");
+    assert_eq!(report["details"][0], "POST / to https://service.test");
+    assert_eq!(report["diagnostic"]["status"], 401, "{report}");
+    assert_eq!(report["mayHaveTakenEffect"], true);
+}
+
 /// A deadline that keeps a complete response lets the call go on, and Ctrl-C
 /// still ends it, even one that arrives as the deadline passes.
 #[cfg(unix)]
