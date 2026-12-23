@@ -1537,6 +1537,35 @@
             }
           ],
           "children": null
+        },
+        {
+          "path": "ob runtime restore",
+          "id": "runtime-restore",
+          "usage": "ob runtime restore [options] <name>",
+          "summary": "Bring back an application that comes with ob",
+          "description": "Register an application that comes inside ob, as it came, with the\ncommands it starts with. It needs no network and works when ob's record of\nthe application, or of any other, is damaged. It is an application like\nany other: that it comes with ob gives it no permission. ob comes with\none, as an example: documents, below ob docs.\n\nWhat is stored for the application stays, and so do other commands you\ngave it. Where ob cannot read its record, it keeps the damaged file beside\nthe new one, and the new registration has nothing stored for it. Every\nother application stays as it is. If one of them has a command that this\none starts with, ob refuses and changes nothing.",
+          "examples": "  # Add it, or bring it back\n  ob runtime restore documents",
+          "exitStatus": "  0    restored\n  2    bad arguments, no such application comes with ob, or ob cannot use\n       its directory of applications\n  3    refused, nothing changed: its name or a command it starts with\n       belongs to another application (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "name",
+              "required": true,
+              "repeated": false,
+              "help": "The name of an application that comes with ob"
+            }
+          ],
+          "flags": [
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
         }
       ]
     }

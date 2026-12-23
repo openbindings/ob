@@ -1,6 +1,7 @@
-//! `ob runtime register`, `list`, `show`, `remove`, `expose` and `unexpose`.
+//! `ob runtime register`, `list`, `show`, `remove`, `expose`, `unexpose` and
+//! `restore`.
 use super::{
-    CODE, Origin, Registration, Result, Store, absent, argument,
+    CODE, Origin, Registration, Result, Store, absent, argument, bundled,
     exposure::{Conflict, Exposure, conflicts},
     names, origin,
     paths::Path,
@@ -36,6 +37,16 @@ pub(in crate::install) fn register(
     if let Some(refusal) = names::refusal(name) {
         return Err(uncoded(refusal).hint(format!("ob {REGISTER} --help shows the syntax")));
     }
+    if bundled::named(name).is_some() {
+        return Err(Problem::new(
+            Status::Refused,
+            CODE,
+            format!("ob keeps the name {name} for the application that comes with it"),
+        )
+        .hint(format!(
+            "register this one under another name; ob runtime restore {name} brings that one"
+        )));
+    }
     let exposures = match args.get_one::<String>("at") {
         Some(_) => vec![Exposure {
             address: path(args, REGISTER)?,
@@ -46,9 +57,9 @@ pub(in crate::install) fn register(
     // Before the document is read, and again once no other ob can write.
     if let Some(store) = Store::read()? {
         free(&store, name)?;
-        accepted(&store, &exposures)?;
+        accepted(&store, &exposures, None, None)?;
     } else {
-        fits(&[], &exposures)?;
+        fits(&[], &exposures, None)?;
     }
     let given = arg(args, "obi")?;
     let (document, loaded) = read::document(given, REGISTER, OBI, None, warnings)?;
@@ -67,7 +78,7 @@ pub(in crate::install) fn register(
     };
     let store = Store::write()?;
     free(&store, name)?;
-    let mut warnings = accepted(&store, &facts.exposures)?;
+    let mut warnings = accepted(&store, &facts.exposures, None, None)?;
     store.save(&facts, &document.as_bytes())?;
     warnings.extend(kind_data.map(Warning::new));
     let registration = &facts.registration;
@@ -108,11 +119,22 @@ fn path(args: &ArgMatches, command: &str) -> Result<Path> {
         .map_err(|refusal| uncoded(refusal).hint(format!("ob {command} --help shows the syntax")))
 }
 /// Refuses new commands that could not stand beside all others, and warns of
-/// a registration that may have the same ones, where ob cannot tell.
-fn accepted(store: &Store, proposed: &[Exposure<Path>]) -> Result<Vec<Warning>> {
+/// a registration that may have the same ones, where ob cannot tell. With
+/// `replaced`, one registration has only those commands and not its saved ones.
+/// `bundled` names the application that comes with ob they are for, if any.
+fn accepted(
+    store: &Store,
+    proposed: &[Exposure<Path>],
+    replaced: Option<(&str, &[Exposure<Path>])>,
+    bundled: Option<&str>,
+) -> Result<Vec<Warning>> {
     let mut all = Vec::new();
     let mut warnings = Vec::new();
     for (name, facts) in store.all(|_| ())? {
+        if let Some((_, kept)) = replaced.filter(|(replaced, _)| *replaced == name) {
+            all.push((name, kept.to_vec()));
+            continue;
+        }
         match facts {
             Ok(facts) => all.push((name, facts.exposures)),
             Err(unread) if !proposed.is_empty() => warnings.push(
@@ -125,21 +147,33 @@ fn accepted(store: &Store, proposed: &[Exposure<Path>]) -> Result<Vec<Warning>> 
             Err(_) => {}
         }
     }
-    fits(&all, proposed)?;
+    fits(&all, proposed, bundled)?;
     Ok(warnings)
 }
-fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> Result<()> {
+fn fits(
+    all: &[(String, Vec<Exposure<Path>>)],
+    proposed: &[Exposure<Path>],
+    bundled: Option<&str>,
+) -> Result<()> {
     let every: Vec<_> = all.iter().flat_map(|(_, exposures)| exposures).collect();
-    let found = conflicts(&every, Path::reserved, proposed);
+    let keeper = |path: &Path| bundled::keeper(path).filter(|keeper| Some(keeper.name) != bundled);
+    let reserved = |path: &Path| path.reserved() || keeper(path).is_some();
+    let found = conflicts(&every, reserved, proposed);
     let Some(first) = found.first() else {
         return Ok(());
     };
     let refused = |message: String| Problem::new(Status::Refused, CODE, message);
     Err(match first {
-        Conflict::Reserved(path) => refused(format!(
-            "{path} cannot lead to an application: ob keeps the word {} for itself",
-            path.words()[0]
-        ))
+        Conflict::Reserved(path) => refused(match keeper(path) {
+            Some(keeper) => format!(
+                "ob keeps ob {path} for {}, which comes with it",
+                argument(keeper.name)
+            ),
+            None => format!(
+                "{path} cannot lead to an application: ob keeps the word {} for itself",
+                path.words()[0]
+            ),
+        })
         .hint("--at takes a path that starts with another word".into()),
         Conflict::Overlaps(path, other) => {
             let holds =
@@ -153,7 +187,7 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> R
                 format!("ob {path} cannot stand beside ob {taken}, which leads to {leads}")
             })
             .hint(format!(
-                "choose another path, or remove that one first: ob runtime unexpose {holder} --at {}",
+                "ob runtime unexpose {holder} --at {} frees the path",
                 text::shell(&taken.to_string())
             ))
         }
@@ -204,7 +238,11 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
     let already = facts.exposures.contains(&exposure);
     if !already {
         let proposed = std::slice::from_ref(&exposure);
-        warnings.extend(accepted(&store, proposed)?);
+        let bundled = match &facts.registration.origin {
+            Origin::Bundled { name } => Some(&**name),
+            _ => None,
+        };
+        warnings.extend(accepted(&store, proposed, None, bundled)?);
         facts.exposures.push(exposure.clone());
         store.save(&facts, &bytes)?;
     }
@@ -235,6 +273,87 @@ pub(in crate::install) fn unexpose(args: &ArgMatches) -> Result<Answer> {
         format!("removed ob {path}; {} stays registered", argument(name))
     };
     Ok(Answer::text(String::new()).summary(summary))
+}
+
+/// Brings back an application that comes with ob, and the commands it starts
+/// with, in one rename. It reads no document but its own, and calls nothing.
+pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answer> {
+    let name = arg(args, "name")?;
+    let bundled = bundled::named(name).ok_or_else(|| {
+        let names: Vec<_> = bundled::ALL.iter().map(|b| b.name.to_owned()).collect();
+        uncoded(format!(
+            "no application {} comes with ob",
+            text::visible(&crate::json::quoted(name))
+        ))
+        .hint(format!("ob comes with {}", text::series(&names, "and")))
+    })?;
+    let document = bundled.document();
+    let mut exposures = bundled.exposures();
+    let store = Store::write()?;
+    let mut damaged = false;
+    // The ID is what finds a stored sign-in, so it stays where ob can read it.
+    let (id, kept) = match store.facts(name) {
+        Ok(facts) if facts.registration.origin == bundled.origin() => {
+            let mut kept = facts.exposures;
+            kept.retain(|exposure| !exposures.contains(exposure));
+            (facts.registration.id, kept)
+        }
+        Ok(facts) => {
+            let from = shown(&facts.registration.origin);
+            return Err(Problem::new(
+                Status::Refused,
+                CODE,
+                format!("{} is another application, from {from}", argument(name)),
+            )
+            .hint(format!(
+                "ob runtime register <name> {} keeps it under another name; then ob runtime remove {name}",
+                argument(name)
+            )));
+        }
+        Err(Unreadable::Missing) => (random_id()?, vec![]),
+        Err(Unreadable::Invalid | Unreadable::Io(_)) => {
+            damaged = true;
+            (random_id()?, vec![])
+        }
+        Err(unread) => return Err(unreadable(&store, name, unread)),
+    };
+    let mut warnings = accepted(&store, &exposures, Some((name, &kept)), Some(name))?;
+    if damaged {
+        let aside = store.set_aside(name)?;
+        warnings.push(
+            Warning::new(format!(
+                "kept the file ob could not read as {}",
+                folder::shown(&aside)
+            ))
+            .hints(vec![
+                "ob context list shows what was stored for a registration that is gone".into(),
+            ]),
+        );
+    }
+    exposures.extend(kept);
+    let facts = Facts {
+        registration: Registration::new(
+            id,
+            name.to_owned(),
+            &document,
+            bundled.origin(),
+            utc(SystemTime::now()),
+        ),
+        exposures,
+    };
+    store.save(&facts, &document.as_bytes())?;
+    let answer = if json {
+        Answer::report("application", report(&facts))
+    } else {
+        Answer::text(format!("{}\n", argument(name)))
+    };
+    Ok(answer
+        .summary(format!(
+            "restored {name} as it comes with this ob, with ob {}",
+            commands(&facts.exposures)
+        ))
+        .done(format!("application {name} was restored"))
+        .warnings(warnings))
 }
 
 /// What a command leads to: one operation, or every one of an application.
@@ -437,6 +556,7 @@ fn shown(origin: &Origin) -> String {
             }
             shown
         }
+        Origin::Bundled { name } => format!("ob itself, as {}", text::visible(name)),
         Origin::Piped => "a pipe".into(),
     }
 }
@@ -466,6 +586,10 @@ fn report(facts: &Facts) -> Json {
             }
             origin
         }
+        Origin::Bundled { name } => vec![
+            ("type", Json::string("bundled")),
+            ("name", Json::string(name)),
+        ],
         Origin::Piped => vec![("type", Json::string("piped"))],
     };
     Json::Object(vec![

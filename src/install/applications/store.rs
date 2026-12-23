@@ -176,6 +176,21 @@ impl Writing {
             })
             .map_err(folder.failed(&folder.dir, WRITE))
     }
+    /// Keeps the file of a registration ob cannot read under another name as
+    /// well, beside the one that is about to take its place.
+    pub fn set_aside(&self, name: &str) -> Result<PathBuf> {
+        let path = self.path(name);
+        let mut count = 1;
+        loop {
+            // ob lists no file of another extension.
+            let aside = path.with_extension(format!("damaged-{count}"));
+            match std::fs::hard_link(&path, &aside) {
+                Ok(()) => return Ok(aside),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => count += 1,
+                Err(e) => return Err(self.store.0.failed(&aside, WRITE)(e)),
+            }
+        }
+    }
     pub fn remove(&self, name: &str) -> Result<bool> {
         self.store.0.remove(&self.path(name))
     }

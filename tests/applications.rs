@@ -1319,6 +1319,301 @@ fn an_interrupted_registration_leaves_nothing_in_the_way() {
     assert_eq!(names(), ["first", "second"]);
 }
 
+/// The bytes of every file ob keeps, by name.
+fn kept(work: &Work) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut folders = vec![work.path("config")];
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(folder).unwrap() {
+            let path = item.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push((path.clone(), fs::read(path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+const RESTORE: [&str; 3] = ["runtime", "restore", "documents"];
+/// Changes what a record says of its application, as another ob may have
+/// written it. Gives the registration's ID.
+fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
+    let record = fs::read_to_string(work.record(name)).unwrap();
+    let (facts, document) = record.split_once('\n').unwrap();
+    let mut facts: Value = serde_json::from_str(facts).unwrap();
+    change(&mut facts);
+    fs::write(work.record(name), format!("{facts}\n{document}")).unwrap();
+    facts["id"].as_str().unwrap().to_owned()
+}
+/// An application named `documents` that did not come with ob.
+fn foreign(work: &Work) {
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "theirs", "tasks.obi"], 0);
+    rewrite(work, "theirs", |facts| facts["name"] = json!("documents"));
+    fs::rename(work.record("theirs"), work.record("documents")).unwrap();
+}
+/// An application `mine` with the command `path`, which ob would keep now.
+fn mine(work: &Work, path: &[&str]) {
+    work.file("tasks.obi", document(NOWHERE));
+    let register = ["runtime", "register", "mine", "tasks.obi", "--at", "mine"];
+    work.run(&register, 0);
+    rewrite(work, "mine", |facts| {
+        facts["exposures"][0]["address"] = json!(path)
+    });
+}
+/// A record of `documents` as an earlier ob left it: another document, with
+/// a sign-in stored for it. Gives the registration's ID.
+fn earlier(work: &Work) -> String {
+    foreign(work);
+    let id = rewrite(work, "documents", |facts| {
+        facts["origin"] = json!({"type": "bundled", "name": "documents"});
+        facts["exposures"] = json!([{"address": ["docs"]}]);
+    });
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:documents", "api", "@key.json"], 0);
+    id
+}
+fn id(work: &Work, name: &str) -> String {
+    let record = fs::read_to_string(work.record(name)).unwrap();
+    let facts: Value = serde_json::from_str(record.lines().next().unwrap()).unwrap();
+    facts["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn an_application_that_comes_with_ob_is_an_ordinary_one() {
+    let work = Work::new();
+    // Nothing is there until someone asks for it.
+    let list = work.json(&["runtime", "list"]);
+    assert_eq!(list["applications"], json!([]));
+    work.run(&["docs", "--help"], 2);
+    let restored = work.run(&RESTORE, 0);
+    assert_eq!(restored.out, "app:documents\n");
+    let shown = work.json(&["runtime", "show", "documents"]);
+    assert_eq!(
+        shown["application"]["origin"],
+        json!({"type": "bundled", "name": "documents"})
+    );
+    assert_eq!(shown["application"]["commands"], json!([{"path": "docs"}]));
+    work.run(&["validate", "app:documents"], 0);
+    let page = work.run(&["docs", "--help"], 0).out;
+    assert!(page.contains("validate"), "{page}");
+    // Its command and its record go as any other's do.
+    let unexpose = ["runtime", "unexpose", "documents", "--at", "docs"];
+    work.run(&unexpose, 0);
+    work.run(&["docs", "--help"], 2);
+    work.run(&["runtime", "remove", "documents"], 0);
+    let first = kept(&work);
+    assert!(
+        first
+            .iter()
+            .all(|(path, _)| !path.ends_with("documents.obi"))
+    );
+}
+
+/// The ID is what finds a sign-in, so a restore keeps it, and changes no
+/// other registration.
+#[test]
+fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
+    let work = Work::new();
+    let was = earlier(&work);
+    let copy = [
+        "runtime",
+        "register",
+        "mine",
+        "app:documents",
+        "--at",
+        "mine",
+    ];
+    work.run(&copy, 0);
+    let more = ["runtime", "expose", "documents", "--at", "more"];
+    work.run(&more, 0);
+    let others = || {
+        let mut files = kept(&work);
+        files.retain(|(path, _)| !path.ends_with("documents.obi"));
+        files
+    };
+    let before = others();
+    // The document alone is damaged.
+    let record = fs::read_to_string(work.record("documents")).unwrap();
+    fs::write(
+        work.record("documents"),
+        record.replacen("openbindings", "damaged", 1),
+    )
+    .unwrap();
+    let read = work.run(&["validate", "app:documents"], 2);
+    assert!(
+        read.err
+            .contains("ob runtime restore documents brings back the one that comes with ob"),
+        "{read:?}"
+    );
+    let restored = work.run(&RESTORE, 0);
+    assert!(!restored.err.contains("warning"), "{restored:?}");
+    assert_eq!(id(&work, "documents"), was);
+    let shown = work.json(&["runtime", "show", "documents"]);
+    assert_eq!(
+        shown["application"]["commands"],
+        json!([{"path": "docs"}, {"path": "more"}])
+    );
+    let document = work.run(&["show", "app:documents"], 0).out;
+    assert!(
+        document.contains("validate") && !document.contains("secret"),
+        "{document}"
+    );
+    // Still this registration's own. As for any document, no call uses it
+    // where the new one has no such source.
+    let stored = work.stored();
+    assert_eq!(stored, [(format!("app:id:{was}"), json!(true))]);
+    assert_eq!(others(), before);
+    // Once more changes nothing but the time.
+    work.run(&RESTORE, 0);
+    assert_eq!(id(&work, "documents"), was);
+}
+
+#[test]
+fn a_restore_without_the_id_takes_no_sign_in() {
+    let work = Work::new();
+    let was = earlier(&work);
+    let whole = fs::read(work.record("documents")).unwrap();
+    fs::write(work.record("documents"), "damaged").unwrap();
+    let restored = work.run(&RESTORE, 0);
+    let aside = work.path("config/applications/documents.damaged-1");
+    assert!(
+        restored.err.contains(&format!(
+            "warning: kept the file ob could not read as {}",
+            aside.display()
+        )),
+        "{restored:?}"
+    );
+    assert_eq!(fs::read(&aside).unwrap(), b"damaged");
+    let now = id(&work, "documents");
+    assert_ne!(now, was);
+    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    // A second one stands beside the first.
+    fs::write(work.record("documents"), &whole[..40]).unwrap();
+    work.run(&RESTORE, 0);
+    assert_eq!(fs::read(&aside).unwrap(), b"damaged");
+    let second = work.path("config/applications/documents.damaged-2");
+    assert_eq!(fs::read(second).unwrap(), whole[..40]);
+    let list = work.json(&["runtime", "list"]);
+    assert_eq!(list["applications"].as_array().unwrap().len(), 1);
+    // Removed, it comes back as another registration.
+    let now = id(&work, "documents");
+    work.run(&["runtime", "remove", "documents"], 0);
+    work.run(&RESTORE, 0);
+    assert_ne!(id(&work, "documents"), now);
+}
+
+#[test]
+fn a_restore_takes_nothing_from_another_application() {
+    let work = Work::new();
+    foreign(&work);
+    let before = kept(&work);
+    let refused = work.run(&RESTORE, 3);
+    assert!(
+        refused
+            .err
+            .contains("app:documents is another application, from ")
+            && refused.err.contains("tasks.obi"),
+        "{refused:?}"
+    );
+    assert_eq!(kept(&work), before);
+    work.run(&["runtime", "remove", "documents"], 0);
+    // A path it starts with, the same or one below it.
+    for path in [&["docs"][..], &["docs", "check"]] {
+        mine(&work, path);
+        let path = path.join(" ");
+        let before = kept(&work);
+        let refused = work.run(&RESTORE, 3);
+        assert!(
+            refused.err.contains("app:mine") && refused.err.contains(&format!("ob {path}")),
+            "{refused:?}"
+        );
+        assert_eq!(kept(&work), before);
+        work.run(&["runtime", "remove", "mine"], 0);
+    }
+}
+
+/// Before a restore as after it, so that nobody else is ever found there.
+#[test]
+fn only_a_restore_takes_the_name_and_commands_of_what_comes_with_ob() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "mine", "tasks.obi"], 0);
+    for restored in [false, true] {
+        if restored {
+            work.run(&RESTORE, 0);
+        }
+        let before = kept(&work);
+        let run = work.run(&["runtime", "register", "documents", "tasks.obi"], 3);
+        assert_eq!(
+            run.err,
+            "error: ob keeps the name documents for the application that comes with it (ERR_APPLICATION)\nhint: register this one under another name; ob runtime restore documents brings that one\n"
+        );
+        for path in ["docs", "docs check"] {
+            let error = format!(
+                "error: ob keeps ob {path} for app:documents, which comes with it (ERR_APPLICATION)\nhint: "
+            );
+            let register = ["runtime", "register", "new", "tasks.obi", "--at", path];
+            for args in [&register[..], &["runtime", "expose", "mine", "--at", path]] {
+                let run = work.run(args, 3);
+                assert!(run.err.starts_with(&error), "{args:?}: {run:?}");
+            }
+        }
+        assert_eq!(kept(&work), before);
+    }
+    // They are its own to give up and to take again.
+    let docs = ["runtime", "unexpose", "documents", "--at", "docs"];
+    work.run(&docs, 0);
+    work.run(&["runtime", "expose", "documents", "--at", "docs"], 0);
+}
+
+#[test]
+fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
+    let work = Work::new();
+    mine(&work, &["docs"]);
+    let mine = fs::read(work.record("mine")).unwrap();
+    fs::write(work.record("mine"), "damaged").unwrap();
+    // What a stopped write leaves is in nobody's way.
+    work.file("config/applications/.pending", "half");
+    let restored = work.run(&RESTORE, 0);
+    assert!(
+        restored
+            .err
+            .contains("cannot tell whether application mine has the same command"),
+        "{restored:?}"
+    );
+    assert!(!work.path("config/applications/.pending").exists());
+    assert_eq!(fs::read(work.record("mine")).unwrap(), b"damaged");
+    work.run(&["docs", "--help"], 0);
+    // Readable again, both claim the path, so neither has it.
+    fs::write(work.record("mine"), mine).unwrap();
+    let both = work.run(&["docs", "--help"], 2);
+    assert!(
+        both.err.contains("so ob runs neither")
+            && both.err.contains("app:mine")
+            && both.err.contains("app:documents"),
+        "{both:?}"
+    );
+}
+
+#[test]
+fn a_restore_names_a_folder_it_cannot_use() {
+    let work = Work::new();
+    work.run(&RESTORE, 0);
+    fs::remove_dir_all(work.path("config/applications")).unwrap();
+    work.file("config/applications", "no folder");
+    let refused = work.run(&RESTORE, 2);
+    let folder = work.path("config/applications");
+    assert!(
+        refused.err.contains(&folder.display().to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(folder).unwrap(), b"no folder");
+}
+
 #[test]
 fn published_schemas_accept_the_reports() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
@@ -1333,6 +1628,7 @@ fn published_schemas_accept_the_reports() {
         0,
     );
     let shown = work.run(&["runtime", "show", "piped", "-F", "json"], 0).out;
+    let restored = (work.run(&[&RESTORE[..], &["-F", "json"]].concat(), 0)).out;
     let listed = work.run(&["runtime", "list", "-F", "json"], 0).out;
     let uri = |name: &str| format!("https://example.test/reports/1/{name}.json");
     let resources = ExternalSchemas::new(
@@ -1356,6 +1652,7 @@ fn published_schemas_accept_the_reports() {
     for (name, report) in [
         ("application", registered),
         ("application", shown),
+        ("application", restored),
         ("application-list", listed),
     ] {
         let schema = resources
