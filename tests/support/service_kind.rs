@@ -113,6 +113,21 @@ pub(super) fn registry() -> Registry {
             }
         })),
     );
+    // test.remote@1 through a delegate, which a test asks for by how the
+    // delegate's own binding ends the call that carries the frames.
+    if let Ok(end) = std::env::var("OB_SERVICE_FIXTURE_CARRIER") {
+        let delegate = Rc::new(crate::install::bridge::Delegate::new(
+            "d_0001".into(),
+            crate::install_fake::bridge_carrying(&end),
+            Rc::new(crate::install_fake::registry(Default::default())),
+        ));
+        let carrier = delegate.clone();
+        registry.register(
+            Provider::new("test.remote@1", "d_0001", delegate.clone())
+                .with_invoker(delegate, 0)
+                .with_carrier(Rc::new(move |error| carrier.carried(error))),
+        );
+    }
     registry
 }
 /// A queue has a lease and an inbox. Its provider needs no transport record.

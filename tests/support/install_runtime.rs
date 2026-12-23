@@ -589,17 +589,13 @@ fn builtins_then_earlier_registration_win_numeric_ties() {
 }
 
 #[test]
-fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
+fn framed_bridge_requires_a_terminal_and_preserves_earlier_output() {
     use openbindings_invocation::{Invocation, InvocationError, InvocationLimits};
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
             for (frames, expected) in [
-                (vec![], "ERR_FRAME_PROTOCOL"),
-                (
-                    vec![r#"{"kind":"complete"}"#, r#"{"kind":"complete"}"#],
-                    "ERR_FRAME_PROTOCOL",
-                ),
+                (vec![], "ERR_TRANSPORT_CLOSED"),
                 (
                     vec![r#"{"kind":"output","value":1,"extra":true}"#],
                     "ERR_FRAME_PROTOCOL",
@@ -658,6 +654,107 @@ fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
                 assert!(output.next().await.is_none());
             }
         });
+}
+
+/// What a caller reads from a delegate's frames. The first terminal frame is
+/// the result, whatever arrives after it. Without one the outcome is unknown,
+/// which ERR_TRANSPORT_CLOSED reports however the carrying call ended.
+#[test]
+fn a_delegates_frames_end_in_their_first_terminal_or_an_unknown_outcome() {
+    use openbindings_invocation::{Invocation, InvocationLimits};
+    #[derive(Clone, Copy)]
+    enum End {
+        Orderly,
+        Lost,
+        Refused,
+        Never,
+    }
+    const OUTPUT: &str = r#"{"kind":"output","value":1}"#;
+    const COMPLETE: &str = r#"{"kind":"complete"}"#;
+    const FAILED: &str =
+        r#"{"kind":"error","error":{"code":"example.exchange.failed","data":null}}"#;
+    const CLOSED: &str = r#"{"kind":"input_closed"}"#;
+    // What the caller sees last: complete, or an error and what it says.
+    const FAILURE: Option<&str> = Some(r#"{"code":"example.exchange.failed","data":null}"#);
+    const UNKNOWN: Option<&str> = Some(r#"{"code":"ERR_TRANSPORT_CLOSED"}"#);
+    // Name, frames, how the carrying call ends, outputs, last thing seen.
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        End,
+        usize,
+        Option<&'static str>,
+    );
+    #[rustfmt::skip]
+    let cases: [Case; 12] = [
+        ("outputs, then complete", &[OUTPUT, COMPLETE], End::Orderly, 1, None),
+        ("outputs, then an error with its null data", &[OUTPUT, FAILED], End::Orderly, 1, FAILURE),
+        ("input_closed is not an outcome", &[CLOSED, OUTPUT, COMPLETE], End::Orderly, 1, None),
+        ("an output after the terminal frame", &[OUTPUT, COMPLETE, OUTPUT], End::Orderly, 1, None),
+        ("a second terminal frame", &[COMPLETE, FAILED], End::Orderly, 0, None),
+        ("a connection lost after the terminal frame", &[OUTPUT, COMPLETE], End::Lost, 1, None),
+        ("an output and then a lost connection", &[OUTPUT], End::Lost, 1, UNKNOWN),
+        ("an output and then an orderly end", &[OUTPUT], End::Orderly, 1, UNKNOWN),
+        ("no frame and then a lost connection", &[], End::Lost, 0, UNKNOWN),
+        ("a refusal before any frame", &[], End::Refused, 0, Some(r#"{"code":"ERR_REFUSED"}"#)),
+        ("a refusal after an output", &[OUTPUT], End::Refused, 1, UNKNOWN),
+        ("a delegate that goes on after its error", &[FAILED, COMPLETE], End::Never, 0, FAILURE),
+    ];
+    let runtime = runtime().unwrap_or_else(|_| panic!("runtime"));
+    for (name, frames, end, outputs, expected) in cases {
+        let read = async {
+            let call = Invocation::new(
+                InvocationLimits::default(),
+                CancellationToken::new(),
+                |caller, control| async move {
+                    let wire = Invocation::new(
+                        InvocationLimits::default(),
+                        control,
+                        |mut io, _| async move {
+                            let _open = io.next().await.unwrap();
+                            for frame in frames {
+                                io.send(JsonValue::parse(frame).unwrap()).await?;
+                            }
+                            match end {
+                                End::Orderly => Ok(()),
+                                End::Lost => {
+                                    Err(InvocationError::new("test.connection", None).unwrap())
+                                }
+                                End::Refused => Err(InvocationError::refused()),
+                                End::Never => std::future::pending().await,
+                            }
+                        },
+                    )
+                    .unwrap();
+                    frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                        .await
+                        .map_err(InvocationError::from)
+                },
+            )
+            .unwrap();
+            let (_input, mut output) = call.split();
+            let mut got = 0;
+            loop {
+                match output.next().await.expect(name) {
+                    OutputEvent::Output(value) => {
+                        assert_eq!(value.text(), "1", "{name}");
+                        got += 1;
+                    }
+                    OutputEvent::InputClosed => (),
+                    OutputEvent::Complete => break (got, None),
+                    OutputEvent::Error(error) => {
+                        break (got, Some(error.to_json().unwrap().text().into_owned()));
+                    }
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        };
+        let (got, result) = runtime
+            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(3), read).await })
+            .unwrap_or_else(|_| panic!("{name}: no result"));
+        assert_eq!(got, outputs, "{name}");
+        assert_eq!(result.as_deref(), expected, "{name}");
+    }
 }
 
 /// A frame that is not what invokeBinding returns ends the exchange with
@@ -961,9 +1058,77 @@ fn a_failed_chosen_invocation_does_not_dispatch_to_the_runner_up() {
                     other => panic!("{other:?}"),
                 }
             };
-            assert_eq!(failure.code(), "ERR_EXECUTION_FAILED");
+            assert_eq!(failure.code(), "ERR_TRANSPORT_CLOSED");
+            let carrier = selected.carrier(&failure).expect("a failure carrying it");
+            assert_eq!(
+                carrier.why,
+                Some(format!(
+                    "its {INVOKE_BINDING} call failed (ERR_EXECUTION_FAILED)"
+                )),
+                "what the carrying binding reported"
+            );
             assert_eq!(dispatched.get(), 3, "one invocation, even after an error");
         });
+}
+
+/// A kind that asks for credentials or refuses before it carries anything
+/// ends no exchange. ob gives that reason, not an unknown outcome.
+#[test]
+fn a_delegate_call_that_never_began_keeps_the_carrying_kinds_reason() {
+    for (data, code, unasked) in [
+        ("context", "CONTEXT_REQUIRED", true),
+        ("refused", "ERR_REFUSED", false),
+    ] {
+        let mut row = registration(
+            "d_0001",
+            "Echo",
+            "1",
+            "test.remote@1",
+            &[INVOKE_BINDING],
+            &["invoke"],
+        );
+        row.document = install_fake::bridge_carrying(data);
+        runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(async {
+                let (registry, _) = resolve::assemble(
+                    install_fake::registry(Local::default()),
+                    vec![row],
+                    resolve::Need::Descriptor,
+                    None,
+                )
+                .await
+                .unwrap_or_else(|p| panic!("{}", p.text()));
+                let selected = registry.for_invoke("test.remote@1").unwrap();
+                let (mut input, mut output) = selected
+                    .invoker()
+                    .unwrap()
+                    .invoke(
+                        BindingRequest::new(target(), "echo.remote"),
+                        CancellationToken::new(),
+                    )
+                    .unwrap()
+                    .split();
+                input.close();
+                let failure = loop {
+                    match output.next().await.unwrap() {
+                        OutputEvent::InputClosed => (),
+                        OutputEvent::Error(error) => break error,
+                        other => panic!("{data}: {other:?}"),
+                    }
+                };
+                assert_eq!(failure.code(), code);
+                let carrier = selected.carrier(&failure).expect(data);
+                assert_eq!(carrier.why, None, "{data}");
+                assert_eq!(
+                    carrier
+                        .unasked
+                        .is_some_and(|said| said.starts_with("delegate d_0001 could not be asked")),
+                    unasked,
+                    "{data}"
+                );
+            });
+    }
 }
 
 #[test]

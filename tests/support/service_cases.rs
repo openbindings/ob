@@ -495,6 +495,49 @@ fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
     );
 }
 
+/// A delegate call ends before any frame came back. What the kind carrying
+/// it reports decides what ob says: only a refusal or a request for context
+/// states that the call had no effect. A connection lost after the request
+/// went out does not, so the outcome is unknown.
+#[test]
+fn a_delegate_call_without_a_frame_is_unknown_unless_its_carrier_rules_effects_out() {
+    let d = Dir::new();
+    d.echo("echo", "test.remote@1", "");
+    let binding = "binding openbindings.binding-invoker.invokeBinding of delegate d_0001 (Echo 1)";
+    for (end, code, error) in [
+        (
+            "exited",
+            1,
+            format!(
+                "{binding} did not complete; the call may have taken effect: its \
+                 openbindings.binding-invoker.invokeBinding call failed: The exchange with \
+                 127.0.0.1:9 failed before a response arrived (fixture.openapi.http) \
+                 (ERR_TRANSPORT_CLOSED)"
+            ),
+        ),
+        (
+            "refused",
+            3,
+            format!("{binding} refused the call (ERR_REFUSED)"),
+        ),
+        (
+            "context",
+            3,
+            "delegate d_0001 could not be asked: the API it is reached through needs context, \
+             which ob never sends a delegate: The test bridge needs an answer. (CONTEXT_REQUIRED)"
+                .to_owned(),
+        ),
+    ] {
+        let mut command = d.command(&["invoke", "echo", "echo"]);
+        command.env("OB_SERVICE_FIXTURE_CARRIER", end);
+        Run::from_output(command.output().unwrap()).exact(
+            code,
+            "",
+            &format!("using binding b\nerror: {error}\n"),
+        );
+    }
+}
+
 /// A call through a deprecated operation or binding is warned of before
 /// it opens, where `using binding` prints (choice 79); preflight calls
 /// nothing and names the binding in its value.

@@ -260,6 +260,8 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // The API the delegate is reached through needs credentials.
+                "context" => return Err(InvocationError::challenge(challenge())),
                 // A refusal that carries nothing: the kind says why through
                 // ob's hook.
                 "refused" => {
@@ -392,6 +394,17 @@ pub(crate) fn bridge_document(
         doc["bindings"][&op] = json!({"operation":op,"source":"local","data":op});
     }
     openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap()
+}
+/// An invoke delegate for test.remote@1 whose own binding for invokeBinding
+/// has `data`: the way the test transport ends that call.
+pub(crate) fn bridge_carrying(data: &str) -> openbindings::ConformantDocument {
+    let document = bridge_document("Echo", "1", "test.remote@1", &[INVOKE_BINDING]);
+    let mut document: Value = serde_json::from_slice(&document.as_bytes()).unwrap();
+    document["bindings"][INVOKE_BINDING]["data"] = data.into();
+    openbindings::validate_document(document.to_string().as_bytes())
         .unwrap()
         .conformant()
         .unwrap()
