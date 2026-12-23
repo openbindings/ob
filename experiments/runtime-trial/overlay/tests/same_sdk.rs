@@ -730,6 +730,7 @@ mod built {
             .args(args)
             .env("NO_COLOR", "1")
             .env("OB_GROUPS_TRIAL_TRACE", &trace)
+            .env_remove("OB_GROUPS_TRIAL_INPUT_DETAIL")
             .stdin(Stdio::null());
         for home in ["HOME", "OB_CONFIG_DIR", "XDG_CONFIG_HOME"] {
             command.env(home, dir.join("absent"));

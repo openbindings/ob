@@ -12,7 +12,8 @@ use super::{
 use crate::{
     exit::Status,
     obi::{self, Problem},
-    output, text, values,
+    output, text,
+    values::{self, Outcome, Side},
 };
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::CancellationToken;
@@ -26,6 +27,10 @@ use std::{
 const TEXT_BYTES: usize = 1 << 20;
 /// What CLI bindings call this host. It is compared, never looked up.
 const PROGRAM: &str = "ob:runtime-trial";
+/// Trial instrumentation for gap G2: set to `1`, a JSON input that fails its
+/// schema is refused with [faults] under the same message. Without it, nothing
+/// that a run writes is different.
+const INPUT_DETAIL: &str = "OB_GROUPS_TRIAL_INPUT_DETAIL";
 
 pub(super) struct Call<'a> {
     pub(super) state: &'a Path,
@@ -116,6 +121,10 @@ impl Invoker for Bound {
                 .text(&given)
                 .ok_or_else(|| failed("the text is too large".to_owned()))?
         };
+        // Kept only to explain a refusal: the call takes the value itself.
+        let detailed =
+            call.options.input && std::env::var_os(INPUT_DETAIL).is_some_and(|set| set == "1");
+        let kept = detailed.then(|| input.clone());
         let token = CancellationToken::new();
         let answer = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -141,9 +150,46 @@ impl Invoker for Bound {
         match answer {
             Ok(Answer { value, .. }) if call.options.answer => Ok(format!("{}\n", value.text())),
             Ok(Answer { value, .. }) => Ok(format!("{}\n", shown(&value))),
-            Err(stopped) => Err(problem(call, stopped)),
+            Err(stopped) => {
+                let details = match (&stopped, &kept, host.document(&group.name)) {
+                    (Stopped::Input, Some(value), Some(document)) => {
+                        faults(document, &row.operation, value)
+                    }
+                    _ => Vec::new(),
+                };
+                let mut problem = problem(call, stopped);
+                problem.details.extend(details);
+                Err(problem)
+            }
         }
     }
+}
+
+/// Where an input that was refused fails its schema, and the keyword that
+/// failed there, from the check that `ob validate` words. That check's own
+/// messages can repeat the input's values, so they are left out; a path still
+/// has the names of the members it goes through. It is empty where the check
+/// explains no failure, and then the refusal is the general one.
+fn faults(document: &ConformantDocument, operation: &str, value: &JsonValue) -> Vec<String> {
+    let Some(operation) = document.operation(operation) else {
+        return Vec::new();
+    };
+    let Outcome::Fails { problems, complete } = Side::input(&operation).check(value, document)
+    else {
+        return Vec::new();
+    };
+    let lines: Vec<String> = problems
+        .iter()
+        .map(|fault| {
+            let (at, keyword) = (text::at(&fault.pointer), text::visible(&fault.keyword));
+            format!("at {at}: {keyword}")
+        })
+        .collect();
+    let mut shown = output::capped(&lines, |more| format!("and {more} more")).into_owned();
+    if !complete && !shown.is_empty() {
+        shown.push("the evaluator's detail is incomplete".to_owned());
+    }
+    shown
 }
 
 /// The exact arguments the row's grant reaches, if it reaches any.

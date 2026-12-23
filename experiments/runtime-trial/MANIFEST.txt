@@ -30,3 +30,4 @@ tests/runtime_undecided.rs
 tests/same_sdk.rs
 tests/second.obi.json
 tests/toolkit_recovery.rs
+tests/trial_locations.rs

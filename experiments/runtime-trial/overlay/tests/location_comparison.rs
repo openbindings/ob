@@ -171,6 +171,7 @@ impl Files {
             .env("NO_COLOR", "1")
             .env("OB_CONFIG_DIR", self.path("config"))
             .env("OB_GROUPS_TRIAL_TRACE", &trace)
+            .env_remove("OB_GROUPS_TRIAL_INPUT_DETAIL")
             .stdin(Stdio::null())
             .output()
             .unwrap();
