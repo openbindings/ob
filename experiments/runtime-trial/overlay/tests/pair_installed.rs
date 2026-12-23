@@ -15,8 +15,8 @@
 //!
 //! The two texts can answer only 1 or 3 here, so once `mine` has the second its runs
 //! cannot be told from those of `other`. [third] makes one more text for `mine`, in
-//! memory, which answers 4. Every run is offered the same three suppliers, so what
-//! an answer and its calls turn on is the copy alone.
+//! memory, which answers 4. Every run that answers is offered the same three
+//! suppliers, so what an answer and its calls turn on is the copy alone.
 #![cfg(ob_runtime_trial)]
 #[path = "pair_graph/runner.rs"]
 mod runner;
@@ -27,7 +27,7 @@ mod shared;
 
 use ob_compat::dependency::Serving;
 use openbindings_schema_comparison::{Comparison, ComparisonFailure, Verdict};
-use runner::{End, Link, Runner, invoke};
+use runner::{End, Link, Runner, UNLINKED, invoke};
 use serde_json::{Value, json};
 use shared::{CASES, Leaf, Memory, TEXT, answers_sorted, counts_first};
 use std::{
@@ -365,4 +365,38 @@ fn ob_itself_runs_neither_installed_graph() {
     toolkit(at, &refresh, "refreshed mine to revision 2\n");
     ob_runs_nothing(at, "mine", 2);
     ob_runs_nothing(at, "other", 1);
+}
+
+/// The installed third text with no supplier of [COUNT_ALL] stops as its links are
+/// checked, at the step that needs one. The sorter of the step before is not called,
+/// and nor is the counter of first lines, which is linked and which the pair's
+/// `counter` would have used. The control is the same copy with the supplier added.
+#[tokio::test]
+async fn an_installed_third_text_without_its_new_supplier_stops_before_any_call() {
+    let dir = installed();
+    let at = dir.path();
+    let refresh = ["refresh", "mine", "1", "third", "grants"];
+    toolkit(at, &refresh, "refreshed mine to revision 2\n");
+    let mine = copied(at, "mine", 2, &third());
+
+    let (sorter, counter) = (Leaf::sorter(answers_sorted), Leaf::counter());
+    let links = vec![
+        link("sortLines", &sorter, answers_sorted),
+        link("countFirst", &counter, counts_first),
+    ];
+    let validation = openbindings::validate_document(&*mine).expect("an OpenBindings 0.2 text");
+    let document = validation.conformant().expect("a conformant document");
+    let ran = invoke(&Runner { links }, document, ENTRY, &json!({"text": TEXT})).await;
+    let unlinked = End::Stop {
+        code: UNLINKED.to_owned(),
+        data: Some(json!({"step": "count", "dependency": "counter"})),
+    };
+    assert_eq!(ran.end, unlinked);
+    assert!(sorter.take().is_empty(), "the sorter was called");
+    assert!(
+        counter.take().is_empty(),
+        "countFirst stood in for countAll"
+    );
+
+    counts_every_line("mine, with countAll supplied", &mine).await;
 }
