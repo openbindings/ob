@@ -2,6 +2,7 @@
 //! process is this test program again, which enters `enter` as `main` does.
 use crate::{enter, run::Run};
 use std::{
+    ffi::OsString,
     fs,
     io::{self, BufRead, Read, Write},
     path::Path,
@@ -19,7 +20,8 @@ const UNREAD: &str = "OB_TEST_ENTER_UNREAD";
 const BEGINS: &str = "<<the run begins>>\n";
 const GOOD: &str = r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"},
 "examples":{"e":{"input":1},"f":{"input":"x"}}}}}"#;
-const BAD: &str = r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["a","b","b"]}}}"#;
+/// Not conformant: OpenBindings defines no such field.
+const BAD: &str = r#"{"openbindings":"0.2.0","operations":{"a":{"x":1}}}"#;
 
 /// What a run leaves its caller.
 #[derive(Debug, PartialEq)]
@@ -257,6 +259,104 @@ fn an_output_that_takes_no_more_ends_the_run() {
     let next = in_memory(dir.path(), &words, io::empty(), Kept::whole());
     assert!(next.stdout.starts_with("good.json: conformant"));
     assert!(next.stderr.contains("missing.json does not exist"));
+}
+
+/// A stream that only ever fails, and how often it was asked.
+struct Fails(io::ErrorKind, Arc<AtomicUsize>);
+impl Fails {
+    fn fail<T>(&self) -> io::Result<T> {
+        let asked = self.1.fetch_add(1, Ordering::Relaxed);
+        assert!(asked < 1000, "asked again and again");
+        Err(self.0.into())
+    }
+}
+impl Read for Fails {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.fail()
+    }
+}
+impl Write for Fails {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.fail()
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.fail()
+    }
+}
+
+/// `Interrupted` ends a run as any other failure does, though Rust's own
+/// loops try again after it.
+#[test]
+fn an_interrupted_stream_is_not_tried_again() {
+    let dir = folder(GOOD);
+    let interrupted = || {
+        let asked = Arc::<AtomicUsize>::default();
+        (Fails(io::ErrorKind::Interrupted, asked.clone()), asked)
+    };
+    let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(Into::into).collect() };
+    let good = words(&["ob", "validate", "good.json"]);
+    let (stdout, asked) = interrupted();
+    let run = Run::given(dir.path().into(), io::empty(), stdout, io::sink());
+    assert_eq!((enter(good, run), asked.load(Ordering::Relaxed)), (2, 1));
+    let missing = words(&["ob", "validate", "missing.json"]);
+    let (stderr, asked) = interrupted();
+    let run = Run::given(dir.path().into(), io::empty(), io::sink(), stderr);
+    assert_eq!((enter(missing, run), asked.load(Ordering::Relaxed)), (2, 1));
+    let input = words(&["ob", "validate", "-"]);
+    let (stdin, asked) = interrupted();
+    let run = Run::given(dir.path().into(), stdin, io::sink(), io::sink());
+    assert_eq!((enter(input, run), asked.load(Ordering::Relaxed)), (2, 1));
+}
+
+/// What a caller's output holds back is part of the run: written before the
+/// run ends, and a failure when it cannot be.
+#[test]
+fn an_output_that_holds_back_is_flushed_before_the_run_ends() {
+    let dir = folder(GOOD);
+    for (words, status) in [
+        (&["validate", "good.json"][..], 0),
+        (&["validate", "sub/bad.json"], 1),
+        (&["validate", "sub/bad.json", "-F", "json"], 1),
+        (&["validate", "--help"], 0),
+    ] {
+        let enter = |to: Kept| {
+            let args = std::iter::once("ob").chain(words.iter().copied());
+            let (stdout, stderr) = (io::BufWriter::with_capacity(1 << 20, to), Kept::whole());
+            let run = Run::given(dir.path().into(), io::empty(), stdout, stderr.clone());
+            (enter(args.map(Into::into).collect(), run), stderr.text())
+        };
+        let kept = Kept::whole();
+        assert_eq!(enter(kept.clone()).0, status, "{words:?}");
+        let whole = in_memory(dir.path(), words, io::empty(), Kept::whole());
+        assert_eq!(kept.text(), whole.stdout, "{words:?}");
+        let (stopped, said) = enter(Kept::new(0, io::ErrorKind::StorageFull));
+        assert_eq!(stopped, 2, "{words:?}");
+        assert!(said.contains("error: cannot write standard output"));
+        // A reader that left is no failure.
+        let (left, _) = enter(Kept::new(0, io::ErrorKind::BrokenPipe));
+        assert_eq!(left, status, "{words:?}");
+    }
+}
+
+/// No failure of standard error changes a run's status or its output.
+#[test]
+fn an_error_output_that_fails_changes_nothing_else() {
+    let dir = folder(GOOD);
+    for words in [
+        &["validate", "missing.json"][..],
+        &["validate", "sub/bad.json", "good.json"],
+        &["validate", "--nope"],
+    ] {
+        let whole = in_memory(dir.path(), words, io::empty(), Kept::whole());
+        for with in [io::ErrorKind::BrokenPipe, io::ErrorKind::StorageFull] {
+            let args = std::iter::once("ob").chain(words.iter().copied());
+            let (stdout, stderr) = (Kept::whole(), Fails(with, Arc::default()));
+            let run = Run::given(dir.path().into(), io::empty(), stdout.clone(), stderr);
+            let status = enter(args.map(Into::into).collect(), run);
+            assert_eq!(whole.status, Some(status.into()), "{words:?}");
+            assert_eq!(whole.stdout, stdout.text(), "{words:?}");
+        }
+    }
 }
 
 /// Runs at the same time, each with its own folder and input, and the same

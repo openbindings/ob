@@ -5,7 +5,10 @@
 //! Only `ob validate` asks for them here. The other commands use the
 //! process's own ([`crate::output`]), so [`crate::enter`] takes no other
 //! command for a caller. The environment is always the process's.
-use crate::output::{self, Stderr, Stdout};
+use crate::{
+    obi,
+    output::{self, Stderr, Stdout},
+};
 use std::{
     borrow::Cow,
     cell::{RefCell, RefMut},
@@ -26,12 +29,14 @@ struct Given {
 
 impl Run {
     /// Relative paths start at `folder`, an absolute path, and `stdout` is
-    /// no terminal. ob holds back nothing it writes.
+    /// no terminal. `stdout` may hold back what it is given: it is flushed
+    /// before the run ends, and a failed flush is a failed write.
     ///
-    /// A caller stops a run by failing its next write to `stdout` with any
-    /// error but [`io::ErrorKind::BrokenPipe`]. That one says that the
-    /// reader left, and the run goes on to its answer, as a process does.
-    /// Between two writes nothing stops a run.
+    /// A caller stops a run by failing its next write to `stdout`, or that
+    /// flush, with any error but [`io::ErrorKind::BrokenPipe`]. That one says
+    /// that the reader left, and the run goes on to its answer, as a process
+    /// does. Between two writes nothing stops a run, and a failed write to
+    /// `stderr` changes nothing.
     #[cfg_attr(not(test), expect(dead_code, reason = "no command calls ob yet"))]
     pub(crate) fn given(
         folder: PathBuf,
@@ -83,23 +88,31 @@ impl Run {
         if self.is_process() {
             output::finish()
         } else {
-            Ok(())
+            self.stdout().flush()
         }
     }
 }
 
-/// A given stream, for as long as one use of it takes.
+/// A given stream, for as long as one use of it takes. Its errors are final:
+/// what reads and writes through it would try again after
+/// [`io::ErrorKind::Interrupted`], for ever if that is how the caller stops.
 struct Lent<'a, T: ?Sized>(RefMut<'a, Box<T>>);
+fn last<T>(done: io::Result<T>) -> io::Result<T> {
+    done.map_err(|error| match error.kind() {
+        io::ErrorKind::Interrupted => io::Error::other(obi::reason(&error)),
+        _ => error,
+    })
+}
 impl Read for Lent<'_, dyn Read> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        self.0.read(into)
+        last(self.0.read(into))
     }
 }
 impl Write for Lent<'_, dyn Write> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes)
+        last(self.0.write(bytes))
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        last(self.0.flush())
     }
 }
