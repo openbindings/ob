@@ -170,14 +170,14 @@ impl<'a> Command<'a> {
             if let Some(flag) = own(other)
                 && other.name != output.name
                 && !asked(&asks, flag)
-                && self.other_source(flag, "false").is_some()
+                && self.other_source(flag, Some("false")).is_some()
             {
                 asks.push((flag, JsonValue::boolean(false)));
             }
         }
         if let Some(flag) = shared
             && !asked(&asks, flag)
-            && self.other_source(flag, &output.name).is_some()
+            && self.other_source(flag, Some(&output.name)).is_some()
         {
             asks.push((flag, text(&output.name)));
         }
@@ -204,15 +204,24 @@ impl<'a> Command<'a> {
     }
 
     /// What besides the command line can set a flag (4.5), unless it is a
-    /// default of just `harmless`.
-    pub fn other_source(&self, flag: &Flag, harmless: &str) -> Option<String> {
-        if !flag.default.is_empty() && flag.default != [harmless] {
+    /// default of just `harmless`. The file can say it of the flag or of the
+    /// flag's value.
+    pub fn other_source(&self, flag: &Flag, harmless: Option<&str>) -> Option<String> {
+        let value = flag.arg.as_ref();
+        let mut defaults = std::iter::once(&flag.default).chain(value.map(|arg| &arg.default));
+        let harmless = |default: &[String]| match (default, harmless) {
+            ([], _) => true,
+            ([only], Some(harmless)) => only == harmless,
+            _ => false,
+        };
+        if !defaults.all(|default| harmless(default)) {
             return Some("its default".into());
         }
         if flag.default_if {
             return Some("its default_if".into());
         }
-        if let Some(variable) = flag.env.first() {
+        let mut variables = flag.env.iter().chain(value.iter().flat_map(|arg| &arg.env));
+        if let Some(variable) = variables.next() {
             return Some(format!("the variable {variable}"));
         }
         if self.cli.unknown_setting {

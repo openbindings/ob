@@ -172,7 +172,7 @@ impl Binding<'_> {
                     .any(|above| above == *flag)
         };
         for flag in me.flags.iter().filter(|flag| !inherited(flag)) {
-            let supplied = !flag.default.is_empty() || command.other_source(flag, "").is_some();
+            let supplied = command.other_source(flag, None).is_some();
             if flag.required && !alone && !supplied && !is_given(flag) {
                 return cannot(format!("{said} needs flags.{}", flag.name));
             }
@@ -444,7 +444,7 @@ pub fn written(
                 if flag.bool_value && !flag.long.is_empty() {
                     return Ok(vec![format!("{spelling}=false")]);
                 }
-                match command.other_source(flag, "false") {
+                match command.other_source(flag, Some("false")) {
                     None => Ok(Vec::new()),
                     Some(what) => Err(Refusal::cannot(format!(
                         "{at} cannot be switched off: {what} can switch it on, and the file gives no way to say off"
