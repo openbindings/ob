@@ -705,3 +705,8 @@
 {"name": "runtime-register-taken", "args": ["runtime", "register", "acme", "doc.obi"], "setup": [["runtime", "register", "acme", "doc.obi"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "application-absent", "args": ["show", "app:acme"], "files": {}}
 {"name": "application-damaged", "args": ["show", "app:acme"], "files": {"config/applications/acme.obi": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "runtime-restore-unknown", "args": ["runtime", "restore", "acme"], "files": {}}
+{"name": "runtime-restore-taken", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/documents.obi"}}
+{"name": "runtime-restore-overlap", "args": ["runtime", "restore", "documents"], "files": {"config/applications/mine.obi": "runtime-restore/mine.obi"}}
+{"name": "runtime-register-kept", "args": ["runtime", "register", "documents", "doc.obi"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "runtime-expose-kept", "args": ["runtime", "register", "mine", "doc.obi", "--at", "docs"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
