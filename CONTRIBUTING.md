@@ -26,11 +26,11 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
-Some process tests open ephemeral loopback listeners: one verifies that a
-placeholder does not contact a supplied URL, and `ob validate`'s tests serve
-documents to it. Run the tests in an environment that permits loopback
-sockets; the tests must not silently skip those assertions. Nothing else uses
-the network; the SDK is a git dependency that Cargo fetches and locks.
+Some process tests open ephemeral loopback listeners, which serve documents,
+descriptions and API responses to the command under test. Run the tests in an
+environment that permits loopback sockets; the tests must not silently skip
+those assertions. Nothing else uses the network; the SDK is a git dependency
+that Cargo fetches and locks.
 
 After changing a dependency or `Cargo.lock`, run `python3 tools/attribution.py`
 (Python 3.11 or later) and commit `DEPENDENCIES.json` and
@@ -42,16 +42,14 @@ text, from the commit it was published from, is stored in
 The Rust command tree lives in `src/commands/`, generated from the project's
 CLI design draft and its help pages (see [the surface notes](docs/rust-command-surface.md));
 `src/commands/mod.rs`, `src/syntax.rs` (argument-only rules) and `src/main.rs`
-(one placeholder dispatch boundary) are written by hand. The frozen surface in
-`tests/fixtures/surface.json` is test evidence, not a runtime schema or an
-authority over future design: a change to the surface is a change to the
+(the dispatch from each command to its handler) are written by hand. The frozen
+surface in `tests/fixtures/surface.json` is test evidence, not a runtime schema
+or an authority over future design: a change to the surface is a change to the
 draft, regenerated here.
 
-For this phase, keep the operational commands other than `ob validate`
-explicit placeholders. Do not make a
-stub print a successful-looking result, read a credential store, load documents,
-or start a service. Implementation phases will replace placeholders one job at
-a time, with real consumer tests and matching capability documentation.
+Every command in the surface has a working handler. Add a command together with
+its handler, tests that run it as a user does, and matching documentation. Do
+not add a stub that prints a successful-looking result.
 
 CI runs formatting, Clippy, tests, release builds, and release-binary smoke
 checks on Linux, macOS, and Windows. One Ubuntu job runs
@@ -77,7 +75,7 @@ cargo test --locked --workspace -- --ignored --skip native_credential_store_ --t
 ## Architecture and releases
 
 The CLI does not include a terminal UI (TUI). Terminal commands remain native
-CLI experiences. Domain behavior will use the maintained SDK, optional
+CLI experiences. Domain behavior uses the maintained SDK, optional
 companions, and binding-kind adapters as appropriate; protocol engines and
 application policy do not belong in the SDK core.
 
