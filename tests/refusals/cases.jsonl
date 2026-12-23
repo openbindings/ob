@@ -37,6 +37,7 @@
 {"name": "delegate-incompatible-operation", "args": ["delegate", "add", "delegate.obi", "--job", "pull"], "files": {"delegate.obi": "delegate-incompatible-operation/delegate.obi"}}
 {"name": "delegate-invalid-job", "args": ["delegate", "add", "missing.obi", "--job", "bad"], "files": {}}
 {"name": "delegate-job-repeat", "args": ["delegate", "add", "empty.obi", "--job", "pull", "--job", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-document-version-0.1", "args": ["delegate", "add", "old.obi", "--job", "pull"], "files": {"old.obi": "document-version-0.1/old.obi"}}
 {"name": "delegate-missing-document", "args": ["delegate", "add", "missing.obi", "--job", "pull"], "files": {}}
 {"name": "delegate-missing-name", "args": ["delegate", "remove", "missing"], "files": {}}
 {"name": "delegate-missing-operations", "args": ["delegate", "add", "empty.obi", "--job", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}

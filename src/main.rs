@@ -57,8 +57,8 @@ use std::{
     process::ExitCode,
 };
 
-/// Commands the surface removed or renamed, each with the hint the draft
-/// gives (spine, section 3, "Help and completion").
+/// Commands ob 0.1 or an earlier draft had, and guesses at one, each with a
+/// hint that names what does the job now.
 const REMOVED: &[(&str, &str)] = &[
     // The first row that matches answers, so a group's own rows precede it.
     (
@@ -72,7 +72,7 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     (
         "sync",
-        "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates the document from a newer description, and exits 1 if something is left for you to settle",
+        "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle",
     ),
     (
         "info",

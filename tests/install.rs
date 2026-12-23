@@ -4147,6 +4147,20 @@ fn a_missing_delegate_obi_does_not_suggest_ob_init() {
     }
 }
 
+/// An OBI from another line sends its reader to the tool's maker, not to
+/// the commands that write a document.
+#[test]
+fn a_delegate_obi_of_another_version_names_the_tools_maker() {
+    let s = Install::new();
+    s.file("old.json", r#"{"openbindings": "0.1.0", "operations": {}}"#);
+    let out = s.call(&["delegate", "add", "old.json", "--job", "pull"], 3);
+    assert_eq!(
+        text(&out.stderr),
+        "error: old.json declares OpenBindings 0.1.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)\n\
+         hint: a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)\n"
+    );
+}
+
 #[test]
 fn registration_refusals_and_usage_errors_read_as_every_command_does() {
     let s = Install::new();

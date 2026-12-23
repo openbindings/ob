@@ -135,7 +135,8 @@ $ shasum -a 256 interface.json .openbindings/config.json > before.sha256
 ```console
 $ ob validate interface.json
 error: interface.json declares OpenBindings 0.1.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
-hint: ob help documents says which versions this ob reads
+hint: ob does not convert 0.1 documents; make a new one from an OpenAPI description with ob init <new-obi>, then ob source add <new-obi> <key> --from <description> --pull
+hint: ob kind lists the source kinds this ob supports; a 0.1 source of another kind has no built-in replacement
 $ echo $?
 3
 ```
@@ -330,11 +331,17 @@ ob source add x.json api --from api.json --replace &&
   ob source pull x.json --check
 ```
 
+Here `api` is the source's key. Use one that `ob show x.json` lists under
+`Sources`. With any other key, these commands add a second source, leave the old
+one as it was, and still exit 0.
+
 Keep the `&&`. Without it, a script can exit 0 when `api.json` is missing.
 
 1. The first command takes in the new description. If you have stored
-   credentials, add `--keep-context`. Adding `--pull` here does not replace the
-   second command. It updates no existing operation and still exits 0.
+   credentials, add `--keep-context`. If you first added the source with
+   `--location`, give the same one again, or `ob` drops it with a warning.
+   Adding `--pull` here does not replace the second command. It updates no
+   existing operation and still exits 0.
 2. The second adds new operations and updates existing ones, even where that can
    break a caller. Run it with `--dry-run` first to see the change.
 3. The third exits 1 if anything is left, and names it. Stop there and have

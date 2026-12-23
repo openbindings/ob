@@ -224,7 +224,6 @@ fn leaf(
     );
     let page = if usage.starts_with("ob source add ") {
         page.replace("The exact kind; asked at a terminal when\n                               omitted", "Exact kind, prompted at a terminal if omitted")
-            .replace("Pull what the source offers in the same\n                               write", "Pull the source in the same write")
             .replace("With --check, print nothing; answer\n                               through the exit status", "With --check, return only the exit status")
     } else {
         page

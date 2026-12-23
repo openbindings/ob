@@ -246,7 +246,7 @@ and is not kept.
 - A fixed hint for each command an earlier draft had, naming its replacement.
   The 0.1 commands `operation exec`, `create`, `sync`, `info` and `format` get
   one too. The refusal of a 0.1 document gives the commands that make a new one,
-  and a missing delegate OBI no longer suggests `ob init`.
+  and a delegate OBI that is missing or from 0.1 no longer suggests `ob init`.
 - Required Rust CI on Linux, macOS, and Windows, including an optimized build
   and executable smoke checks.
 - Windows support. An edit replaces a document by one rename, which handles

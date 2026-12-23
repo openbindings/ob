@@ -250,7 +250,7 @@ fn removed_service_commands_get_the_drafted_hint() {
         ),
         (
             vec!["sync", "tasks.obi.json"],
-            "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates the document from a newer description, and exits 1 if something is left for you to settle",
+            "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle",
         ),
         (
             vec!["info"],
