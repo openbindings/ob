@@ -1,5 +1,6 @@
 //! Applications registered with this ob: what `app:<name>` means wherever a
 //! command takes an OBI, and the `ob runtime` commands.
+mod bundled;
 pub(super) mod commands;
 mod exposure;
 mod names;
@@ -182,7 +183,13 @@ fn repairs(name: &str, unread: Unreadable) -> Vec<String> {
     match unread {
         Unreadable::Exposed(problem) => problem.hints,
         Unreadable::Newer => vec![crate::storage::NEWER_HINT.to_owned()],
-        _ => vec![format!("ob runtime remove {name} removes it")],
+        _ => {
+            let restore = bundled::named(name).map(|_| {
+                format!("ob runtime restore {name} brings back the one that comes with ob")
+            });
+            let remove = format!("ob runtime remove {name} removes it");
+            restore.into_iter().chain([remove]).collect()
+        }
     }
 }
 

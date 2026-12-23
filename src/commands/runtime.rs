@@ -18,6 +18,7 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_remove())
     .subcommand(cmd_expose())
     .subcommand(cmd_unexpose())
+    .subcommand(cmd_restore())
 }
 const PAGE_RUNTIME: &str = r####"Register applications by name (preview)
 
@@ -48,6 +49,7 @@ Commands:
   remove     Remove an application and what is stored for it
   expose     Give an application a command
   unexpose   Take a command of an application away
+  restore    Bring back an application that comes with ob
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -315,4 +317,50 @@ Examples:
 Exit status:
   0    removed, or already absent
   2    bad arguments, no such application, or a registration ob cannot read
+  See 'ob help exit-codes'."####;
+
+fn cmd_restore() -> Command {
+    page(
+        "restore",
+        "Bring back an application that comes with ob",
+        PAGE_RESTORE,
+        "ob runtime restore [options] <name>",
+    )
+    .arg(positional("name", true, false))
+    .arg(format(&["text", "json"]))
+}
+const PAGE_RESTORE: &str = r####"Bring back an application that comes with ob
+
+Usage: ob runtime restore [options] <name>
+
+Register an application that comes inside ob, as it came, with the
+commands it starts with. It needs no network and works when ob's record of
+the application, or of any other, is damaged. It is an application like
+any other: that it comes with ob gives it no permission. ob comes with
+one, as an example: documents, below ob docs. No other application can
+be registered under that name or below that path.
+
+What is stored for the application stays, and so do other commands you
+gave it. Where ob cannot read its record, it keeps the damaged file beside
+the new one, and the new registration has nothing stored for it. Every
+other application stays as it is. If one of them has a command that this
+one starts with, ob refuses and changes nothing.
+
+Arguments:
+  <name>    The name of an application that comes with ob
+
+Options:
+  -F, --format <format>    Output format: text or json [default: text]
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # Add it, or bring it back
+  ob runtime restore documents
+
+Exit status:
+  0    restored
+  2    bad arguments, no such application comes with ob, or ob cannot use
+       its directory of applications
+  3    refused, nothing changed: its name or a command it starts with
+       belongs to another application (ERR_APPLICATION)
   See 'ob help exit-codes'."####;

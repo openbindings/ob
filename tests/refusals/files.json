@@ -682,5 +682,7 @@
         }
       }
     }
-  }
+  },
+  "runtime-restore/documents.obi": {"record": "{\"version\":1,\"id\":\"00000000000000000000000000000000\",\"name\":\"documents\",\"claims\":{},\"origin\":{\"type\":\"file\",\"location\":\"/doc.obi\"},\"digest\":\"sha256:ce512ddc287e48849931f153fb98215c243cc2a4a6e4da28698576b059070667\",\"registered\":\"2026-12-23T00:00:00Z\",\"exposures\":[]}", "value": {"openbindings": "0.2.0", "operations": {}}},
+  "runtime-restore/mine.obi": {"record": "{\"version\":1,\"id\":\"00000000000000000000000000000000\",\"name\":\"mine\",\"claims\":{},\"origin\":{\"type\":\"file\",\"location\":\"/doc.obi\"},\"digest\":\"sha256:ce512ddc287e48849931f153fb98215c243cc2a4a6e4da28698576b059070667\",\"registered\":\"2026-12-23T00:00:00Z\",\"exposures\":[{\"address\":[\"docs\"]}]}", "value": {"openbindings": "0.2.0", "operations": {}}}
 }
