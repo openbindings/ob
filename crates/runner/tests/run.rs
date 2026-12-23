@@ -546,6 +546,42 @@ fn a_folder_this_user_may_not_enter_is_to_blame() {
 }
 
 /// The documented limit of a stop: ob stops the program and its group.
+/// macOS reports a paused program where only an ended one is asked for.
+#[test]
+fn a_paused_program_has_not_ended() {
+    test(|| async {
+        let folder = Folder::new();
+        let script = "echo $$ >> starts; kill -STOP $$; echo done";
+        let brief = Limits {
+            stop: Duration::from_millis(100),
+            linger: Duration::from_millis(100),
+            ..PATIENT
+        };
+        for goes_on in [true, false] {
+            let mut call = Box::pin(sh(&folder, script, &brief));
+            let paused = async {
+                folder.wait_for(1).await;
+                // Several times as long as the runner waits before it looks again.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            tokio::select! {
+                ended = &mut call => panic!("taken for ended: {ended:?}"),
+                () = paused => {}
+            }
+            if goes_on {
+                kill_process(folder.started()[0], Signal::CONT).unwrap();
+                let ended = call.await.unwrap();
+                assert_eq!(
+                    (ended.status.code(), &*ended.stdout),
+                    (Some(0), &b"done\n"[..])
+                );
+                fs::remove_file(folder.path().join("starts")).unwrap();
+            }
+        }
+        folder.assert_gone(1);
+    });
+}
+
 #[test]
 fn what_has_a_group_of_its_own_outlives_the_stop() {
     test(|| async {

@@ -339,7 +339,9 @@ fn pid(child: &Child) -> Pid {
 /// How the program ended, if it has. It is not collected by this.
 fn look(child: &Child) -> Result<Option<WaitIdStatus>, Errno> {
     let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    process::waitid(WaitId::Pid(pid(child)), look)
+    let status = process::waitid(WaitId::Pid(pid(child)), look)?;
+    // macOS also reports a program that is only paused, which goes on later.
+    Ok(status.filter(|status| status.exited() || status.killed() || status.dumped()))
 }
 
 fn has_ended(child: &Child) -> bool {
