@@ -2,10 +2,18 @@
 //! actual `ob validate` on the same bytes. ob links the same crate, so these
 //! fail when the CLI's own path decides something apart from it: an external
 //! schema dropped or moved, another limit on the search for them, an example
-//! counted differently. What the right answers are, and ob's admission limits
-//! in numbers, are pinned in tests/validate.rs and tests/schema.rs.
-use ob_validate::{document_limits, externals, verdict};
+//! or an entry's kind data counted differently. What the right answers are,
+//! and ob's admission limits in numbers, are pinned in tests/validate.rs and
+//! tests/schema.rs.
+use ob_validate::{
+    document_limits, externals,
+    kind_data::{self, Described, Entry, Failing, Judgement},
+    verdict,
+};
 use openbindings::{Conformance, ConformantDocument};
+use openbindings_cli::kinds::{self, BindingCheck};
+use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
+use openbindings_openapi::{Cancellation, transport::PreparedRequest};
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
 
@@ -179,6 +187,110 @@ fn unknown_external_schemas_are_told_apart_from_none() {
     assert!(externals::of(&document).is_none());
     let (status, entry) = ob(wide.as_bytes(), &[]);
     assert_eq!((status, &entry["externalSchemas"]), (0, &json!([])));
+}
+
+/// The transport of a kind that only describes and checks.
+async fn unsent(_: PreparedRequest, _: Cancellation) -> openbindings_openapi::Outcome {
+    unreachable!("a description or a check sends nothing")
+}
+
+/// The kind data of a document whose entries hold, fail their kind's schema,
+/// fail its rule beyond the schema, or have a kind ob does not build in: each
+/// judged in process with ob's real OpenAPI kind, awaited on the caller's own
+/// runtime, as `--kinds` reports it, and counted as plain validate counts it.
+#[tokio::test]
+async fn the_shared_kind_data_check_judges_as_the_actual_cli() {
+    const KIND: &str = "local.openapi-3.1.r3";
+    let api = json!({"openapi": "3.1.0", "info": {"title": "Notes", "version": "1"},
+        "paths": {"/notes": {"get": {"responses": {"200": {"description": "The notes"}}}}}});
+    let bytes = json!({
+        "openbindings": "0.2.0",
+        "operations": {"list": {}},
+        "sources": {
+            "api": {"kind": KIND, "data": {"document": api}},
+            "extra": {"kind": KIND, "data": {"document": api, "extra": 1}},
+            "other": {"kind": "test.unsupplied@1", "data": {}}
+        },
+        "bindings": {
+            "a.held": {"operation": "list", "source": "api",
+                "data": {"path": "/notes", "method": "get"}},
+            "b.target": {"operation": "list", "source": "api",
+                "data": {"path": "/nowhere", "method": "get"}},
+            "c.schema": {"operation": "list", "source": "api", "data": {}},
+            "d.bare": {"operation": "list", "source": "api"},
+            "e.other": {"operation": "list", "source": "other", "data": {}}
+        }
+    })
+    .to_string();
+    let document = document_limits::validate(bytes.as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    let registry = kinds::registry_with_openapi(unsent);
+    let mut failing = Failing::default();
+    let mut rows = Vec::new();
+    for entry in kind_data::entries(&document) {
+        let provider = registry.get(&entry.kind());
+        let described = match provider {
+            None => Described {
+                source: Err("kind-unsupported"),
+                binding: Err("kind-unsupported"),
+            },
+            Some(provider) => {
+                let request = DescribeKindRequest::new(entry.kind()).unwrap();
+                let kind = provider
+                    .descriptor()
+                    .describe_kind(request, CancellationToken::new())
+                    .await
+                    .unwrap();
+                let prepared = |schema: Option<_>| {
+                    Ok(schema.map(|schema| kind_data::prepare(schema).ok().unwrap()))
+                };
+                Described {
+                    source: prepared(kind.source_data()),
+                    binding: prepared(kind.binding_data()),
+                }
+            }
+        };
+        let judgement = kind_data::judge(
+            &entry,
+            &described,
+            |schema, data| schema.evaluate(data),
+            || provider.unwrap().check_binding(&document, entry.key()),
+        );
+        let fails = failing.count(&entry, &judgement, |check| {
+            matches!(check, BindingCheck::Problem(_))
+        });
+        let outcome = match judgement {
+            Judgement::Undescribed(why) => format!("no-verdict {why}"),
+            _ if fails => "fails".into(),
+            _ => "satisfies".into(),
+        };
+        let part = match entry {
+            Entry::Source(_) => "source",
+            Entry::Binding(_) => "binding",
+        };
+        rows.push(format!("{part} {}: {outcome}", entry.key()));
+    }
+    let (code, report) = ob(bytes.as_bytes(), &["--kinds"]);
+    assert_eq!(code, 1);
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let listed: Vec<_> = (report["kinds"].as_array().unwrap().iter())
+        .map(|row| {
+            let [part, key, outcome] = ["part", "key", "outcome"].map(|name| text(&row[name]));
+            let reason = row.get("reason").map(|why| format!(" {}", text(why)));
+            format!("{part} {key}: {outcome}{}", reason.unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(rows, listed);
+    let expected = Failing {
+        sources: 1,
+        bindings: 3,
+    };
+    assert_eq!(failing, expected, "{rows:?}");
+    let (code, report) = ob(bytes.as_bytes(), &[]);
+    assert_eq!(code, 0);
+    assert_eq!(report["failingKindData"], failing.total());
 }
 
 /// The shared crate depends on the SDK's document model and evaluator alone:
