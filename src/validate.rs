@@ -506,10 +506,7 @@ fn warn_about_external_schemas(
         1 => "it",
         _ => "them",
     };
-    output.note(
-        "hint",
-        &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
-    )
+    output.note("hint", &embedding_command(argument, "<obi>", pronoun))
 }
 
 /// The number of sources and bindings whose data fails the check of a kind
@@ -803,6 +800,23 @@ pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, st
         text::shell(placeholder)
     } else {
         text::document_argument(argument)
+    }
+}
+
+/// The command that embeds a document's external schemas. A document ob only
+/// reads, as from a URL, is bundled through standard input into a file of
+/// the user's own (choice 64).
+pub(crate) fn embedding_command(argument: &str, placeholder: &str, pronoun: &str) -> String {
+    if obi::read_only(argument) {
+        format!(
+            "ob show {} -F json | ob bundle - > <file> embeds {pronoun}",
+            text::shell(argument)
+        )
+    } else {
+        format!(
+            "ob bundle {} embeds {pronoun}",
+            operand(argument, placeholder)
+        )
     }
 }
 
@@ -1417,10 +1431,7 @@ fn bundle_hint<'a>(
         1 => "it",
         _ => "them",
     };
-    output.note(
-        "hint",
-        &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
-    )
+    output.note("hint", &embedding_command(argument, "<obi>", pronoun))
 }
 
 fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {

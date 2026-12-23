@@ -659,6 +659,28 @@ fn no_command_changes_an_application() {
     );
 }
 
+/// ob bundle changes the document it is given, so for an application the hint
+/// of ob validate bundles a copy, for the document and for a value alike.
+#[test]
+fn an_external_schema_is_embedded_in_a_copy() {
+    let work = Work::new();
+    let document = json!({
+        "openbindings": "0.2.0", "name": "T", "version": "1",
+        "operations": {"o": {"input": {"$ref": "https://example.com/s.json"}}}
+    });
+    work.file("t.obi", document.to_string());
+    work.run(&["runtime", "register", "t", "t.obi"], 0);
+    let hint = "hint: ob show app:t -F json | ob bundle - > <file> embeds it\n";
+    let whole = work.run(&["validate", "app:t"], 0);
+    assert!(whole.err.ends_with(hint), "{whole:?}");
+    let value = work.piped(
+        &["validate", "app:t", "--operation", "o", "--input", "-"],
+        "1",
+        4,
+    );
+    assert!(value.err.ends_with(hint), "{value:?}");
+}
+
 /// A registered application is no file, so a file named as its operation is
 /// does not make the two look swapped. Swapped ones are still recognized.
 #[test]
