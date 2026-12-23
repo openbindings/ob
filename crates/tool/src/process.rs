@@ -1,0 +1,166 @@
+use crate::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tail};
+use ob_runner::{Cause, Failure, NotFound, Program};
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    process::ExitStatus,
+};
+
+/// Delivers a run by starting a program on this computer. A tool without a
+/// program file of its own is the first program of its name on `path`.
+#[derive(Clone, Debug)]
+pub struct Process<A> {
+    pub path: OsString,
+    /// Asked once for each run, when everything else is settled and just before
+    /// the start. An error says why the program may not run, and nothing starts.
+    pub allow: A,
+}
+
+/// The program that a run is about to start, exactly.
+#[derive(Clone, Copy, Debug)]
+pub struct Start<'a> {
+    pub file: &'a Path,
+    pub words: &'a [String],
+    pub input: Option<&'a [u8]>,
+    pub folder: &'a Path,
+    pub environment: Option<&'a [(String, String)]>,
+}
+
+impl<A: Fn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
+    async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+        let (file, folder) = self.place(&run)?;
+        let start = Start {
+            file: &file,
+            words: &run.words,
+            input: run.input.as_deref(),
+            folder: &folder,
+            environment: run.environment.as_deref(),
+        };
+        (self.allow)(&start).map_err(NotStarted::Refused)?;
+        let program = Program {
+            file: start.file,
+            words: start.words,
+            stdin: start.input,
+            folder: start.folder,
+            environment: start.environment,
+        };
+        let limits = ob_runner::Limits {
+            stdout: limits.output,
+            stderr: limits.messages,
+            ..Default::default()
+        };
+        match ob_runner::run(&program, &limits).await {
+            Ok(ended) => Ok(Outcome {
+                status: status(ended.status),
+                output: Ok(ended.stdout),
+                messages: ended.stderr.into(),
+            }),
+            Err(Failure::NotStarted(why)) => Err(failed(&run.tool.name, &reason(&folder, &why))),
+            Err(Failure::Started { cause, stderr }) => {
+                let (status, output) = match cause {
+                    Cause::TooMuchOutput => (
+                        Status::Unknown("was stopped because it wrote too much output".into()),
+                        NotWhole::TooLong,
+                    ),
+                    Cause::OutputHeld(ended) => (status(ended), NotWhole::Open),
+                    Cause::Lost(error) => (
+                        Status::Unknown(format!(
+                            "was stopped because ob lost touch with it: {error}"
+                        )),
+                        NotWhole::Open,
+                    ),
+                };
+                Ok(Outcome {
+                    status,
+                    output: Err(output),
+                    messages: stderr.into(),
+                })
+            }
+        }
+    }
+}
+
+impl<A> Process<A> {
+    /// The file a run would start and the folder it would run in, without
+    /// starting or asking anything.
+    pub fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {
+        let name = &run.tool.name;
+        let file = match &run.tool.program {
+            Some(file) => file.clone(),
+            None => ob_runner::find(name, &self.path).map_err(|why| match why {
+                NotFound::Name | NotFound::Missing => NotStarted::NoTool,
+                NotFound::NotExecutable(file) => {
+                    failed(name, &format!("{} is not executable", file.display()))
+                }
+                NotFound::ShellScript(file) => failed(
+                    name,
+                    &format!(
+                        "{} is a script that Windows runs through its shell, which can change the words",
+                        file.display()
+                    ),
+                ),
+            })?,
+        };
+        let folder = match &run.folder {
+            Some(folder) => folder.clone(),
+            None => env::current_dir()
+                .map_err(|error| failed(name, &format!("ob's folder: {}", said(&error))))?,
+        };
+        Ok((file, folder))
+    }
+}
+
+fn failed(name: &str, reason: &str) -> NotStarted {
+    NotStarted::Refused(format!("{name} did not start: {reason}"))
+}
+
+fn reason(folder: &Path, why: &ob_runner::NotStarted) -> String {
+    use ob_runner::NotStarted::*;
+    match why {
+        File(error) | Setup(error) => said(error),
+        Folder(error) => format!("folder {}: {}", folder.display(), said(error)),
+        Unsupported => "ob does not run programs on this system yet".into(),
+    }
+}
+
+/// An error in the system's words, without its number.
+fn said(error: &io::Error) -> String {
+    let said = error.to_string();
+    match said.rfind(" (os error ") {
+        Some(end) => said[..end].to_owned(),
+        None => said,
+    }
+}
+
+impl From<ob_runner::Tail> for Tail {
+    fn from(tail: ob_runner::Tail) -> Self {
+        Self {
+            bytes: tail.bytes,
+            omitted: tail.omitted,
+        }
+    }
+}
+
+fn status(status: ExitStatus) -> Status {
+    match status.code() {
+        // Windows has unsigned statuses, which the standard library gives as
+        // the signed number of the same bits.
+        Some(code) => Status::Exit(code.cast_unsigned()),
+        None => Status::Unknown(ended_by(status)),
+    }
+}
+
+#[cfg(unix)]
+fn ended_by(status: ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().map_or_else(
+        || "ended in a way that is not known".into(),
+        |signal| format!("was ended by signal {signal}"),
+    )
+}
+#[cfg(not(unix))]
+fn ended_by(_: ExitStatus) -> String {
+    "ended in a way that is not known".into()
+}

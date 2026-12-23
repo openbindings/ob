@@ -1,0 +1,22 @@
+[package]
+name = "ob-tool"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "One run of a command-line tool, apart from how it is delivered, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ob-runner = { path = "../runner" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+
+# The tool that the tests run.
+[[bin]]
+name = "ob-tool-witness"
+path = "tests/program/start.rs"
+test = false
+doc = false

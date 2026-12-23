@@ -1162,6 +1162,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-tool"
+version = "0.0.0"
+dependencies = [
+ "ob-runner",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ob-usage-reader"
 version = "0.0.0"
 dependencies = [

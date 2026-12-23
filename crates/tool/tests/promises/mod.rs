@@ -1,0 +1,243 @@
+//! The seven promises of a delivery (see the text of the crate), as tests that
+//! any delivery can be put to. Each run names a folder of its own, where the
+//! witness records what it saw, so what is checked is what reached the tool and
+//! not what the delivery says about it.
+//! `witness.rs` is the tool.
+use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tool};
+use std::{fs, path::Path, time::Duration};
+
+/// A delivery and the witness as its tool.
+pub trait Bench {
+    fn delivery(&self) -> impl Deliver;
+    fn tool(&self) -> Tool;
+}
+
+/// Every promise in turn. Needs a tokio runtime with its I/O and time drivers.
+pub async fn kept_by(bench: &impl Bench) {
+    the_tool_gets_exactly_the_run(bench).await;
+    a_run_starts_once(bench).await;
+    not_started_means_not_started(bench).await;
+    output_is_whole_or_said_not_to_be(bench).await;
+    a_status_is_what_a_starter_would_see(bench).await;
+    messages_keep_their_end(bench).await;
+    a_dropped_call_is_stopped(bench).await;
+}
+
+struct Record(tempfile::TempDir);
+impl Record {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn starts(&self) -> usize {
+        self.size("starts")
+    }
+    fn size(&self, file: &str) -> usize {
+        fs::read(self.path().join(file)).map_or(0, |bytes| bytes.len())
+    }
+}
+
+fn run(bench: &impl Bench, record: &Record, words: &[&str]) -> Run {
+    let words = std::iter::once(record.path().to_str().unwrap()).chain(words.iter().copied());
+    Run {
+        tool: bench.tool(),
+        words: words.map(str::to_owned).collect(),
+        input: None,
+        folder: None,
+        environment: None,
+    }
+}
+
+async fn end(bench: &impl Bench, run: Run, limits: &Limits) -> Outcome {
+    bench.delivery().deliver(run, limits).await.unwrap()
+}
+
+/// Promise 1. A run that the delivery will not carry as it is may be refused,
+/// but then it did not start.
+async fn the_tool_gets_exactly_the_run(bench: &impl Bench) {
+    let words = [
+        "",
+        " a  b ",
+        "$HOME `id` $(id) %PATH% * ? ~",
+        "\"'\\",
+        "\\\"",
+        "line\nend\r\ttab",
+        "héllo 🦀",
+        "-x",
+        "--",
+        "--a=b",
+    ];
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().canonicalize().unwrap();
+    let own_folder = std::env::current_dir().unwrap();
+    let mut own_environment: Vec<_> = std::env::vars().collect();
+    own_environment.sort_unstable();
+    let given = vec![
+        ("EMPTY".into(), String::new()),
+        ("ONE".into(), "a = b\nc".into()),
+    ];
+    let inputs = [
+        None,
+        Some(Vec::new()),
+        Some(b"a\0b\r\n\xff".to_vec()),
+        Some(vec![b'x'; 3 << 20]),
+    ];
+    let mut plain = 0;
+    for input in inputs {
+        for folder in [None, Some(&folder)] {
+            for environment in [None, Some(&given)] {
+                let record = Record::new();
+                let told: Vec<_> = std::iter::once("tell").chain(words).collect();
+                let run = Run {
+                    input: input.clone(),
+                    folder: folder.cloned(),
+                    environment: environment.cloned(),
+                    ..run(bench, &record, &told)
+                };
+                let ended = match bench.delivery().deliver(run, &Limits::default()).await {
+                    Ok(ended) => ended,
+                    Err(refused) => {
+                        assert_eq!(record.starts(), 0, "{refused:?}");
+                        continue;
+                    }
+                };
+                assert_eq!(ended.status, Status::Exit(0));
+                let folder_seen = folder.unwrap_or(&own_folder).display();
+                let environment_seen = environment.unwrap_or(&own_environment);
+                let expected =
+                    format!("{words:?}\n{input:?}\nfalse\n{folder_seen}\n{environment_seen:?}");
+                let saw = fs::read_to_string(record.path().join("saw")).unwrap();
+                assert!(
+                    saw == expected,
+                    "saw {}\nnot {}",
+                    start(&saw),
+                    start(&expected)
+                );
+                plain += usize::from(folder.is_none() && environment.is_none());
+            }
+        }
+    }
+    assert!(plain > 1, "a run with nothing special was refused");
+}
+
+fn start(text: &str) -> String {
+    text.chars().take(600).collect()
+}
+
+/// Promise 2, for an answer and for a failure of the tool.
+async fn a_run_starts_once(bench: &impl Bench) {
+    for status in [0, 1, 70, 126, 127] {
+        let record = Record::new();
+        let run = run(bench, &record, &["exit", &status.to_string()]);
+        let ended = end(bench, run, &Limits::default()).await;
+        assert_eq!(ended.status, Status::Exit(status));
+        assert_eq!(ended.output, Ok(Vec::new()));
+        assert_eq!(record.starts(), 1);
+    }
+}
+
+/// Promise 3, for a tool that the delivery does not have, whose name is close.
+async fn not_started_means_not_started(bench: &impl Bench) {
+    let record = Record::new();
+    let mut run = run(bench, &record, &["exit", "0"]);
+    run.tool = Tool {
+        name: format!("{}-that-is-missing", run.tool.name),
+        program: None,
+    };
+    let result = bench.delivery().deliver(run, &Limits::default()).await;
+    assert_eq!(result, Err(NotStarted::NoTool));
+    assert_eq!(record.starts(), 0);
+}
+
+/// Promises 4 and 6. A part is never given as the whole, and passing the limit
+/// does not start the tool again.
+async fn output_is_whole_or_said_not_to_be(bench: &impl Bench) {
+    let limits = Limits {
+        output: 200_000,
+        messages: 10,
+    };
+    for (size, whole) in [
+        (0, true),
+        (200_000, true),
+        (200_001, false),
+        (3 << 20, false),
+    ] {
+        let record = Record::new();
+        let run = run(bench, &record, &["write", &size.to_string(), "0"]);
+        let ended = end(bench, run, &limits).await;
+        match ended.output {
+            Ok(output) => {
+                assert!(whole, "{size}");
+                assert_eq!(output.len(), size);
+                assert!(
+                    output
+                        .iter()
+                        .zip(0..)
+                        .all(|(&b, i): (_, usize)| b == (i % 251) as u8)
+                );
+                assert_eq!(ended.status, Status::Exit(0));
+            }
+            Err(why) => {
+                assert!(!whole, "{size}");
+                assert_eq!(why, NotWhole::TooLong);
+                assert!(matches!(ended.status, Status::Unknown(_)));
+            }
+        }
+        assert_eq!(record.starts(), 1);
+    }
+}
+
+/// Promise 5.
+async fn a_status_is_what_a_starter_would_see(bench: &impl Bench) {
+    let seen = |asked: i64| match cfg!(windows) {
+        true => (asked as i32).cast_unsigned(),
+        false => u32::from(asked as u8),
+    };
+    for asked in [255, 256, 257, -1] {
+        let record = Record::new();
+        let run = run(bench, &record, &["exit", &asked.to_string()]);
+        let ended = end(bench, run, &Limits::default()).await;
+        assert_eq!(ended.status, Status::Exit(seen(asked)), "{asked}");
+    }
+}
+
+/// Promise 6, for the messages.
+async fn messages_keep_their_end(bench: &impl Bench) {
+    let limits = Limits {
+        output: 10,
+        messages: 100,
+    };
+    let record = Record::new();
+    let run = run(bench, &record, &["write", "0", "300000"]);
+    let ended = end(bench, run, &limits).await;
+    assert_eq!(ended.status, Status::Exit(0));
+    let last: Vec<_> = (299_900..300_000).map(|i| (i % 251) as u8).collect();
+    assert_eq!(ended.messages.bytes, last);
+    assert_eq!(ended.messages.omitted, 299_900);
+}
+
+/// Promise 7. The witness goes on for a minute unless it is stopped.
+async fn a_dropped_call_is_stopped(bench: &impl Bench) {
+    let record = Record::new();
+    let delivery = bench.delivery();
+    let limits = Limits::default();
+    let call = delivery.deliver(run(bench, &record, &["last"]), &limits);
+    let midway = async {
+        while record.size("ticks") < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    {
+        let call = std::pin::pin!(call);
+        tokio::select! {
+            ended = call => panic!("ended by itself: {ended:?}"),
+            () = midway => {}
+        }
+    }
+    let ticks = record.size("ticks");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(record.size("ticks"), ticks, "it went on after the drop");
+    assert_eq!(record.starts(), 1);
+}
