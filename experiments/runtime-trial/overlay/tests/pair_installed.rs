@@ -1,6 +1,7 @@
 //! PD-8 trial, not an API: the cross-install proof that `ACTORS.md` lists as
 //! missing. `pair.obi.json` and `second.obi.json` are registered in one state under
-//! two names. But for the last test, each comparison and run is of a text ob copies back.
+//! two names. But for the last two tests, each comparison and run is of a text ob copies
+//! back.
 //!
 //! Two hosts take part, and neither does the other's work:
 //!
@@ -15,16 +16,17 @@
 //!
 //! With the first line counted, the two texts can answer only 1 or 3 here, so once
 //! `mine` has the second its runs cannot be told from those of `other`. [third] makes
-//! one more text for `mine`, in memory, which answers 4. Outside the last three tests,
+//! one more text for `mine`, in memory, which answers 4. Outside the last four tests,
 //! every run that answers has the same three suppliers linked, each for an operation of
 //! its own, so what an answer and its calls turn on is the copy alone.
 //!
 //! The suppliers' own documents are compared too, by [offers], with the dependencies
 //! that the copies declare. That links and runs nothing, and no run asks for it.
 //!
-//! The last three tests differ. In the first, one runner with two links is kept for
+//! The last four tests differ. In the first, one runner with two links is kept for
 //! successive copies. In the next, two links for one operation make the answer turn on
-//! their order. In the last, it turns on the key that one counter is linked under.
+//! their order. In the third, it turns on the key that one counter is linked under. In
+//! the last, a linked counter fails a call, and its runner is kept for one more.
 #![cfg(ob_runtime_trial)]
 #[path = "pair_graph/runner.rs"]
 mod runner;
@@ -34,14 +36,19 @@ mod runner;
 mod shared;
 
 use ob_compat::dependency::Serving;
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, InvocationError, ProviderIo,
+};
 use openbindings_schema_comparison::{Comparison, ComparisonFailure, Verdict};
-use runner::{End, Link, Runner, UNLINKED, invoke};
+use runner::{End, FAILED, Link, Runner, UNLINKED, exact, invoke, plain};
 use serde_json::{Value, json};
 use shared::{CASES, Leaf, Memory, TEXT, answers_sorted, counts_first};
 use std::{
+    cell::RefCell,
     fs,
     path::Path,
     process::{Command, Stdio},
+    rc::Rc,
 };
 
 const PAIR: &str = include_str!("pair.obi.json");
@@ -229,8 +236,8 @@ fn counts_all(text: &str) -> Value {
 
 /// The counter of every line: the counter's document with its operation renamed to
 /// [COUNT_ALL], and a record of its own. [ends] links it for [COUNT_ALL], the two-link
-/// test for `countFirst`, and the last test for each in turn. All of them give [link]
-/// its answer, [counts_all].
+/// test for `countFirst`, and the test after that for each in turn. All of them give
+/// [link] its answer, [counts_all].
 fn total_counter() -> Leaf {
     let mut leaf = Leaf::counter();
     let text = leaf.document.value().text().to_string();
@@ -638,4 +645,167 @@ async fn a_links_key_and_not_the_check_decides_whether_a_supplier_is_used() {
         assert_eq!(sorter.take(), sorted, "{key}: the sorter");
         assert_eq!(every.take(), counted, "{key}: the counter of every line");
     }
+}
+
+/// The code that the last test's counter fails with. It is the supplier's own, and no
+/// document here states it.
+const BLANK: &str = "counter.blank";
+
+/// Each call that reached a supplier, in order: the supplier's own operation, and the
+/// operation it was asked for.
+type Reached = Rc<RefCell<Vec<(&'static str, String)>>>;
+
+/// A [Memory] that may fail a text it has read, where `fails` gives the error's data.
+/// The text alone decides, so nothing carries over from one call to the next. It notes
+/// each call in `reached` before it reads the input, so a call that gives it none, or
+/// that is dropped, is noted too.
+struct Strict {
+    own: &'static str,
+    memory: Memory,
+    fails: fn(&str) -> Option<Value>,
+    reached: Reached,
+}
+
+impl CanActOnKind for Strict {
+    fn can_act_on(&self, kind: &str) -> bool {
+        self.memory.can_act_on(kind)
+    }
+}
+
+impl BindingInvoker for Strict {
+    type Invoke<'a> = <Memory as BindingInvoker>::Invoke<'a>;
+    type Preflight<'a> = <Memory as BindingInvoker>::Preflight<'a>;
+
+    fn handle_invoke(
+        &self,
+        request: BindingRequest,
+        mut io: ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        let binding = request.interface.binding(&request.binding);
+        let asked = binding.map(|found| found.operation_key().into_owned());
+        let call = (self.own, asked.unwrap_or_default());
+        self.reached.borrow_mut().push(call);
+        Box::pin(async move {
+            let input = plain(&io.next().await.ok_or_else(InvocationError::refused)?);
+            io.close_input();
+            let text = input["text"]
+                .as_str()
+                .ok_or_else(InvocationError::refused)?;
+            self.memory.received.borrow_mut().push(text.to_owned());
+            if let Some(data) = (self.fails)(text) {
+                return Err(InvocationError::new(BLANK, Some(exact(&data))).unwrap());
+            }
+            io.send(exact(&(self.memory.answer)(text))).await
+        })
+    }
+
+    fn handle_preflight(
+        &self,
+        request: BindingRequest,
+        token: CancellationToken,
+    ) -> Self::Preflight<'_> {
+        self.memory.handle_preflight(request, token)
+    }
+}
+
+/// [link], under the leaf's own operation, with a provider that may fail.
+fn strict(
+    leaf: &Leaf,
+    answer: fn(&str) -> Value,
+    fails: fn(&str) -> Option<Value>,
+    reached: &Reached,
+) -> Link<Strict> {
+    let Link {
+        contract,
+        document,
+        operation,
+        provider: memory,
+    } = link(leaf.operation, leaf, answer);
+    Link {
+        contract,
+        document,
+        operation,
+        provider: Strict {
+            own: leaf.operation,
+            memory,
+            fails,
+            reached: reached.clone(),
+        },
+    }
+}
+
+fn never(_: &str) -> Option<Value> {
+    None
+}
+
+fn on_a_blank_first_line(text: &str) -> Option<Value> {
+    let first = text.lines().next().unwrap_or_default();
+    first
+        .trim()
+        .is_empty()
+        .then(|| json!({"blank": "first line"}))
+}
+
+/// Trial characterization only: how a linked supplier's failure and a missing link each
+/// reach the caller, and that a runner still answers after the first. It does not say
+/// what a host should report, or whether it should keep a runner.
+///
+/// The failure is an error that the counter ends its call with, not an answer shaped
+/// like one. Both stops name the step `count` and the dependency `counter`. They differ
+/// in the code, in the supplier's own end, which only the failure has, and in the
+/// records: the failed run calls each supplier once, in order, and the unlinked run calls
+/// none. The kept runner is then given [TEXT], and its links and suppliers are the same.
+#[tokio::test]
+async fn a_linked_suppliers_failure_is_not_the_unlinked_stop_and_its_runner_still_answers() {
+    const GIVEN: &str = "zulu has three\n\nalpha";
+    const BLANK_FIRST: &str = "\nalpha\nzulu has three\n";
+
+    let validation = openbindings::validate_document(PAIR).expect("an OpenBindings 0.2 text");
+    let document = validation.conformant().expect("a conformant document");
+    let (sorter, counter) = (Leaf::sorter(answers_sorted), Leaf::counter());
+    let reached = Reached::default();
+    let each_once = ["sortLines", "countFirst"].map(|own| (own, own.to_owned()));
+    let kept = Runner {
+        links: vec![
+            strict(&sorter, answers_sorted, never, &reached),
+            strict(&counter, counts_first, on_a_blank_first_line, &reached),
+        ],
+    };
+
+    let failed = End::Stop {
+        code: FAILED.to_owned(),
+        data: Some(json!({
+            "step": "count",
+            "dependency": "counter",
+            "call": {"code": BLANK, "data": {"blank": "first line"}},
+        })),
+    };
+    let input = json!({"text": GIVEN});
+    let ran = invoke(&kept, document.clone(), ENTRY, &input).await;
+    println!("linked, and the counter fails: {ran:?}");
+    assert_eq!(ran.end, failed);
+    assert_eq!(reached.take(), each_once, "failed: the calls");
+    assert_eq!(sorter.take(), [GIVEN], "failed: the sorter");
+    assert_eq!(counter.take(), [BLANK_FIRST], "failed: the counter");
+
+    let valid = json!({"text": TEXT});
+    let ran = invoke(&kept, document.clone(), ENTRY, &valid).await;
+    println!("the same runner, given a valid text: {ran:?}");
+    assert_eq!(ran.end, End::Answer(json!({"words": 1})));
+    assert_eq!(ran.bindings, [ENTRY_BINDING]);
+    assert_eq!(reached.take(), each_once, "after the failure: the calls");
+    assert_eq!(sorter.take(), [TEXT], "after the failure: the sorter");
+    assert_eq!(counter.take(), [SORTED], "after the failure: the counter");
+
+    // The text that failed above, with the counter's link left out.
+    let links = vec![strict(&sorter, answers_sorted, never, &reached)];
+    let ran = invoke(&Runner { links }, document, ENTRY, &input).await;
+    println!("the counter unlinked: {ran:?}");
+    let unlinked = End::Stop {
+        code: UNLINKED.to_owned(),
+        data: Some(json!({"step": "count", "dependency": "counter"})),
+    };
+    assert_eq!(ran.end, unlinked);
+    assert_eq!(reached.take(), [], "unlinked: a supplier was called");
 }

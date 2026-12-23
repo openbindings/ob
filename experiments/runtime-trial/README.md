@@ -1,23 +1,29 @@
-# Runtime trial: inert 37-path overlay with the host, HTTP-value and link tests (AC-14)
+# Runtime trial: inert 37-path overlay with the ninth supplier test (AC-14)
 
 **Status:** guide for a proposed local, inert candidate, under the full release hold. The candidate
-adds two test files, `tests/host_values.rs` and `tests/http_values.rs`, and updates
-`tests/pair_installed.rs` and `tests/same_sdk.rs`. The paths go from 35 to 37.
+replaces one file of the 37-path overlay, `tests/pair_installed.rs`, to add its ninth test. The paths
+stay at 37.
 
-**The 37-path overlay has one complete local run, in `full14.log`.** It passed 38 tests in the ordinary
+**The candidate has one complete local run, in `replay23.log`.** It passed 38 tests in the ordinary
+build, 109 in the enabled build and 23 comparisons, with formatting and with strict lint in both builds.
+The two group tests then passed separately. An earlier version of the ninth test, which recorded a call
+only once its input was read, gave the same counts in `full38.log`. Section 3 has the counts and limits.
+
+**The 37-path overlay before it, with 8 tests in that file, has one complete local run, in `full14.log`.**
+It passed 38 tests in the ordinary
 build, 108 in the enabled build and 23 comparisons, with formatting and with strict lint in both builds.
 The two group tests then passed separately. `full14.sh` exited 0. Section 3 has the counts and limits.
 
-**That run tested an archive plus a local copy, not a commit that contains the candidate.** The archive is
+**That run tested an archive plus a local copy, not a commit that contains its files.** The archive is
 of commit `255e31c`. The local directory `overlay14` was copied over its `experiments/runtime-trial/`, and
 the trial was then applied. `255e31c` alone is not the tested tree: its archive has 35 paths, not 37
 (`base23.log:1-4`). Section 1, as written, still has to be
-run from a future commit that contains the 37 paths.
+run from a future commit that contains the 9-test file.
 
-**The candidate is ready to prepare only when the four files in `overlay/tests/` match the hashes in the
-next section.** The manifest already lists them.
+**The candidate is ready to prepare only when four files in `overlay/tests/` match the hashes in section
+1's block.** The manifest already lists them.
 
-**The 35-path overlay before it has one complete run, in `activate275.log`.** It passed 26 tests in the
+**The earlier 35-path overlay has one complete run, in `activate275.log`.** It passed 26 tests in the
 ordinary build, 89 in the enabled build and 23 comparisons, with strict lint in both builds. The two
 group tests in `src/groups_trial/mod.rs`, which cover the lifecycle of a registration and of a host, then
 passed separately.
@@ -25,8 +31,11 @@ passed separately.
 **The 35-path run also tested an archive plus its candidate, not a commit.** The archive is of commit
 `d0a3fbd2720b3f328f3a7bcfbce5a5f96837978c`. Five files were then put on top: three test files, the
 manifest and this guide. `d0a3fbd` alone is not the tested tree. The later commit `255e31c` has 35 paths
-(`base23.log:4`), but that log does not compare its files with the ones in `activate275.log`. No commit that
-contains the 37-path candidate is recorded.
+(`base23.log:4`), but that log does not compare its files with the ones in `activate275.log`.
+
+**No commit that contains the 9-test file is recorded.** Commit
+`d34f8db1e71b25502fce4a6735ef8b3ce2278d1d` appears to have the 8-test file: `closure37.log:9-11` gives that
+file's hash right after the commit's ID, but does not show the command.
 
 **Older records are of older files.** `pub240.log` is the complete run of the 33-path overlay before
 this one, with 78 tests in the enabled build. `state214.log` is the complete run of the 33-path overlay before
@@ -50,8 +59,42 @@ The patch changes no dependency and does not touch `Cargo.lock`.
 
 ## What this candidate changes
 
-Only tests change. The manifest gains two paths. The patch, the other 33 files, the source of the trial
-and the dependencies stay as they are.
+One overlay file is replaced: `overlay/tests/pair_installed.rs`. It goes from 8 tests to 9 in the enabled
+build and still has none in the ordinary one. The manifest, the patch, the other 36 files and the
+dependencies must stay as they were in `full14.log`. The file must have this SHA-256 hash, as in
+`replay23.log`:
+
+```text
+fb98305e9f1a6e77ebef823f9af16640f4b13953c98feb18abf5b82e638b98fc  pair_installed.rs
+```
+
+The new test is `a_linked_suppliers_failure_is_not_the_unlinked_stop_and_its_runner_still_answers`:
+
+- **A linked supplier fails.** The sorted text starts with a blank line, and the counter refuses it. The
+  run must stop with the runner's code `trial.failed`, naming the step `count` and the dependency
+  `counter`. Inside it must be the supplier's own code, `counter.blank`, and its data. Each supplier must
+  have been called once, in order and for its own operation, and have read one text.
+- **The same runner is used again.** With the same links and suppliers, it must answer 1 for a
+  different, valid text, again with one call to each supplier.
+- **The link is missing.** The text that failed is run without the counter's link. The run must stop with
+  `trial.unlinked` and no inner code, and no supplier may have been called. A call is recorded before its
+  input is read, so one that delivers no input counts too.
+
+**What a pass would not show:**
+
+- **That `ob` runs graphs or reports these codes.** The runner and the suppliers are test code, and the
+  document is read directly, not from an installed copy.
+- **What a host should do.** The test does not say what to report, or whether to keep a runner.
+- **That a supplier recovers.** The failed text is not retried on the kept runner. The counter fails on the
+  text alone and keeps no state.
+- **Failures elsewhere.** Only the last step fails, in one way.
+- **Attempts that the SDK refuses before a supplier's `handle_invoke`, or preflights.** Neither is
+  recorded.
+
+## Earlier change: from 35 to 37 paths
+
+This change is already in the overlay that `full14.log` covers. Only tests changed. The manifest gained
+two paths. The patch, the other 33 files, the source of the trial and the dependencies stayed as they were.
 
 | File in `overlay/tests/` | Change | Tests, ordinary | Tests, enabled |
 | --- | --- | --- | --- |
@@ -64,13 +107,14 @@ The counts are from `full14.log`, except the 0 for `pair_installed`, which is fr
 2 does not run that file in the ordinary build. Two earlier partial runs of another source tree,
 `host08.log` (enabled) and `ordinary12.log` (ordinary), gave the same counts.
 
-All three logs give these SHA-256 hashes. **The overlay files must match them exactly:**
+All three logs give these SHA-256 hashes. **The overlay files must still match them exactly, except
+`pair_installed.rs`, which has changed since:**
 
 | File | SHA-256 |
 | --- | --- |
 | `host_values.rs` | `d91155cdb04c6ab214b68143f165a08c8ae17d843cfac15688991b3ee2356ce9` |
 | `http_values.rs` | `1d3637911e4cfd1f19fa50dfb7e985315bdc981841d88c10dc828feb208f323d` |
-| `pair_installed.rs` | `55a923d3b0ac3c79b4a6d290716400871fccda79ef95792347ec98424b5e4336` |
+| `pair_installed.rs`, 8 tests, no longer current | `55a923d3b0ac3c79b4a6d290716400871fccda79ef95792347ec98424b5e4336` |
 | `same_sdk.rs` | `9ce2a06472bdaab5cfa61f8ab1fb7178708fa1a7dd61ad7f6406c08116723d78` |
 
 **`http_values.rs` uses the `http` crate directly, and no other overlay file does.** It compiled in both
@@ -122,7 +166,7 @@ three test files must still match them.** The manifest has changed since:
 | File | SHA-256 | Why not |
 | --- | --- | --- |
 | `trial_locations.rs`, not formatted | `c85e60eb765e66c4e59c4dd39bf476e374725544a1c330f2b78dd4a3c918517f` | It fails `cargo fmt --check`, so `check.sh` stops before any test |
-| `pair_installed.rs`, 7 tests | `c474d8f03653e36493b687cbba758028c2d2a4cb36881c4a808ab153e5d3e636` | The overlay has a later file, with 8 tests |
+| `pair_installed.rs`, 7 tests | `c474d8f03653e36493b687cbba758028c2d2a4cb36881c4a808ab153e5d3e636` | The overlay has a later file, with 9 tests |
 
 ### What the 14 tests check
 
@@ -165,7 +209,7 @@ does not count opened calls.
 a supplier is refused because of its kind, or any rule of the core. `trial.unlinked` is the test
 runner's own code.
 
-The 37-path candidate updates the file again and keeps this test. These SHA-256 hashes tell the versions
+Both 37-path candidates update the file again and keep this test. These SHA-256 hashes tell the versions
 apart. The current file must match the last row:
 
 | Version | Tests | SHA-256 |
@@ -173,7 +217,10 @@ apart. The current file must match the last row:
 | Before the third-text test (`state214.log`, `post218.log`) | 3 | `232b15920d6b07f57af88c70b3fae3dad81d1f3e29d172ea36d13a966442060b` |
 | Before formatting (`pub233.log`) | 4 | `d846a37d32ca114175438e3b3d72935803144477b0df4c3295fb82803be3b96a` |
 | Formatted (`pub240.log`, `activate275.log`) | 4 | `0e85a13e17bd66bad53209ecf6039068cfeb37c6997e0f1e77bf0d7a16502c2e` |
-| Current (`full14.log`, `host08.log`) | 8 | `55a923d3b0ac3c79b4a6d290716400871fccda79ef95792347ec98424b5e4336` |
+| First 37-path candidate (`full14.log`, `host08.log`) | 8 | `55a923d3b0ac3c79b4a6d290716400871fccda79ef95792347ec98424b5e4336` |
+| Ninth test, before formatting (`path34.log`). **Do not use** | 9 | `6fbd10154fdecbb2a42ade54743377815409044698310bdf6d6d40a11f26a5fd` |
+| Ninth test, formatted, without a record of calls (`full38.log`) | 9 | `cce7c83c8ca493a01e255c85bc042563e476148180a3bee2e4e38681224e54b2` |
+| Current, with a record of calls (`replay23.log`) | 9 | `fb98305e9f1a6e77ebef823f9af16640f4b13953c98feb18abf5b82e638b98fc` |
 
 ## Earlier change: the two group tests
 
@@ -321,14 +368,16 @@ Never apply the trial to a working checkout. Set these four values: three absolu
 paths and a commit ID.
 
 - `REPO` is the root of the `ob` repository.
-- `COMMIT` is the ID of a local commit that contains the 37-path overlay and the matching manifest.
+- `COMMIT` is the ID of a local commit that contains the 37-path overlay, with the 9-test
+  `pair_installed.rs`, and the matching manifest.
   This guide names none, because no commit is recorded as containing this candidate. **Do not take
-  `255e31c` for that commit:** it was only the base of the recorded run, whose trial files came from the
-  local `overlay14`. **Do not use `d0a3fbd`:** it
-  lacks the files of this candidate and of the one before it. The block below refuses the
+  `255e31c` for that commit:** it was only the base of the `full14.log` run, whose trial files came from the
+  local `overlay14`. **Do not use `d34f8db`:** it appears to have the 8-test file, which the block below
+  refuses by its hash. **Do not use `d0a3fbd`:** it
+  lacks the files of this candidate and of the two before it. The block below refuses the
   28-path checkpoint `4255c1d` and any 32-path, 33-path or 35-path commit, including the one in
   `post218.log`. It also refuses a 37-path commit with the old `trial_locations.rs`, without either
-  group test or the third-text test, or with any other version of this candidate's four test files.
+  group test or the third-text test, or with any other version of the four pinned test files.
   Do not use a branch name or `HEAD`, because those move.
 - `WORKSPACE` is the directory that contains `tools/scratch_build.py`.
 - `WORK` must not exist yet. Put it in your workspace's scratch area.
@@ -385,11 +434,11 @@ done
 name=an_installed_third_text_without_its_new_supplier_stops_before_any_call
 grep -q "fn $name()" "$trial/overlay/tests/pair_installed.rs" ||
   { echo "no third-text test: $name"; exit 1; }
-# The four test files of the 37-path candidate, byte for byte, as in host08.log.
+# Four test files, byte for byte: the 9-test pair_installed.rs, and three as in full14.log.
 shasum -a 256 -c <<'SUMS'
 d91155cdb04c6ab214b68143f165a08c8ae17d843cfac15688991b3ee2356ce9  experiments/runtime-trial/overlay/tests/host_values.rs
 1d3637911e4cfd1f19fa50dfb7e985315bdc981841d88c10dc828feb208f323d  experiments/runtime-trial/overlay/tests/http_values.rs
-55a923d3b0ac3c79b4a6d290716400871fccda79ef95792347ec98424b5e4336  experiments/runtime-trial/overlay/tests/pair_installed.rs
+fb98305e9f1a6e77ebef823f9af16640f4b13953c98feb18abf5b82e638b98fc  experiments/runtime-trial/overlay/tests/pair_installed.rs
 9ce2a06472bdaab5cfa61f8ab1fb7178708fa1a7dd61ad7f6406c08116723d78  experiments/runtime-trial/overlay/tests/same_sdk.rs
 SUMS
 
@@ -412,11 +461,17 @@ EOF
 Keep the `git init`. Without it, `git apply` inside another repository can skip every path
 and still succeed.
 
-**Recorded for the 37-path overlay:**
+**Recorded for this candidate:** `prepare23.log` has `OK` for each of the four pinned files, then
+`prepared 37 paths`. The `prepare23.sh` kept with it is the block above with two added lines, which apply the
+candidate as a patch to the archive of `d34f8db`. The last line is the same for the 8-test candidate. Only
+the hash of `pair_installed.rs` in the block tells the two apart, so do not remove that check.
+
+**Recorded for the 37-path overlay with the 8-test file:**
 
 - `prepare14.log` has five lines: `OK` for each of the four pinned test files, then `prepared 37 paths`.
   The block prints the last line only after all its checks pass.
-- The `prepare.sh` kept with it is the block above with one added line, which copies `overlay14` over
+- The `prepare.sh` kept with it is the block of that time, which pinned the 8-test file, with one added
+  line. That line copies `overlay14` over
   `experiments/runtime-trial/` after `COMMIT` is unpacked. **So the files came from that copy, not from a
   commit alone.** `COMMIT` was `255e31c`, as reported with the run. `base23.log:1-4` identifies `base.tar`
   as the archive of that commit, with 35 paths.
@@ -424,9 +479,9 @@ and still succeed.
   build and no test. Of the 37 files, it checks only the four by hash. `full14.log` is the complete run
   that followed, and it hashes all 37.
 
-**This block has no recorded run as written, from a commit that already has the 37 paths.** The
-`activate.sh` kept with these records has the same text as the block, but no log shows a run of it. Run the
-block whole once such a commit exists. The added `overlay14` line must not be part of that run.
+**This block has no recorded run as written, from a commit that has the 9-test file.** The
+`activate.sh` kept with these records has the text of the 8-test version, so it refuses this candidate.
+Run the block whole once such a commit exists. The added `overlay14` line must not be part of that run.
 
 The records below used earlier versions of this block. The 35-path version expected 35 paths, and it
 refused the 7-test `pair_installed.rs` by the name of a test that the current file also has. That check
@@ -611,10 +666,55 @@ A filter that matches nothing still passes. So does an added test built without 
 has 0 tests. The scripts check this only for the three `trial_*` files and the two group tests; check
 the other counts yourself.
 
-### Recorded: the complete run of the 37-path overlay
+### Recorded: the complete run of this candidate
 
-`full14.log` covers all 37 files. Every test and comparison counted here passed, and no test was ignored.
-**Expect the same counts from your own run.** The last column compares them with `activate275.log`:
+`replay23.log` covers all 37 files. Every test and comparison passed, and no test was ignored. The counts
+are those of `full14.log` plus the one new test. **Expect the same from your own run:**
+
+| Check | Ordinary | Enabled | Against `full14.log` |
+| --- | --- | --- | --- |
+| `pair_installed` | - | **9** | It was 8 |
+| **`check.sh`, tests** | **38** | **109** | They were 38 and 108 |
+| `check.sh`, comparisons | - | 23 of 23 | Unchanged. Not tests |
+| `units.sh`, the two group tests | - | 2, as `1 passed` twice | Unchanged. Not part of the 109 |
+
+Every other check keeps its count in the 8-test table below. If `check.sh` gives 111, its selection was
+changed.
+
+- **Tree:** the archive of `d34f8db` with the candidate applied as a patch, then prepared. **This is not a
+  run of section 1 from a commit that contains the 9-test file.**
+- **Files:** the log starts with a hash for each of the 37 files, the manifest, the patch and this guide.
+  Only `pair_installed.rs` and this guide differ from the hashes in `full14.log`.
+- **Formatting, lint and exit:** no formatting difference, no warning from clippy with `-D warnings` in
+  either build, and `check.sh` and `units.sh` both returned 0, as the log's last lines say.
+
+`full38.log` gave the same counts for the version of the file before it recorded calls. It is not a run of the
+current file.
+
+### Recorded: the partial run of the unformatted ninth test
+
+`path34.log` is **not a complete run and not a run of this candidate's file**. It built another source
+tree, with the version of `pair_installed.rs` from before formatting:
+
+- **Tests:** 9 passed, with none failed, ignored or filtered out (`path34.log:246-276`). The build is the
+  enabled one, because the file has no tests without the flag.
+- **Formatting failed** in two places, both in the new test's helpers (`path34.log:8-29`). The candidate's
+  file has both corrections.
+- **Second compiler pass:** it finished with no warning. The log does not say whether it was clippy or
+  whether warnings were denied.
+- **Hashes:** `Cargo.toml` and `Cargo.lock` have the same ones as in `full14.log`. The log also hashes
+  `tests/pair_graph/runner.rs` and `tests/pair_ordinary/shared.rs` (`path34.log:6-7`). Compare both with the
+  overlay: if either differs, this candidate has to change more than one file.
+- **Not in the log:** its commands, an exit status, the ordinary build, the 23 comparisons, the group tests,
+  the other suites and section 1's preparation.
+
+Do not add these counts to any total.
+
+### Recorded: the complete run of the 37-path overlay with the 8-test file
+
+`full14.log` covers all 37 files of that overlay. **It is not a run of the 9-test file.** Every test and
+comparison counted here passed, and no test was ignored.
+The last column compares the counts with `activate275.log`:
 
 | Check | Ordinary | Enabled | Against the 35-path run |
 | --- | --- | --- | --- |
@@ -630,14 +730,15 @@ the other counts yourself.
 | `units.sh`, the two group tests | - | 2, as `1 passed` twice | Unchanged. Not part of the 108 |
 
 The ordinary build's earlier commands stay as they were and still give 26. The other 12 come from
-the one command added for the two new files. If `check.sh` gives 110, its selection was changed.
+the one command added for the two new files. In this run, 110 would have meant a changed selection.
 
 - **Tree:** the archive of `255e31c` with `overlay14` copied in, then prepared. The commit was reported with
   the run, and `base23.log:1-4` identifies the archive. `full14.log` shows only the build directory,
   `test14/ob`. **This is not a run of section 1 from a
-  commit that contains the candidate.**
+  commit that contains these files.**
 - **Files:** the log starts with a SHA-256 hash for each of the 37 files, the manifest, the patch, this
-  guide, `Cargo.lock` and the two patched files. The four test files have the hashes given near the top.
+  guide, `Cargo.lock` and the two patched files. The four test files have the hashes given under
+  "Earlier change: from 35 to 37 paths".
   It does not hash the rest of the tree.
 - **Formatting:** the log reaches `CHECKING ordinary`, which follows the formatting check, with no
   difference shown. An earlier version of `pair_installed.rs` had failed that check in `host05.log`.
@@ -653,7 +754,7 @@ the one command added for the two new files. If `check.sh` gives 110, its select
 - **This guide has changed since.** The log has the hash of an earlier version,
   `bbca2fef0112ec0300ef196f0a0f0e384504d02052c5fcfe9d013e92dc1f630a`. No check in section 2 reads it.
 
-The manifest and the patch must match this run:
+The manifest and the patch of the current candidate must still match this run:
 
 | File | SHA-256 |
 | --- | --- |
@@ -719,7 +820,8 @@ which this run did not select.
 
 ### Recorded: which files were compared
 
-Three logs compare files. **None of them ran a test.** For the hashes of all 37 files as tested, use `full14.log`.
+Three logs compare files. **None of them ran a test.** For the hashes of all 37 files as tested, with
+the 8-test `pair_installed.rs`, use `full14.log`.
 
 **`check.log`** compares the overlay with the hashes in the two partial runs above. It reports exactly 37
 paths and 22 hash matches: the four test files in each log, and the 14 `src/` files in `host08.log`. Neither
@@ -934,8 +1036,7 @@ The other checks, and how each is known:
 - **The wrapper exited 0.** This was reported with the run; the log does not print it.
   `replay156.sh` returns a failure if the checks or the supplemental comparison below fail.
 
-The log's hashes are for the 32-path files. For the current files, use those in `full14.log`. Only this
-guide has changed since.
+The log's hashes are for the 32-path files. For the current files, use those in `replay23.log`.
 
 `trial149.log` is an earlier, partial run with the G1 edits. Its 49 tests passed, including the
 8 added ones, but it covers only the enabled build and omits `groups_trial`,
@@ -1034,7 +1135,7 @@ log gives a hash for each file. The run used the copies of `same_sdk` and `trial
 source tree, and the script did not compare those with the overlay.
 
 Those versions of `host_values.rs` and `http_values.rs` are not included here, so this guide draws no
-conclusion from their results. For the current files, use `full14.log`.
+conclusion from their results. For the current files, use `replay23.log`.
 
 ### Read the results separately
 
@@ -1053,8 +1154,9 @@ conclusion from their results. For the current files, use `full14.log`.
 - **The two group tests and the third-text test are about neither G1 nor G2.** The first two cover
   registrations and refusals, and the third covers a missing supplier. A pass leaves G2 exactly as
   open as it was.
-- **The tests added at 37 paths are about neither G1 nor G2.** They try no undecided value, and none looks
-  at the detail. "What the new tests do not show", near the top, has their other limits.
+- **The tests added at 37 paths, including the ninth in `pair_installed`, are about neither G1 nor G2.**
+  They try no undecided value, and none looks at the detail. Their other limits are near the top, under
+  "What this candidate changes" and "What the new tests do not show".
 
 Run as an ordinary user. As root, the test of recovery from an unreadable state directory
 passes without showing anything.
@@ -1069,7 +1171,8 @@ rebuild them.
 **To roll back, delete `$WORK`** once you have saved what you need. `REPO` was only read.
 
 If the trial was ever applied elsewhere, reverse `hook.patch` and delete the paths in the
-manifest **of the commit that was applied**: 37 for this candidate, 35 for the one before it, 33 for the
+manifest **of the commit that was applied**: 37 for this candidate and the 8-test one, 35 for the overlay
+before them, 33 for the
 earlier overlays with any version of `mod.rs` or `pair_installed.rs`, 32 for the overlay before those,
 28 for `4255c1d`. An
 older manifest would leave added tests behind. Do this only if the collision check passed before the trial was applied. Otherwise the overlay may have replaced a
@@ -1093,7 +1196,8 @@ copies and removes the documents. The runner in `tests/pair_graph/` and the in-m
 suppliers in `tests/pair_ordinary/` are test code. When `ob` itself calls one of these
 commands, the test expects exit 2 with `ERR_BINDING_NOT_FOUND`. A graph answer here is
 never evidence that `ob` ran a graph. The same holds for the stop in the third-text test: the
-test's runner refuses the missing supplier, not `ob`.
+test's runner refuses the missing supplier, not `ob`. In the ninth test, `trial.failed` and
+`trial.unlinked` are the runner's codes, and `counter.blank` is the test supplier's.
 
 The four test files added at 32 paths, which hold 8 tests, and the three `trial_*` files all run the
 built `ob`. `trial_member_names` also calls the evaluator in the test process, to compare its paths.
@@ -1135,10 +1239,18 @@ one. `http_values` starts no `ob` and opens no connection.
 
 ### This candidate
 
+- **Its complete run is tied to no commit that contains it.** The tested tree was the archive of `d34f8db`
+  with the candidate applied as a patch. Section 1, as written, still has to be run from a commit that
+  contains the file.
+- **It is one run,** of unoptimized builds on one machine. `full38.log` is a run of the version before.
+
+### The 37-path candidate with the 8-test file
+
 - **Its complete run is tied to no commit that contains it.** The tested tree was the archive of `255e31c`
-  with the local `overlay14` copied in.
-- **Section 1 has no recorded run as written.** That needs a future commit with the 37 paths. Comparing
-  the prepared files with the hashes in `full14.log` would tie them to this run; only a new run tests that
+  with the local `overlay14` copied in. `d34f8db` appears to have the same `pair_installed.rs`
+  (`closure37.log:9-11`); that log compares no other overlay file.
+- **None of the records summarized here shows section 1 run as written for it.** Comparing
+  prepared files with the hashes in `full14.log` would tie them to this run; only a new run tests a
   commit.
 - **The base commit is not in the run's log.** `255e31c` was reported with the run, and `base23.log:1-4`
   identifies the base archive separately. `full14.log` hashes no
@@ -1158,13 +1270,13 @@ one. `http_values` starts no `ob` and opens no connection.
 ### The third-text test
 
 - **Its first complete run is tied to no commit.** `pub240.log` identifies its files by hash only. The
-  test passed again in `activate275.log`, with the same file hash, and in `host08.log` and `full14.log`, in
-  the current file.
+  test passed again in `activate275.log`, with the same file hash, in `host08.log` and `full14.log`, in
+  the 8-test file, and in `path34.log`, in the unformatted 9-test file.
 - **Its check in section 1 is recorded only for assembled archives.** Both versions of `prepare.sh` have the
   same check. They printed `prepared 35 paths` (`preparation.log`) and `prepared 37 paths`
   (`prepare14.log`), so the check passed both times. Section 1 as written,
   from a commit that contains the candidate, has no recorded run.
-- **No test counts opened calls.** That none was opened is read from the runner's source; the test
+- **This test does not count opened calls.** That none was opened is read from the runner's source; the test
   shows only the stop and the empty records.
 - **The third-text test covers one missing supplier.** It goes from revision 1 straight to the third
   text and links new suppliers. It does not cover a supplier refused because of its kind. A supplier kept
@@ -1182,7 +1294,7 @@ one. `http_values` starts no `ob` and opens no connection.
 
 ### G2
 
-**G2 is open. The 35-path candidate added tests about it but no fix, and this one adds neither.** By default the trial still gives one
+**G2 is open. The 35-path candidate added tests about it but no fix, and the two since then add neither.** By default the trial still gives one
 sentence for every fault, and the optional detail is not parity with `ob validate`. The entries on
 G2 coverage and on the detail's limits below still stand.
 
@@ -1227,5 +1339,7 @@ G2 coverage and on the detail's limits below still stand.
   `pub233.log`, `pub240.sh`, `pub240.log`, `detailrun270.sh`, `detailrun270.log`, `prepare.sh`,
   `preparation.log`, `check.sh`, `units.sh`, `activate275.log`, `reapply.log`, `host05.log`,
   `host08.log`, `ordinary12.log`, `prepare14.log`, `check.log`, `compare14.log`, `base23.log`, `activate.sh`, `full14.sh`,
-  `full14.log`, `HOST-EVIDENCE.md` and `STATE-REVIEW.md` are kept separately. You do not need them to follow sections 1 and 2; their
+  `full14.log`, `path34.log`, `closure37.log`, `full38.log`, `prepare23.sh`, `prepare23.log`, `replay23.log`,
+  `formatted.sha256`, `HOST-EVIDENCE.md` and
+  `STATE-REVIEW.md` are kept separately. You do not need them to follow sections 1 and 2; their
   results are summarized here. A pass supports only the behavior listed above.
