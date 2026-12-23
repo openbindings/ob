@@ -1,0 +1,61 @@
+{
+  "openbindings": "0.2.0",
+  "name": "documents",
+  "version": "1",
+  "description": "Checks OpenBindings interface documents with the ob on this computer. An example of an application that comes with ob.",
+  "operations": {
+    "validate": {
+      "description": "Check the text of one document, and report what is wrong with it.",
+      "input": {
+        "type": "object",
+        "required": [
+          "document"
+        ],
+        "properties": {
+          "document": {
+            "type": "string",
+            "description": "The document's text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "description": "The report of ob validate, format version 1"
+      }
+    }
+  },
+  "sources": {
+    "ob": {
+      "kind": "local.usage-7.7.r1",
+      "data": {
+        "document": "name \"ob\"\nbin \"ob\"\ncmd \"validate\" {\n  flag \"-F --format <format>\"\n  arg \"[obi]...\" var=#true\n  output \"text\" default=#true\n  output \"json\" framing=\"json\"\n  select \"--format\"\n}\n"
+      }
+    }
+  },
+  "bindings": {
+    "validate.ob": {
+      "operation": "validate",
+      "source": "ob",
+      "data": {
+        "command": "validate",
+        "format": "json",
+        "input": {
+          "args": {
+            "obi": {
+              "const": [
+                "-"
+              ]
+            }
+          },
+          "stdin": "document"
+        },
+        "failure": [
+          1,
+          3,
+          4
+        ]
+      }
+    }
+  }
+}

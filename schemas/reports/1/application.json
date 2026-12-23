@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob runtime register, ob runtime show and ob runtime expose report, format version 1",
+  "title": "ob runtime register, ob runtime show, ob runtime expose and ob runtime restore report, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -44,17 +44,21 @@
           }
         },
         "origin": {
-          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, or piped, for standard input or a device.",
+          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, piped, for standard input or a device, or bundled, for one that came inside ob, with its name there.",
           "type": "object",
           "properties": {
             "type": {
               "enum": [
                 "file",
                 "url",
-                "piped"
+                "piped",
+                "bundled"
               ]
             },
             "location": {
+              "type": "string"
+            },
+            "name": {
               "type": "string"
             },
             "servedBy": {
@@ -72,11 +76,14 @@
           "if": {
             "properties": {
               "type": {
-                "const": "piped"
+                "enum": [
+                  "file",
+                  "url"
+                ]
               }
             }
           },
-          "else": {
+          "then": {
             "required": [
               "location"
             ]

@@ -21,7 +21,9 @@ and is not kept.
   command reads one. It has no command until `ob runtime expose` puts its
   operations below a path, or one operation at the path itself, with an option
   for each member of its input. What is stored for an application belongs to that
-  registration and goes with it. A file whose name starts with `app:` is now
+  registration and goes with it. `ob runtime restore` brings back an
+  application that comes inside `ob`, without a network. There is one, as an
+  example: `documents`. A file whose name starts with `app:` is now
   written `./app:<name>`.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
