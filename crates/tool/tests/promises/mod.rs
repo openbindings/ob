@@ -138,7 +138,8 @@ async fn a_run_starts_once(bench: &impl Bench) {
     }
 }
 
-/// Promise 3, for a tool that the delivery does not have, whose name is close.
+/// Promise 3, for a tool that the delivery does not have, whose name is close,
+/// and for a folder that is not there.
 async fn not_started_means_not_started(bench: &impl Bench) {
     let record = Record::new();
     let mut run = run(bench, &record, &["exit", "0"]);
@@ -148,6 +149,10 @@ async fn not_started_means_not_started(bench: &impl Bench) {
     };
     let result = bench.delivery().deliver(run, &Limits::default()).await;
     assert_eq!(result, Err(NotStarted::NoTool));
+    let mut run = self::run(bench, &record, &["exit", "0"]);
+    run.folder = Some(record.path().join("missing"));
+    let result = bench.delivery().deliver(run, &Limits::default()).await;
+    assert!(matches!(result, Err(NotStarted::Refused(_))), "{result:?}");
     assert_eq!(record.starts(), 0);
 }
 

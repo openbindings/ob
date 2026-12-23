@@ -32,8 +32,9 @@ impl Write for Output {
         let mut state = self.0.state.lock().unwrap();
         state.too_long |= bytes.len() > self.0.limits.output - state.output.len();
         if state.stopped || state.too_long {
-            // How a process learns that nobody reads its output any more.
-            return Err(io::ErrorKind::BrokenPipe.into());
+            // Not a broken pipe: a tool may take that for a reader that left,
+            // and go on to its answer.
+            return Err(io::Error::other("the run was stopped"));
         }
         state.output.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -89,13 +90,20 @@ impl Deliver for InMemory {
             }
         }
         let folder = run.folder.or_else(|| std::env::current_dir().ok()).unwrap();
+        // A program would not start there.
+        if !folder.is_dir() {
+            let why = format!("witness did not start: folder {}", folder.display());
+            return Err(NotStarted::Refused(why));
+        }
         let shared = Arc::new(Shared {
             limits: *limits,
             state: Mutex::default(),
         });
         let (done, ended) = tokio::sync::oneshot::channel();
         let theirs = shared.clone();
-        let thread = std::thread::spawn(move || {
+        // The stack of a main thread: one that overflows ends the whole process.
+        let thread = std::thread::Builder::new().stack_size(8 << 20);
+        let thread = thread.spawn(move || {
             let mut input = run.input.map(io::Cursor::new);
             let status = witness(Given {
                 words: run.words,
@@ -110,7 +118,7 @@ impl Deliver for InMemory {
         });
         let running = Running {
             shared,
-            thread: Some(thread),
+            thread: Some(thread.map_err(|why| NotStarted::Refused(why.to_string()))?),
         };
         // The sender is dropped without a status if the tool panics.
         let status = ended.await;
