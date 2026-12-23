@@ -624,6 +624,14 @@ and is not kept.
 
 ### Fixed
 
+- `ob source pull` no longer proposes to remove or replace a request `media`
+  the description stopped declaring, or that ties between declared types, on
+  a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,
+  it reports the binding as unassessed with reason
+  `openbindings.openapi.media-unmatched` and keeps it as written. While the
+  body is optional, `--check` gives no verdict for it (exit 4) instead of
+  reporting drift (exit 1).
+
 - OpenAPI pull preserves established schema names for newly offered inputs
   and outputs when the correspondence is unambiguous. An unrelated update
   no longer makes a retained recursive schema look stale.
