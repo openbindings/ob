@@ -1153,6 +1153,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-runner"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ob-usage-reader"
 version = "0.0.0"
 dependencies = [

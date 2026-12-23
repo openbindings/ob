@@ -1,0 +1,411 @@
+//! Real runs of the probe, the small program in tests/program. It records
+//! every start, so each test knows the processes it caused and looks at, or
+//! stops, no other. What a failed test leaves ends by itself.
+#![cfg(unix)]
+use ob_runner::{Cause, Ended, Failure, Limits, NotStarted, Program, run};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use std::{
+    fs, io,
+    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const PROBE: &str = env!("CARGO_BIN_EXE_ob-runner-probe");
+/// Waits long enough that a call which does not need them is told apart.
+const PATIENT: Limits = Limits {
+    stdout: 32 << 20,
+    stderr: 64 << 10,
+    stop: Duration::from_secs(15),
+    linger: Duration::from_secs(15),
+};
+const SOON: Duration = Duration::from_secs(5);
+
+/// A folder for one test's program to run in.
+struct Folder(tempfile::TempDir);
+impl Folder {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    /// The process each start recorded, in order.
+    fn started(&self) -> Vec<Pid> {
+        let starts = fs::read_to_string(self.path().join("starts")).unwrap_or_default();
+        let complete = starts.split_inclusive('\n').filter(|l| l.ends_with('\n'));
+        complete
+            .map(|line| Pid::from_raw(line.trim().parse().unwrap()).unwrap())
+            .collect()
+    }
+    fn alive(&self) -> Vec<Pid> {
+        let mut started = self.started();
+        started.retain(|&process| test_kill_process(process).is_ok());
+        started
+    }
+    /// Nothing that started here is left, give or take the moment the system
+    /// takes to collect a process whose parent has gone.
+    fn assert_gone(&self, starts: usize) {
+        assert_eq!(self.started().len(), starts);
+        let limit = Instant::now() + Duration::from_secs(2);
+        while !self.alive().is_empty() {
+            assert!(Instant::now() < limit, "left: {:?}", self.alive());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    async fn wait_for(&self, starts: usize) {
+        while self.started().len() < starts {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// Run one test under a time limit of its own, which holds even where the
+/// code under test blocks the thread.
+fn test<F: Future<Output = ()>>(body: impl FnOnce() -> F + Send + 'static) {
+    let (done, finished) = mpsc::channel();
+    let running = thread::spawn(move || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_all().build().unwrap().block_on(body());
+        done.send(()).unwrap();
+    });
+    match finished.recv_timeout(Duration::from_secs(30)) {
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end in 30 seconds"),
+        _ => running.join().unwrap(),
+    }
+}
+
+fn words(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+async fn probe(
+    folder: &Folder,
+    words: &[&str],
+    stdin: &[u8],
+    limits: Limits,
+) -> Result<Ended, Failure> {
+    let words = self::words(words);
+    let program = Program {
+        file: Path::new(PROBE),
+        words: &words,
+        stdin: Some(stdin),
+        folder: folder.path(),
+    };
+    run(&program, &limits).await
+}
+
+/// Start the probe, drop the call a little after `starts` processes run in
+/// the folder, and give how long the drop took.
+async fn drop_midway(
+    folder: &Folder,
+    words: &[&str],
+    stdin: &[u8],
+    limits: Limits,
+    starts: usize,
+) -> Duration {
+    let mut call = Box::pin(probe(folder, words, stdin, limits));
+    let midway = async {
+        folder.wait_for(starts).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    tokio::select! {
+        ended = &mut call => panic!("ended by itself: {ended:?}"),
+        () = midway => {}
+    }
+    let begun = Instant::now();
+    drop(call);
+    begun.elapsed()
+}
+
+#[test]
+fn an_answer_has_the_exit_code_and_both_outputs() {
+    test(|| async {
+        let folder = Folder::new();
+        let given = [
+            "warn=careful",
+            "exit=4",
+            "two words",
+            "",
+            "$HOME `id` * \"' \\",
+            "line\nend",
+            "héllo 🦀",
+            "--",
+        ];
+        // The steps after `echo` are words to repeat, not steps to take.
+        let mut all = vec!["warn=careful", "echo"];
+        all.extend(given);
+        let ended = probe(&folder, &all, b"", Limits::default()).await.unwrap();
+        assert_eq!(ended.status.code(), Some(0));
+        let expected: String = given.iter().map(|word| format!("{word}\0")).collect();
+        assert_eq!(ended.stdout, expected.as_bytes());
+        assert_eq!(ended.stderr.bytes, b"careful");
+        assert_eq!(ended.stderr.omitted, 0);
+        folder.assert_gone(1);
+
+        let ended = probe(&folder, &["say=no", "exit=4"], b"", Limits::default());
+        let ended = ended.await.unwrap();
+        assert_eq!(
+            (ended.status.code(), &ended.stdout[..]),
+            (Some(4), &b"no"[..])
+        );
+        folder.assert_gone(2);
+    });
+}
+
+#[test]
+fn large_input_and_both_outputs_pass_at_once() {
+    test(|| async {
+        let folder = Folder::new();
+        let input: Vec<u8> = (0..8 << 20).map(|i: u32| (i % 251) as u8).collect();
+        let limits = Limits {
+            stderr: 1000,
+            ..Limits::default()
+        };
+        let ended = probe(&folder, &["copy"], &input, limits).await.unwrap();
+        assert!(ended.status.success());
+        assert!(ended.stdout == input);
+        let (omitted, kept) = input.split_at(input.len() - 1000);
+        assert_eq!(ended.stderr.bytes, kept);
+        assert_eq!(ended.stderr.omitted, omitted.len() as u64);
+        folder.assert_gone(1);
+    });
+}
+
+#[test]
+fn output_past_the_limit_stops_the_program() {
+    test(|| async {
+        let folder = Folder::new();
+        let limits = Limits {
+            stdout: 300_000,
+            ..Limits::default()
+        };
+        let ended = probe(&folder, &["fill=300000"], b"", limits).await.unwrap();
+        assert_eq!(ended.stdout.len(), 300_000);
+        for (runs, step) in [(2, "fill=300001"), (3, "flood")] {
+            let result = probe(&folder, &["warn=oh", step, "sleep"], b"", limits).await;
+            let Err(Failure::Started { cause, stderr }) = result else {
+                panic!("{step}: {result:?}");
+            };
+            assert!(matches!(cause, Cause::TooMuchOutput), "{step}: {cause:?}");
+            assert_eq!(stderr.omitted, 0, "{step}");
+            folder.assert_gone(runs);
+        }
+    });
+}
+
+#[test]
+fn endless_standard_error_holds_up_neither_the_answer_nor_the_caller() {
+    test(|| async {
+        let folder = Folder::new();
+        // The caller, on the same thread, gets its turn to drop the call.
+        let input = vec![b'x'; 10 << 20];
+        drop_midway(&folder, &["flood-stderr"], &input, PATIENT, 1).await;
+        folder.assert_gone(1);
+        // So does the end of the program, though what it started goes on.
+        let steps = ["child=flood-stderr", "say=done"];
+        let result = probe(&folder, &steps, b"", Limits::default()).await;
+        assert!(
+            matches!(&result, Err(Failure::Started { cause: Cause::OutputHeld(_), stderr })
+                if stderr.bytes.len() == 64 << 10 && stderr.omitted > 0),
+            "{result:?}"
+        );
+        folder.assert_gone(3);
+    });
+}
+
+#[test]
+fn no_input_is_not_an_empty_input() {
+    test(|| async {
+        let folder = Folder::new();
+        let words = words(&["input", "copy"]);
+        for (stdin, expected) in [(Some(&b""[..]), "pipe"), (None, "device")] {
+            let program = Program {
+                file: Path::new(PROBE),
+                words: &words,
+                stdin,
+                folder: folder.path(),
+            };
+            let ended = run(&program, &Limits::default()).await.unwrap();
+            assert_eq!(ended.stdout, expected.as_bytes());
+        }
+        folder.assert_gone(2);
+    });
+}
+
+#[test]
+fn a_program_may_leave_its_input_unread() {
+    test(|| async {
+        let folder = Folder::new();
+        let input = vec![b'x'; 10 << 20];
+        let ended = probe(&folder, &["say=ok"], &input, Limits::default()).await;
+        assert_eq!(ended.unwrap().stdout, b"ok");
+        folder.assert_gone(1);
+    });
+}
+
+#[test]
+fn dropping_the_call_leaves_no_process() {
+    test(|| async {
+        let folder = Folder::new();
+        let input = vec![b'x'; 10 << 20];
+        let steps = ["child=sleep", "sleep"];
+        let took = drop_midway(&folder, &steps, &input, PATIENT, 2).await;
+        folder.assert_gone(2);
+        // Each ended when asked, so nothing waited for the time to kill.
+        assert!(took < SOON, "{took:?}");
+    });
+}
+
+#[test]
+fn a_child_that_ignores_the_request_to_end_is_killed() {
+    test(|| async {
+        let folder = Folder::new();
+        let steps = ["child=deaf,sleep", "sleep"];
+        let took = drop_midway(&folder, &steps, b"", Limits::default(), 2).await;
+        folder.assert_gone(2);
+        assert!(took >= Limits::default().stop && took < SOON, "{took:?}");
+        // So is one that holds no output, which nothing waits for.
+        let steps = ["child-apart=deaf,sleep", "sleep"];
+        let took = drop_midway(&folder, &steps, b"", PATIENT, 4).await;
+        folder.assert_gone(4);
+        assert!(took < SOON, "{took:?}");
+    });
+}
+
+#[test]
+fn a_stopped_call_never_makes_its_input_look_whole() {
+    test(|| async {
+        let folder = Folder::new();
+        // It reads on while it is asked to end, and would note an end.
+        let input = vec![b'x'; 10 << 20];
+        drop_midway(&folder, &["deaf", "sip"], &input, Limits::default(), 1).await;
+        folder.assert_gone(1);
+        assert!(!folder.path().join("whole").exists());
+    });
+}
+
+#[test]
+fn output_that_something_left_behind_holds_is_no_answer() {
+    test(|| async {
+        let folder = Folder::new();
+        let steps = ["child=deaf,sleep", "say=done", "exit=3"];
+        let result = probe(&folder, &steps, b"", Limits::default()).await;
+        assert!(
+            matches!(&result, Err(Failure::Started { cause: Cause::OutputHeld(status), .. })
+                if status.code() == Some(3)),
+            "{result:?}"
+        );
+        folder.assert_gone(2);
+    });
+}
+
+#[test]
+fn what_holds_no_standard_output_may_outlive_an_answer() {
+    test(|| async {
+        // Standard error is waited for a while, but it is no part of the answer.
+        for (child, limits) in [
+            ("child-apart=sleep", PATIENT),
+            ("child-warns=warn=late,sleep", Limits::default()),
+        ] {
+            let folder = Folder::new();
+            let begun = Instant::now();
+            let ended = probe(&folder, &[child, "say=done"], b"", limits).await;
+            assert_eq!(ended.unwrap().stdout, b"done", "{child}");
+            assert!(begun.elapsed() < SOON, "{child}");
+            folder.wait_for(2).await;
+            let left = folder.alive();
+            assert_eq!(left.len(), 1, "{child}");
+            kill_process(left[0], Signal::KILL).unwrap();
+            folder.assert_gone(2);
+        }
+    });
+}
+
+#[test]
+fn an_end_by_a_signal_has_no_exit_code() {
+    test(|| async {
+        let folder = Folder::new();
+        let call = probe(&folder, &["say=part", "sleep"], b"", Limits::default());
+        let kill = async {
+            folder.wait_for(1).await;
+            kill_process(folder.started()[0], Signal::KILL).unwrap();
+        };
+        let (ended, ()) = tokio::join!(call, kill);
+        let status = ended.unwrap().status;
+        assert_eq!((status.code(), status.signal()), (None, Some(9)));
+        folder.assert_gone(1);
+    });
+}
+
+#[test]
+fn the_program_has_no_terminal_to_ask_at() {
+    test(|| async {
+        let folder = Folder::new();
+        let ended = probe(&folder, &["leads", "terminal"], b"", Limits::default()).await;
+        assert_eq!(ended.unwrap().stdout, b"leads true terminal false");
+        folder.assert_gone(1);
+    });
+}
+
+#[test]
+fn what_cannot_start_says_so() {
+    async fn refused(file: &Path, words: &[&str], folder: &Path) -> NotStarted {
+        let words = self::words(words);
+        let program = Program {
+            file,
+            words: &words,
+            stdin: Some(b"input"),
+            folder,
+        };
+        match run(&program, &Limits::default()).await {
+            Err(Failure::NotStarted(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+    fn file(why: &NotStarted) -> io::ErrorKind {
+        match why {
+            NotStarted::File(error) => error.kind(),
+            other => panic!("{other:?}"),
+        }
+    }
+    test(|| async {
+        let folder = Folder::new();
+        let here = folder.path();
+        let probe = Path::new(PROBE);
+        assert_eq!(
+            file(&refused(&here.join("missing"), &[], here).await),
+            io::ErrorKind::NotFound
+        );
+        let copy: PathBuf = here.join("copy");
+        fs::copy(PROBE, &copy).unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+        for not_executable in [&copy, here] {
+            assert_eq!(
+                file(&refused(not_executable, &[], here).await),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        let relative = Path::new("copy");
+        assert_eq!(
+            file(&refused(relative, &[], here).await),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            file(&refused(probe, &["say=a\0b"], here).await),
+            io::ErrorKind::InvalidInput
+        );
+        let long = "x".repeat(8 << 20);
+        assert_eq!(
+            file(&refused(probe, &[&long], here).await),
+            io::ErrorKind::ArgumentListTooLong
+        );
+        for no_folder in [&here.join("missing"), &copy] {
+            let why = refused(probe, &[], no_folder).await;
+            assert!(matches!(why, NotStarted::Folder(_)), "{why:?}");
+        }
+        folder.assert_gone(0);
+    });
+}
