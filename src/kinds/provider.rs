@@ -726,7 +726,9 @@ impl Provider {
     /// ([super::dispatch_started]) and each program before it starts
     /// ([super::program_starting]), or hands its calls to one that does. Where
     /// such a one reported nothing, ob says that nothing was sent. Of any
-    /// other, ob says that the call may have taken effect.
+    /// other, ob says that the call may have taken effect. ob believes the mark,
+    /// so a kind has it only with a test that stops a call after its request and
+    /// expects those words.
     #[must_use]
     pub fn marked_reporting(mut self) -> Self {
         self.reports_sends = true;

@@ -745,6 +745,10 @@ and is not kept.
   output value, or whose kind does not tell `ob` what it sends, may have taken
   effect. `ob` then says so, and does not advise to run it again. The OpenAPI and
   Usage kinds tell `ob` of each request and program before it goes out.
+- `ob invoke` no longer exits 2, which says that nothing was sent, where the
+  request was sent and `ob` then could not store the login a person gave. It
+  exits 1 and says whether the call may have taken effect. A call that failed
+  keeps its own error, and the login that was not stored is a warning.
 - In OpenAPI 3.2, an empty line in an NDJSON response is skipped instead of
   ending the call, and `failure` gets the events of an error's event stream as
   one array.

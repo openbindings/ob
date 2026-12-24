@@ -574,6 +574,46 @@ fn nothing_was_sent_is_said_only_where_it_is_known() {
     }
 }
 
+/// The request was sent, and then ob cannot store what a person answered. That
+/// is no end where nothing was sent, and the call's own failure is not lost.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
+    use std::os::unix::fs::PermissionsExt;
+    const MAY: &str = "the call may have taken effect";
+    for (mode, out) in [
+        ("region-unstored", "\"eu-west\"\n"),
+        ("region-unstored-fail", ""),
+    ] {
+        for json in [&[][..], &["-Fjson"]] {
+            let d = Dir::new();
+            d.echo(mode, kinds::REPORTING_KIND, "");
+            let r = terminal(
+                &d,
+                &[&["invoke", "echo", "echo"][..], json].concat(),
+                &[("  region: ", "eu-west"), ("[Y/n] ", "y")],
+            );
+            let store = d.path("config").join("contexts");
+            fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!((r.code, r.out.as_str()), (1, out), "{mode}: {}", r.err);
+            let unstored = "cannot write config/contexts: permission denied";
+            let ends = match mode {
+                "region-unstored" => format!("{unstored}; {MAY}"),
+                _ => format!("b did not complete; {MAY}"),
+            };
+            assert!(r.err.contains(&ends), "{mode}: {}", r.err);
+            let warned = format!("warning: the answer for source s was not stored: {unstored}\n");
+            let fails = mode == "region-unstored-fail";
+            assert_eq!(r.err.contains(&warned), fails, "{mode}: {}", r.err);
+            if !json.is_empty() {
+                let report: serde_json::Value =
+                    serde_json::from_str(r.err.lines().last().unwrap()).unwrap();
+                assert_eq!(report["mayHaveTakenEffect"], true, "{mode}: {}", r.err);
+            }
+        }
+    }
+}
+
 /// A delegate call ends before any frame came back. What the kind carrying
 /// it reports decides what ob says: only a refusal or a request for context
 /// states that the call had no effect. A connection lost after the request

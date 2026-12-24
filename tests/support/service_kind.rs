@@ -312,7 +312,7 @@ impl BindingInvoker for Fixture {
                 assert!(r.context.is_none(), "delegate received host context");
             }
             match mode.as_str() {
-                "region" => {
+                "region" | "region-unstored" | "region-unstored-fail" => {
                     let Some(region) = r
                         .context
                         .as_ref()
@@ -320,6 +320,20 @@ impl BindingInvoker for Fixture {
                     else {
                         return Err(InvocationError::challenge(region()));
                     };
+                    // The request goes out, and then the answer cannot be stored.
+                    #[cfg(unix)]
+                    if mode != "region" {
+                        use std::os::unix::fs::PermissionsExt;
+                        dispatch();
+                        let store = std::path::Path::new(&std::env::var("OB_CONFIG_DIR").unwrap())
+                            .join("contexts");
+                        std::fs::create_dir_all(&store).unwrap();
+                        let closed = std::fs::Permissions::from_mode(0o500);
+                        std::fs::set_permissions(store, closed).unwrap();
+                    }
+                    if mode == "region-unstored-fail" {
+                        return Err(InvocationError::execution_failed());
+                    }
                     io.send(region).await?;
                 }
                 "pin" => {

@@ -336,6 +336,16 @@ pub(super) fn run(
                         .extend(fields);
                 }
             }
+            // Status 2 says that nothing was sent, also where ob fails after the call.
+            if error.status == 2 && !opts.preflight && deadline.dispatches.any() {
+                let (status, effect) = deadline.effect();
+                error.status = status;
+                if !error.message.is_empty() {
+                    error.message.push_str(effect);
+                }
+                let may_have = deadline.dispatches.may_have_taken_effect();
+                error.report.may_have_taken_effect = Some(may_have);
+            }
             error.report.may_have_taken_effect.get_or_insert(
                 deadline.dispatches.may_have_taken_effect()
                     && !opts.preflight
@@ -1665,7 +1675,19 @@ async fn execute(
                     if matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED") {
                         held.superseded = Some(pending);
                     } else if pending.was_used() {
-                        pending.save(call)?;
+                        match (&result, pending.save(call)) {
+                            (Ok((None, _)), saved) => saved?,
+                            // How the call failed counts for more.
+                            (_, Err(error)) => call.warnings.warn(
+                                Warning::new(format!(
+                                    "the answer for source {} was not stored: {}",
+                                    text::visible(&call.binding.source_key()),
+                                    error.message
+                                ))
+                                .hints(error.hints),
+                            ),
+                            (_, Ok(())) => {}
+                        }
                     } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
                         call.warnings.warn(Warning::new(
                             "the answer was not stored because no request carried it",
@@ -4852,6 +4874,9 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 continue;
             }
         };
+        if matches!(&event, Some(frame) if matches!(frame.event, OutputEvent::Output(_))) {
+            advice.call.deadline.dispatches.output_arrived();
+        }
         advice.call.deadline.checkpoint().await;
         let (binding, event) =
             event.map_or((None, None), |frame| (frame.binding, Some(frame.event)));
@@ -4862,7 +4887,6 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 advice.call.deadline.checkpoint().await;
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
-                advice.call.deadline.dispatches.output_arrived();
                 let line = if frames {
                     format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
                 } else {
