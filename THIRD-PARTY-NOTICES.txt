@@ -68423,7 +68423,7 @@ Imported path identities and extraction changes are recorded in PROVENANCE.md.
 
 This project depends on the OpenBindings SDK interface contracts and exact JSON/schema
 implementation at 66da8938172255bffb37c5f169bd85c0f2575b9c and on the independent
-Apache-2.0 openapi-client at aedaef3058025247c3dd7f18eccd2675a04e3076. It supplies no copy of the SDK itself.
+Apache-2.0 openapi-client at 6dbfbefa816c5db663c002e3f34b4215fc3e3f58. It supplies no copy of the SDK itself.
 The SDK's private packages carry their own license and notice files, and the
 schema copies its schema crate embeds retain their upstream license; these
 package-specific notices are reproduced with the other dependencies' notices in
@@ -68437,8 +68437,9 @@ DEPENDENCIES.json lists this repository's actual locked Cargo graph, including
 platform and development dependencies, and its TypeScript 5.9.3 development tool.
 It records declared license expressions, source identities and notice hashes.
 THIRD-PARTY-NOTICES.txt reproduces the license/notice files found in those cached
-package sources. This attribution inventory is not a claim that every listed
-package is part of every runtime build.
+package sources, and the upstream texts of packages whose sources lack their own.
+This attribution inventory is not a claim that every listed package is part of
+every runtime build.
 
 
 ========================================================================
@@ -68875,7 +68876,7 @@ Imported path identities and extraction changes are recorded in PROVENANCE.md.
 
 This project depends on the OpenBindings SDK interface contracts and exact JSON/schema
 implementation at 66da8938172255bffb37c5f169bd85c0f2575b9c and on the independent
-Apache-2.0 openapi-client at aedaef3058025247c3dd7f18eccd2675a04e3076. It supplies no copy of the SDK itself.
+Apache-2.0 openapi-client at 6dbfbefa816c5db663c002e3f34b4215fc3e3f58. It supplies no copy of the SDK itself.
 The SDK's private packages carry their own license and notice files, and the
 schema copies its schema crate embeds retain their upstream license; these
 package-specific notices are reproduced with the other dependencies' notices in
@@ -68889,8 +68890,9 @@ DEPENDENCIES.json lists this repository's actual locked Cargo graph, including
 platform and development dependencies, and its TypeScript 5.9.3 development tool.
 It records declared license expressions, source identities and notice hashes.
 THIRD-PARTY-NOTICES.txt reproduces the license/notice files found in those cached
-package sources. This attribution inventory is not a claim that every listed
-package is part of every runtime build.
+package sources, and the upstream texts of packages whose sources lack their own.
+This attribution inventory is not a claim that every listed package is part of
+every runtime build.
 
 
 ========================================================================

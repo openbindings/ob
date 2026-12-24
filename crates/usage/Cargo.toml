@@ -11,7 +11,7 @@ publish = false
 ob-tool = { path = "../tool" }
 ob-usage-reader = { path = "../usage-reader" }
 openbindings = { git = "https://github.com/openbindings/sdk", rev = "66da8938172255bffb37c5f169bd85c0f2575b9c" }
-openbindings-jsonata = { git = "https://github.com/openbindings/openapi", rev = "01cfcc7c955368dbb66855041a16c13339a26904" }
+openbindings-jsonata = { git = "https://github.com/openbindings/openapi", rev = "5d6661a33b5143312a113472f4dbe24f02113529" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

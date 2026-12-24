@@ -840,7 +840,7 @@
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=aedaef3058025247c3dd7f18eccd2675a04e3076#aedaef3058025247c3dd7f18eccd2675a04e3076",
+      "source": "git+https://github.com/openbindings/openapi-client?rev=6dbfbefa816c5db663c002e3f34b4215fc3e3f58#6dbfbefa816c5db663c002e3f34b4215fc3e3f58",
       "notices": [
         {
           "path": "LICENSE",
@@ -854,7 +854,7 @@
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=aedaef3058025247c3dd7f18eccd2675a04e3076#aedaef3058025247c3dd7f18eccd2675a04e3076",
+      "source": "git+https://github.com/openbindings/openapi-client?rev=6dbfbefa816c5db663c002e3f34b4215fc3e3f58#6dbfbefa816c5db663c002e3f34b4215fc3e3f58",
       "notices": [
         {
           "path": "GZIP-NOTICES.md",
@@ -2410,7 +2410,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=01cfcc7c955368dbb66855041a16c13339a26904#01cfcc7c955368dbb66855041a16c13339a26904",
+      "source": "git+https://github.com/openbindings/openapi?rev=5d6661a33b5143312a113472f4dbe24f02113529#5d6661a33b5143312a113472f4dbe24f02113529",
       "notices": [
         {
           "path": "THIRD-PARTY-NOTICES.txt",
@@ -2424,7 +2424,7 @@
         },
         {
           "path": "repository/NOTICE",
-          "sha256": "1aafff6e29308e1201b0eb4c31480ed3a9e1f78a5f9b3969af78d5eaf4b6964e",
+          "sha256": "8891076b3a9418c3e65b73ff731ac6abf3fe5bdb7be0e7b94a9f1508cb2182cd",
           "retrieved_from": null
         }
       ]
@@ -2453,7 +2453,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=01cfcc7c955368dbb66855041a16c13339a26904#01cfcc7c955368dbb66855041a16c13339a26904",
+      "source": "git+https://github.com/openbindings/openapi?rev=5d6661a33b5143312a113472f4dbe24f02113529#5d6661a33b5143312a113472f4dbe24f02113529",
       "notices": [
         {
           "path": "repository/LICENSE",
@@ -2462,7 +2462,7 @@
         },
         {
           "path": "repository/NOTICE",
-          "sha256": "1aafff6e29308e1201b0eb4c31480ed3a9e1f78a5f9b3969af78d5eaf4b6964e",
+          "sha256": "8891076b3a9418c3e65b73ff731ac6abf3fe5bdb7be0e7b94a9f1508cb2182cd",
           "retrieved_from": null
         }
       ]
