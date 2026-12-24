@@ -16,6 +16,7 @@ use std::{
     env,
     ffi::{CString, OsString, c_char},
     io,
+    ops::ControlFlow,
     os::unix::{ffi::OsStringExt, process::CommandExt},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Mutex, PoisonError},
@@ -31,6 +32,9 @@ use tokio::{
 
 /// How much of a pipe is read at once: what one holds.
 const CHUNK: usize = 64 << 10;
+/// The most that a pipe holds, unless the system is told otherwise. What comes
+/// after this much once the program has ended is not the program's.
+const PIPE: usize = 1 << 20;
 /// How long a killed program is waited for. One that runs as another user, or
 /// that the system holds in a call, may not end at all.
 const KILLED: Duration = Duration::from_secs(1);
@@ -48,22 +52,51 @@ const UNSEEN: Duration = Duration::from_millis(250);
 static STARTING: Mutex<()> = Mutex::new(());
 
 pub async fn run(program: &Program<'_>, limits: &Limits) -> Result<Ended, Failure> {
+    let mut stdout = Vec::new();
+    let ended = exchange(program, limits, async |piece: &[u8]| {
+        if piece.len() > limits.stdout - stdout.len() {
+            return Err(Cause::TooMuchOutput);
+        }
+        stdout.extend_from_slice(piece);
+        Ok(())
+    });
+    let (status, stderr) = ended.await?;
+    Ok(Ended {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+pub async fn stream(
+    program: &Program<'_>,
+    limits: &Limits,
+    mut take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+) -> Result<Ended, Failure> {
+    let ended = exchange(program, limits, async |piece: &[u8]| {
+        match take(piece).await {
+            ControlFlow::Continue(()) => Ok(()),
+            ControlFlow::Break(()) => Err(Cause::Unwanted),
+        }
+    });
+    let (status, stderr) = ended.await?;
+    Ok(Ended {
+        status,
+        stdout: Vec::new(),
+        stderr,
+    })
+}
+
+async fn exchange(
+    program: &Program<'_>,
+    limits: &Limits,
+    take: impl AsyncFnMut(&[u8]) -> Result<(), Cause>,
+) -> Result<(ExitStatus, Tail), Failure> {
     let mut running = Running::start(program, limits.stop).map_err(Failure::NotStarted)?;
-    let (mut stdout, mut stderr) = (Vec::new(), Tail::default());
-    match running
-        .exchange(
-            program.stdin.unwrap_or_default(),
-            limits,
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-    {
-        Ok(status) => Ok(Ended {
-            status,
-            stdout,
-            stderr,
-        }),
+    let mut stderr = Tail::default();
+    let input = program.stdin.unwrap_or_default();
+    match running.exchange(input, limits, take, &mut stderr).await {
+        Ok(status) => Ok((status, stderr)),
         Err(cause) => Err(Failure::Started { cause, stderr }),
     }
 }
@@ -139,29 +172,47 @@ impl Running {
     }
 
     /// Give the program its input and take its outputs, all at once, until it
-    /// has ended and closed them.
+    /// has ended and closed them. While `take` has a piece of standard output,
+    /// the rest waits.
     async fn exchange(
         &mut self,
         mut input: &[u8],
         limits: &Limits,
-        stdout: &mut Vec<u8>,
+        mut take: impl AsyncFnMut(&[u8]) -> Result<(), Cause>,
         stderr: &mut Tail,
     ) -> Result<ExitStatus, Cause> {
         let (mut out, mut err) = (vec![0; CHUNK], vec![0; CHUNK]);
         let mut ended = false;
+        // Whether standard output was read last, so that it is another's turn.
+        let mut others = false;
         let mut linger = std::pin::pin!(sleep(Duration::ZERO));
+        // How much was read after the end.
+        let mut late = 0;
         while !ended || self.stdout.is_some() || self.stderr.is_some() {
             if input.is_empty() {
                 self.stdin = None;
             }
-            // In this order nothing keeps the rest waiting for good: only
-            // standard error can go on without end, and it comes last.
+            // In this order nothing keeps the rest waiting for good. Standard
+            // output can go on without end, so after each piece of it one of
+            // the others has a turn. So can standard error, and it comes last.
             tokio::select! { biased;
-                read = read(&mut self.stdout, &mut out) => match read.map_err(Cause::Lost)? {
-                    0 => self.stdout = None,
-                    n if n > limits.stdout - stdout.len() => return Err(Cause::TooMuchOutput),
-                    n => stdout.extend_from_slice(&out[..n]),
-                },
+                read = read(&mut self.stdout, &mut out), if !others => {
+                    match read.map_err(Cause::Lost)? {
+                        0 => self.stdout = None,
+                        n => {
+                            let given = Instant::now();
+                            take(&out[..n]).await?;
+                            others = true;
+                            late += if ended { n } else { 0 };
+                            // The program's own output is not lost because
+                            // whoever takes it is slow.
+                            if late <= PIPE {
+                                let later = linger.deadline() + given.elapsed();
+                                linger.as_mut().reset(later);
+                            }
+                        }
+                    }
+                }
                 () = end(&self.child, &mut self.ended), if !ended => {
                     ended = true;
                     linger.set(sleep(limits.linger));
@@ -177,6 +228,8 @@ impl Running {
                     0 => self.stderr = None,
                     n => stderr.keep(&err[..n], limits.stderr),
                 },
+                // None of them had anything to do.
+                () = std::future::ready(()), if others => others = false,
             }
         }
         let held = self.stdout.is_some();

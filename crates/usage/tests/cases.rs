@@ -1,12 +1,14 @@
 //! The 315 cases that come with the rules, unchanged, from the data of a source
 //! and a binding to the end of the call. First with a delivery that starts
-//! nothing and acts as the case says, then with real programs.
-use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tail};
+//! nothing and acts as the case says, then with real programs. The proposed
+//! cases, for an output in JSON Lines, take the same way.
+use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Stream, Tail};
 use ob_usage::{Binding, Class, Refusal, document, read, second_input};
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs,
+    ops::ControlFlow::{self, Break, Continue},
     path::{Path, PathBuf},
 };
 
@@ -14,8 +16,30 @@ use std::{
 /// rule 2.5 allows. So these cases do not apply.
 const REFUSED_BY_USAGE: &str = "format-two-defaults";
 
+/// They refuse an output in JSON Lines, or leave it out of a message. The
+/// proposed cases replace them.
+const REPLACED: [&str; 4] = [
+    "jsonl-out",
+    "member-stdoutFraming-wrong",
+    "output-jsonl",
+    "output-jsonl-usual",
+];
+
 fn cases() -> Vec<JsonValue> {
-    let folder = files().join("..");
+    let cases = cases_in("..");
+    assert_eq!(cases.len(), 315);
+    cases
+}
+
+/// Proposed to the author of the rules, and not part of them.
+fn proposed() -> Vec<JsonValue> {
+    let cases = cases_in("../proposed");
+    assert_eq!(cases.len(), 45);
+    cases
+}
+
+fn cases_in(folder: &str) -> Vec<JsonValue> {
+    let folder = files().join(folder);
     let mut cases = Vec::new();
     for file in fs::read_dir(folder).unwrap() {
         let path = file.unwrap().path();
@@ -24,7 +48,6 @@ fn cases() -> Vec<JsonValue> {
             cases.extend(list.view().elements().unwrap().map(JsonRef::to_owned));
         }
     }
-    assert_eq!(cases.len(), 315);
     cases
 }
 
@@ -39,10 +62,16 @@ enum End {
     ContextRequired,
     Failed(&'static str, String),
     Value(Option<JsonValue>),
+    /// The values of an output in JSON Lines, and the failure after them.
+    Lines(Vec<JsonValue>, Option<ob_usage::Failure>),
 }
 
 /// Make the call of a case with `delivery`, which gets the run.
-async fn call(case: &JsonValue, context: Option<&JsonValue>, delivery: &impl Deliver) -> End {
+async fn call(
+    case: &JsonValue,
+    context: Option<&JsonValue>,
+    delivery: &(impl Deliver + Stream),
+) -> End {
     let prepared = (|| {
         let text = match case.get("file") {
             Some(file) => fs::read_to_string(files().join(&*file.as_str().unwrap())).unwrap(),
@@ -66,6 +95,9 @@ async fn call(case: &JsonValue, context: Option<&JsonValue>, delivery: &impl Del
         Ok(run) => run,
         Err(refusal) => return End::Refused(refusal),
     };
+    if let Some(lines) = binding.lines(limits(case)) {
+        return read_lines(case, lines, run, delivery).await;
+    }
     match delivery.deliver(run, &Limits::default()).await {
         Err(NotStarted::NoTool) => End::ContextRequired,
         Err(NotStarted::Refused(message)) => End::Refused(Refusal {
@@ -79,10 +111,90 @@ async fn call(case: &JsonValue, context: Option<&JsonValue>, delivery: &impl Del
     }
 }
 
+/// What the implementation of a case can hold.
+fn limits(case: &JsonValue) -> JsonLimits {
+    let mut limits = JsonLimits::default();
+    if let Some(longest) = case.at("/implementation/longestLine") {
+        let longest = longest.as_number().unwrap().to_u64().unwrap();
+        limits.max_bytes = longest.try_into().unwrap();
+    }
+    limits
+}
+
+/// Take the lines of a run as the caller of a case does.
+async fn read_lines(
+    case: &JsonValue,
+    mut lines: ob_usage::Lines<'_>,
+    run: Run,
+    delivery: &impl Stream,
+) -> End {
+    let most = case.at("/caller/stopsAfter");
+    let most = most.map(|most| most.as_number().unwrap().to_u64().unwrap());
+    let (mut given, mut failure) = (Vec::new(), None);
+    let whole = Limits::default();
+    let outcome = delivery.stream(run, &whole, async |mut piece| {
+        while !piece.is_empty() {
+            match lines.next(&mut piece) {
+                Ok(None) => {}
+                Ok(Some(value)) => given.push(value),
+                Err(why) => {
+                    failure = Some(why);
+                    return Break(());
+                }
+            }
+            if most == Some(given.len() as u64) {
+                return Break(());
+            }
+        }
+        Continue(())
+    });
+    let outcome = outcome.await.unwrap();
+    if failure.is_none() && most.is_none() {
+        match lines.end(&outcome) {
+            Ok(value) => given.extend(value),
+            Err(why) => failure = Some(why),
+        }
+    }
+    End::Lines(given, failure)
+}
+
 /// Acts as `implementation` and `run` of a case say, and keeps the run.
 struct AsTold<'a> {
     case: &'a JsonValue,
     runs: RefCell<Vec<Run>>,
+    /// How many bytes of output it hands on at once.
+    piece: usize,
+    stopped: Cell<bool>,
+}
+impl<'a> AsTold<'a> {
+    fn new(case: &'a JsonValue, piece: usize) -> Self {
+        Self {
+            case,
+            runs: RefCell::default(),
+            piece,
+            stopped: Cell::new(false),
+        }
+    }
+}
+impl Stream for AsTold<'_> {
+    async fn stream(
+        &self,
+        run: Run,
+        limits: &Limits,
+        mut take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Outcome, NotStarted> {
+        let outcome = self.deliver(run, limits).await?;
+        for piece in output(self.case).chunks(self.piece) {
+            if take(piece).await.is_break() {
+                self.stopped.set(true);
+                break;
+            }
+        }
+        Ok(Outcome {
+            output: outcome.output.map(|_| Vec::new()),
+            ..outcome
+        })
+    }
 }
 impl Deliver for AsTold<'_> {
     async fn deliver(&self, run: Run, _: &Limits) -> Result<Outcome, NotStarted> {
@@ -170,6 +282,21 @@ fn check_end(case: &JsonValue, end: &End) -> Result<(), String> {
             &format!("no program file is known for {}", "t"),
         ),
         End::Failed(code, message) => (text("fails"), *code, message),
+        End::Lines(given, failure) => {
+            let expected = expect.get("outputs").and_then(JsonRef::elements);
+            let expected: Vec<_> = expected.ok_or("it gave lines")?.collect();
+            let same = |(&expected, given): (&JsonRef<'_>, &JsonValue)| {
+                expected.to_owned().semantic_eq(given) == Some(true)
+            };
+            if expected.len() != given.len() || !expected.iter().zip(given).all(same) {
+                return Err(format!("values {given:?}"));
+            }
+            match failure {
+                Some(failure) => (text("fails"), failure.code, &failure.message),
+                None if text("fails").is_none() => return Ok(()),
+                None => return Err("it ended well".into()),
+            }
+        }
         End::Value(value) => {
             let Some(output) = expect.get("output") else {
                 let ends = ["refused", "contextRequired", "fails"];
@@ -246,7 +373,8 @@ fn check_run(case: &JsonValue, run: &Run, folder: &str) -> Result<(), String> {
 }
 
 fn applies(case: &JsonValue) -> bool {
-    !id(case).starts_with(REFUSED_BY_USAGE)
+    let id = id(case);
+    !id.starts_with(REFUSED_BY_USAGE) && !REPLACED.contains(&&*id)
 }
 
 fn id(case: &JsonValue) -> String {
@@ -272,18 +400,7 @@ async fn every_case_ends_as_the_rules_say() {
     let mut checked = 0;
     for case in cases().iter().filter(|case| applies(case)) {
         checked += 1;
-        let delivery = AsTold {
-            case,
-            runs: RefCell::default(),
-        };
-        let end = call(case, context(case, DIR).as_ref(), &delivery).await;
-        let runs = delivery.runs.into_inner();
-        let run = match (&runs[..], case.at("/expect/words")) {
-            ([], None) => Ok(()),
-            ([run], _) => check_run(case, run, DIR),
-            _ => Err(format!("{} runs", runs.len())),
-        };
-        if let Err(why) = check_end(case, &end).and(run) {
+        if let Err(why) = as_told(case, usize::MAX).await {
             wrong.push(format!("{}: {why}", id(case)));
         }
     }
@@ -293,7 +410,41 @@ async fn every_case_ends_as_the_rules_say() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(checked, 311);
+    assert_eq!(checked, 307);
+}
+
+/// Wherever the pieces of the output end, the values are the same.
+#[tokio::test(flavor = "current_thread")]
+async fn every_proposed_case_ends_as_it_says() {
+    let mut wrong = Vec::new();
+    for case in &proposed() {
+        for piece in [1, 2, 7, usize::MAX] {
+            if let Err(why) = as_told(case, piece).await {
+                wrong.push(format!("{} in pieces of {piece}: {why}", id(case)));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
+    let delivery = AsTold::new(case, piece);
+    let end = call(case, context(case, DIR).as_ref(), &delivery).await;
+    let runs = delivery.runs.into_inner();
+    match (&runs[..], case.at("/expect/words")) {
+        ([], None) => {}
+        ([run], _) => check_run(case, run, DIR)?,
+        _ => return Err(format!("{} runs", runs.len())),
+    }
+    if case.at("/expect/stopped").is_some() && !delivery.stopped.get() {
+        return Err("the tool was not stopped".into());
+    }
+    check_end(case, &end)
 }
 
 /// Every case that says how a run ends, with a program that ends that way.
@@ -302,7 +453,9 @@ async fn every_case_ends_as_the_rules_say() {
 async fn a_real_program_gives_the_same_ends() {
     let mut wrong = Vec::new();
     let mut started = 0;
-    for case in cases().iter().filter(|case| applies(case)) {
+    let (cases, proposed) = (cases(), proposed());
+    let cases = cases.iter().filter(|case| applies(case));
+    for case in cases.chain(&proposed) {
         let told = |at: &str| case.at(at).is_some();
         // Nobody can stage these with a program on this system.
         let staged = !["/run/windowsStatus", "/run/unknown", "/implementation"]
@@ -321,7 +474,7 @@ async fn a_real_program_gives_the_same_ends() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert!(started > 60, "{started}");
+    assert!(started > 95, "{started}");
 }
 
 #[cfg(unix)]
@@ -399,7 +552,26 @@ struct Real<'a> {
 }
 #[cfg(unix)]
 impl Deliver for Real<'_> {
-    async fn deliver(&self, mut run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+    async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+        let (run, delivery) = self.prepare(run);
+        delivery.deliver(run, limits).await
+    }
+}
+#[cfg(unix)]
+impl Stream for Real<'_> {
+    async fn stream(
+        &self,
+        run: Run,
+        limits: &Limits,
+        take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Outcome, NotStarted> {
+        let (run, delivery) = self.prepare(run);
+        delivery.stream(run, limits, take).await
+    }
+}
+#[cfg(unix)]
+impl Real<'_> {
+    fn prepare(&self, mut run: Run) -> (Run, impl Deliver + Stream) {
         self.runs.borrow_mut().push(run.clone());
         let file = self.folder.join(&run.tool.name);
         if self.missing {
@@ -416,6 +588,6 @@ impl Deliver for Real<'_> {
             path: self.folder.into(),
             allow: async |_: &ob_tool::Start<'_>| Ok(()),
         };
-        delivery.deliver(run, limits).await
+        (run, delivery)
     }
 }

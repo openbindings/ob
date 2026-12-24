@@ -6,6 +6,7 @@ use crate::{
 };
 use ob_tool::{NotWhole, Outcome, Status};
 use openbindings::{JsonLimits, JsonValue};
+use std::fmt;
 
 pub const NO_STATUS: &str = "openbindings.usage.noStatus";
 pub const STATUS: &str = "openbindings.usage.status";
@@ -28,21 +29,13 @@ impl Binding<'_> {
         outcome: &Outcome,
         limits: JsonLimits,
     ) -> Result<Option<JsonValue>, Failure> {
-        let status = match &outcome.status {
-            Status::Exit(status) => *status,
-            Status::Unknown(how) => {
-                return Err(Failure {
-                    code: NO_STATUS,
-                    message: format!("{} {how}", self.command.cli.bin),
-                });
-            }
-        };
+        let status = self.status(outcome)?;
         let read = || self.read(outcome, limits);
         if status == 0 {
             let value = read()?;
             return match &self.data.output {
                 None => Ok(Some(value)),
-                Some(text) => evaluate("output", text, Some(&value), status),
+                Some(text) => evaluate("output", text, Some(&value), Some(status)),
             };
         }
         match &self.data.failure {
@@ -50,7 +43,7 @@ impl Binding<'_> {
             Answers::Expression(text) => {
                 // The status can still be an answer without an output to read.
                 let value = read().ok();
-                match evaluate("failure", text, value.as_ref(), status)? {
+                match evaluate("failure", text, value.as_ref(), Some(status))? {
                     Some(value) => Ok(Some(value)),
                     None => Err(self.no_answer(status)),
                 }
@@ -59,7 +52,17 @@ impl Binding<'_> {
         }
     }
 
-    fn no_answer(&self, status: u32) -> Failure {
+    pub(crate) fn status(&self, outcome: &Outcome) -> Result<u32, Failure> {
+        match &outcome.status {
+            Status::Exit(status) => Ok(*status),
+            Status::Unknown(how) => Err(Failure {
+                code: NO_STATUS,
+                message: format!("{} {how}", self.command.cli.bin),
+            }),
+        }
+    }
+
+    pub(crate) fn no_answer(&self, status: u32) -> Failure {
         let mut message = format!("{} ended with exit status {status}", self.command.said());
         let mut said = self.command.me().exit_codes.iter();
         if let Some(said) = said.find(|said| said.code == i64::from(status))
@@ -75,12 +78,9 @@ impl Binding<'_> {
 
     /// Everything the tool wrote, as one value (8.5).
     fn read(&self, outcome: &Outcome, mut limits: JsonLimits) -> Result<JsonValue, Failure> {
-        let unread = |why: String| Failure {
-            code: OUTPUT,
-            message: format!("the output of {} {why}", self.command.said()),
-        };
+        let unread = |why| unread(format_args!("the output of {}", self.command.said()), why);
         let bytes = match &outcome.output {
-            Ok(bytes) => bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
+            Ok(bytes) => bytes.strip_prefix(MARK).unwrap_or(bytes),
             Err(NotWhole::Open) => return Err(unread("did not end".into())),
             Err(NotWhole::TooLong) => return Err(unread("is too long".into())),
         };
@@ -92,27 +92,43 @@ impl Binding<'_> {
                 let value = JsonValue::string_with_limits(text, limits);
                 value.map_err(|error| unread(format!("cannot be read: {error}")))
             }
-            Framing::Json => {
-                let not_json = |why| unread(format!("is not JSON: {why}"));
-                let value = JsonValue::parse_with_limits(text, limits);
-                let value = value.map_err(|error| not_json(error.to_string()))?;
-                if !is_unicode(value.view()) {
-                    return Err(not_json("it has an escape for half a character".into()));
-                }
-                Ok(last_names(value))
-            }
+            Framing::Json => json(text, limits).map_err(unread),
+            Framing::Jsonl => Err(unread("is read line by line".into())),
         }
     }
 }
 
-fn evaluate(
+/// A byte order mark, which is not part of a text that it starts (8.5).
+pub const MARK: &[u8] = b"\xef\xbb\xbf";
+
+/// The failure of `what`, which cannot become a value.
+pub fn unread(what: impl fmt::Display, why: String) -> Failure {
+    Failure {
+        code: OUTPUT,
+        message: format!("{what} {why}"),
+    }
+}
+
+/// The value of one JSON text, or why it has none (8.5).
+pub fn json(text: &str, limits: JsonLimits) -> Result<JsonValue, String> {
+    let value = JsonValue::parse_with_limits(text, limits);
+    let value = value.map_err(|error| format!("is not JSON: {error}"))?;
+    if !is_unicode(value.view()) {
+        return Err("is not JSON: it has an escape for half a character".into());
+    }
+    Ok(last_names(value))
+}
+
+/// The result of an expression. While the tool runs there is no `status`.
+pub fn evaluate(
     member: &str,
     text: &str,
     value: Option<&JsonValue>,
-    status: u32,
+    status: Option<u32>,
 ) -> Result<Option<JsonValue>, Failure> {
-    let status = JsonValue::integer(status.into());
-    openbindings_jsonata::evaluate(text, value, &[("status", &status)]).map_err(|error| Failure {
+    let status = status.map(|status| JsonValue::integer(status.into()));
+    let variables: Vec<_> = status.iter().map(|status| ("status", status)).collect();
+    openbindings_jsonata::evaluate(text, value, &variables).map_err(|error| Failure {
         code: OUTPUT,
         message: format!("{member} failed: {error}"),
     })

@@ -313,15 +313,8 @@ impl<'a> Reader<'a> {
             own.iter().any(|o| o.name == *name)
         };
         let nearest = (0..=path.len()).rev().find(declares).unwrap_or(0);
-        if let Some(reason) = self.noted(&path[..nearest], &Part::Output(name.clone())) {
-            return Some(changes(reason, &self.typed(path)));
-        }
-        (output.framing == output::Framing::Jsonl).then(|| {
-            let message = format!(
-                "the output {name} is JSON Lines, one value per line: jsonl is not supported"
-            );
-            Refusal::new(Class::Excluded, message)
-        })
+        self.noted(&path[..nearest], &Part::Output(name.clone()))
+            .map(|reason| changes(reason, &self.typed(path)))
     }
 
     fn noted(&self, path: &[String], part: &Part) -> Option<&Reason> {

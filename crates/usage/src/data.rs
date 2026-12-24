@@ -1,5 +1,9 @@
 //! The data of a source and of a binding (1.2, 4.1, 9.3, 11.1).
-use crate::{Class, Framing, Refusal, command::Command, value::name};
+use crate::{
+    Class, Framing, Refusal,
+    command::{Command, Reading},
+    value::name,
+};
 use openbindings::JsonRef;
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -156,6 +160,18 @@ impl<'a> Data<'a> {
         Ok(())
     }
 
+    /// Refuse what cannot be said of an output that is used while the tool
+    /// still runs.
+    pub fn check_reading(&self, reading: &Reading<'_>) -> Result<(), Refusal> {
+        match (reading.framing, &self.failure) {
+            (Framing::Jsonl, Answers::Expression(_)) => {
+                let message = "an expression is not supported for failure when the output is JSON Lines: use a list of exit statuses";
+                Err(Refusal::new(Class::Excluded, message))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The input members that a map names.
     pub fn placed(&self) -> Option<BTreeSet<&str>> {
         let Input::Map(places) = &self.input else {
@@ -213,10 +229,12 @@ fn framing(name: &str, value: JsonRef<'_>) -> Result<Framing, Refusal> {
     match value.as_str().as_deref() {
         Some("text") => Ok(Framing::Text),
         Some("json") => Ok(Framing::Json),
+        Some("jsonl") if name == "stdoutFraming" => Ok(Framing::Jsonl),
         Some("jsonl") => {
             let message = format!("{name} cannot be jsonl: JSON Lines is not supported");
             Err(Refusal::new(Class::Excluded, message))
         }
+        _ if name == "stdoutFraming" => Err(must_be(name, "text, json or jsonl")),
         _ => Err(must_be(name, "text or json")),
     }
 }

@@ -4,11 +4,11 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -63,7 +63,10 @@ impl Desk {
         fs::read_to_string(self.path(name)).unwrap_or_default()
     }
     fn install(&self, name: &str) {
-        self.write(name, TOOL);
+        self.script(name, TOOL);
+    }
+    fn script(&self, name: &str, text: &str) {
+        self.write(name, text);
         fs::set_permissions(self.path(name), PermissionsExt::from_mode(0o755)).unwrap();
     }
     fn starts(&self) -> usize {
@@ -1147,4 +1150,243 @@ fn the_documented_notebook_works() {
         words("findNotes", json!({"word": "gate"})),
         json!(["find", "--limit", "20", "--format", "json", "gate"])
     );
+}
+
+/// Writes a line, and goes on as the file `then` says.
+const FEED: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo $$ >> "$here/starts"
+echo '{"n":1}'
+case "$(cat "$here/then")" in
+  waits)
+    while ! [ -f "$here/go" ]; do sleep 0.02; done
+    echo '{"n":2}'
+    echo "feed: no more" >&2
+    exit "$(cat "$here/end")" ;;
+  breaks) echo oops; echo '{"n":3}'; exec sleep 60 ;;
+  rests) exec sleep 60 ;;
+  repeats) exec yes 1 ;;
+  calls)
+    echo $OB_PROGRAM_DEPTH >> "$here/depths"
+    # A circle that nothing ends is ended here.
+    [ "$(wc -l < "$here/depths")" -lt 12 ] || exit 9
+    cd "$here"
+    exec "$(cat ob)" invoke feed.obi.json follow 2>> said ;;
+  floods)
+    i=0
+    while [ $i -lt 20000 ]; do
+      i=$((i+1))
+      printf '"%4096s"\n' $i
+      echo $i > "$here/now"; mv "$here/now" "$here/count"
+    done ;;
+esac
+"#;
+
+/// A desk with a tool that writes JSON Lines.
+fn feed(then: &str) -> Desk {
+    let desk = Desk::new();
+    desk.script("feed", FEED);
+    desk.write("then", then);
+    let usage = r#"
+bin "feed"
+cmd "follow" {
+  output "lines" framing="jsonl" default=#true
+  exit_code 4 "the feed is gone"
+}
+"#;
+    let feed = json!({
+        "openbindings": "0.2.0",
+        "operations": {"follow": {}, "pick": {}},
+        "sources": {"cli": {"kind": "local.usage-7.7.r1", "data": {"document": usage}}},
+        "bindings": {
+            "follow.feed": {"operation": "follow", "source": "cli", "data": {"command": "follow"}},
+            "pick.feed": {
+                "operation": "pick",
+                "source": "cli",
+                "data": {"command": "follow", "output": "type = 'result' ? $"}
+            }
+        }
+    });
+    desk.write("feed.obi.json", &feed.to_string());
+    desk
+}
+
+const FOLLOW: [&str; 3] = ["invoke", "feed.obi.json", "follow"];
+
+/// Start ob and wait for its first line. The rest of its output is not read.
+fn first(desk: &Desk, args: &[&str]) -> (Child, BufReader<std::process::ChildStdout>, String) {
+    let mut ob = desk.ob(args);
+    ob.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut ob = ob.spawn().unwrap();
+    let mut out = BufReader::new(ob.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    (ob, out, line)
+}
+
+/// The one process that the feed was has ended.
+fn assert_feed_gone(desk: &Desk) {
+    let id = desk.read("starts");
+    assert_eq!(id.lines().count(), 1, "{id}");
+    until("the feed ends", || {
+        let mut look = Command::new("kill");
+        let look = look.args(["-0", id.trim()]).stderr(Stdio::null());
+        !look.status().unwrap().success()
+    });
+}
+
+#[test]
+fn each_line_is_an_output_while_the_tool_still_runs() {
+    let desk = feed("waits");
+    desk.write("end", "0");
+    let (ob, mut out, line) = first(&desk, &FOLLOW);
+    assert_eq!(line, "{\"n\":1}\n");
+    // The feed goes on only now.
+    desk.write("go", "");
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "{\"n\":2}\n");
+    let end = End::of(ob.wait_with_output().unwrap());
+    end.is(0, "", "using binding follow.feed\n");
+    assert_feed_gone(&desk);
+
+    // The same tool fails in the end. What it gave before stands.
+    desk.write("end", "4");
+    let end = desk.run(&FOLLOW);
+    assert_eq!(end.out, "{\"n\":1}\n{\"n\":2}\n");
+    assert_eq!(end.code, Some(1), "{}", end.err);
+    let why = "feed follow ended with exit status 4: the feed is gone (openbindings.usage.status)";
+    assert!(end.err.contains(why), "{}", end.err);
+    assert!(end.err.contains("feed: no more"), "{}", end.err);
+}
+
+#[test]
+fn a_line_that_is_not_json_stops_the_tool() {
+    let desk = feed("breaks");
+    let begun = Instant::now();
+    let end = desk.run(&FOLLOW);
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert_eq!((end.code, &*end.out), (Some(1), "{\"n\":1}\n"));
+    let why = "line 2 of the output of feed follow is not JSON: ";
+    assert!(end.err.contains(why), "{}", end.err);
+    assert!(
+        end.err.contains("(openbindings.usage.output)"),
+        "{}",
+        end.err
+    );
+    assert_feed_gone(&desk);
+}
+
+#[test]
+fn a_deadline_or_a_signal_stops_a_tool_between_two_lines() {
+    let desk = feed("rests");
+    let end = desk.run(&[&FOLLOW[..], &["--timeout", "2s"]].concat());
+    assert_eq!((end.code, &*end.out), (Some(1), "{\"n\":1}\n"));
+    assert_feed_gone(&desk);
+
+    let desk = feed("rests");
+    let (ob, _out, line) = first(&desk, &FOLLOW);
+    assert_eq!(line, "{\"n\":1}\n");
+    let id = ob.id().to_string();
+    let sent = Command::new("kill").args(["-s", "INT", &id]).status();
+    assert!(sent.unwrap().success());
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!(end.code, Some(130), "{}", end.err);
+    assert_feed_gone(&desk);
+}
+
+/// Every line is looked at and none gives a value, so nothing in the call ever
+/// waits. A deadline and a signal must get their turn all the same.
+#[test]
+fn a_filter_that_lets_nothing_through_does_not_hold_back_the_end() {
+    for (rest, code) in [(&["--timeout", "2s"][..], 1), (&[], 130)] {
+        let desk = feed("repeats");
+        let mut ob = desk.ob(&[&["invoke", "feed.obi.json", "pick"], rest].concat());
+        ob.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut ob = ob.spawn().unwrap();
+        until("the feed starts", || desk.path("starts").exists());
+        let mut ends = Instant::now() + Duration::from_secs(2);
+        if rest.is_empty() {
+            // It has begun to read by now.
+            thread::sleep(Duration::from_secs(1));
+            let id = ob.id().to_string();
+            let sent = Command::new("kill").args(["-s", "INT", &id]).status();
+            assert!(sent.unwrap().success());
+            ends = Instant::now();
+        }
+        while ob.try_wait().unwrap().is_none() {
+            if ends.elapsed() > Duration::from_secs(12) {
+                ob.kill().unwrap();
+                panic!("ob went on for 12 seconds after its end was due");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let end = End::of(ob.wait_with_output().unwrap());
+        assert_eq!((end.code, &*end.out), (Some(code), ""), "{}", end.err);
+        assert_feed_gone(&desk);
+    }
+}
+
+/// The same count as for a tool whose output is one value.
+#[test]
+fn calls_by_line_in_a_circle_come_to_an_end() {
+    let desk = feed("calls");
+    desk.write("ob", env!("CARGO_BIN_EXE_ob"));
+    let ended = desk.run(&FOLLOW);
+    assert_eq!(ended.code, Some(1), "{ended:?}");
+    assert_eq!(desk.read("depths"), "1\n2\n3\n4\n5\n6\n7\n8\n");
+    let refusal =
+        "feed did not start: this call is already inside 8 others, so they may go in a circle";
+    assert!(desk.read("said").contains(refusal), "{ended:?}");
+}
+
+#[test]
+fn ob_asks_once_before_a_tool_that_is_read_by_line() {
+    let desk = feed("waits");
+    desk.write("go", "");
+    desk.write("end", "0");
+    let url = serve(desk.read("feed.obi.json"));
+    let call = ["invoke", &url, "follow"];
+    let shown = format!(
+        "using binding follow.feed\n{url} runs a program on this computer:\n  {} follow\n  in {}\n  with no input\n",
+        desk.path("feed").display(),
+        desk.path("").display().to_string().trim_end_matches('/'),
+    );
+    let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    desk.run(&call).is(3, "", &format!("{shown}{refused}"));
+    let no = desk.terminal(&call, &[("Run it? [y/N] ", "n")]);
+    no.is(3, "", &format!("{shown}Run it? [y/N] n\n{refused}"));
+    assert_eq!(desk.starts(), 0);
+
+    let lines = "{\"n\":1}\n{\"n\":2}\n";
+    let yes = desk.terminal(&call, &[("Run it? [y/N] ", "y")]);
+    yes.is(0, lines, &format!("{shown}Run it? [y/N] y\n"));
+    assert_eq!(desk.starts(), 1);
+    let allowed = desk.run(&[&call[..], &["--yes"]].concat());
+    allowed.is(0, lines, &shown);
+    assert_eq!(desk.starts(), 2);
+}
+
+/// It would write 80 MB. ob holds next to nothing of it, and so the tool waits.
+#[test]
+fn a_slow_reader_makes_the_tool_wait_and_one_that_leaves_ends_it() {
+    let desk = feed("floods");
+    let (mut ob, out, line) = first(&desk, &FOLLOW);
+    assert_eq!(line, "{\"n\":1}\n");
+    let count = || desk.read("count").trim().parse::<usize>().unwrap_or(0);
+    let mut before = count();
+    until("the tool waits", || {
+        thread::sleep(Duration::from_millis(700));
+        let now = count();
+        let same = now == before && now > 0;
+        before = now;
+        same
+    });
+    // The pipes hold 64 KB each.
+    assert!(before < 500, "{before} lines of 4 KB");
+
+    drop(out);
+    until("ob ends", || ob.try_wait().unwrap().is_some());
+    assert_feed_gone(&desk);
+    assert!(count() < 20_000);
 }

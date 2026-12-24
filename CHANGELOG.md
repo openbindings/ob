@@ -35,7 +35,8 @@ and is not kept.
   kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
   file or standard input runs its program without a question. For an OBI that ob
   fetched from a URL, ob shows the program, its words and its input and asks,
-  and `--yes` allows it. `--preflight` shows what would run. This works on
+  and `--yes` allows it. `--preflight` shows what would run. A tool that
+  writes JSON Lines gives one output per line while it runs. This works on
   macOS and Linux. [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).

@@ -6,6 +6,11 @@ Each call runs the tool once, with the words that the binding and the input
 give, and turns what it writes into the operation's output. The program can do
 whatever you can do.
 
+A tool whose output the Usage file declares as JSON Lines (framing jsonl) gives
+several outputs. The value of each line is an output of its own, and you get it
+while the program still runs. The program waits while you read. If it fails in
+the end, so does the call, and what you have already got stands.
+
 When ob asks
 An OBI from a file or standard input runs its program without a question, as a
 shell runs a script. If ob fetched the OBI from a URL, it shows the program, its
