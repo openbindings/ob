@@ -257,6 +257,7 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
     };
     let wire = |method: &str| Wire::new(method, "/items", "*/*");
     let refuse = |method: &str| host.expect(wire(method), Reply::new(401, ""));
+    #[cfg(unix)]
     let accept = |method: &str| {
         host.expect(wire(method).field("x-example", key), Reply::new(204, ""));
     };

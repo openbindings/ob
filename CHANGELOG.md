@@ -672,8 +672,9 @@ and is not kept.
   no longer makes a retained recursive schema look stale.
 
 - Invoke and preflight refuse a stored security choice the operation does
-  not offer. They set aside one stored for the whole source, and invoke
-  says so, including in JSON.
+  not offer. They set aside one stored for the whole source and say so,
+  including in JSON. A choice set aside chooses no other login: where one is
+  still to be chosen, ob asks or stops, and sends nothing.
 - A pull that could not read every place under an OpenAPI description's
   `paths` no longer counts as complete, so `--prune` keeps the bindings of the
   operations it may have missed and says which place to correct.

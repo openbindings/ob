@@ -109,6 +109,16 @@ fn oversized_rotation() {
 }
 
 #[test]
+fn source_choice_not_offered() {
+    scenario("source_choice_not_offered");
+}
+
+#[test]
+fn source_choice_beside_a_missing_login() {
+    scenario("source_choice_beside_a_missing_login");
+}
+
+#[test]
 fn renewal_without_local_preflight() {
     scenario("renewal_without_local_preflight");
 }

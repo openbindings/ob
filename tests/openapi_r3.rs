@@ -660,25 +660,28 @@ fn the_only_usable_login_is_not_chosen_for_the_caller() {
         for said in ["CONTEXT_REQUIRED", "is not supplied", line] {
             assert!(notes(&open).contains(said), "{}", notes(&open));
         }
-        // A person who takes no part in the choice makes none.
-        let question = "Use it? [y/N]";
-        let left = work.terminal(&call, &[(question, "")], 3);
-        assert!(!notes(&left).contains("test-token"), "{}", notes(&left));
-        // One who chooses it can store the choice for this operation.
-        work.terminal(&call, &[(question, "y"), ("3) do not store", "2")], 0);
-        work.run(&[&call[..], &["--no-input"]].concat(), 0);
-        // Choosing the server first chooses no login either.
-        work.run(&["context", "remove", "doc", "api"], 0);
-        work.run(&["context", "set", "doc", "api", "@held.json"], 0);
-        doc["sources"]["api"]["data"]["document"]["servers"] =
-            json!([{"url":origin},{"url":"https://other.example"}]);
-        work.file("servers", doc.to_string());
-        work.run(&["context", "set", "servers", "api", "@held.json"], 0);
-        work.terminal(
-            &["invoke", "servers", "read", "--preflight"],
-            &[("> ", "1"), ("3) do not store", "3"), (question, "")],
-            3,
-        );
+        #[cfg(unix)]
+        {
+            // A person who takes no part in the choice makes none.
+            let question = "Use it? [y/N]";
+            let left = work.terminal(&call, &[(question, "")], 3);
+            assert!(!notes(&left).contains("test-token"), "{}", notes(&left));
+            // One who chooses it can store the choice for this operation.
+            work.terminal(&call, &[(question, "y"), ("3) do not store", "2")], 0);
+            work.run(&[&call[..], &["--no-input"]].concat(), 0);
+            // Choosing the server first chooses no login either.
+            work.run(&["context", "remove", "doc", "api"], 0);
+            work.run(&["context", "set", "doc", "api", "@held.json"], 0);
+            doc["sources"]["api"]["data"]["document"]["servers"] =
+                json!([{"url":origin},{"url":"https://other.example"}]);
+            work.file("servers", doc.to_string());
+            work.run(&["context", "set", "servers", "api", "@held.json"], 0);
+            work.terminal(
+                &["invoke", "servers", "read", "--preflight"],
+                &[("> ", "1"), ("3) do not store", "3"), (question, "")],
+                3,
+            );
+        }
         // The call's own context chooses it too.
         context["security"] = match login {
             "" => json!([]),

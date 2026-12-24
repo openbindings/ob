@@ -1641,7 +1641,7 @@ async fn execute(
                         return Err(error);
                     }
                     if let Some((missing, effective)) =
-                        call.stored_challenge(ch, context.as_ref(), &mut held, control)
+                        call.stored_challenge(ch, &mut held, control)
                     {
                         let Some(missing) = missing else {
                             context = Some(effective);
@@ -2643,6 +2643,26 @@ impl Held {
         }
         Unasked::Next(answer)
     }
+    /// What the call holds, where its choice of a login is the one stored for
+    /// the whole source, which gives way where the operation does not offer
+    /// it. A choice for the operation or for this call does not.
+    fn by_source_choice(&self, login: Option<&str>) -> Option<&Context> {
+        let chosen = |context: &Option<Context>| {
+            let value = context.as_ref()?.value().value().get(login?)?;
+            Some(value.to_owned())
+        };
+        let source = chosen(&self.source_choice)?;
+        (chosen(&self.choice).is_none() && chosen(&self.values)?.semantic_eq(&source) == Some(true))
+            .then_some(self.values.as_ref()?)
+    }
+    /// The call goes on with `effective`: what it holds without the source's
+    /// choice of a login, `login`, which is then no choice of this call.
+    fn set_aside(&mut self, effective: &Context, login: Option<&str>) {
+        self.values = Some(effective.clone());
+        let place = login.map(|login| format!("/{}", challenge::token(login)));
+        self.source_choice = (self.source_choice.take())
+            .and_then(|choice| context::without(&choice, place.as_slice()).ok());
+    }
     /// An attempt is about to carry `context`.
     fn carry(&mut self, context: Option<&Context>) {
         self.carried.extend(context.cloned());
@@ -3071,7 +3091,7 @@ impl Call<'_> {
             }
             if let Some((missing, effective)) = challenge
                 .as_ref()
-                .and_then(|ch| self.stored_challenge(ch, context.as_ref(), held, control))
+                .and_then(|ch| self.stored_challenge(ch, held, control))
             {
                 *context = Some(effective);
                 if missing.is_none() {
@@ -3090,7 +3110,7 @@ impl Call<'_> {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
                         Unasked::Next(answer) => {
-                            self.say_replaced(ch, context.as_ref(), &answer, false);
+                            self.say_replaced(ch, held.values.as_ref(), &answer, false);
                             Some(held.answered(answer)?)
                         }
                         Unasked::Changes(place) => {
@@ -3221,6 +3241,17 @@ impl Call<'_> {
         ch: &ContextChallenge,
         why: &kinds::Explanation,
     ) -> Option<Error> {
+        held.choice.as_ref()?;
+        // An answer carries only what its challenge described, such as a
+        // server, so the last attempt need not have carried the choice.
+        let whole;
+        let why = match why.unoffered_choice {
+            Some(_) => why,
+            None => {
+                whole = self.explain_challenge(ch, held.values.as_ref());
+                &whole
+            }
+        };
         let (member, label) = why.unoffered_choice.as_ref()?;
         held.choice.as_ref()?.value().value().get(member)?;
         let mut error =
@@ -3274,29 +3305,28 @@ impl Call<'_> {
         Ok(())
     }
 
+    /// Where the operation does not offer the login stored for the whole
+    /// source: the challenge that remains without that choice, if any, and
+    /// what the call then holds. The choice is no part of either.
     fn stored_challenge(
         &self,
         ch: &ContextChallenge,
-        context: Option<&Context>,
         held: &mut Held,
         control: &CancellationToken,
     ) -> Option<(Option<ContextChallenge>, Context)> {
-        if self.opts.context.is_some() || self.stored.get().is_none() || self.asked.get() != 0 {
-            return None;
-        }
+        let login = self.provider.login_choice();
+        let values = held.by_source_choice(login)?;
         let set_aside = self
             .provider
-            .stored_challenge(&self.binding, ch, context?, control)?;
-        held.source_choice = None;
-        if set_aside.0.is_none()
-            && let Some((member, label)) = &self.explain_challenge(ch, context).unoffered_choice
-        {
+            .stored_challenge(&self.binding, ch, values, control)?;
+        if let Some((member, label)) = &self.explain_challenge(ch, Some(values)).unoffered_choice {
             self.say_change(format!(
                 "the {member} choice stored for source {} ({}) was not used, because this operation does not offer it",
                 text::visible(&self.binding.source_key()),
                 text::visible(label)
             ));
         }
+        held.set_aside(&set_aside.1, login);
         Some(set_aside)
     }
     fn explain_challenge(
@@ -3508,7 +3538,8 @@ impl Call<'_> {
         answer
     }
     /// Say once when an answer ob gives without asking replaces a choice
-    /// this attempt carried. The kind names the choice.
+    /// in `carried`: what a rejected attempt carried, or else what the call
+    /// holds. The kind names the choice.
     fn say_replaced(
         &self,
         challenge: &ContextChallenge,
@@ -3707,7 +3738,13 @@ impl Call<'_> {
         };
         let (given, choice) = match unasked {
             Unasked::Next(answer) => {
-                self.say_replaced(ch, context, &answer, rejection || rejected.is_some());
+                let after_rejection = rejection || rejected.is_some();
+                let was = if after_rejection {
+                    context
+                } else {
+                    held.values.as_ref()
+                };
+                self.say_replaced(ch, was, &answer, after_rejection);
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
                 return held.answered(answer);
             }
@@ -3992,10 +4029,14 @@ pub(crate) async fn refresh_preflight(
         .map(|r| r.for_operation(&binding.operation_key()))
         .transpose()
         .ok()?;
+    let own = record.and_then(|r| r.choices.get(&*binding.operation_key()));
+    let login = provider.login_choice();
     let mut held = Held {
         values: context.clone(),
-        choice: None,
-        source_choice: None,
+        choice: own.cloned(),
+        source_choice: record
+            .and_then(|r| context::split(&r.context, provider.choices()).ok())
+            .and_then(|(_, choice)| choice),
         keeps: true,
         carried: Vec::new(),
         pending: None,
@@ -4019,20 +4060,25 @@ pub(crate) async fn refresh_preflight(
             return Some(ContextNeed::NoChallenge);
         };
         // As in a call, only a choice stored for the whole source is set aside.
-        let own = record.and_then(|r| r.choices.get(&*binding.operation_key()));
-        if let Some(stored) = &context
+        if let Some(stored) = held.by_source_choice(login)
             && let Some((next, effective)) =
                 provider.stored_challenge(binding, &challenge, stored, &control)
-            && own.is_none_or(|own| context::holds(&effective, own))
         {
+            held.set_aside(&effective, login);
             context = Some(effective);
             let Some(next) = next else {
                 continue;
             };
             challenge = next;
         }
+        // The call refuses one stored for the operation.
+        let refused = login.is_some_and(|login| {
+            own.is_some_and(|own| prompt::not_offered(&challenge, own, login))
+        });
         match held.unasked(&challenge, binding, provider, false) {
-            Unasked::Next(answer) => context = Some(held.answered(answer).ok()?),
+            Unasked::Next(answer) if !refused => {
+                context = Some(held.answered(answer).ok()?);
+            }
             _ => {
                 let choice = prompt::choice_only(
                     &challenge,

@@ -291,10 +291,29 @@ def exercise(binary, stack, scenario):
             _, err = waiting.result()
             assert err.count(warning) == int(warns)
 
+    if scenario == "source_choice_beside_a_missing_login":
+        spec["components"]["securitySchemes"]["gone"] = {"$ref": "https://docs.example/schemes.json#/gone"}
+        spec["security"] = [{"gone": []}, {"login": []}]
+        source("--replace")
     if scenario != "browser_sign_in_and_renewal":
         sign_in()
         state.accepted = "access-two"
         state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated})
+    if scenario.startswith("source_choice_"):
+        # A login stored for every operation that this one does not offer. The
+        # renewal after a 401 keeps the login the call used, and asks nothing new.
+        ob("context", "set", doc, "api", "--all-operations", "-",
+           stdin=b'{"security":["elsewhere"]}')
+        listed(True)
+        if scenario == "source_choice_not_offered":
+            ob(*invoke, "--no-input")
+        else:
+            ob(*invoke, "--no-input", code=3)
+            state.saw()
+            ob(*invoke, steps=[("Use it? [y/N]", "y"), ("3) do not store", "3")])
+        state.saw("Bearer access-one", "refresh", "Bearer access-two")
+        listed(True)
+        return
     if scenario == "rejected_concurrent_retry":
         with delayed_rejection():
             ob(*invoke, "--no-input")

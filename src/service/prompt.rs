@@ -408,18 +408,22 @@ pub(super) fn unoffered(
     held: &Context,
     choices: &[&str],
 ) -> Option<String> {
-    let schema = challenge.schema();
-    let answers = Answers::new(&schema);
-    let root = schema.value().view();
-    open_choices(root, choices)
+    open_choices(challenge.schema().value().view(), choices)
         .into_iter()
-        .find(|name| {
-            held.value().value().get(name).is_some_and(|value| {
-                let value = value.text();
-                !(offers(root, name).iter()).any(|at| answers.satisfies(at, &value))
-            })
-        })
+        .find(|name| not_offered(challenge, held, name))
         .map(str::to_owned)
+}
+/// Whether `held` makes the choice `name`, which the challenge describes, and
+/// no alternative of the challenge accepts it.
+pub(super) fn not_offered(challenge: &ContextChallenge, held: &Context, name: &str) -> bool {
+    let schema = challenge.schema();
+    let offered = offers(schema.value().view(), name);
+    let answers = Answers::new(&schema);
+    !offered.is_empty()
+        && held.value().value().get(name).is_some_and(|value| {
+            let value = value.text();
+            !(offered.iter()).any(|at| answers.satisfies(at, &value))
+        })
 }
 /// The members of `choice`, what an answer chose, that a person chose or
 /// gave, such as a base URL, or that replace a choice made before,
