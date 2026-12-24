@@ -45,6 +45,9 @@ pub(super) struct Facts {
     pub registration: Registration,
     pub exposures: Vec<Exposure<Path>>,
 }
+/// The first line of a record. Whatever a later version changes, a record starts
+/// with one line of JSON, of at most [FACTS] bytes, that gives its `version`, so
+/// that an ob that does not know the version never takes the record for damaged.
 #[derive(Serialize, Deserialize)]
 struct Line<F> {
     version: RecordVersion,
@@ -181,23 +184,29 @@ impl Store {
         } else {
             "something that is no file"
         };
+        let message = format!(
+            "{what} lies at {}, where ob keeps the registration in a file",
+            shown(&path)
+        );
+        Some(
+            Problem::new(Status::Trouble, super::CODE, message)
+                .hint(format!("ob leaves it alone. {}", self.aside(name)?)),
+        )
+    }
+    /// How a person moves away what lies where a registration's file belongs.
+    pub fn aside(&self, name: &str) -> Option<String> {
+        let path = self.path(name);
         // ob lists nothing of another extension.
         let aside = (1..)
             .map(|count: u32| path.with_extension(format!("aside-{count}")))
             .find(|aside| std::fs::symlink_metadata(aside).is_err())?;
         let quoted =
             |path: &std::path::Path| crate::text::shell(&path.to_string_lossy()).into_owned();
-        let message = format!(
-            "{what} lies at {}, where ob keeps the registration in a file",
-            shown(&path)
-        );
-        Some(
-            Problem::new(Status::Trouble, super::CODE, message).hint(format!(
-                "ob leaves it alone. mv {} {} moves it aside; then run the command again",
-                quoted(&path),
-                quoted(&aside)
-            )),
-        )
+        Some(format!(
+            "mv {} {} moves it aside; then run the command again",
+            quoted(&path),
+            quoted(&aside)
+        ))
     }
     /// Whether a damaged record is of a document that a person registered, as
     /// far as its origin can be read. One of ob's own says twice that it is, and
@@ -237,10 +246,13 @@ impl Store {
         ((&mut file).take(FACTS))
             .read_until(b'\n', &mut line)
             .map_err(Unreadable::Io)?;
-        match line.pop() {
-            Some(b'\n') => Ok((line, file)),
-            _ => Err(Unreadable::Invalid),
+        if line.pop_if(|end| *end == b'\n').is_some() {
+            return Ok((line, file));
         }
+        Err(match newer(&line) {
+            true => Unreadable::Newer,
+            false => Unreadable::Invalid,
+        })
     }
     fn opened(&self, name: &str) -> Record<(Facts, BufReader<File>)> {
         let (line, file) = self.line(name)?;

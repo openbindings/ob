@@ -428,7 +428,15 @@ fn unreadable(store: &Store, name: &str, unread: Unreadable) -> Problem {
 fn repairs(store: &Store, name: &str, unread: Unreadable) -> Vec<String> {
     match unread {
         Unreadable::Exposed(problem) => problem.hints,
-        Unreadable::Newer => vec![crate::storage::NEWER_HINT.to_owned()],
+        // Damage in two places can look like this too.
+        Unreadable::Newer => {
+            let mut hint = crate::storage::NEWER_HINT.to_owned();
+            if let Some(aside) = store.aside(name) {
+                hint.push_str(". If no newer ob wrote it, it is damaged: ");
+                hint.push_str(&aside);
+            }
+            vec![hint]
+        }
         // The record may be whole, and either would lose it.
         Unreadable::Io(_) => vec![],
         Unreadable::Missing | Unreadable::Invalid => {

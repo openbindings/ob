@@ -714,6 +714,38 @@ fn an_unreadable_application_keeps_its_sign_in() {
     assert!(work.stored().is_empty());
 }
 
+/// What ob advises for a record of a version it does not know, up to the paths.
+const LATER: &str =
+    "use the ob that wrote it, or update this one. If no newer ob wrote it, it is damaged: mv ";
+
+/// Whatever else a later version changes, its records start with one line of
+/// JSON that gives their version. This ob replaces none and advises none away.
+#[test]
+fn a_record_of_a_later_version_is_never_replaced() {
+    let work = Work::new();
+    foreign(&work);
+    let path = work.record("documents");
+    let checked = r#"{"check":"blake3:00","version":2,"origin":{"type":"bundled"}}"#;
+    for record in [
+        format!("{checked}\n{{}}"),
+        "{\"facts\":{},\"version\":2}\nanything".into(),
+        "{\"version\":2,\"document\":{}}".into(),
+    ] {
+        fs::write(&path, &record).unwrap();
+        for args in [&RESTORE[..], &["runtime", "show", "documents"]] {
+            let refused = work.run(args, 2);
+            assert!(refused.err.contains(LATER), "{refused:?}");
+            assert!(!refused.err.contains("ob runtime"), "{refused:?}");
+        }
+        let called = work.run(&["docs", "check"], 2);
+        assert!(!called.err.contains("restore"), "{called:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), record);
+    }
+    // Moved aside as advised, it leaves room for ob's own.
+    fs::rename(&path, path.with_extension("aside-1")).unwrap();
+    work.run(&RESTORE, 0);
+}
+
 /// A registration that a newer ob wrote, or that is damaged, stops no other
 /// and gets the advice that fits; no command writes over it.
 #[test]
@@ -728,20 +760,16 @@ fn one_registration_ob_cannot_read_stops_no_other() {
     let newer = fs::read_to_string(work.record("odd")).unwrap();
     let shown = work.record("odd").display().to_string();
     for (bytes, why, hint) in [
-        (
-            newer,
-            "was written by a newer ob",
-            "use the ob that wrote it, or update this one",
-        ),
+        (newer, "was written by a newer ob", LATER),
         (
             "{\"version\":2}\nanything".into(),
             "was written by a newer ob",
-            "use the ob that wrote it, or update this one",
+            LATER,
         ),
         (
             "nothing of use".into(),
             "is not a valid registration record",
-            "ob runtime remove odd removes it",
+            "ob runtime remove odd removes it\n",
         ),
     ] {
         fs::write(work.record("odd"), &bytes).unwrap();
@@ -750,17 +778,13 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         let report: Value = serde_json::from_str(&list.out).unwrap();
         assert_eq!(report["applications"].as_array().unwrap().len(), 1);
         assert_eq!(report["applications"][0]["name"], "good");
-        assert_eq!(
-            list.err,
-            format!("warning: skipped application odd: {shown} {why}\nhint: {hint}\n")
-        );
+        let says = format!("warning: skipped application odd: {shown} {why}\nhint: {hint}");
+        assert!(list.err.starts_with(&says), "{list:?}");
         let called = work.run(&["show", "app:odd"], 2);
-        assert_eq!(
-            called.err,
-            format!(
-                "error: cannot read app:odd: {shown} {why} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}\n"
-            )
+        let says = format!(
+            "error: cannot read app:odd: {shown} {why} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}"
         );
+        assert!(called.err.starts_with(&says), "{called:?}");
         work.run(&["show", "app:good"], 0);
         let taken = work.run(&["runtime", "register", "odd", "tasks.obi"], 3);
         assert!(taken.err.contains("already registered as odd"), "{taken:?}");
