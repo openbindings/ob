@@ -23,7 +23,7 @@ use std::{
     future::{Future, Ready, ready},
     io,
     ops::ControlFlow::{Break, Continue},
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
     sync::Arc,
@@ -37,6 +37,9 @@ pub trait Programs: Deliver + Stream {
     /// The file that a run would start and the folder it would run in, without
     /// starting or asking anything.
     fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted>;
+    /// Whether the host would do the run itself, being the program at `file`, and
+    /// else why the run needs a process.
+    fn delivery(&self, run: &Run, file: &Path, folder: &Path) -> Result<(), String>;
 }
 
 /// What a call would run, for a person who wants to see it first.
@@ -49,6 +52,8 @@ pub struct Planned {
     pub environment: Option<Vec<String>>,
     /// Its standard input, or none if it gets no input.
     pub input: Option<String>,
+    /// Whether the host does it itself, in memory, and else why not.
+    pub in_memory: Result<(), String>,
 }
 
 pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
@@ -211,6 +216,7 @@ impl<P: Programs> Usage<P> {
         let run = self.run(request, input.first()).map_err(refused)?;
         let (file, folder) = (self.programs.place(&run)).map_err(|why| not_started(&run, why))?;
         Ok(Planned {
+            in_memory: self.programs.delivery(&run, &file, &folder),
             file,
             folder,
             environment: (run.environment)

@@ -636,7 +636,7 @@ impl<'a> Supported<'a> {
     fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
         let (key, source) = (key_of(&self.registration.id), binding.source());
         if !provider.runs_programs()
-            || programs::registered(&key, &source).is_some()
+            || programs::itself(&key, &source).is_some()
             || contexts::may_hold(&key, &source)
         {
             return Ok(());

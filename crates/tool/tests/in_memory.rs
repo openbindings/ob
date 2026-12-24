@@ -2,15 +2,22 @@
 //! witness's own, so both deliveries have the same tool.
 #![cfg(unix)]
 mod promises;
+#[path = "promises/streamed.rs"]
+mod streamed;
 #[path = "promises/witness.rs"]
 mod witness;
 
-use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Status};
+use ob_tool::{
+    Code, DEPTH, Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start,
+    Status, Stream,
+};
 use std::{
     future::{Ready, ready},
     io::{self, Read, Write},
-    path::PathBuf,
+    ops::ControlFlow::Continue,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
 
 const WITNESS: &str = env!("CARGO_BIN_EXE_ob-tool-witness");
@@ -18,19 +25,24 @@ const WITNESS: &str = env!("CARGO_BIN_EXE_ob-tool-witness");
 type Enter = fn(Entered) -> i32;
 
 /// Asks `allow` about the program that a process would be started from.
-fn asking<A>(allow: A, enter: Enter) -> Memory<A, Enter> {
+fn asking<A>(allow: A, enter: Enter) -> Memory<A, impl Fn(&Start<'_>) -> Option<Code>> {
     Memory {
         program: Process {
             path: PathBuf::from(WITNESS).parent().unwrap().into(),
             allow,
         },
-        enter,
+        local: move |_: &Start<'_>| {
+            Some(Code {
+                enter: Box::new(enter),
+                only_reads: false,
+            })
+        },
     }
 }
 
 type Allow = fn(&Start<'_>) -> Ready<Result<(), String>>;
 
-fn delivery(enter: Enter) -> Memory<Allow, Enter> {
+fn delivery(enter: Enter) -> Memory<Allow, impl Fn(&Start<'_>) -> Option<Code>> {
     asking(|_| ready(Ok(())), enter)
 }
 
@@ -55,11 +67,31 @@ impl promises::Bench for InMemory {
     fn tool(&self) -> ob_tool::Tool {
         run(&[]).tool
     }
+    fn adds(&self, run: &Run) -> Option<(String, String)> {
+        // Such a run gets a process.
+        (run.environment.is_some()).then(|| (DEPTH.into(), "1".into()))
+    }
+}
+
+struct Streams;
+impl promises::Bench for Streams {
+    fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver {
+        streamed::Collected(asking(allow, enter))
+    }
+    fn tool(&self) -> ob_tool::Tool {
+        InMemory.tool()
+    }
+    fn adds(&self, run: &Run) -> Option<(String, String)> {
+        InMemory.adds(run)
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn code_in_this_process_keeps_the_promises() {
     promises::kept_by(&InMemory).await;
+    promises::kept_by(&Streams).await;
+    let run = |folder: &Path, words: &[&str]| run(&[&[folder.to_str().unwrap()], words].concat());
+    streamed::kept_by(&delivery(enter), run).await;
 }
 
 fn run(words: &[&str]) -> Run {
@@ -79,22 +111,143 @@ async fn end(enter: Enter, run: Run, limits: Limits) -> Result<Outcome, NotStart
     delivery(enter).deliver(run, &limits).await
 }
 
-/// What a process of its own would see and this one cannot is refused.
+/// What a process of its own would see and this one cannot goes to a process,
+/// and so does what the host does not know. Each runs once.
 #[tokio::test(flavor = "current_thread")]
-async fn a_run_that_memory_would_change_does_not_start() {
+async fn what_is_not_in_this_process_goes_to_the_program() {
     let folder = tempfile::tempdir().unwrap();
-    let plain = run(&[folder.path().to_str().unwrap(), "exit", "0"]);
+    let starts = || std::fs::read(folder.path().join("starts")).map_or(0, |all| all.len());
+    let plain = run(&[folder.path().to_str().unwrap(), "exit", "7"]);
     let mut other = plain.clone();
     other.environment = Some(Vec::new());
-    let mut relative = plain.clone();
-    relative.folder = Some("src".into());
-    for run in [other, relative] {
-        assert!(!delivery(enter).takes(&run));
-        let result = end(enter, run, Limits::default()).await;
-        assert!(matches!(result, Err(NotStarted::Refused(_))), "{result:?}");
+    let not_here: Enter = |_| panic!("it was entered here");
+    let ended = end(not_here, other, Limits::default()).await.unwrap();
+    assert_eq!((ended.status, starts()), (Status::Exit(7), 1));
+
+    let Memory { program, .. } = delivery(not_here);
+    let unknown = Memory {
+        program,
+        local: |_: &Start<'_>| None,
+    };
+    let limits = Limits::default();
+    let ended = unknown.deliver(plain.clone(), &limits).await.unwrap();
+    assert_eq!((ended.status, starts()), (Status::Exit(7), 2));
+    let ended = unknown.stream(plain, &limits, async |_| Continue(()));
+    assert_eq!(
+        (ended.await.unwrap().status, starts()),
+        (Status::Exit(7), 3)
+    );
+}
+
+fn waits() -> tokio::runtime::Runtime {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    runtime.build().unwrap()
+}
+
+/// Too much output is a stop as any other: code that waits for one hears of it,
+/// ends, and leaves what a program that is stopped does.
+#[tokio::test(flavor = "current_thread")]
+async fn too_much_output_stops_code_that_waits_for_a_stop() {
+    for only_reads in [true, false] {
+        let delivery = Memory {
+            program: delivery(enter).program,
+            local: |_: &Start<'_>| {
+                let enter = |mut entered: Entered| {
+                    write!(entered.messages, "before").unwrap();
+                    let failed = entered.output.write_all(b"long").is_err();
+                    // A write or a flush never fails without the stop.
+                    assert!(failed && entered.stop.is_here());
+                    assert!(entered.output.flush().is_err());
+                    waits().block_on(entered.stop.comes());
+                    write!(entered.messages, "after").unwrap();
+                    0
+                };
+                Some(Code {
+                    enter: Box::new(enter),
+                    only_reads,
+                })
+            },
+        };
+        let limits = Limits {
+            output: 3,
+            messages: 6,
+        };
+        let run = run(&[]);
+        let ended = tokio::time::timeout(Duration::from_secs(10), delivery.deliver(run, &limits));
+        let ended = ended.await.expect("it hung").unwrap();
+        let why = "was stopped because it wrote too much output";
+        assert_eq!(ended.status, Status::Unknown(why.into()));
+        assert_eq!(ended.output, Err(ob_tool::NotWhole::TooLong));
+        assert_eq!(ended.messages.bytes, b"before");
     }
-    assert!(!folder.path().join("starts").exists());
-    assert!(delivery(enter).takes(&plain));
+}
+
+/// A stop does not wait for code that changes nothing, in either way to call,
+/// and code that waits for something else hears of the stop.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_run_is_waited_for_only_if_it_can_change_something() {
+    static ENDED: AtomicUsize = AtomicUsize::new(0);
+    for only_reads in [true, false] {
+        for streamed in [true, false] {
+            ENDED.store(0, Ordering::SeqCst);
+            let delivery = Memory {
+                program: delivery(enter).program,
+                local: |_: &Start<'_>| {
+                    let enter = |mut entered: Entered| {
+                        assert!(!entered.stop.is_here());
+                        waits().block_on(entered.stop.comes());
+                        assert!(entered.stop.is_here());
+                        std::thread::sleep(Duration::from_millis(300));
+                        ENDED.store(1, Ordering::SeqCst);
+                        0
+                    };
+                    Some(Code {
+                        enter: Box::new(enter),
+                        only_reads,
+                    })
+                },
+            };
+            let limits = Limits::default();
+            let short = Duration::from_millis(50);
+            let ended = if streamed {
+                let call = delivery.stream(run(&[]), &limits, async |_| Continue(()));
+                tokio::time::timeout(short, call).await
+            } else {
+                tokio::time::timeout(short, delivery.deliver(run(&[]), &limits)).await
+            };
+            assert!(ended.is_err(), "{ended:?}");
+            assert_eq!(ENDED.load(Ordering::SeqCst), usize::from(!only_reads));
+            std::thread::sleep(Duration::from_millis(600));
+            assert_eq!(
+                ENDED.load(Ordering::SeqCst),
+                1,
+                "it did not hear of the stop"
+            );
+        }
+    }
+}
+
+/// Code that does not hear of a stop holds up nobody for long.
+#[tokio::test(flavor = "current_thread")]
+async fn code_that_does_not_end_is_left_behind() {
+    let deaf = |mut entered: Entered| {
+        let _ = entered.output.write_all(b"long");
+        std::thread::sleep(Duration::from_secs(60));
+        0
+    };
+    let limits = Limits {
+        output: 3,
+        messages: 0,
+    };
+    let begun = std::time::Instant::now();
+    let ended = end(deaf, run(&[]), limits).await.unwrap();
+    assert_eq!(ended.output, Err(ob_tool::NotWhole::TooLong));
+    let limits = Limits::default();
+    let delivery = delivery(deaf);
+    let call = delivery.deliver(run(&[]), &limits);
+    let ended = tokio::time::timeout(Duration::from_millis(50), call).await;
+    assert!(ended.is_err());
+    assert!(begun.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -132,10 +285,7 @@ async fn code_that_calls_itself_comes_to_an_end() {
     static ENTRIES: AtomicUsize = AtomicUsize::new(0);
     fn again(_: Entered) -> i32 {
         ENTRIES.fetch_add(1, Ordering::Relaxed);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        match runtime.block_on(end(again, run(&[]), Limits::default())) {
+        match waits().block_on(end(again, run(&[]), Limits::default())) {
             Ok(ended) => match ended.status {
                 Status::Exit(status) => status as i32,
                 Status::Unknown(_) => 1,

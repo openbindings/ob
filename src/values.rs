@@ -79,7 +79,7 @@ pub(crate) fn one(argument: &str, option: &str, takes: Takes) -> Result<JsonValu
     let label = label(option, None, argument);
     match referenced(argument, option, limits.max_bytes)? {
         Some(text) => parse_with_limits(text, &label, limits),
-        None => inline(argument, option, None, takes, limits, &Run::default()),
+        None => inline(argument, option, None, takes, limits, &Run::here()),
     }
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn referenced(
     let limit = max_bytes as u64 + 1;
     let mut text = Vec::new();
     if argument == "-" {
-        let read = io::stdin().lock().take(limit).read_to_end(&mut text);
+        let read = Run::here().stdin().take(limit).read_to_end(&mut text);
         read.map_err(|error| {
             Unread::with_hint(
                 format!("cannot read standard input: {}", obi::reason(&error)),

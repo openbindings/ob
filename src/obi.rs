@@ -256,11 +256,10 @@ impl Versioned {
     }
 }
 
-/// A document argument that is no URL, read without fetching, for a command
-/// that uses the process's own streams and folder: a path, `-`, or a
-/// registered application.
+/// A document argument that is no URL, read without fetching, for the run of
+/// this thread: a path, `-`, or a registered application.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
-    local_for(argument, &Run::default())
+    local_for(argument, &Run::here())
 }
 
 /// [`local`] for a command that takes its streams and folder from `run`. An
