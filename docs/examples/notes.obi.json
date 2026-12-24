@@ -54,13 +54,20 @@
           "type": "object"
         }
       }
+    },
+    "listNotes": {
+      "description": "List every note.",
+      "output": {
+        "type": "object",
+        "description": "One note"
+      }
     }
   },
   "sources": {
     "cli": {
       "kind": "local.usage-7.7.r1",
       "data": {
-        "document": "name \"notes\"\nbin \"notes\"\ncmd \"add\" help=\"Add a note\" {\n  arg \"<title>\"\n  flag \"--tag <tag>\" var=#true help=\"A label. Repeat it for more\"\n}\ncmd \"find\" help=\"Find notes by a word of the title\" {\n  arg \"<word>\"\n  flag \"--limit <count>\" help=\"Stop after this many\"\n  flag \"--format <format>\"\n  output \"text\" default=#true\n  output \"json\" framing=\"json\"\n  select \"--format\"\n  exit_code 1 \"no title has the word\"\n  exit_code 3 \"the notebook is damaged\"\n}\n"
+        "document": "name \"notes\"\nbin \"notes\"\ncmd \"add\" help=\"Add a note\" {\n  arg \"<title>\"\n  flag \"--tag <tag>\" var=#true help=\"A label. Repeat it for more\"\n}\ncmd \"find\" help=\"Find notes by a word of the title\" {\n  arg \"<word>\"\n  flag \"--limit <count>\" help=\"Stop after this many\"\n  flag \"--format <format>\"\n  output \"text\" default=#true\n  output \"json\" framing=\"json\"\n  select \"--format\"\n  exit_code 1 \"no title has the word\"\n  exit_code 3 \"the notebook is damaged\"\n}\ncmd \"export\" help=\"Print every note, one line of JSON for each\" {\n  output \"lines\" framing=\"jsonl\" default=#true\n  exit_code 3 \"the notebook is damaged\"\n}\n"
       }
     }
   },
@@ -101,6 +108,13 @@
         "failure": [
           1
         ]
+      }
+    },
+    "listNotes.cli": {
+      "operation": "listNotes",
+      "source": "cli",
+      "data": {
+        "command": "export"
       }
     }
   }

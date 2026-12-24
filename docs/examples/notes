@@ -19,6 +19,7 @@ find = commands.add_parser("find")
 find.add_argument("word")
 find.add_argument("--limit", type=int)
 find.add_argument("--format", choices=["text", "json"], default="text")
+commands.add_parser("export")
 given = parser.parse_args()
 
 try:
@@ -31,6 +32,9 @@ if given.command == "add":
     note = {"title": given.title, "tags": given.tag, "body": sys.stdin.read()}
     NOTEBOOK.write_text(json.dumps([*notes, note]))
     print(f"note {len(notes) + 1}")
+elif given.command == "export":
+    for note in notes:
+        print(json.dumps(note), flush=True)
 else:
     found = [note for note in notes if given.word.lower() in note["title"].lower()]
     found = found[: given.limit]

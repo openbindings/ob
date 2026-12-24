@@ -1116,7 +1116,7 @@ fn the_documented_notebook_works() {
         .flat_map(|block| block.as_object().unwrap())
         .filter(|(key, _)| key.ends_with(".cli"))
         .collect();
-    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings.len(), 3);
     for (key, binding) in bindings {
         assert_eq!(*binding, document["bindings"][key], "{key}");
     }
@@ -1150,6 +1150,7 @@ fn the_documented_notebook_works() {
         words("findNotes", json!({"word": "gate"})),
         json!(["find", "--limit", "20", "--format", "json", "gate"])
     );
+    assert_eq!(words("listNotes", json!({})), json!(["export"]));
 }
 
 /// Writes a line, and goes on as the file `then` says.
