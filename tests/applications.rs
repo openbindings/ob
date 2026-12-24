@@ -245,7 +245,11 @@ fn an_application_is_called_as_its_file_is() {
             missing,
             "{args:?} {application:?}"
         );
-        let err = application.err.replace(&from, "");
+        // A pull reads files, so what it is asked of an application is piped.
+        let err = (application.err.replace(&from, "")).replace(
+            "ob show app:tasks -F json | ob source pull - --check",
+            "ob source pull tasks.obi --check",
+        );
         assert_eq!(err.replace("app:tasks", "tasks.obi"), file.err, "{args:?}");
         assert_eq!(from_application, from_file, "{args:?}");
         sent += from_file.len();
@@ -1373,6 +1377,20 @@ fn a_command_ob_cannot_read_is_refused() {
     let report: Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["message"], "ob tasks: there is no command \"nope\"");
     assert_eq!(report["mayHaveTakenEffect"], false);
+}
+
+/// The advice about an operation that is not there works for an application.
+#[test]
+fn an_unknown_operation_of_an_application_gets_a_check_that_runs() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    let run = work.run(&["invoke", "app:tasks", "opne"], 2);
+    let hint = "hint: ob show app:tasks -F json | ob source pull - --check lists ";
+    assert!(run.err.contains(hint), "{run:?}");
+    let shown = work.run(&["show", "app:tasks", "-F", "json"], 0).out;
+    let check = work.piped(&["source", "pull", "-", "--check"], &shown, 1);
+    assert!(check.out.contains("bindings/open.http"), "{check:?}");
 }
 
 /// Each name in the list of commands is written as a shell takes it, and what
