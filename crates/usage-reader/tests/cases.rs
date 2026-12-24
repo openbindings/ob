@@ -163,7 +163,7 @@ fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
             }
         }
     }
-    assert_eq!(cases.len(), 315);
+    assert_eq!(cases.len(), 318);
     let mut expected = DECIDED_LATER.to_vec();
     expected.sort_unstable();
     later.sort_unstable();

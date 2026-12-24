@@ -1,4 +1,4 @@
-//! The 315 cases that come with the rules, unchanged, from the data of a source
+//! The 318 cases that come with the rules, unchanged, from the data of a source
 //! and a binding to the end of the call. First with a delivery that starts
 //! nothing and acts as the case says, then with real programs. The proposed
 //! cases, for an output in JSON Lines, take the same way.
@@ -27,7 +27,7 @@ const REPLACED: [&str; 4] = [
 
 fn cases() -> Vec<JsonValue> {
     let cases = cases_in("..");
-    assert_eq!(cases.len(), 315);
+    assert_eq!(cases.len(), 318);
     cases
 }
 
@@ -410,7 +410,7 @@ async fn every_case_ends_as_the_rules_say() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(checked, 307);
+    assert_eq!(checked, 310);
 }
 
 /// Wherever the pieces of the output end, the values are the same.

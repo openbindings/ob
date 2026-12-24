@@ -1295,6 +1295,47 @@ fn a_deadline_or_a_signal_stops_a_tool_between_two_lines() {
     assert_feed_gone(&desk);
 }
 
+/// An application's command for such a tool is listed, described and called as
+/// any other, and one that ob cannot read by line says why.
+#[test]
+fn a_command_that_is_read_by_line_is_offered_and_gives_each_line() {
+    let desk = feed("waits");
+    desk.write("go", "");
+    desk.write("end", "0");
+    let mut document: Value = serde_json::from_str(&desk.read("feed.obi.json")).unwrap();
+    document["operations"]["guess"] = json!({});
+    document["bindings"]["guess.feed"] = json!({
+        "operation": "guess", "source": "cli",
+        "data": {"command": "follow", "failure": "$status = 4 ? 'gone'"}
+    });
+    desk.write("feed.obi.json", &document.to_string());
+    let register = [
+        "runtime",
+        "register",
+        "news",
+        "feed.obi.json",
+        "--at",
+        "news",
+    ];
+    let registered = desk.run(&register);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let page = desk.run(&["news", "--help"]).out;
+    let (_, commands) = page.split_once("\nCommands:\n").unwrap();
+    let (can, cannot) = commands.split_once("\nCommands ob cannot call:\n").unwrap();
+    assert!(can.contains("  follow") && can.contains("  pick"), "{page}");
+    let why = "an expression is not supported for failure when the output is JSON Lines";
+    assert!(cannot.contains("  guess") && cannot.contains(why), "{page}");
+    assert_eq!(desk.starts(), 0);
+
+    let lines = desk.run(&["news", "follow"]);
+    let given = "{\"n\":1}\n{\"n\":2}\n";
+    assert_eq!((lines.code, &*lines.out), (Some(0), given), "{lines:?}");
+    let refused = desk.run(&["news", "guess"]);
+    assert_ne!(refused.code, Some(0));
+    assert!(refused.err.contains(why), "{refused:?}");
+    assert_eq!(desk.starts(), 1);
+}
+
 /// Every line is looked at and none gives a value, so nothing in the call ever
 /// waits. A deadline and a signal must get their turn all the same.
 #[test]
