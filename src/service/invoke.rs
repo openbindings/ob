@@ -1592,12 +1592,12 @@ async fn execute(
                 };
                 let result = crate::install::answer::run(
                     answer,
-                    call.deadline.dispatches.observe(drive(
-                        invocation,
-                        &mut inputs,
-                        &advice,
-                        &mut held.pending,
-                    )),
+                    call.deadline
+                        .dispatches
+                        .observe(call.deadline.dispatches.telling(
+                            drive(invocation, &mut inputs, &advice, &mut held.pending),
+                            |notice| call.warnings.warn(notice),
+                        )),
                 )
                 .await;
                 if let Some(pending) = held.pending.take() {
@@ -4768,6 +4768,45 @@ mod tests {
         });
         assert_eq!(unreached(lone.any()), "could not reach its service");
         assert_eq!(unreached(retried.any()), "could not send the retry");
+    }
+
+    /// What a transport tells of a call is one of the run's warnings, once,
+    /// and is said before the first request goes out.
+    #[test]
+    fn a_transports_notice_is_a_warning_of_the_run_before_it_sends() {
+        let warnings = Warnings::default();
+        let order = RefCell::new(Vec::new());
+        let dispatches = kinds::Dispatches::default();
+        for attempt in ["first", "second"] {
+            let call = async {
+                for request in ["request", "redirect"] {
+                    kinds::tell_first(|| Some("left out".into())).await;
+                    order.borrow_mut().push(format!("{attempt} {request}"));
+                }
+            };
+            let say = |notice: String| {
+                order.borrow_mut().push(notice.clone());
+                warnings.warn(notice);
+            };
+            runtime()
+                .ok()
+                .unwrap()
+                .block_on(dispatches.observe(dispatches.telling(call, say)));
+        }
+        assert_eq!(
+            *order.borrow(),
+            [
+                "left out",
+                "first request",
+                "first redirect",
+                "second request",
+                "second redirect"
+            ]
+        );
+        let report: serde_json::Value = serde_json::from_str(&warnings.report().compact()).unwrap();
+        let entries = report.as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{report}");
+        assert_eq!(entries[0]["message"], "left out", "{report}");
     }
 
     #[test]

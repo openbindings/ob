@@ -53,8 +53,8 @@ pub use diagnosed::{
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
-    dispatch_started, field_display, first_dispatch, may_ask, observe_attempt, observe_call,
-    program_starting, unconnected,
+    dispatch_started, field_display, may_ask, observe_attempt, observe_call, program_starting,
+    tell_first, unconnected,
 };
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};

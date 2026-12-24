@@ -125,6 +125,8 @@ struct DispatchState {
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
     in_flight: RefCell<Option<PendingDispatch>>,
+    told: Cell<bool>,
+    notice: RefCell<Option<String>>,
 }
 
 struct PendingDispatch {
@@ -200,14 +202,36 @@ impl Dispatches {
     pub fn observe<F: Future>(&self, call: F) -> impl Future<Output = F::Output> {
         DISPATCHES.scope(self.0.clone(), call)
     }
+
+    /// Run `call`, and give `say` what its transport tells of it before the
+    /// transport goes on.
+    pub async fn telling<F: Future>(&self, call: F, mut say: impl FnMut(String)) -> F::Output {
+        let mut call = std::pin::pin!(call);
+        std::future::poll_fn(|cx| {
+            if let Some(notice) = self.0.notice.take() {
+                say(notice);
+            }
+            call.as_mut().poll(cx)
+        })
+        .await
+    }
 }
 
-/// Whether an operation's call is under way and has handed no request to a
-/// transport yet, in this attempt or an earlier one.
-pub fn first_dispatch() -> bool {
-    DISPATCHES
-        .try_with(|state| state.count.get() == 0)
-        .unwrap_or(false)
+/// Tell whoever runs the operation's call something about it, before its
+/// first request is sent. Later requests, of a redirect or a new attempt,
+/// tell nothing more. The run's warnings are out of a transport's reach.
+pub async fn tell_first(notice: impl FnOnce() -> Option<String>) {
+    let Ok(state) = DISPATCHES.try_with(Rc::clone) else {
+        return;
+    };
+    if state.told.replace(true) {
+        return;
+    }
+    if let Some(notice) = notice() {
+        state.notice.replace(Some(notice));
+        // The next poll says it first.
+        tokio::task::yield_now().await;
+    }
 }
 
 /// Track a transport attempt. If ob drops the send, read the saved evidence

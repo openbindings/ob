@@ -164,13 +164,11 @@ impl Native {
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
         let method = request.method();
         let masked = masked_request(method.as_str(), path);
-        if client.is_ok()
-            && request.ignored_reference()
-            && crate::kinds::first_dispatch()
-            && let Some(notice) = crate::kinds::openapi_reference_notice(&request.operation())
-        {
-            use std::io::Write;
-            let _ = writeln!(crate::output::stderr(), "warning: {notice}");
+        if client.is_ok() && request.ignored_reference() {
+            crate::kinds::tell_first(|| {
+                crate::kinds::openapi_reference_notice(&request.operation())
+            })
+            .await;
         }
         if client.is_ok()
             && let Some(line) =
