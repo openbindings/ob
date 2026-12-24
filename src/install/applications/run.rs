@@ -369,6 +369,11 @@ fn command(
 ) -> Result<Asked, Usage> {
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
+    // After -- a word names a command, whatever it starts with.
+    let (named, words) = match words {
+        [first, rest @ ..] if key.is_none() && first == "--" => (true, rest),
+        _ => (false, words),
+    };
     let Some(document) = conformant(&facts.registration) else {
         // ob invoke reads the same document, and says what is wrong with it.
         return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
@@ -399,14 +404,17 @@ fn command(
         let exposure = Exposure::new(&document, limits, callable);
         match words.first().map(String::as_str) {
             None => return Err(refused(format!("ob {path} needs a command"), help)),
-            Some("--help" | "-h") => {
+            Some("--help" | "-h") if !named => {
                 let exposure = Exposure::new(&document, limits, |b| supported.binding(b));
                 return Ok(Asked::Page(listing(facts, path, invoke, &exposure)));
             }
-            Some(word) if word.starts_with('-') && word.len() > 1 => {
+            Some(word) if !named && like_an_option(word) => {
                 let message = format!("ob {path} takes no option before the command");
                 let hint = match own(word) {
                     Some(option) => first_of_all(&option),
+                    None if exposure.command(word).is_some() => {
+                        format!("{word} is also a command: ob {path} {}", typed(word))
+                    }
                     None => format!("a command's own options follow it: ob {path} <command> ..."),
                 };
                 return Err(refused(message, hint));
@@ -417,11 +425,7 @@ fn command(
                     let refusal = refusal.map_or(String::new(), |refusal| refusal.to_string());
                     return Err(refused(format!("ob {path}: {refusal}"), help));
                 };
-                (
-                    command,
-                    format!("{path} {}", text::shell(word)),
-                    &words[1..],
-                )
+                (command, format!("{path} {}", typed(word)), &words[1..])
             }
         }
     };
@@ -430,7 +434,7 @@ fn command(
         Ok(Read::Help(_)) => {
             let shown = match exposed.operation {
                 Some(_) => shown,
-                None => format!("{path} {}", text::shell(&command.entry.name)),
+                None => format!("{path} {}", typed(&command.entry.name)),
             };
             let command =
                 ob_expose::Command::new(&document, &key, &limits, |b| supported.binding(b))
@@ -524,6 +528,16 @@ impl<'a> Supported<'a> {
     }
 }
 
+/// Whether a word in a command's place is read as an option.
+fn like_an_option(word: &str) -> bool {
+    word.starts_with('-') && word.len() > 1
+}
+/// The name of a command as a person types it after an application's path.
+fn typed(name: &str) -> String {
+    let dashes = if like_an_option(name) { "-- " } else { "" };
+    format!("{dashes}{}", text::shell(name))
+}
+
 /// The first line of a text the document's author wrote, as one line of a
 /// page: nothing in it reaches the terminal raw, or makes a second line.
 fn line(description: Option<&str>) -> String {
@@ -557,7 +571,7 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         let rows = entries.into_iter().map(|entry| {
             let names: Vec<_> = std::iter::once(&entry.name)
                 .chain(entry.aliases.iter().filter(|alias| **alias != entry.name))
-                .map(|name| text::visible(name))
+                .map(|name| text::visible(&typed(name)).into_owned())
                 .collect();
             let mut said = match &entry.unavailable {
                 Some(reason) => text::visible(reason).into_owned(),

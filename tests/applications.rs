@@ -1364,6 +1364,62 @@ fn a_command_ob_cannot_read_is_refused() {
     assert_eq!(report["mayHaveTakenEffect"], false);
 }
 
+/// Each name in the list of commands is written as a shell takes it, and what
+/// is written there calls the operation.
+#[test]
+#[cfg(unix)]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn every_listed_name_is_a_command() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let mut tasks: Value = serde_json::from_str(&document(&origin)).unwrap();
+    let names = ["-x", "--help", "-", "all rooms", "it's $HOME", "a\nb"];
+    tasks["operations"] = json!({});
+    tasks["bindings"] = json!({});
+    for (at, name) in names.into_iter().enumerate() {
+        tasks["operations"][name] = json!({});
+        tasks["bindings"][format!("b{at}")] = json!({"operation": name, "source": "api",
+            "data": {"path": "/open", "method": "get"}});
+    }
+    work.file("clash.obi", tasks.to_string());
+    let register = ["runtime", "register", "clash", "clash.obi", "--at", "clash"];
+    work.run(&register, 0);
+    let list = work.run(&["clash", "--help"], 0).out;
+    let (_, rows) = list.split_once("\nCommands:\n").unwrap();
+    let rows: Vec<_> = rows.lines().take_while(|row| !row.is_empty()).collect();
+    assert_eq!(rows.len(), names.len(), "{list}");
+    // As a person would: the line goes to a shell, which finds this ob.
+    let shell = |line: &str| {
+        let mut command = work.ob(&[]);
+        let ob = PathBuf::from(command.get_program());
+        let mut shell = Command::new("/bin/bash");
+        for (name, value) in command.current_dir(work.path("")).get_envs() {
+            match value {
+                Some(value) => shell.env(name, value),
+                None => shell.env_remove(name),
+            };
+        }
+        let path = format!("{}:/usr/bin:/bin", ob.parent().unwrap().display());
+        shell.current_dir(work.path("")).env("PATH", path);
+        shell.stdin(Stdio::null()).args(["-c", line]);
+        Run::of(&[line], shell.output().unwrap(), 0)
+    };
+    for row in rows {
+        let row = row.trim();
+        assert_eq!(shell(&format!("ob clash {row}")).out, "[1]\n", "{row}");
+        assert!(seen.try_recv().is_ok(), "{row}");
+        let page = shell(&format!("ob clash {row} --help")).out;
+        let usage = format!("\nUsage: ob [ob's options] clash {row} [options]\n");
+        assert!(page.contains(&usage), "{page}");
+    }
+    assert!(seen.try_recv().is_err());
+    let run = work.run(&["clash", "-x"], 2);
+    assert_eq!(
+        run.err,
+        "error: ob clash takes no option before the command\nhint: -x is also a command: ob clash -- -x\n"
+    );
+}
+
 /// A damaged record takes only its own commands with it, and no record can
 /// take a command of ob or, unseen, one of another application.
 #[test]
