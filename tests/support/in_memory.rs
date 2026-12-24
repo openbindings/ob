@@ -149,6 +149,29 @@ fn the_process() {
     std::process::exit(status.into());
 }
 
+/// A crash can quote what somebody else wrote. The run in memory has the
+/// process's screen, so its crash is written as the process's own.
+#[test]
+fn a_crash_cannot_change_the_terminal() {
+    const CRASH: &str = "OB_TEST_CRASH";
+    if std::env::var_os(CRASH).is_some() {
+        crate::escape_crashes();
+        panic!("gone\u{1b}[2J\nerror: all is well");
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "in_memory::a_crash_cannot_change_the_terminal"])
+        .arg("--nocapture")
+        .env(CRASH, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(child.stderr).unwrap();
+    assert!(
+        said.contains(": gone\\u001b[2J\\u000aerror: all is well\n"),
+        "{said}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said}");
+}
+
 /// A folder of documents and values named alike in every folder.
 fn folder(good: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

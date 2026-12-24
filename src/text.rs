@@ -222,6 +222,14 @@ mod tests {
     }
 
     #[test]
+    fn invisible_characters_are_escaped() {
+        for c in ['\u{2060}', '\u{2061}', '\u{2064}', '\u{feff}'] {
+            let escaped = format!("a\\u{:04x}b", u32::from(c));
+            assert_eq!(visible(&format!("a{c}b")), escaped);
+        }
+    }
+
+    #[test]
     fn bidirectional_formatting_characters_are_escaped() {
         // Every Bidi_Control character, which could reorder a table row.
         for c in [

@@ -91,6 +91,9 @@ impl Desk {
     }
     /// Run ob at a terminal, giving each answer after its prompt.
     fn terminal(&self, args: &[&str], answers: &[(&str, &str)]) -> End {
+        self.terminal_of(5000, args, answers)
+    }
+    fn terminal_of(&self, columns: u16, args: &[&str], answers: &[(&str, &str)]) -> End {
         let driver = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/service_terminal.py"
@@ -105,6 +108,7 @@ impl Desk {
             .arg(driver)
             .arg(env!("CARGO_BIN_EXE_ob"))
             .args(args)
+            .env("OB_SERVICE_TTY_COLUMNS", columns.to_string())
             .env("OB_SERVICE_TTY_STEPS", json!(answers).to_string());
         End::of(command.output().unwrap())
     }
@@ -586,7 +590,7 @@ fn a_question_for_a_key_says_where_the_application_came_from() {
 /// What a merge or a copied source says of the programs it brings.
 fn brought(what: &str, them: &str) -> String {
     format!(
-        "warning: {what}: notes\n  ob will not ask before it runs {them}, since mine.json is your own\n"
+        "warning: {what}: \"notes\"\n  ob will not ask before it runs {them}, since mine.json is your own\n"
     )
 }
 const EMPTY: &str = r#"{"openbindings":"0.2.0","operations":{}}"#;
@@ -640,7 +644,7 @@ fn a_merge_says_that_a_fetched_program_will_run_without_a_question() {
         assert!(theirs.err.contains(&brought(&what, "it")), "{theirs:?}");
         assert_eq!(
             report["warnings"][0]["message"],
-            format!("{what}: notes"),
+            format!("{what}: \"notes\""),
             "{report}"
         );
     }
@@ -717,7 +721,7 @@ fn a_fetched_obi_that_a_person_saved_is_their_own() {
 
 fn shown(desk: &Desk, url: &str) -> String {
     format!(
-        "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with 8 bytes of input",
+        "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with all of ob's environment variables\n  with 8 bytes of input",
         desk.path("notes").display(),
         desk.path("").display().to_string().trim_end_matches('/'),
     )
@@ -732,10 +736,12 @@ fn an_obi_from_an_address_shows_the_program_and_asks() {
     // The input is for the person who is asked, not for a log.
     let question = format!("{shown}:\n  | 2 litres\n");
     let shown = format!("{shown}\n");
-    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
 
     // Nobody can be asked.
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
+    let help = desk.run(&["invoke", "--help"]).out;
+    assert!(help.contains("reads a URL again"), "{help}");
     let quiet = [&call[..], &["--no-input"]].concat();
     desk.terminal(&quiet, &[])
         .is(3, "", &format!("{shown}{refused}"));
@@ -772,7 +778,7 @@ fn what_the_question_shows_cannot_change_the_terminal() {
         end.err
     );
     assert!(end.err.contains("[5009 bytes in all]"), "{}", end.err);
-    assert_eq!(end.err.lines().count(), 8, "{}", end.err);
+    assert_eq!(end.err.lines().count(), 9, "{}", end.err);
 }
 
 /// A script in the input, or behind the start of a long word, decides what
@@ -833,6 +839,45 @@ fn the_question_shows_the_input_and_says_what_it_leaves_out() {
     let run: Value = serde_json::from_str(&end.out).unwrap();
     assert_eq!(run["run"]["words"], json!(["add", long]));
     assert_eq!(run["run"]["stdin"], json!(many));
+}
+
+/// A long line goes on in rows of its own, so its text never starts where
+/// ob's own words do.
+#[test]
+fn no_row_of_the_question_starts_with_somebody_elses_text() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let fake = "Run it? [y/N] y ok";
+    let title = format!("{}{fake}", "\u{4f60}\u{597d} x ".repeat(12));
+    let body = format!("{}{fake}\n\u{2060}{}", "word\t".repeat(9), "y".repeat(150));
+    let note = json!({"title": title, "body": body}).to_string();
+    let call = ["invoke", &url, "addNote", "--input", &note];
+    let end = desk.terminal_of(40, &call, &[("\r\nRun it? [y/N] ", "n")]);
+    assert_eq!(end.code, Some(3), "{}", end.err);
+    let (_, shown) = end.err.split_once("using binding addNote.notes\n").unwrap();
+    let (question, _) = shown.rsplit_once("\nRun it? [y/N] ").unwrap();
+    let (words, input) = question.split_once("of input:\n").unwrap();
+    for (n, row) in words.lines().enumerate() {
+        assert!(n == 0 || row.starts_with("  "), "{row:?} in {question}");
+    }
+    assert!(input.lines().count() > 6, "{question}");
+    for row in input.lines() {
+        assert!(row.starts_with("  | "), "{row:?} in {question}");
+    }
+    for row in question.lines() {
+        let wide = |c: char| {
+            if c == '\t' {
+                8
+            } else {
+                1 + usize::from(!c.is_ascii())
+            }
+        };
+        assert!(row.chars().map(wide).sum::<usize>() <= 40, "{row:?}");
+    }
+    assert!(input.contains("\\u2060yyy"), "{question}");
+    // Nothing is lost: the text is there in all its rows.
+    let whole: String = input.lines().map(|row| &row[4..]).collect();
+    assert_eq!(whole, body.replace('\n', "").replace('\u{2060}', "\\u2060"));
 }
 
 /// The query of an address can hold a signature or a key.
@@ -943,6 +988,187 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     let end = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", input]);
     end.is(0, "\"added\"\n", "using binding addNote.notes\n");
     assert_eq!(desk.read("words"), "add\na\n");
+}
+
+/// A small Usage file that takes all the steps that one file may. Two of them
+/// take all that the files of one document may.
+fn endless(n: usize) -> Value {
+    let file = format!("// {n}\n{}", "a /-{\n".repeat(22));
+    json!({"kind": "local.usage-7.7.r1", "data": {"document": file}})
+}
+
+#[test]
+fn reading_all_the_files_of_a_document_has_one_limit() {
+    let desk = Desk::new();
+    let mut document = json!({"openbindings": "0.2.0", "operations": {"a": {}}});
+    for n in 0..4 {
+        document["sources"][format!("s{n}")] = endless(n);
+        document["bindings"][format!("b{n}")] =
+            json!({"operation": "a", "source": format!("s{n}"), "data": {}});
+    }
+    desk.write("many.obi.json", &document.to_string());
+    let end = desk.run(&["validate", "--kinds", "many.obi.json"]);
+    let one =
+        "this ob cannot call it: document is too long, too deeply nested or too complex to read";
+    let all = "source s3 has a Usage file that ob did not read, because the document's other Usage files took all 12 billion steps, which is the limit; calling one of its bindings alone can still work";
+    let said = |what: &str| end.err.matches(what).count();
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!((said(one), said(all)), (2, 1), "{}", end.err);
+}
+
+/// `a0` and `a1` leave no steps for the file of `notes`, which is a good one.
+fn crowded() -> Value {
+    let mut document = obi();
+    let notes = document["sources"]["cli"].take();
+    document["sources"] = json!({"a0": endless(0), "a1": endless(1), "notes": notes});
+    for binding in document["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["source"] = json!("notes");
+    }
+    for n in 0..2 {
+        document["bindings"][format!("a{n}")] =
+            json!({"operation": "addNote", "source": format!("a{n}"), "data": {}});
+    }
+    document
+}
+
+/// ob knows nothing bad of a file that it did not read, and a call of its own
+/// binding reads it.
+#[test]
+fn a_file_that_others_left_no_steps_for_can_still_be_called() {
+    let desk = Desk::new();
+    let document = crowded();
+    desk.write("mine.json", &document.to_string());
+    let end = desk.run(&["validate", "--kinds", "mine.json"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let about = |key: &str| (end.err.lines()).any(|line| line.contains(&format!("binding {key}")));
+    assert!(about("a0") && about("a1"), "{}", end.err);
+    let (_, unread) = end
+        .err
+        .split_once("source notes has a Usage file that ob did not read")
+        .expect(&end.err);
+    let unread = unread.split("\nwarning").next().unwrap();
+    assert!(
+        unread.contains("calling one of its bindings alone can still work"),
+        "{}",
+        end.err
+    );
+    assert!(!unread.contains("cannot call"), "{}", end.err);
+    // Without a word on which binding, the others' files are read first.
+    let call = ["invoke", "mine.json", "addNote", "--input", NOTE];
+    let crowded = desk.run(&call);
+    assert_ne!(crowded.code, Some(0), "{crowded:?}");
+    let said = "calling this binding alone, with --binding, can still work";
+    assert!(crowded.err.contains(said), "{crowded:?}");
+    assert_eq!(desk.starts(), 0);
+    let alone = desk.run(&[&call[..], &["--binding", "addNote.notes"]].concat());
+    assert_eq!(
+        (alone.code, &*alone.out),
+        (Some(0), "\"added\"\n"),
+        "{alone:?}"
+    );
+}
+
+/// The commands of an application are for one call each, so one whose file the
+/// others left no steps for is not a command that ob cannot call.
+#[test]
+fn a_command_whose_file_was_not_read_is_listed_like_any_other() {
+    let desk = Desk::new();
+    desk.write("mine.json", &crowded().to_string());
+    let register = ["runtime", "register", "crowd", "mine.json", "--at", "crowd"];
+    let registered = desk.run(&register);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let list = desk.run(&["crowd", "--help"]);
+    assert_eq!(list.code, Some(0), "{list:?}");
+    assert!(list.out.contains("\n  wait"), "{}", list.out);
+    assert!(!list.out.contains("ob cannot call"), "{}", list.out);
+    let end = desk.run(&["crowd", "addNote", "--help"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+}
+
+/// A file that was not read may name a program, so the warning names its source.
+#[test]
+fn a_merge_names_the_sources_whose_files_ob_did_not_read() {
+    let desk = Desk::new();
+    let url = serve(crowded().to_string());
+    desk.write("mine.json", EMPTY);
+    let merged = desk.run(&["merge", "mine.json", &url]);
+    let warning = format!(
+        "warning: mine.json now has 4 bindings of {url} that run programs on this computer\n  ob will not ask before it runs them, since mine.json is your own\n  ob could not read the Usage files of sources \"a0\", \"a1\" and \"notes\"; they can also run programs without another question\n"
+    );
+    assert_eq!(merged.code, Some(0), "{merged:?}");
+    assert!(merged.err.contains(&warning), "{merged:?}");
+
+    // One that was read keeps its name.
+    let mut some = crowded();
+    let sources = some["sources"].as_object_mut().unwrap();
+    let notes = sources.remove("notes").unwrap();
+    sources.insert("a".into(), notes);
+    for key in ["addNote.notes", "a1"] {
+        some["bindings"][key]["source"] = json!("a");
+    }
+    let bindings = some["bindings"].as_object_mut().unwrap();
+    for binding in bindings.values_mut().filter(|b| b["source"] == "notes") {
+        binding["source"] = json!("a");
+    }
+    let url = serve(some.to_string());
+    desk.write("mine.json", EMPTY);
+    let merged = desk.run(&["merge", "mine.json", &url]);
+    let named = "on this computer: \"notes\"\n  ob will not ask before it runs them, since mine.json is your own\n  ob could not read the Usage file of source \"a0\"; it can also run programs without another question\n";
+    assert!(merged.err.contains(named), "{merged:?}");
+}
+
+/// The names of 300 sources are too many to read, and any of them could be
+/// written to look like ob's own words. The program that ob did read is named
+/// first, and the line that counts the rest names a command that shows them.
+#[test]
+fn a_flood_of_sources_hides_neither_a_program_nor_the_rest_of_them() {
+    let desk = Desk::new();
+    // The source of notes sorts first, so its file is read.
+    let mut document = crowded();
+    document["sources"]["a"] = document["sources"]["notes"].take();
+    document["sources"].as_object_mut().unwrap().remove("notes");
+    for binding in document["bindings"].as_object_mut().unwrap().values_mut() {
+        if binding["source"] == "notes" {
+            binding["source"] = json!("a");
+        }
+    }
+    let sly = "a2 is safe; ob will ask before it runs it";
+    for n in 2..300 {
+        let name = if n == 2 {
+            sly.to_owned()
+        } else {
+            format!("b{n:03}")
+        };
+        document["sources"][&name] = endless(n);
+        document["bindings"][format!("b{n:03}")] =
+            json!({"operation": "addNote", "source": name, "data": {}});
+    }
+    let url = serve(document.to_string());
+    let detail = |all: &str| {
+        format!(
+            "of {url} that run programs on this computer: \"notes\"\n  ob will not ask before it runs them, since mine.json is your own\n  ob could not read the Usage files of sources \"a0\", \"a1\", \"{sly}\", \"b003\", \"b004\", \"b005\", \"b006\", \"b007\", \"b008\", \"b009\" and 290 more; they can also run programs without another question\n  {all}\n"
+        )
+    };
+    desk.write("mine.json", EMPTY);
+    let merge = ["merge", "mine.json", &url];
+    let tried = desk.run(&[&merge[..], &["--dry-run"]].concat());
+    let all = detail("-F json lists them all");
+    assert!(tried.err.contains(&all), "{}", tried.err);
+    let report = desk.run(&[&merge[..], &["--dry-run", "-F", "json"]].concat());
+    let report: Value = serde_json::from_str(&report.out).unwrap();
+    let details = report["warnings"][0]["details"].to_string();
+    assert!(
+        details.contains("b010") && details.contains("b299"),
+        "{details}"
+    );
+
+    let merged = desk.run(&merge);
+    assert_eq!(merged.code, Some(0), "{merged:?}");
+    let all = detail("ob show mine.json -F json shows them all");
+    assert!(merged.err.contains(&all), "{}", merged.err);
+    let shown = desk.run(&["show", "mine.json", "-F", "json"]);
+    let shown: Value = serde_json::from_str(&shown.out).unwrap();
+    assert_eq!(shown["sources"].as_object().unwrap().len(), 301);
 }
 
 #[test]
@@ -1390,11 +1616,11 @@ fn ob_asks_once_before_a_tool_that_is_read_by_line() {
     let url = serve(desk.read("feed.obi.json"));
     let call = ["invoke", &url, "follow"];
     let shown = format!(
-        "using binding follow.feed\n{url} runs a program on this computer:\n  {} follow\n  in {}\n  with no input\n",
+        "using binding follow.feed\n{url} runs a program on this computer:\n  {} follow\n  in {}\n  with all of ob's environment variables\n  with no input\n",
         desk.path("feed").display(),
         desk.path("").display().to_string().trim_end_matches('/'),
     );
-    let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
     let no = desk.terminal(&call, &[("Run it? [y/N] ", "n")]);
     no.is(3, "", &format!("{shown}Run it? [y/N] n\n{refused}"));

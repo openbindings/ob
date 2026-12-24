@@ -18,7 +18,7 @@ mod words;
 pub use answer::{Failure, NO_STATUS, OUTPUT, STATUS};
 pub use command::Framing;
 pub use lines::Lines;
-pub use ob_usage_reader::{Cli, read};
+pub use ob_usage_reader::{Allowance, Cli, read};
 
 use command::{Command, Reading};
 use data::Data;
@@ -50,6 +50,9 @@ pub enum Class {
     CannotBeSent,
     /// A decision or a limit of ob.
     NotSupported,
+    /// A file that ob did not read, since the document's others took all the
+    /// steps. This says nothing about the file, which may be a good one.
+    NotRead,
 }
 
 impl Refusal {
@@ -57,9 +60,25 @@ impl Refusal {
         let message = message.into();
         Self { class, message }
     }
+    /// For a file that an [`Allowance`] has too few steps for.
+    pub fn not_read() -> Self {
+        let message = format!(
+            "ob did not read this source's Usage file, because {}; calling this binding alone, with --binding, can still work",
+            others_took_all()
+        );
+        Self::new(Class::NotRead, message)
+    }
     fn cannot(message: impl Into<String>) -> Self {
         Self::new(Class::CannotBeSent, message)
     }
+}
+
+/// Why a file was not read, after "because".
+pub fn others_took_all() -> String {
+    format!(
+        "the document's other Usage files took all {} billion steps, which is the limit",
+        ob_usage_reader::ALL_WORK / 1_000_000_000
+    )
 }
 impl From<ob_usage_reader::Refusal> for Refusal {
     fn from(refusal: ob_usage_reader::Refusal) -> Self {

@@ -54,15 +54,8 @@ pub fn escape(out: &mut String, c: char) {
     }
 }
 
-/// Unicode Bidi_Control, line/paragraph separators, C0/C1 controls, tag
-/// characters and the zero width space. The joiners (U+200C, U+200D) are
-/// text, which Persian, Hindi and emoji use (choice 77).
-pub fn needs_escape(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' |
-        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' |
-        '\u{e0000}'..='\u{e007f}')
-}
+/// What a terminal would not show as it is (choice 77).
+pub use ob_expose::unseen as needs_escape;
 
 /// Display a URL as every message and hint ob prints gives it:
 /// [uncredentialed], with control characters escaped.

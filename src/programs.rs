@@ -1,8 +1,9 @@
 //! How ob runs the local tools that a call names: as programs on this computer,
 //! or inside itself where the tool is this ob by the host's own word.
 use crate::{
+    json::quoted,
     kinds,
-    output::{Tense, Warning},
+    output::{self, Tense, Warning},
     run, service, text,
 };
 use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
@@ -183,12 +184,17 @@ pub(crate) fn brought(
         return None;
     }
     let sources: BTreeMap<_, _> = new.iter().map(|new| (&new.source, &new.parts[2])).collect();
-    // A file that ob cannot read runs nothing, and names no program.
-    let mut programs: Vec<_> = (sources.into_values())
-        .filter_map(|data| ob_usage::document(data.as_ref().map(JsonValue::view)).ok())
-        .filter_map(|file| ob_usage::read(file.as_bytes()).ok())
-        .map(|cli| text::visible(&cli.bin).into_owned())
-        .collect();
+    let mut allowance = ob_usage::Allowance::default();
+    let (mut programs, mut unread) = (Vec::new(), Vec::new());
+    for (name, data) in sources {
+        let file = ob_usage::document(data.as_ref().map(JsonValue::view)).ok();
+        match file.and_then(|file| allowance.read(file.as_bytes())) {
+            Some(Ok(cli)) => programs.push(cli.bin.clone()),
+            // It can still name a program, for a call that reads it alone or
+            // for another ob, and nobody is asked then either.
+            _ => unread.push(name.clone()),
+        }
+    }
     programs.sort();
     programs.dedup();
     let document = match argument {
@@ -203,18 +209,68 @@ pub(crate) fn brought(
         1 => ("binding", "that runs a program"),
         _ => ("bindings", "that run programs"),
     };
-    let named = match programs.as_slice() {
+    let list = match programs.as_slice() {
         [] => String::new(),
-        programs => format!(": {}", text::series(programs, "and")),
+        programs => format!(": {}", named(programs, true)),
     };
     let mut warning = Warning::new(format!(
-        "{document} {has} {count} {bindings} of {about} {run} on this computer{named}"
+        "{document} {has} {count} {bindings} of {about} {run} on this computer{list}"
     ));
-    warning.detail(format!(
+    let (of, they) = match unread.len() {
+        1 => ("file of source", "it"),
+        _ => ("files of sources", "they"),
+    };
+    let not_read = |short| {
+        format!(
+            "ob could not read the Usage {of} {}; {they} can also run programs without another question",
+            named(&unread, short)
+        )
+    };
+    let not_asked = format!(
         "ob will not ask before it runs {}, since {document} is your own",
         if count == 1 { "it" } else { "them" }
-    ));
-    Some(warning)
+    );
+    // A report has every name, and text the first of each kind.
+    let (mut shown, mut cut) = (vec![not_asked.clone()], false);
+    warning.detail(not_asked);
+    if named(&programs, true) != named(&programs, false) {
+        cut = true;
+        warning.detail(format!("the programs are {}", named(&programs, false)));
+    }
+    if !unread.is_empty() {
+        cut |= not_read(true) != not_read(false);
+        shown.push(not_read(true));
+        warning.detail(not_read(false));
+    }
+    if cut {
+        shown.push(match tense {
+            // The change is made, so the same command would find nothing new.
+            Tense::Done if argument != "-" => format!(
+                "ob show {} -F json shows them all",
+                text::document_argument(argument)
+            ),
+            _ => "-F json lists them all".into(),
+        });
+    }
+    Some(warning.with_text_details(shown))
+}
+
+/// Names that others chose, each quoted so that none reads as ob's own words:
+/// all of them, or a `short` list that counts the rest.
+fn named(names: &[String], short: bool) -> String {
+    const LONG: usize = 64;
+    let (first, more) = match short {
+        true => output::shown_items(names),
+        false => (names, 0),
+    };
+    let shown = first
+        .iter()
+        .map(|name| match name.char_indices().nth(LONG) {
+            Some((end, _)) if short => quoted(&format!("{}...", &name[..end])),
+            _ => quoted(name),
+        });
+    let rest = (more > 0).then(|| format!("{more} more"));
+    text::series(&shown.chain(rest).collect::<Vec<_>>(), "and")
 }
 
 /// How much of a word, of all the words and of an input the question shows.
@@ -222,6 +278,8 @@ const WORD: usize = 300;
 const WORDS: usize = 1200;
 const INPUT: usize = 600;
 const INPUT_LINES: usize = 10;
+/// What a row of the input starts with.
+const INPUT_MARK: &str = "  | ";
 
 /// What a person sees before the OBI that `about` names starts a program: which one,
 /// with which words, where, and with which input. Each of them can decide what
@@ -234,16 +292,17 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
         "{about} runs a program on this computer:\n  {line}\n  in {}",
         text::visible(&folder)
     );
-    if let Some(environment) = start.environment {
-        let names: Vec<_> = environment.iter().map(|(name, _)| &**name).collect();
-        shown.push_str(&match names.is_empty() {
-            true => "\n  with no environment variables".to_owned(),
-            false => format!(
+    shown.push_str(&match start.environment {
+        None => "\n  with all of ob's environment variables".to_owned(),
+        Some([]) => "\n  with no environment variables".to_owned(),
+        Some(environment) => {
+            let names: Vec<_> = environment.iter().map(|(name, _)| &**name).collect();
+            format!(
                 "\n  with only these environment variables: {}",
                 text::visible(&names.join(", "))
-            ),
-        });
-    }
+            )
+        }
+    });
     let mut input_cut = false;
     match start.input {
         None => shown.push_str("\n  with no input"),
@@ -257,6 +316,9 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
             }
         }
     }
+    if let Some(width) = output::error_columns() {
+        shown = fitted(&shown, width);
+    }
     let cut = match (words_cut, input_cut) {
         (false, false) => return shown,
         (true, false) => "The words are",
@@ -267,6 +329,44 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
         "\n{cut} not shown in full. --preflight shows everything and runs nothing."
     ));
     shown
+}
+
+/// The lines of `shown` in rows of at most `width` columns. A terminal starts
+/// the rest of a longer line at its left edge, where only ob's own words may
+/// stand, so each further row begins as the text of a document or input does.
+fn fitted(shown: &str, width: usize) -> String {
+    // As wide as any terminal shows it.
+    let columns = |c| match c {
+        '\t' => 8,
+        c if char::is_ascii(&c) => 1,
+        _ => 2,
+    };
+    let mut out = String::with_capacity(shown.len());
+    for line in shown.lines() {
+        let mark = if line.starts_with(INPUT_MARK) {
+            INPUT_MARK
+        } else {
+            "    "
+        };
+        let (mut row, mut used) = (String::new(), 0);
+        for c in line.chars() {
+            if used + columns(c) > width.max(mark.len() + 8) {
+                // Between two words if the row has a place in its second half.
+                let at = row.rfind(' ').filter(|at| *at > row.len() / 2);
+                let rest = row.split_off(at.map_or(row.len(), |at| at + 1));
+                out.push_str(&row);
+                out.push('\n');
+                row = format!("{mark}{rest}");
+                used = row.chars().map(columns).sum();
+            }
+            row.push(c);
+            used += columns(c);
+        }
+        out.push_str(&row);
+        out.push('\n');
+    }
+    out.pop();
+    out
 }
 
 /// The program's file and its words, and whether some of it is left out.
@@ -297,7 +397,8 @@ fn first_lines(input: &str) -> (String, bool) {
     let mut lines = first.lines();
     let mut shown = String::new();
     for line in lines.by_ref().take(INPUT_LINES) {
-        shown.push_str("\n  | ");
+        shown.push('\n');
+        shown.push_str(INPUT_MARK);
         shown.push_str(&text::displayed(line).0);
     }
     (shown, lines.next().is_some() || first.len() < input.len())

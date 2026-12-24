@@ -695,6 +695,20 @@ and is not kept.
   still adds no credential itself once a call has left that origin.
 - A browser sign-in keeps its renewal token when the call asks another question
   before it uses the answer. `ob` stored the access token without it.
+- The help of `ob invoke --preflight`, and the hint after a program was not
+  allowed to run, say that each command reads a URL again. `ob runtime register`
+  keeps the OBI as it is.
+- Before `ob` runs the program of an OBI from a URL, it also says when the
+  program gets all of `ob`'s environment variables.
+- `ob` stops reading the Usage files of a document after 12 billion steps in
+  all, and says so. That takes seconds, and the largest published files
+  together need less than half. A file that it did not read can still be called
+  alone, and a merge or a copied source names the sources of such files, since
+  their programs can run without another question too.
+- More of what others write cannot pass for `ob`'s own words at a terminal. A
+  long line in the question before a program goes on in marked rows, U+FEFF and
+  U+2060 to U+2064 are escaped, and a crash is too. Browser sign-in says when
+  the token server is another host than the sign-in page.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,

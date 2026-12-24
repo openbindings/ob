@@ -55,14 +55,17 @@ pub(crate) fn folded(name: &str) -> String {
     let kept = name.chars().filter(|c| !"-_.".contains(*c));
     kept.map(|c| c.to_ascii_lowercase()).collect()
 }
-/// Whether a terminal shows this text as it is. Line breaks, escape sequences and marks that
-/// are invisible or change the direction of text do not pass.
+/// Whether a terminal would not show this character as it is: a line break, a part of an escape
+/// sequence, or a mark that is invisible or changes the direction of text. The joiners U+200C and
+/// U+200D are text, which Persian, Hindi and emoji use.
+pub fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}')
+}
+/// Whether a terminal shows this text as it is.
 pub(crate) fn plain(text: &str) -> bool {
-    !text.chars().any(|c| {
-        c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}')
-    })
+    !text.chars().any(unseen)
 }
 /// Whether no shell reads anything into this text, even one that is given it as code, as bash's
 /// `compgen -W` is. Any other word works when it is typed, but is never suggested.

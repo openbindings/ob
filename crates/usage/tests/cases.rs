@@ -272,7 +272,7 @@ fn check_end(case: &JsonValue, end: &End) -> Result<(), String> {
                 Class::Unusable => "unusable",
                 Class::Excluded => "excluded",
                 Class::CannotBeSent => "cannotBeSent",
-                Class::NotSupported => "notSupported",
+                Class::NotSupported | Class::NotRead => "notSupported",
             };
             (text("refused"), class, &refusal.message)
         }

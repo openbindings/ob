@@ -79,7 +79,8 @@ Options:
       --frames                Print every frame of the call
       --preflight             Print the binding's challenge and any program
                               the call would run, acquire what is missing
-                              at a terminal, call nothing
+                              at a terminal, call nothing. A later call
+                              reads a URL again
       --timeout <duration>    A deadline for the call, such as 30s
   -h, --help                  Print help (see a summary with '-h')
 
