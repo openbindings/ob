@@ -281,9 +281,16 @@ fn id(case: &JsonValue) -> String {
     case.get("id").unwrap().as_str().unwrap().into_owned()
 }
 
+/// Stands for `<dir>` where nothing runs. On Windows a path without a drive is
+/// not absolute.
+const DIR: &str = if cfg!(windows) { "C:/dir" } else { "/dir" };
+
 /// The context of a case, with `folder` for `<dir>`.
 fn context(case: &JsonValue, folder: &str) -> Option<JsonValue> {
-    let context = case.get("context")?.text().replace("<dir>", folder);
+    let mut context = case.get("context")?.text().replace("<dir>", folder);
+    if cfg!(windows) {
+        context = context.replace("\"/", "\"C:/");
+    }
     Some(JsonValue::parse(context).unwrap())
 }
 
@@ -297,11 +304,11 @@ async fn every_case_ends_as_the_rules_say() {
             case,
             runs: RefCell::default(),
         };
-        let end = call(case, context(case, "/dir").as_ref(), &delivery).await;
+        let end = call(case, context(case, DIR).as_ref(), &delivery).await;
         let runs = delivery.runs.into_inner();
         let run = match (&runs[..], case.at("/expect/words")) {
             ([], None) => Ok(()),
-            ([run], _) => check_run(case, run, "/dir"),
+            ([run], _) => check_run(case, run, DIR),
             _ => Err(format!("{} runs", runs.len())),
         };
         if let Err(why) = check_end(case, &end).and(run) {
