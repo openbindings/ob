@@ -3135,7 +3135,7 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
 }
 
 /// An ob that was stopped while it wrote a key leaves it in a file of no
-/// record, and removing the application deletes that too.
+/// record, and removing the interface deletes that too.
 #[test]
 fn removing_an_application_deletes_what_a_stopped_ob_left() {
     let work = Work::new();

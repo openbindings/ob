@@ -970,8 +970,11 @@ mod tests {
         assert_eq!(not(reach(&[b], &[("key", false)])), Some(Why::Uncalled));
         assert_eq!(not(reach(&[a], &[("token", false)])), Some(Why::Unasked));
         assert_eq!(not(reach(&[a], &[])), Some(Why::Unasked));
-        // The kind sends it to its own origin only, whatever a caller names.
-        assert_eq!(not(now(|sent| sent.to = None)), None);
+        // Only a kind that binds it to its origin can leave the servers untold.
+        let mut untold = now(|sent| sent.to = None);
+        assert_eq!(not(untold.clone()), None);
+        untold.bound = false;
+        assert_eq!(not(untold), Some(Why::Untold));
 
         // Of two, one goes on. The version before did not use the second.
         let more = reach(&[a], &[("key", false), ("more", false)]);

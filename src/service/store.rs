@@ -1014,7 +1014,7 @@ impl Store {
     /// context for the new entry. Only use that record with its own document.
     /// A record stale for the file on disk still requires fresh context.
     fn replacement(&self, before: &Key) -> Result<Option<Replacement>> {
-        // A call to an application goes on with the version it read.
+        // A call goes on with the version of the interface that it read.
         if obi::read_only(&before.document) {
             return Ok(None);
         }

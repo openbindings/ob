@@ -73,6 +73,9 @@ pub(crate) enum Why {
     Unasked,
     /// No call goes to its origin.
     Uncalled,
+    /// The servers depend on what a caller fills in, and the kind does not bind
+    /// it to the origin it was given for.
+    Untold,
     /// The version before did not use it, so that nothing tells what for it
     /// was given.
     Unknown,
@@ -88,6 +91,7 @@ impl Why {
             Self::OtherForm(form) => format!("the source asks for {form} there now"),
             Self::Unasked => "no call asks for it now".into(),
             Self::Uncalled => "calls go to other servers now".into(),
+            Self::Untold => "ob cannot tell where it would be sent".into(),
             Self::Unknown => {
                 "the version before did not use it, and ob cannot tell what it is for".into()
             }
@@ -268,13 +272,16 @@ impl Passage {
         let Some(origin) = origin else {
             return Some(Why::Uncalled);
         };
-        // The kind sends it to no other origin, also where it cannot tell which
-        // ones a caller will name.
         match (&is.to, servers) {
-            (Some(to), Some(servers)) if !to.contains(origin) && !servers.contains(origin) => {
-                Some(Why::Uncalled)
+            (Some(to), Some(servers)) => {
+                (!to.contains(origin) && !servers.contains(origin)).then_some(Why::Uncalled)
             }
-            _ => None,
+            // The servers depend on what a caller fills in, so ob cannot list
+            // them. The credential goes on only because the kind binds it to
+            // the origin it was given for, and sends it to no other.
+            _ if self.is.bound => None,
+            // A kind that does not bind it can send it anywhere.
+            _ => Some(Why::Untold),
         }
     }
 
