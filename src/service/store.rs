@@ -2,7 +2,7 @@
 //! inside the record must also match before a caller may use the context.
 use super::credentials::Backend;
 use super::*;
-use crate::storage::Part;
+use crate::storage::{Part, RecordVersion};
 use openbindings::{ConformantDocument, Source};
 use openbindings_context::Context;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,8 @@ type Renewals = BTreeMap<String, Renewal>;
 
 #[derive(Deserialize, Serialize)]
 struct Record {
+    #[serde(default)]
+    version: RecordVersion,
     pub document: String,
     pub source: String,
     /// The digest of the source entry the context was stored for
@@ -182,11 +184,30 @@ impl Place {
             },
         }
     }
+    /// The record there is one a newer ob wrote.
+    fn newer(&self) -> Unread {
+        Unread::Newer(Unreadable {
+            path: self.path.clone(),
+            repair: Some(crate::storage::NEWER_HINT.into()),
+            cause: if self.backend != Backend::Files {
+                "its record in the system credential store was written by a newer ob".into()
+            } else {
+                format!(
+                    "{} was written by a newer ob",
+                    text::visible(&self.path.to_string_lossy())
+                )
+            },
+        })
+    }
 }
 /// Why a record was not read.
 enum Unread {
     /// ob cannot read this one, whatever else is stored.
     Record(Unreadable),
+    /// A newer ob wrote this one, or it is in a credential store this ob does
+    /// not know, so this ob leaves it as it is: it neither writes over it nor
+    /// says to remove it.
+    Newer(Unreadable),
     /// The store refused, or failed: another read of it would too.
     Store(Error),
 }
@@ -204,19 +225,20 @@ impl Unread {
     /// The error, for the record of `source` in `document` (STYLE S4).
     fn stored_for(self, document: &str, source: &str) -> Error {
         match self {
-            Self::Record(record) => record.stored_for(document, source),
+            Self::Record(record) | Self::Newer(record) => record.stored_for(document, source),
             Self::Store(error) => error,
         }
     }
 }
 type Read<T> = std::result::Result<T, Unread>;
 /// A record ob cannot read, and why. Nothing else in the store stops for it,
-/// and it is removed, or replaced by what is stored anew, unread.
+/// and it is removed, or replaced by what is stored anew, unread, unless a
+/// newer ob wrote it ([Unread::Newer]).
 struct Unreadable {
     path: PathBuf,
     cause: String,
-    /// The command that makes the record readable again, when one does,
-    /// such as the chmod that closes a file opened to others.
+    /// What makes the record readable again, when something does, such as
+    /// the chmod that closes a file opened to others.
     repair: Option<String>,
 }
 impl Unreadable {
@@ -273,19 +295,25 @@ pub(super) struct Unlisted {
     /// The document and source it was stored for, where that can be told.
     stored_for: Option<(String, String)>,
     record: Unreadable,
+    newer: bool,
 }
 impl Unlisted {
     /// Whether the record may be one of `document`'s.
     pub(super) fn may_be_of(&self, document: &str) -> bool {
         self.stored_for.as_ref().is_none_or(|(d, _)| d == document)
     }
-    /// The warning: what ob cannot read, and the command that removes it.
+    /// The warning: what ob cannot read, and what to do about it.
     pub(super) fn warning(&self) -> String {
         match &self.stored_for {
             Some((document, source)) => {
                 let (message, removes) = self.record.said(document, source);
                 format!("{message}; {removes}")
             }
+            None if self.newer => format!(
+                "cannot read a stored context record: {}; {}",
+                self.record.cause,
+                (self.record.repair.as_deref()).unwrap_or(crate::storage::NEWER_HINT)
+            ),
             // Nothing says whose it is, so the file itself is removed.
             None => format!(
                 "cannot read a stored context record: {}; {}",
@@ -471,9 +499,9 @@ pub(super) struct Replacement {
     pub found: Found,
 }
 
-/// The document's key: its URL in one spelling, or its absolute path with
-/// `.` and `..` resolved by name, so each spelling of one document finds the
-/// same record.
+/// The document's key: its URL in one spelling, a registered application's
+/// ID ([applications::key]), or its absolute path with `.` and `..` resolved
+/// by name, so each spelling of one document finds the same record.
 pub(super) fn document_name(name: &str) -> Result<String> {
     if name == "-" {
         return Err(
@@ -483,6 +511,9 @@ pub(super) fn document_name(name: &str) -> Result<String> {
     }
     if obi::is_url(name) {
         return fetch::document_key(name);
+    }
+    if applications::is_application(name) {
+        return Ok(applications::key(name)?);
     }
     let mut path = PathBuf::new();
     for part in std::path::absolute(name)?.components() {
@@ -670,7 +701,7 @@ impl Store {
             Some(_lock) => match self.record_file(&id) {
                 Ok(found) => found.map(|(backend, _)| backend),
                 Err(Unread::Record(_)) => None,
-                Err(Unread::Store(error)) => return Err(error),
+                Err(unread) => return Err(unread.stored_for(&key.document, &key.source)),
             },
             None => None,
         };
@@ -735,7 +766,21 @@ impl Store {
     /// The store the bytes of the record's file name.
     fn backend(&self, id: &str, bytes: &[u8]) -> Read<Backend> {
         let place = self.place(id, Backend::Files);
-        let backend = Backend::from_marker(bytes).ok_or_else(|| place.damaged())?;
+        let Some(backend) = Backend::from_marker(bytes) else {
+            if Backend::marks(bytes) {
+                // A newer ob's, or another system's, such as Linux's on a
+                // Mac: its secret is there, so the marker stays.
+                let shown = text::visible(&place.path.to_string_lossy()).into_owned();
+                return Err(Unread::Newer(Unreadable {
+                    path: place.path,
+                    cause: format!(
+                        "{shown} marks a record in a credential store this ob does not know"
+                    ),
+                    repair: Some(crate::storage::NEWER_HINT.into()),
+                }));
+            }
+            return Err(place.damaged().into());
+        };
         if self.forced_files && backend != Backend::Files {
             let shown = text::visible(&place.path.to_string_lossy()).into_owned();
             return Err(Unreadable {
@@ -750,10 +795,34 @@ impl Store {
         Ok(backend)
     }
     fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
-        let Some(bytes) = self.bytes(id, false)? else {
+        let bytes = match self.bytes(id, false) {
+            Err(Unread::Record(record)) => return Err(self.withheld(id, record)),
+            bytes => bytes?,
+        };
+        let Some(bytes) = bytes else {
             return Ok(None);
         };
         Ok(Some((self.backend(id, &bytes)?, bytes)))
+    }
+    /// Why ob does not use a record whose file it refused. Other users could
+    /// have written it, but a newer ob may have too, and what is stored anew
+    /// must not replace that one.
+    fn withheld(&self, id: &str, record: Unreadable) -> Unread {
+        let Ok(Some(bytes)) = self.bytes(id, true) else {
+            return record.into();
+        };
+        let newer = match self.backend(id, &bytes) {
+            Ok(Backend::Files) => crate::storage::newer(&bytes),
+            Ok(backend) => {
+                (backend.read(id).ok().flatten()).is_some_and(|bytes| crate::storage::newer(&bytes))
+            }
+            Err(unread) => matches!(unread, Unread::Newer(_)),
+        };
+        if newer {
+            Unread::Newer(record)
+        } else {
+            record.into()
+        }
     }
     /// The record and where it is kept.
     fn read(&self, id: &str) -> Read<Option<(Record, Place)>> {
@@ -911,7 +980,8 @@ impl Store {
     /// context for the new entry. Only use that record with its own document.
     /// A record stale for the file on disk still requires fresh context.
     fn replacement(&self, before: &Key) -> Result<Option<Replacement>> {
-        if obi::is_url(&before.document) {
+        // An application's document never changes under one ID.
+        if obi::read_only(&before.document) {
             return Ok(None);
         }
         let mut options = File::options();
@@ -1501,6 +1571,7 @@ impl Store {
                 .unwrap_or_default(),
         };
         let mut record = Record {
+            version: RecordVersion,
             document: key.document.clone(),
             source: key.source.clone(),
             entry: key.entry.clone(),
@@ -1630,19 +1701,23 @@ impl Store {
                     None => None,
                 })
             };
-            match found() {
+            let (record, newer) = match found() {
                 Ok(Some((key, context, choices, renewal))) => {
                     entries.push(project(key, &context, &choices, renewal, &lock)?);
+                    continue;
                 }
-                Ok(None) => (),
-                Err(Unread::Record(record)) => unlisted.push(Unlisted {
-                    stored_for: only
-                        .map(|(document, source)| (document.to_owned(), source.to_owned()))
-                        .or_else(|| self.stored_for(&id)),
-                    record,
-                }),
+                Ok(None) => continue,
+                Err(Unread::Record(record)) => (record, false),
+                Err(Unread::Newer(record)) => (record, true),
                 Err(Unread::Store(error)) => return Err(error),
-            }
+            };
+            unlisted.push(Unlisted {
+                stored_for: only
+                    .map(|(document, source)| (document.to_owned(), source.to_owned()))
+                    .or_else(|| self.stored_for(&id)),
+                record,
+                newer,
+            });
         }
         Ok((entries, unlisted))
     }
@@ -1795,10 +1870,13 @@ impl Store {
     }
     fn remove_locked(&self, document: &str, source: &str) -> Result<bool> {
         let id = record_id(document, source);
-        let (backend, present) = match self.record_file(&id) {
+        // One that other users could have written is removed like any other.
+        let found = (self.bytes(&id, true))
+            .and_then(|bytes| bytes.map(|bytes| self.backend(&id, &bytes)).transpose());
+        let (backend, present) = match found {
             Ok(None) => return Ok(false),
-            Ok(Some((Backend::Files, _))) => (Backend::Files, true),
-            Ok(Some((backend, _))) => (backend, backend.read(&id)?.is_some()),
+            Ok(Some(Backend::Files)) => (Backend::Files, true),
+            Ok(Some(backend)) => (backend, backend.read(&id)?.is_some()),
             // What ob cannot read may mark a record in the system's store,
             // which removing one that is absent leaves as it is.
             Err(Unread::Record(record)) if !record.directory() => (self.default_backend(), true),
@@ -1894,6 +1972,9 @@ fn same_choices(stored: &Choices, written: &BTreeMap<String, String>) -> bool {
         })
 }
 fn decode(id: &str, bytes: &[u8], at: &Place) -> Read<Record> {
+    if crate::storage::newer(bytes) {
+        return Err(at.newer());
+    }
     serde_json::from_slice(bytes)
         .ok()
         .filter(|record: &Record| id == record_id(&record.document, &record.source))
@@ -2283,6 +2364,150 @@ mod records {
             failure.message.contains("ob context list")
                 && failure.message.contains("ob context set")
         );
+    }
+
+    /// A newer ob's record may hold what this one does not know, or lack what
+    /// it needs, and may be kept in a store it does not know. No write but an
+    /// explicit removal changes it, whatever command asks.
+    #[tokio::test]
+    async fn no_write_changes_a_record_a_newer_ob_wrote() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let entry = |data: &str| {
+            let data = value(data);
+            Key::new("https://document.example/doc", "s", "k", Some(data.view()))
+                .ok()
+                .unwrap()
+        };
+        let (key, later) = (entry("1"), entry("2"));
+        let other = Key::new("https://document.example/copy", "s", "k", None)
+            .ok()
+            .unwrap();
+        let elsewhere = Key {
+            document: other.document.clone(),
+            ..key.clone()
+        };
+        let held = context(r#"{"access":"first"}"#);
+        let given = context(r#"{"access":"second"}"#);
+        let acquired = AcquiredRenewals::from([("/access".into(), Some(Renewal::fixture()))]);
+        store
+            .merge(&key, &held, &[], Some(("op", &held)), &acquired)
+            .ok()
+            .flatten()
+            .unwrap();
+        let file = store.dir.join(record_id(&key.document, &key.source));
+        let mut newer: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        newer["version"] = 2.into();
+        newer["owner"] = "added later".into();
+        let lacking = r#"{"version":2,"document":"https://document.example/doc","source":"s"}"#;
+        for bytes in [
+            newer.to_string(),
+            lacking.into(),
+            r#"{"version":"later"}"#.into(),
+            "ob:another-store:1\n".into(),
+        ] {
+            let mut checked = 0;
+            let mut left = |what: &str, message: Option<String>| {
+                checked += 1;
+                let message = message.unwrap_or_else(|| panic!("{what} was done over {bytes}"));
+                let cause = if bytes.starts_with("ob:") {
+                    "marks a record in a credential store this ob does not know"
+                } else {
+                    "was written by a newer ob"
+                };
+                assert!(message.contains(cause), "{what}: {message}");
+                assert!(fs::read_to_string(&file).unwrap() == bytes, "{what}");
+            };
+            fs::write(&file, &bytes).unwrap();
+            let none = AcquiredRenewals::new();
+            let set = |dry| store.set(&key, &given, dry).err().map(|e| e.message);
+            left("set", set(false));
+            left("set --dry-run", set(true));
+            let choice = store.set_choice(&key, "op", &given, false);
+            left("set --operation", choice.err().map(|e| e.message));
+            let choice = store.remove_choice(&key.document, "s", "op");
+            left("remove --operation", choice.err().map(|e| e.message));
+            let merged = store.merge(&key, &given, &[], None, &none);
+            left("a stored answer", merged.err().map(|e| e.message));
+            let renewed = store
+                .renew(
+                    &key,
+                    &["/access".into()],
+                    &held,
+                    &held,
+                    &Warnings::default(),
+                    async |_, _| None,
+                )
+                .await;
+            left("a renewal", renewed.err().map(|e| e.message));
+            for (next, what) in [
+                (Next::Kept(key.clone()), "a kept source"),
+                (Next::Acquired(given.clone()), "a replaced source"),
+                (Next::Removed, "a removed source"),
+            ] {
+                let published = store.publish(&[(later.clone(), next)], || panic!("{what}"));
+                left(what, published.err().map(|e| e.message));
+            }
+            store.set(&elsewhere, &given, false).ok().unwrap();
+            let moved = store.relocate(&elsewhere, &key);
+            left("a move onto it", moved.err().map(|e| e.message));
+            store.remove(&elsewhere.document, "s").ok().unwrap();
+            let moved = store.relocate(&key, &elsewhere);
+            left("a move of it", moved.err().map(|e| e.message));
+            assert_eq!(checked, 11);
+        }
+    }
+
+    /// A newer ob's record whose file other users can read, as one a backup
+    /// restored may be, is not replaced either: closing the file is all it
+    /// needs. Removing it by name still does.
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_record_open_to_others_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = Key::new("https://document.example/doc", "s", "k", None)
+            .ok()
+            .unwrap();
+        let given = context(r#"{"access":"second"}"#);
+        store.set(&key, &given, false).ok().unwrap();
+        let file = store.dir.join(record_id(&key.document, &key.source));
+        let mut newer: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        newer["version"] = 2.into();
+        for bytes in [newer.to_string(), "ob:another-store:1\n".into()] {
+            fs::write(&file, &bytes).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            let none = AcquiredRenewals::new();
+            for refused in [
+                store.set(&key, &given, true).err(),
+                store.set(&key, &given, false).err(),
+                store.set_choice(&key, "op", &given, false).err(),
+                store.merge(&key, &given, &[], None, &none).err(),
+            ] {
+                let error = refused.unwrap_or_else(|| panic!("replaced {bytes}"));
+                assert!(
+                    error.message.contains("is open to other users"),
+                    "{}",
+                    error.message
+                );
+                assert_eq!(
+                    error.hints,
+                    [format!(
+                        "chmod 600 {}",
+                        text::shell(&file.to_string_lossy())
+                    )]
+                );
+                assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+            }
+        }
+        // Its secret is in a store this ob cannot empty.
+        assert!(store.remove(&key.document, "s").is_err());
+        fs::write(&file, newer.to_string()).unwrap();
+        assert!(store.remove(&key.document, "s").ok().unwrap());
+        assert!(!file.exists());
     }
 
     /// A record in the form ob wrote before records named their entry by a

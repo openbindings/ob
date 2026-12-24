@@ -384,7 +384,7 @@ impl Checks {
                         // A source that holds only a location gets the
                         // add that embeds its description, as ob source
                         // add and pull give it, where ob can write it.
-                        let writes = loaded.within.is_none() && !obi::is_url(argument);
+                        let writes = loaded.within.is_none() && !obi::read_only(argument);
                         let hints = match (writes, provider, unchecked.code.as_deref()) {
                             (true, Some(p), Some(code)) => {
                                 p.explain_finding(
@@ -727,9 +727,9 @@ pub(crate) fn unchecked_binding(
     if !pulls {
         return sentence;
     }
-    // ob source pull reads a path or -, never a URL (R1), so ob show reads
-    // a document from a URL for it, as the bundle hints do (choice 64).
-    let pull = if obi::is_url(argument) {
+    // ob source pull reads a path or -, never a URL (R1) nor an application,
+    // so ob show reads such a document for it, as the bundle hints do (choice 64).
+    let pull = if obi::read_only(argument) {
         format!(
             "ob show {} -F json | ob source pull -",
             text::shell(argument)

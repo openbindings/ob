@@ -21,6 +21,8 @@ mod windows;
 
 use crate::{
     command_id::CommandId,
+    exit::Status,
+    install::applications,
     json::quoted,
     obi::{self, Loaded, Problem},
     output::{self, Warnings},
@@ -426,6 +428,25 @@ fn carrier(raw: &str) -> std::borrow::Cow<'_, str> {
     } else {
         raw.into()
     }
+}
+
+/// Remove what is stored for each of a document's `sources`, and count them.
+/// `document` is the store's key for it.
+pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<usize, Problem> {
+    let forget = || -> Result<usize> {
+        let store = store::Store::configured()?;
+        let mut removed = 0;
+        for source in sources {
+            removed += usize::from(store.remove(document, source)?);
+        }
+        Ok(removed)
+    };
+    forget().map_err(|error| {
+        let mut problem = Problem::new(Status::Trouble, "", error.message);
+        problem.details = error.details;
+        problem.hints = error.hints;
+        problem
+    })
 }
 
 /// Read on a worker outside the Tokio blocking pool. Dropping a pending

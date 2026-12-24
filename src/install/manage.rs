@@ -22,6 +22,10 @@ use std::{
 const ADD: &str = "delegate add";
 /// Its argument, as usage names it.
 const OBI: &str = "<delegate-obi>";
+const SUPPLIED: read::Supplied = read::Supplied {
+    other_line: "a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)",
+    missing: "check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run",
+};
 
 fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> {
     args.get_many::<String>(key)
@@ -154,6 +158,7 @@ pub(super) fn reach(
 
 pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<Answer> {
     let settings = Settings {
+        version: Default::default(),
         jobs: job_set(args, "job", ADD)?,
         preferences: preferences(args, ADD)?,
     };
@@ -170,7 +175,7 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
     }
     settings.validate()?;
     let given = super::arg(args, "delegate-obi")?;
-    let (document, loaded) = read::document(given, ADD, OBI, warnings)?;
+    let (document, loaded) = read::document(given, ADD, OBI, Some(&SUPPLIED), warnings)?;
     let name = &loaded.name;
     let mut row = Registration {
         id: String::new(),

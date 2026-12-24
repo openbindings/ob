@@ -1513,6 +1513,95 @@ fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
     }
 }
 
+/// A record a newer ob wrote is named, with no advice to remove it, and no
+/// command writes over it; the other sources' stay in use, and removing it
+/// by name still does. One in a credential store this ob does not know
+/// cannot be removed either, since its secret would stay behind.
+#[test]
+fn a_record_a_newer_ob_wrote_is_left_alone() {
+    let d = Dir::new();
+    fs::write(d.path("other.obi.json"), d.sample()).unwrap();
+    d.run(
+        &["context", "set", "other.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"other-key"}"#,
+    )
+    .exact(0, "", "stored context for other.obi.json httpApi\n");
+    d.store();
+    let record = fs::read_dir(d.path("config").join("contexts"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("tasks.obi.json")))
+        .unwrap();
+    let shown = record.to_str().unwrap();
+    let mut newer: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(newer["version"], 1);
+    newer["version"] = 2.into();
+    // Read as this ob's own, it would be used, and lose this member.
+    newer["owner"] = "added-later".into();
+    let mut lacking = newer.clone();
+    lacking.as_object_mut().unwrap().remove("context");
+    let hint = "use the ob that wrote it, or update this one";
+    for (bytes, known, removable) in [
+        (newer.to_string(), true, true),
+        (lacking.to_string(), true, true),
+        (r#"{"version":2,"subject":"x"}"#.into(), false, true),
+        ("ob:another-store:1\n".into(), false, false),
+    ] {
+        fs::write(&record, &bytes).unwrap();
+        let cause = if removable {
+            format!("{shown} was written by a newer ob")
+        } else {
+            format!("{shown} marks a record in a credential store this ob does not know")
+        };
+        let named = format!("cannot read the context stored for tasks.obi.json httpApi: {cause}");
+        let one = d.run(&["context", "list", "tasks.obi.json", "httpApi"], "");
+        assert_eq!((one.code, one.out.lines().count()), (0, 1), "{}", one.out);
+        assert_eq!(one.err, format!("warning: {named}; {hint}\n"));
+        for format in [&[][..], &["-F", "json"]] {
+            let all = d.run(&[&["context", "list"], format].concat(), "");
+            assert_eq!(all.code, 0, "{}", all.err);
+            assert!(all.out.contains("other.obi.json"), "{}", all.out);
+            let named = if known {
+                named.clone()
+            } else {
+                format!("cannot read a stored context record: {cause}")
+            };
+            assert_eq!(all.err, format!("warning: {named}; {hint}\n"));
+        }
+        d.invoke(&["listTasks"]).exact(
+            2,
+            "",
+            &format!("using binding listTasks.http\nerror: {named}\nhint: {hint}\n"),
+        );
+        let refused = format!("error: {named}\nhint: {hint}\n");
+        let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+        for args in [&set[..], &[&set[..], &["--dry-run"]].concat()] {
+            d.run(args, r#"{"apiKey":"new-key"}"#)
+                .exact(2, "", &refused);
+        }
+        assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+        d.run(&["invoke", "other.obi.json", "listTasks"], "").exact(
+            0,
+            LIST,
+            "using binding listTasks.http\n",
+        );
+        let removed = d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "");
+        if removable {
+            removed.exact(
+                0,
+                "",
+                "removed the context stored for tasks.obi.json httpApi\n",
+            );
+            assert!(!record.exists());
+            d.store();
+        } else {
+            removed.exact(2, "", &refused);
+            assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+        }
+    }
+}
+
 /// A record that other users could have written, or that is no file, is one
 /// ob cannot read like any other (STYLE S4; R14 I1, C-P9): it is named and
 /// removed, or replaced, unread, and the other sources' stay in use.

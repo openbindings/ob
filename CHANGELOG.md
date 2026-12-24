@@ -16,6 +16,11 @@ and is not kept.
 
 ### Added
 
+- `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
+  copy of an OBI under a name, and `app:<name>` stands for it wherever a
+  command reads one. What is stored for an application belongs to that
+  registration and goes with it. A file whose name starts with `app:` is now
+  written `./app:<name>`.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
@@ -262,6 +267,7 @@ and is not kept.
 
 ### Changed
 
+- Stored context and delegate registrations carry a version. A record written by a newer `ob` is left as it is: a command that needs it refuses, a listing names it in a warning, and neither tells you to remove it. The other records keep working. `ob context remove` and `ob delegate remove` still remove one you name.
 - `ob source pull --check` reports every discrepancy on each run. Old `kept`
   and `keptSchemas` fields in a source's `x-ob-pull` stay in the document as
   author data. ob reads only the entry names in them, never a digest, and

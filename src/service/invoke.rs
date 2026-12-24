@@ -3766,7 +3766,7 @@ struct Advice<'a> {
 impl Advice<'_> {
     fn pull_command(&self) -> String {
         let doc = self.call.opts.doc;
-        let doc = if doc == "-" || obi::is_url(doc) {
+        let doc = if doc == "-" || obi::read_only(doc) {
             "'<file>'".into()
         } else {
             text::hint_document(doc)
@@ -3863,7 +3863,7 @@ impl kinds::CallHints for Advice<'_> {
     }
     fn add_source(&self) -> Option<String> {
         let doc = self.call.opts.doc;
-        (doc != "-" && !obi::is_url(doc)).then(|| {
+        (doc != "-" && !obi::read_only(doc)).then(|| {
             format!(
                 "ob source add {} {}",
                 text::hint_document(doc),

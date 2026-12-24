@@ -364,8 +364,8 @@ data changed. It is no when the record still matches, and not checked for a
 URL or a document ob cannot read. A hint gives, for each stale record, the
 ob context remove command that removes it, and -F json gives each record
 stale, true or false (absent when not checked). A record with no members
-shows - for them. A record ob cannot read is named in a warning, with the
-command that removes it, and the others are listed.
+shows - for them. A record ob cannot read is named in a warning, with what
+to do about it, and the others are listed.
 
 Given a document, or a document and a source, for which nothing is stored,
 ob reads the document: one it cannot read, or a source key it does not

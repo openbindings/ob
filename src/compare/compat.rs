@@ -140,7 +140,7 @@ impl Entry {
         } else if !doc.doc.is_native_draft()
             && result.row.provided.is_none()
             && arg(args, "obi") != "-"
-            && !obi::is_url(arg(args, "obi"))
+            && !obi::read_only(arg(args, "obi"))
         {
             // A shared contract read from standard input cannot be read
             // again: the command names its placeholder (STYLE S6).
@@ -432,7 +432,8 @@ fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
 /// pull binds an operation a source offers to the document's operation
 /// whose key or alias identifies it with equal schemas (the pull's
 /// "reused"), so it comes first; then the editor. A pull changes the
-/// document, which a URL cannot be (R1), so a URL is given the editor alone.
+/// document, which a URL cannot be (R1) nor a registered application, so
+/// either is given the editor alone.
 pub(crate) fn bind(obi: &str, unbound: &[&str]) -> Vec<String> {
     let (pull, editor) = match unbound {
         [] => return vec![],
@@ -447,7 +448,7 @@ pub(crate) fn bind(obi: &str, unbound: &[&str]) -> Vec<String> {
         ),
     };
     let editor = format!("{editor}; ob help obi shows the smallest binding");
-    if obi::is_url(obi) {
+    if obi::read_only(obi) {
         return vec![editor];
     }
     vec![

@@ -397,7 +397,7 @@ fn every_stdout_report_schema_requires_the_runs_warnings() {
     }
     // source add's and source pull's are source-edit.json's, kind has three,
     // and merge has two.
-    assert_eq!(found.len(), 13);
+    assert_eq!(found.len(), 15);
     for report in found {
         assert_eq!(
             report["properties"]["warnings"],

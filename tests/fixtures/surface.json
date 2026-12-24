@@ -1143,7 +1143,7 @@
           "id": "context-list",
           "usage": "ob context list [options] [<obi> [<source>]]",
           "summary": "List the sources that have stored context",
-          "description": "List the documents and sources with stored context. Give a document to\nlist its sources, or a document and source to list one record. Each row\nnames the members of the source context and of each operation's choices.\nWhen the record matches its source entry, the kind can show the public\nvalues of choices it declares. All other values are masked. A record\nwhose kind ob cannot identify shows only member names at every depth.\n\nA path under the current directory is shown relative to it. Other paths\nand URLs are absolute. -F json prints contexts, each with document (the\nabsolute path or URL), source and context. Masked objects keep their\nmember names. Other masked values, including arrays, appear as\n{\"masked\":true}. The choices object, when present, lists each operation's\ncontext the same way.\n\nSTALE is yes when the document or source is gone or the source's kind or\ndata changed. It is no when the record still matches, and not checked for a\nURL or a document ob cannot read. A hint gives, for each stale record, the\nob context remove command that removes it, and -F json gives each record\nstale, true or false (absent when not checked). A record with no members\nshows - for them. A record ob cannot read is named in a warning, with the\ncommand that removes it, and the others are listed.\n\nGiven a document, or a document and a source, for which nothing is stored,\nob reads the document: one it cannot read, or a source key it does not\nhave, is an error (exit 2), and the key gets the close key or the list, as\nob context set gives them.",
+          "description": "List the documents and sources with stored context. Give a document to\nlist its sources, or a document and source to list one record. Each row\nnames the members of the source context and of each operation's choices.\nWhen the record matches its source entry, the kind can show the public\nvalues of choices it declares. All other values are masked. A record\nwhose kind ob cannot identify shows only member names at every depth.\n\nA path under the current directory is shown relative to it. Other paths\nand URLs are absolute. -F json prints contexts, each with document (the\nabsolute path or URL), source and context. Masked objects keep their\nmember names. Other masked values, including arrays, appear as\n{\"masked\":true}. The choices object, when present, lists each operation's\ncontext the same way.\n\nSTALE is yes when the document or source is gone or the source's kind or\ndata changed. It is no when the record still matches, and not checked for a\nURL or a document ob cannot read. A hint gives, for each stale record, the\nob context remove command that removes it, and -F json gives each record\nstale, true or false (absent when not checked). A record with no members\nshows - for them. A record ob cannot read is named in a warning, with what\nto do about it, and the others are listed.\n\nGiven a document, or a document and a source, for which nothing is stored,\nob reads the document: one it cannot read, or a source key it does not\nhave, is an error (exit 2), and the key gets the close key or the list, as\nob context set gives them.",
           "examples": "  # Every stored context, with credentials masked\n  ob context list\n\n  # Which members are stored for one source\n  ob context list tasks.obi.json httpApi\n\n  # Each document and source with stored context, for a script\n  ob context list -F json | jq -r '.contexts[] | \"\\(.document) \\(.source)\"'",
           "exitStatus": "  0    listed, including when nothing is stored\n  1    nothing is stored, and no OBI is published at the origin given as\n       <obi>\n  2    bad arguments; or nothing is stored, and <obi> cannot be read or\n       has no source <source>\n  3    refused: nothing is stored, and <obi> declares a version outside\n       the 0.2 line\n  See 'ob help exit-codes'.",
           "arguments": [
@@ -1336,6 +1336,124 @@
               "default": "text"
             }
           ],
+          "children": null
+        }
+      ]
+    },
+    {
+      "path": "ob runtime",
+      "id": "",
+      "usage": "ob runtime <command> [options]",
+      "summary": "Register applications by name (preview)",
+      "description": "An application is an OBI that ob keeps under a name you choose. Every\ncommand that reads an OBI then takes app:<name> in its place, from any\ndirectory, and calls what was registered even after the original file or\npage changes.\n\nob keeps an exact copy of the document. What you store for app:<name>\nwith ob context set, or at a prompt during a call, belongs to that\nregistration alone. Commands that change a document refuse app:<name>.\nA file whose own name starts with app: is ./app:<name>.\n\nThese commands, and the app: form, are a preview and may change before\nthe next release.",
+      "examples": "",
+      "exitStatus": "",
+      "arguments": [],
+      "flags": [],
+      "children": [
+        {
+          "path": "ob runtime register",
+          "id": "runtime-register",
+          "usage": "ob runtime register [options] <name> <obi>",
+          "summary": "Register an application",
+          "description": "Keep an exact copy of an OBI under a name, and print app:<name>, which\nstands for it in other commands. The OBI must be conformant, as it must\nbe for ob invoke. Registering calls nothing.\n\nA name is up to 64 lowercase letters, digits and hyphens, and starts with\na letter. A word ob uses itself is refused, and so is a name that is\ntaken: remove that application first to replace it, which also removes\nwhat is stored for it.\n\nob records where the document came from: the file's absolute path, or the\nURL without its credentials, query and fragment. A document from standard\ninput, a pipe or a device has an unknown origin. What the document calls\nitself is its own claim, which ob repeats and does not confirm.\n\nIt warns, as ob validate does, when the data of a source or binding fails\nthe check of a kind built into this ob.",
+          "examples": "  # Keep an OBI under a name, then call it\n  ob runtime register tasks tasks.obi.json\n  ob invoke app:tasks getTask --input '{\"id\":\"t_1\"}'\n\n  # One that a service publishes\n  ob runtime register tasks https://tasks.example.com",
+          "exitStatus": "  0    registered\n  1    no OBI is published at the URL given\n  2    bad arguments, a file that does not exist, or a document ob cannot\n       read\n  3    refused, nothing registered: the name is taken (ERR_APPLICATION),\n       or the OBI declares another OpenBindings line\n       (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "name",
+              "required": true,
+              "repeated": false,
+              "help": "The name to call the application by"
+            },
+            {
+              "name": "obi",
+              "required": true,
+              "repeated": false,
+              "help": "Its OBI: a path, - for standard input, a URL, or another registered application (ob help documents)"
+            }
+          ],
+          "flags": [
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
+        },
+        {
+          "path": "ob runtime list",
+          "id": "runtime-list",
+          "usage": "ob runtime list [options]",
+          "summary": "List the registered applications",
+          "description": "List each application's name, what its document calls itself, where the\ndocument came from, and when it was registered. A registration ob cannot\nread is named in a warning, and the others are listed.",
+          "examples": "  # Every application\n  ob runtime list\n\n  # Their names, for a script\n  ob runtime list -F json | jq -r '.applications[].name'",
+          "exitStatus": "  0    listed, including when nothing is registered\n  2    bad arguments, or ob cannot read its directory of applications\n  See 'ob help exit-codes'.",
+          "arguments": [],
+          "flags": [
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
+        },
+        {
+          "path": "ob runtime show",
+          "id": "runtime-show",
+          "usage": "ob runtime show [options] <name>",
+          "summary": "Show what ob knows of an application",
+          "description": "Show the facts of one registration: what the document calls itself, where\nit came from, the SHA-256 digest of its exact bytes, when it was\nregistered, and the registration's ID. ob checks the copy it keeps\nagainst the digest.\n\nTo see the document itself, run ob show app:<name>. To check whether ob\ncan use its sources and bindings, run ob validate app:<name> --kinds.",
+          "examples": "  # What was registered, and from where\n  ob runtime show tasks",
+          "exitStatus": "  0    shown\n  2    bad arguments, no such application, or a registration ob cannot\n       read\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "name",
+              "required": true,
+              "repeated": false,
+              "help": "The application's name, as ob runtime list shows it"
+            }
+          ],
+          "flags": [
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
+        },
+        {
+          "path": "ob runtime remove",
+          "id": "runtime-remove",
+          "usage": "ob runtime remove <name>",
+          "summary": "Remove an application and what is stored for it",
+          "description": "Remove an application: ob's copy of its document, and the context stored\nfor app:<name>, sign-ins included. The file or page it came from stays as\nit is. A name that no application has is already absent: ob says so and\nexits 0, so a script can run twice.",
+          "examples": "  # Remove one application\n  ob runtime remove tasks",
+          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, or something could not be removed\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "name",
+              "required": true,
+              "repeated": false,
+              "help": "The application's name, as ob runtime list shows it"
+            }
+          ],
+          "flags": [],
           "children": null
         }
       ]

@@ -9,6 +9,8 @@ Commands that read a document take it as <obi>:
   an origin     https://api.example.com (a path of / or none, and no
                 query or fragment), looked up at
                 /.well-known/openbindings (HTTP Discovery)
+  app:<name>    an application registered with this ob (a preview:
+                ob runtime --help); write ./app:x for a file of that name
 
 Commands that change a document take a path, or - to read standard input
 and write the result to standard output. To keep a copy of a published
@@ -64,8 +66,8 @@ and shown, and what needs its references says so and stops.
 
 Stored context lives in the OS keychain where there is one, otherwise in
 files under ob's per-user config directory, readable only by you. That
-directory holds all of ob's per-user state (context and delegate
-registrations): %APPDATA%\ob on Windows; elsewhere, macOS included,
+directory holds all of ob's per-user state (context, delegates and
+applications): %APPDATA%\ob on Windows; elsewhere, macOS included,
 $XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
 OB_CONFIG_DIR points ob at another directory for all of it, kept there
 as plain files.

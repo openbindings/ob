@@ -636,6 +636,7 @@ pub(super) fn after_add(
         text: plan.doc.as_bytes().into(),
         validation,
         within: None,
+        saved: None,
     };
     let doc = plan.doc.clone();
     let Pulling { mut rows, plan, .. } = pulling(
@@ -1579,6 +1580,7 @@ fn refused_result(
         text,
         validation: after,
         within: None,
+        saved: None,
     };
     // In text a hint follows the finding it explains (STYLE S11). The
     // JSON error report carries these separately, even in quiet mode.

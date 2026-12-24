@@ -712,19 +712,7 @@ fn external(
         text::visible(uri),
         text::at(&origin.pointer)
     );
-    // A document read from a URL is bundled through standard input into a
-    // file of the user's own (choice 64).
-    let hint = if obi::is_url(&side.argument) {
-        format!(
-            "ob show {} -F json | ob bundle - > <file> embeds it",
-            text::shell(&side.argument)
-        )
-    } else {
-        format!(
-            "ob bundle {} embeds it",
-            validate::operand(&side.argument, side.placeholder)
-        )
-    };
+    let hint = validate::embedding_command(&side.argument, side.placeholder, "it");
     Some((cause, hint))
 }
 

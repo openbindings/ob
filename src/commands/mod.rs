@@ -2,6 +2,7 @@
 // the pages; this module holds the helpers they call and assembles the root.
 mod documents;
 mod help;
+mod runtime;
 mod service;
 mod sources;
 
@@ -83,6 +84,7 @@ pub(crate) fn root() -> Command {
         .into_iter()
         .chain(sources::commands())
         .chain(service::commands())
+        .chain(runtime::commands())
         .collect();
     commands.push(completion());
     let help = Command::new("help")

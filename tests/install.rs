@@ -361,6 +361,50 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     );
 }
 
+/// A registration a newer ob wrote is skipped with no advice to remove it,
+/// whatever else it holds, and its bytes stay; the others are listed and
+/// added as ever, and removing it by its ID still does.
+#[test]
+fn a_registration_a_newer_ob_wrote_is_left_alone() {
+    let s = Install::new();
+    let first = s.add(&callable(job_contract::pull()), "pull");
+    let newer = s.add(&callable(job_contract::pull()), "pull");
+    let record =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{newer}.obi"));
+    let written = fs::read_to_string(&record).unwrap();
+    let (head, body) = written.split_once('\n').unwrap();
+    assert_eq!(head, r#"{"version":1,"jobs":["pull"],"preferences":{}}"#);
+    let later = r#"{"version":2,"jobs":["pull"],"preferences":{},"owner":"x"}"#;
+    let mut document: Value = serde_json::from_str(body).unwrap();
+    document["openbindings"] = "0.3.0".into();
+    for bytes in [
+        format!("{later}\n{body}"),
+        format!("{later}\nnot a document this ob knows"),
+        // One whose settings gave a newer ob nothing to raise the version for.
+        format!("{head}\n{document}"),
+    ] {
+        fs::write(&record, &bytes).unwrap();
+        let listed = s.call(&["delegate", "list", "-F", "json"], 0);
+        let rows: Value = serde_json::from_slice(&listed.stdout).unwrap();
+        assert_eq!(rows["delegates"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["delegates"][0]["id"], json!(first));
+        assert_eq!(
+            text(&listed.stderr),
+            format!(
+                "warning: skipped registration {newer}: {} was written by a newer ob\nhint: use the ob that wrote it, or update this one\n",
+                record.display()
+            )
+        );
+        let added = s.add(&callable(job_contract::pull()), "pull");
+        s.call(&["delegate", "remove", &added], 0);
+        assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+    }
+    s.call(&["delegate", "remove", &newer], 0);
+    assert!(!record.exists());
+}
+
 /// Each delegate ob kind could not ask carries in JSON what the line about
 /// it says: message, ob's sentence with the relayed words, and code, where
 /// the failure has one; in the listing's unasked, and on each candidate
@@ -4613,6 +4657,8 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     assert_eq!(
         files,
         [
+            "application-list.json",
+            "application.json",
             "bundle.json",
             "command-error.json",
             "common.json",

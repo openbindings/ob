@@ -425,7 +425,7 @@ struct Merge<'a> {
 }
 pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(args, "obi");
-    if obi::is_url(path) {
+    if obi::read_only(path) {
         // A usage error ends with the syntax hint (STYLE S4).
         return Err(trouble(
             "the document to change must be a path or -\nhint: ob merge --help shows the syntax",
@@ -1201,7 +1201,7 @@ impl Merge<'_> {
     /// is quoted for the shell, and a document read from standard input,
     /// which cannot be read again, is its placeholder.
     fn take_source(&self, key: &str, other_differences: bool) -> String {
-        let (file, save) = if self.from.argument == "-" || obi::is_url(&self.from.argument) {
+        let (file, save) = if self.from.argument == "-" || obi::read_only(&self.from.argument) {
             ("<file>", "save the donor to a file, ")
         } else {
             (self.from.argument.as_str(), "")
@@ -1414,6 +1414,7 @@ fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocume
         text: doc.as_bytes().into(),
         validation,
         within: None,
+        saved: None,
     };
     // Both documents conform, so any rule the result does not meet is one
     // the merge broke: the guard's sentence (STYLE S4), without a code.

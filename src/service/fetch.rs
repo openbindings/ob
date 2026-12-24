@@ -57,6 +57,7 @@ pub(super) async fn load(
     obi::Versioned {
         text: served.bytes,
         validation: served.validation,
+        saved: None,
     }
     .loaded(name)
     .map_err(Error::from)
