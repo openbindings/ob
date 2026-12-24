@@ -362,8 +362,8 @@ impl Passage {
             _ => return None,
         }
         let checked = self.credentials(stored);
-        let choices: BTreeMap<_, _> = (stored.chosen.iter())
-            .filter_map(|(was, _)| Some((was.clone(), self.now(was)?.to_owned())))
+        let choices: BTreeMap<_, _> = (stored.chosen.keys())
+            .filter_map(|was| Some((was.clone(), self.now(was)?.to_owned())))
             .collect();
         if self.fate == Fate::Same
             && checked.iter().all(|one| one.not.is_none())

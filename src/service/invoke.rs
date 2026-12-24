@@ -2705,7 +2705,7 @@ impl Held {
         self.withdrawn = true;
         let place = login.map(|login| format!("/{}", challenge::token(login)));
         let without = |context: &Context| context::without(context, place.as_slice()).ok();
-        self.values = without(effective);
+        self.values = Some(effective).and_then(without);
         self.source_choice = self.source_choice.as_ref().and_then(without);
     }
     /// An attempt is about to carry `context`.
