@@ -1322,3 +1322,21 @@ fn a_completion_script_describes_an_option_as_its_page_does() {
     }
     assert!(zsh.contains("'::part -- An operation'\\''s key or alias, or <map>/<key>:'"));
 }
+
+/// The README describes the JSONata evaluator this build contains, so its
+/// links name the adapter revision this build pins.
+#[test]
+fn the_readme_links_to_the_pinned_adapter() {
+    let manifest = include_str!("../Cargo.toml");
+    let pinned = (manifest.lines())
+        .find(|line| line.starts_with("openbindings-openapi = "))
+        .and_then(|line| line.split_once("rev = \"")?.1.split_once('"'))
+        .unwrap()
+        .0;
+    let linked: Vec<_> = include_str!("../README.md")
+        .split("github.com/openbindings/openapi/blob/")
+        .skip(1)
+        .map(|link| link.split_once('/').unwrap().0)
+        .collect();
+    assert_eq!(linked, [pinned; 3]);
+}
