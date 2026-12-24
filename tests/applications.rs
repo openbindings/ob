@@ -1987,7 +1987,7 @@ fn a_restore_without_the_id_takes_no_sign_in() {
     let aside = work.path("config/applications/documents.damaged-1");
     assert!(
         restored.err.contains(&format!(
-            "warning: kept the damaged file as {}. Other commands",
+            "warning: kept the damaged file as {}. {UNCLEAR}. Other commands",
             aside.display()
         )),
         "{restored:?}"
