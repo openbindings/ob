@@ -2536,9 +2536,6 @@ async fn records_elsewhere(key: store::Key) -> Result<OtherRecords> {
         for record in found {
             match context::freshness(&record, &mut documents) {
                 context::Freshness::Current { .. } => current.push(record),
-                // What is stored for a registration is never another's, also
-                // once it is gone.
-                context::Freshness::Stale if applications::is_application(&record.document) => {}
                 context::Freshness::Stale => moved.push(record),
                 _ => {}
             }

@@ -598,6 +598,50 @@ fn a_change_waits_a_while_for_another() {
     work.run(&["runtime", "remove", "tasks"], 0);
 }
 
+/// A file that was moved can take its sign-in along, since ob offers that. A
+/// registered interface shares none with a file, in neither direction, whether
+/// or not what the sign-in was stored for is still there: ob says how to give
+/// it one of its own.
+#[test]
+fn a_registration_and_a_file_offer_each_other_no_sign_in() {
+    let work = Work::new();
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let text = document(NOWHERE);
+    for file in ["first.obi", "second.obi", "third.obi"] {
+        work.file(file, &text);
+    }
+    for name in ["acme", "other"] {
+        work.run(&["runtime", "register", name, "first.obi"], 0);
+    }
+    let called = |document: &str| {
+        for more in [&["--no-input"][..], &["--no-input", "--preflight"]] {
+            let call = [&["invoke", document, "secret"][..], more].concat();
+            let said = work.run(&call, 3).err;
+            assert!(!said.contains("stored for"), "{said}");
+            let own = format!("ob context set {document} api -");
+            assert!(said.contains(&own), "{said}");
+        }
+    };
+    work.run(&["context", "set", "first.obi", "api", "@key.json"], 0);
+    called("app:acme");
+    fs::remove_file(work.path("first.obi")).unwrap();
+    called("app:acme");
+    // Between files it is as it was.
+    let moved = work.run(&["invoke", "second.obi", "secret", "--no-input"], 3);
+    let offer = "context is stored for source api of first.obi, which no longer has this entry";
+    assert!(moved.err.contains(offer), "{moved:?}");
+
+    let left = work.stored()[0].0.clone();
+    work.run(&["context", "remove", &left, "api"], 0);
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    called("third.obi");
+    called("app:other");
+    fs::remove_file(work.record("acme")).unwrap();
+    called("third.obi");
+    called("app:other");
+}
+
 /// Only when every registration was read is one known to be gone. While ob
 /// cannot read one, a sign-in it cannot place is not called abandoned, and
 /// ob gives no advice to remove it and offers it to no other document.

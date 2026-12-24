@@ -1811,12 +1811,19 @@ impl Store {
     }
     /// The keys of the records stored for `key`'s source and entry under
     /// another document: where its context was kept before the document
-    /// was moved or copied (Decision panel 2026-12-02, item 55).
+    /// was moved or copied (Decision panel 2026-12-02, item 55). What is
+    /// stored for a registered interface is that registration's alone, also
+    /// once it is gone, and a registration gets nothing stored elsewhere.
     pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
+        let registered = |key: &Key| applications::is_application(&key.document);
+        if registered(key) {
+            return Ok(vec![]);
+        }
         let (found, _) = self.scan(None, |record, _, _, _, _| Ok(record))?;
         Ok((found.into_iter())
             .filter(|record| {
                 record.document != key.document
+                    && !registered(record)
                     && record.source == key.source
                     && key.entry.is_some()
                     && record.entry == key.entry
