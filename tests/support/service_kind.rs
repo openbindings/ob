@@ -65,6 +65,7 @@ pub(super) fn registry() -> Registry {
                     explanation
                 }))
                 .with_choices(&["security", "server"])
+                .with_login_choice("security")
                 .with_choice_display(|_, value| Some(value.to_owned()))
                 .with_replaced(std::rc::Rc::new(reelected));
         }

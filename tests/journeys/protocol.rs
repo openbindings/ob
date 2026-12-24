@@ -2187,23 +2187,19 @@ fn extra_input_members_do_not_override_constant_parameters() {
         "2"
     );
     // Invocation passes the value to the kind. Its member map still owns
-    // both constants and has no place to put the caller's overrides.
-    for (input, pointer) in [
-        (r#"{"x-api-version":"9"}"#, "/x-api-version"),
-        (r#"{"Stamp":"typo"}"#, "/Stamp"),
+    // both constants and does not take the caller's overrides.
+    for input in [
+        r#"{"x-api-version":"9"}"#,
+        r#"{"X-Api-Version":"9"}"#,
+        r#"{"Stamp":"typo"}"#,
+        "{}",
     ] {
-        call(&j, "read", &["--input", input], 3).says(&[
-            "input-member-unplaced",
-            "OA31-044",
-            pointer,
-            "ERR_REFUSED",
-        ]);
+        host.expect(
+            Wire::new("GET", "/items?Stamp=v1", "*/*").field("x-api-version", "2"),
+            Reply::new(204, ""),
+        );
+        call(&j, "read", &["--input", input], 0);
     }
-    host.expect(
-        Wire::new("GET", "/items?Stamp=v1", "*/*").field("x-api-version", "2"),
-        Reply::new(204, ""),
-    );
-    call(&j, "read", &["--input", "{}"], 0);
     j.finish();
 }
 

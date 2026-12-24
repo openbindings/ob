@@ -531,7 +531,10 @@ fn matching_proposals_do_not_settle_record_conflicts() {
     legacy["sources"]["api"]["x-ob-pull"] = json!({"kept":{"items.api":"legacy"}});
     s.put_json("doc", &legacy);
     let text = pull(&["--check"]).code(1).stdout;
-    assert!(text.contains("requires at least 2 items"), "{text}");
+    assert!(
+        text.contains("writing it would widen the authored output"),
+        "{text}"
+    );
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),
         "{text}"
@@ -564,11 +567,14 @@ fn an_unassessed_record_conflict_remains_visible() {
     let entry = &first["sources"][0]["report"]["existing"][0];
     assert_eq!(
         entry["reasonCode"],
-        "openbindings.openapi.sequence-record-output-conflict"
+        "openbindings.openapi.sequence-record-output-indeterminate"
     );
     let kept = s.json("doc");
     let text = pull(&["--check"]).code(4).stdout;
-    assert!(text.contains("requires at least 2 items"), "{text}");
+    assert!(
+        text.contains("writing it would widen the authored output"),
+        "{text}"
+    );
     assert!(!text.contains("saved observation"));
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),

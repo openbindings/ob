@@ -23796,7 +23796,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -24011,7 +24011,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -24226,7 +24226,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -24441,7 +24441,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -24656,7 +24656,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -24871,7 +24871,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 The bundled JSON Schema draft-07, 2019-09 and 2020-12 meta-schemas are the JSON Schema Specification
 Authors' work under the BSD 3-Clause License or the Academic Free License 3.0;
@@ -25483,7 +25483,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -25698,7 +25698,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -68422,7 +68422,7 @@ openbindings/sdk at 78724aedca8d0dc104aa3be6254b4a225b7e9b58.
 Imported path identities and extraction changes are recorded in PROVENANCE.md.
 
 This project depends on the OpenBindings SDK interface contracts and exact JSON/schema
-implementation at 66da8938172255bffb37c5f169bd85c0f2575b9c and on the independent
+implementation at 31ed9fed1fcfdfab761f01da6520a06fc789cef8 and on the independent
 Apache-2.0 openapi-client at 6dbfbefa816c5db663c002e3f34b4215fc3e3f58. It supplies no copy of the SDK itself.
 The SDK's private packages carry their own license and notice files, and the
 schema copies its schema crate embeds retain their upstream license; these
@@ -68653,7 +68653,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -68875,7 +68875,7 @@ openbindings/sdk at 78724aedca8d0dc104aa3be6254b4a225b7e9b58.
 Imported path identities and extraction changes are recorded in PROVENANCE.md.
 
 This project depends on the OpenBindings SDK interface contracts and exact JSON/schema
-implementation at 66da8938172255bffb37c5f169bd85c0f2575b9c and on the independent
+implementation at 31ed9fed1fcfdfab761f01da6520a06fc789cef8 and on the independent
 Apache-2.0 openapi-client at 6dbfbefa816c5db663c002e3f34b4215fc3e3f58. It supplies no copy of the SDK itself.
 The SDK's private packages carry their own license and notice files, and the
 schema copies its schema crate embeds retain their upstream license; these
@@ -69106,7 +69106,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -69321,7 +69321,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision 7f9d9b6980325d4ad90e7696ff857af7a2d15cf2.
+Applies OpenBindings draft revision fb14d9f6d3464ad6b910a1fa493f456f8f3298ad.
 Public package behavior is bounded by the declared core or companion scope.
 
 

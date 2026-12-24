@@ -415,7 +415,7 @@ fn event_stream_emits_only_dispatched_events() {
     host.expect(get(), reply());
     assert_eq!(
         call(&j, "firings", &[], 0).out,
-        "[{\"data\":\"a\"}]\n[{\"data\":\"b\"}]\n"
+        "{\"data\":\"a\"}\n{\"data\":\"b\"}\n"
     );
     host.expect(get(), reply());
     let framed = call(&j, "firings", &["--frames"], 0);
@@ -429,7 +429,7 @@ fn event_stream_emits_only_dispatched_events() {
         .filter(|f| f["kind"] == "output")
         .map(|f| &f["value"])
         .collect();
-    assert_eq!(values, [&json!([{"data":"a"}]), &json!([{"data":"b"}])]);
+    assert_eq!(values, [&json!({"data":"a"}), &json!({"data":"b"})]);
     assert_eq!(frames.last().unwrap()["kind"], "complete");
     j.finish();
 }

@@ -16,9 +16,10 @@ ob source add tasks.obi.json records --from api.json
 
 For a successful 2xx response in a sequence media type, r4 gives one output value per record, as each record arrives. Sequence media types are NDJSON, JSON Lines and JSON text sequences, `+json-seq` types included.
 
-- Each record's body value is a one-element array holding that record. Unmapped output and an identity mapping give that same shape, even when the record is itself an array.
+- The value is the record itself. It is an array only when the record is one. Unmapped output and an identity mapping give the record unchanged.
 - A binding's `output` mapping runs once per record. For records `{"n":2}` and `{"n":5}`, `"output": "$sum(n)"` gives `2` then `5`.
 - An `output` mapping can suppress a record by giving no value for it.
+- In an `output` member map, `"*"` places the members of a record that is an object. Any other record fails the call.
 - An empty sequence gives no value.
 
 A complete `application/json` array is one value. The `failure` mapping, in either form (map or JSONata), sees the complete representation of a non-2xx response.
@@ -27,11 +28,11 @@ A complete `application/json` array is one value. The `failure` mapping, in eith
 
 ## Combining records yourself
 
-ob has no switch or option that combines records into one value. If you want one result for the whole response, combine the printed values yourself. With the records above and a binding with no `output` mapping, each printed value is a one-element array, and this prints `7`.
+ob has no switch or option that combines records into one value. If you want one result for the whole response, combine the printed values yourself. With the records above and a binding with no `output` mapping, each printed value is a record, and this prints `7`.
 
 ```sh
 ob invoke tasks.obi.json listRecords > records.jsonl &&
-  jq -s 'map(.[0].n) | add' records.jsonl
+  jq -s 'map(.n) | add' records.jsonl
 ```
 
 The `&&` runs `jq` only after a successful call. A call that ends with an error can leave some values in the file.

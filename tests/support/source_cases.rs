@@ -1169,7 +1169,7 @@ fn a_check_that_reads_no_source_says_it_checked_nothing() {
 fn legacy_data_cannot_clear_an_unassessed_delegated_observation() {
     let s = Session::new();
     let entry = json!({"binding":"b","status":"unassessed","reasonCode":"delegate.mapping",
-        "message":"Mapping not assessed.","notices":[{"code":"openbindings.openapi.sequence-record-output-conflict",
+        "message":"Mapping not assessed.","notices":[{"code":"openbindings.openapi.sequence-record-output-indeterminate",
             "message":"Review the reported difference."}]});
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[entry]}),

@@ -37,7 +37,7 @@ and is not kept.
   fetched from a URL, ob shows the program, its words and its input and asks,
   and `--yes` allows it. `--preflight` shows what would run. This works on
   macOS and Linux. See `ob help programs`.
-- `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
+- `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
@@ -70,9 +70,10 @@ and is not kept.
   their values as text.
 - API-key parameters take their value from input or saved context. In `invoke`,
   ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
-- `ob validate --kinds` warns of declared input members that an OpenAPI
-  binding's member map does not use. A binding may use a part of the input, so
-  the warning fails nothing, and pull and invocation take such a binding.
+- `ob validate --kinds` warns of declared input members that the member map of
+  an OpenAPI or command-line binding does not use. A binding may use a part of
+  the input, so the warning fails nothing. Pull and invocation take such a
+  binding, and a call ignores the members it does not use.
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid
@@ -673,6 +674,15 @@ and is not kept.
 - Invoke and preflight refuse a stored security choice the operation does
   not offer. They set aside one stored for the whole source, and invoke
   says so, including in JSON.
+- A pull that could not read every place under an OpenAPI description's
+  `paths` no longer counts as complete, so `--prune` keeps the bindings of the
+  operations it may have missed and says which place to correct.
+- In a mapping expression, `$$` is the whole input for an empty array too. An
+  OpenAPI `output` expression that reads an event can call `$json(text)`.
+- When the document of a login's scheme is missing, a call asks which login to
+  use, for every OpenAPI 3 edition, also where only one can be used. It was
+  refused.
+- Input that ends in an error cancels the call. Only its proper end finishes it.
 - Holding a credential does not choose between logins. Where an operation
   offers several and nobody chose, ob asks, or stops with the challenge
   (exit 3). The error names each login and whether ob has its credential,

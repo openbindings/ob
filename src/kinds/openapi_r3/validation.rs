@@ -35,12 +35,11 @@ pub fn invocation_problem_message(problem: &BindingProblem) -> std::borrow::Cow<
     }
 }
 
-// A security choice is still open or a local limit prevented assessment.
-// Both leave the binding eligible for selection. Neither predicts readiness
-// or grants permission to send the request through an alternative binding.
+// A local limit prevented assessment. The binding stays eligible for selection,
+// which neither predicts readiness nor grants permission to send the request
+// through an alternative binding.
 fn retain_for_selection(refusal: &openbindings_openapi::Refusal) -> bool {
-    refusal.code() == "security-selection-required"
-        || refusal.remedy().kind() == "implementationLimit"
+    refusal.remedy().kind() == "implementationLimit"
 }
 
 // A refusal whose remedy is the binding's `media`. No base URL a caller

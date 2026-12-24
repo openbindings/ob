@@ -427,6 +427,7 @@ pub struct Provider {
     replaced: Option<Replaced>,
     narrowed: Option<Narrowed>,
     choices: &'static [&'static str],
+    login_choice: Option<&'static str>,
     unaccepted_choice: Option<UnacceptedChoice>,
     show_choice: Option<PublicChoice>,
     stored_challenge: Option<StoredChallenge>,
@@ -572,6 +573,7 @@ impl Provider {
             show_choice: None,
             stored_challenge: None,
             protect_choice: None,
+            login_choice: None,
             stored_entries: None,
             context_warnings: None,
             context_summary_group: None,
@@ -995,6 +997,21 @@ impl Provider {
     /// elects nothing per call.
     pub fn choices(&self) -> &'static [&'static str] {
         self.choices
+    }
+
+    /// Attach the one of [Provider::with_choices] that says which login a
+    /// call uses. Only a person, the call or a stored choice makes it, even
+    /// where the kind offers one login: it may know of another that it
+    /// cannot offer.
+    #[must_use]
+    pub fn with_login_choice(mut self, member: &'static str) -> Self {
+        self.login_choice = Some(member);
+        self
+    }
+
+    /// The member [Provider::with_login_choice] attached.
+    pub fn login_choice(&self) -> Option<&'static str> {
+        self.login_choice
     }
 
     /// Attach the kind's safe display form for its declared choices.

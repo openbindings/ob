@@ -2595,6 +2595,13 @@ impl Held {
             (source, None) => Ok(source.clone()),
         }
     }
+    fn choices<'a>(&'a self, provider: &'a Provider) -> prompt::Choices<'a> {
+        prompt::Choices {
+            members: provider.choices(),
+            login: provider.login_choice(),
+            carried: self.carried.last(),
+        }
+    }
     /// What the call holds makes of the challenge unasked
     /// (panel-ob ruling 3): the one complete answer it and the schema make
     /// ([prompt::held]), unless an attempt carried exactly that already,
@@ -2607,7 +2614,8 @@ impl Held {
         explicit: bool,
     ) -> Unasked {
         let held = self.values.as_ref();
-        let Some(answer) = prompt::held(ch, held, binding.document(), provider.choices()) else {
+        let choices = self.choices(provider);
+        let Some(answer) = prompt::held(ch, held, binding.document(), choices) else {
             return Unasked::Lacking;
         };
         if self.carried(&answer.value) {
@@ -3769,7 +3777,7 @@ impl Call<'_> {
         let reused = held.values.as_ref().filter(|_| !given);
         let answer = async {
             let aliases = self.provider.credential_aliases();
-            let choices = self.provider.choices();
+            let choices = held.choices(self.provider);
             let (document, withheld) = (self.binding.document(), &held.withheld);
             let mut answer = prompt::acquire(
                 question, &from, document, reused, aliases, withheld, choices,
@@ -3821,7 +3829,9 @@ impl Call<'_> {
                         Some(_) => in_force.as_ref(),
                         None => self.stored_choice(),
                     };
-                    prompt::made(question, &choice, replaced)?
+                    let login = self.provider.login_choice();
+                    let login = login.filter(|_| answer.chose_login);
+                    prompt::made(question, &choice, replaced, login)?
                 }
                 None => None,
             };

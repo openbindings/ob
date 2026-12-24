@@ -6,6 +6,7 @@ use ob_usage::{Binding, Class, Refusal, document, read, second_input};
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };

@@ -208,31 +208,23 @@ fn a_changed_contract_then_a_check_replaces_nothing_authored() {
             "{edition}"
         );
 
-        // The contract now requires a value the service has no place for.
+        // The contract now requires a value the binding does not use. Whether the
+        // binding still does what the operation says is its author's to judge.
         let input = &mut doc["operations"]["fetchOrder"]["input"];
         input["properties"]["region"] = json!({"type": "string"});
         input["required"] = json!(["orderNumber", "region"]);
         j.file(DOC, doc.to_string());
-        let report = pull(&j, &["--check", "-Fjson"], 1).json();
+        let report = pull(&j, &["--check", "-Fjson"], 0).json();
         assert_eq!(
             statuses(&report),
-            [row("Order", "current"), row("byHand", "stale")],
+            [row("Order", "current"), row("byHand", "current")],
             "{edition}"
         );
-        let unusable = &report["sources"][0]["unusableBindings"];
-        assert_eq!(
-            unusable.as_array().unwrap().len(),
-            1,
-            "{edition} {unusable}"
-        );
-        assert_eq!(unusable[0]["entry"], "bindings/byHand");
-        assert_eq!(
-            unusable[0]["code"],
-            "openbindings.openapi.input-member-unplaced"
-        );
+        let text = report.to_string();
         assert!(
-            unusable[0]["message"].as_str().unwrap().contains("region"),
-            "{edition} {unusable}"
+            text.contains("openbindings.openapi.input-members-not-taken")
+                && text.contains("region"),
+            "{edition} {text}"
         );
         assert_eq!(j.obi(), doc, "a check writes nothing");
         // A plain pull offers what is new and still leaves the contract to its author.

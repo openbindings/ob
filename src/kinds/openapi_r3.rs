@@ -650,6 +650,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 explanation::explain(&explain, end, hints)
             }))
             .with_choices(&["security", "server"])
+            .with_login_choice("security")
             .with_unaccepted_choice(unaccepted_server)
             .with_choice_display(public_choice)
             .with_replaced(Rc::new(|source, was, now| {

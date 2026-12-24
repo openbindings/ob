@@ -93,7 +93,7 @@ does not find what you stored during the trial.
 
 ```console
 $ ob --version
-ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 7f9d9b6)
+ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)
 ```
 
 The rest of this page uses the practice service from [Getting
@@ -164,7 +164,7 @@ api   local.openapi-3.1.r3   read in full
 1 new binding of source api needs context according to preflight. Supply it with ob context set tasks.obi.json api -
 added 4 operations, 1 schema and 4 bindings
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 7f9d9b6)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision fb14d9f)
 ```
 
 If the description has been lost and the 0.1 document embeds it, it is under
@@ -174,7 +174,7 @@ read it from.
 Anything you wrote by hand in the 0.1 document has to be carried over by hand,
 in your editor. That includes your own operations, changed schemas,
 descriptions and transforms. The specification's [migration
-page](https://github.com/openbindings/spec/blob/7f9d9b6980325d4ad90e7696ff857af7a2d15cf2/MIGRATING-0.1-TO-0.2.md#from-01)
+page](https://github.com/openbindings/spec/blob/fb14d9f6d3464ad6b910a1fa493f456f8f3298ad/MIGRATING-0.1-TO-0.2.md#from-01)
 maps each 0.1 field to its 0.2 form.
 
 If you write a transform as a JSONata expression, `ob source pull --check` exits
@@ -244,7 +244,7 @@ $ jq '.operations.createTask.input |= .properties.payload |
 >   .bindings["createTask.api"].data.input = {"body": "*"}' tasks.obi.json > edited.json &&
 >   mv edited.json tasks.obi.json
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 7f9d9b6)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision fb14d9f)
 $ ob invoke tasks.obi.json createTask --input '{"title":"Oil the hinge"}'
 using binding createTask.api
 sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.

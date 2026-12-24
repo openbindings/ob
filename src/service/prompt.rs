@@ -242,17 +242,50 @@ pub(crate) fn disclosure(provider: &Provider, job: &str, source: &str, sentence:
         text::visible(sentence)
     )
 }
+/// What a kind lets a caller choose, and what the last attempt carried.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Choices<'a> {
+    /// [Provider::choices].
+    pub members: &'a [&'a str],
+    /// [Provider::login_choice].
+    pub login: Option<&'a str>,
+    pub carried: Option<&'a Context>,
+}
 /// The one complete answer to a challenge that what ob holds, `held`, and
 /// what the challenge's schema fixes make, none of it asked for: None when
 /// they make none, or more than one, between which ob does not choose. A
 /// value ob holds is used only where the schema accepts it, and the answer
 /// holds nothing the schema does not describe.
 ///
-/// `choices` names the members through which the kind elects among the
+/// `members` names those through which the kind elects among the
 /// operation's alternatives ([Provider::choices]). Where the challenge
 /// offers several, only a choice ob holds there settles which: holding what
-/// one of them needs, such as its credential, does not choose it.
+/// one of them needs, such as its credential, does not choose it. Nor is
+/// `login`, the choice of a login ([Provider::login_choice]), made by being
+/// the only one offered: the next attempt then carries what ob holds without
+/// a choice, and where `carried`, the last attempt's context, held that
+/// already, there is no answer.
 pub(crate) fn held(
+    challenge: &ContextChallenge,
+    held: Option<&Context>,
+    document: &ConformantDocument,
+    Choices {
+        members,
+        login,
+        carried,
+    }: Choices<'_>,
+) -> Option<Answer> {
+    let answer = complete(challenge, held, document, members)?;
+    let Some(rest) = unchosen(&answer, held, login) else {
+        return Some(answer);
+    };
+    (!within_context(carried, &rest)).then_some(Answer {
+        value: rest,
+        ..answer
+    })
+}
+/// The one complete answer that [held] weighs.
+fn complete(
     challenge: &ContextChallenge,
     held: Option<&Context>,
     document: &ConformantDocument,
@@ -270,9 +303,36 @@ pub(crate) fn held(
         _ => None,
     }
 }
+/// What `answer` gives beside `login`, where it makes that choice and nothing
+/// `held` does: a kind that offers one login may know of another that it
+/// cannot offer, such as one whose description is missing.
+fn unchosen(answer: &Answer, held: Option<&Context>, login: Option<&str>) -> Option<Context> {
+    let login = login?;
+    let made = |context: &Context| context.value().value().get(login).is_some();
+    if !made(&answer.value) || held.is_some_and(made) {
+        return None;
+    }
+    let place = format!("/{}", challenge::token(login));
+    context::without(&answer.value, &[place]).ok()
+}
+/// Whether `context` holds each value of `part`, at any depth.
+fn within_context(context: Option<&Context>, part: &Context) -> bool {
+    fn holds(held: Option<JsonRef<'_>>, part: JsonRef<'_>) -> bool {
+        match (part.members(), held) {
+            (Some(mut members), held) => members.all(|member| {
+                let name = member.name.as_str();
+                holds(name.and_then(|name| held?.get(&name)), member.value)
+            }),
+            (None, Some(held)) => held.to_owned().semantic_eq(&part.to_owned()) == Some(true),
+            (None, None) => false,
+        }
+    }
+    let held = context.map(|c| c.value().value().view());
+    holds(held, part.value().value().view())
+}
 /// The answer that carries on with the credential `access`, just renewed at
-/// `place`: the one [held] gives, or else the only complete one that holds
-/// it, since the call already used that credential's alternative.
+/// `place`: the one [complete] gives, or else the only complete one that
+/// holds it, since the call already used that credential's alternative.
 pub(crate) fn renewed(
     challenge: &ContextChallenge,
     supplied: &Context,
@@ -285,7 +345,7 @@ pub(crate) fn renewed(
         let value = answer.value.value().value().at(place);
         value.and_then(|v| v.as_str()).as_deref() == Some(access)
     };
-    if let Some(answer) = held(challenge, Some(supplied), document, choices) {
+    if let Some(answer) = complete(challenge, Some(supplied), document, choices) {
         return carries(&answer).then_some(answer.value);
     }
     let schema = challenge.schema();
@@ -364,11 +424,13 @@ pub(super) fn unoffered(
 /// The members of `choice`, what an answer chose, that a person chose or
 /// gave, such as a base URL, or that replace a choice made before,
 /// `replaced`: one the challenge fixes without an alternative is the
-/// kind's, and storing it would make a choice of it.
+/// kind's, and storing it would make a choice of it. `login` is one a
+/// person was asked to make all the same ([Answer::chose_login]).
 pub(super) fn made(
     challenge: &ContextChallenge,
     choice: &Context,
     replaced: Option<&Context>,
+    login: Option<&str>,
 ) -> Result<Option<Context>> {
     let members = context::members(choice);
     let names: Vec<_> = members.iter().map(|(name, _)| name.as_str()).collect();
@@ -384,6 +446,7 @@ pub(super) fn made(
         .filter(|(name, value)| {
             let before = replaced.and_then(|c| c.value().value().get(name));
             !open.contains(&name.as_str())
+                && login != Some(name.as_str())
                 && settled(name)
                 && before.is_none_or(|before| {
                     before.to_owned().semantic_eq(&(*value).to_owned()) == Some(true)
@@ -459,8 +522,10 @@ fn empty(shown: &str, again: &mut bool) -> Result<()> {
 /// members as [challenge::aliases] reads them, so it is asked for once
 /// ([Provider::credential_aliases]). `withheld`: the places the call set
 /// aside of what it held, as JSON Pointers ([Walk::alias_groups]).
-/// `choices`: the members a person chooses where the challenge offers
+/// `members`: those a person chooses where the challenge offers
 /// several alternatives, whatever ob holds for one of them ([held]).
+/// `login`: the one of them a person chooses even where it offers one, once
+/// `carried`, the last attempt's context, held all else ([held]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
@@ -468,9 +533,33 @@ pub(crate) async fn acquire(
     held: Option<&Context>,
     aliases: bool,
     withheld: &[String],
-    choices: &[&str],
+    Choices {
+        members: choices,
+        login,
+        carried,
+    }: Choices<'_>,
 ) -> Result<Answer> {
     let schema = challenge.schema();
+    if let Some(login) = login
+        && let Some(mut answer) = complete(challenge, held, document, choices)
+        && unchosen(&answer, held, Some(login)).is_some_and(|rest| within_context(carried, &rest))
+    {
+        let shown = match schema.value().get("title").and_then(JsonRef::as_str) {
+            Some(title) => title.into_owned(),
+            None => (answer.value.value().value().get(login))
+                .map(|value| value.text().into_owned())
+                .unwrap_or_default(),
+        };
+        let question = format!(
+            "  only this one can be used: {}. Use it? [y/N] ",
+            text::visible(&shown)
+        );
+        if !confirm(&question, false, CONTEXT_HINT).await? {
+            return Err(unanswered(login));
+        }
+        (answer.acquired, answer.chose_login) = (true, true);
+        return Ok(answer);
+    }
     let open = open_choices(schema.value().view(), choices);
     let walk = Walk::new(&schema, held, document, from)
         .asking(&open)
@@ -481,6 +570,7 @@ pub(crate) async fn acquire(
         value: context::parse(asked.text.as_bytes())?,
         open: asked.open,
         acquired: asked.acquired,
+        chose_login: false,
         acquired_renewals: asked.acquired_renewals,
     })
 }
@@ -496,6 +586,8 @@ pub(crate) struct Answer {
     /// Whether a person gave any of it, by typing it, choosing it from a
     /// menu or signing in for it, so there is something new to store.
     pub acquired: bool,
+    /// Whether a person chose the only login the challenge offers.
+    pub chose_login: bool,
     pub(super) acquired_renewals: store::AcquiredRenewals,
 }
 /// What was answered for one place in the context: its JSON text, the
@@ -515,6 +607,7 @@ impl Asked {
             value: context::parse(self.text.as_bytes()).ok()?,
             open: self.open.clone(),
             acquired: false,
+            chose_login: false,
             acquired_renewals: Default::default(),
         })
     }

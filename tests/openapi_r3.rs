@@ -592,7 +592,15 @@ fn incomplete_security_requires_a_choice_without_selecting_another_binding() {
     work.file("doc", doc.to_string());
     let args = ["invoke", "doc", "read", "--no-input", "--preflight"];
     let call = |file, code| work.run(&[&args[..], &["--context", file]].concat(), code);
-    assert!(notes(&call("@held.json", 3)).contains("security-selection-required"));
+    let open = call("@held.json", 3);
+    for said in [
+        "CONTEXT_REQUIRED",
+        "The document of one security scheme is not supplied",
+        "possible logins: local (has a credential), other (no credential), no login",
+        "nothing was sent, because having a credential does not choose the login",
+    ] {
+        assert!(notes(&open).contains(said), "{}", notes(&open));
+    }
     call("@selected.json", 0);
     doc["sources"]["api"]["data"]["document"]["paths"]["/backup"] =
         json!({"get":{"security":[],"responses":{"204":{"description":"Done"}}}});
@@ -619,6 +627,71 @@ fn incomplete_security_requires_a_choice_without_selecting_another_binding() {
     let answer: Value = serde_json::from_slice(&work.run(&ordered, 0).stdout).unwrap();
     assert_eq!(answer["binding"], "read.http");
     assert!(answer["challenge"].is_null());
+}
+
+/// Where the description of one login is missing, the only other one is not
+/// chosen by being the only one: a person, the call or a stored choice says so.
+#[test]
+fn the_only_usable_login_is_not_chosen_for_the_caller() {
+    let origin = "https://api.example";
+    for (login, held, line) in [
+        (
+            "local",
+            json!({"local":"test-token"}),
+            "local (has a credential)",
+        ),
+        ("", json!({}), ""),
+    ] {
+        let work = Work::new();
+        let mut doc = incomplete_security(origin);
+        let requirement = match login {
+            "" => json!({}),
+            name => json!({(name):[]}),
+        };
+        doc["sources"]["api"]["data"]["document"]["security"] = json!([
+            {"auth.json#/components/securitySchemes/external":[]}, requirement
+        ]);
+        work.file("doc", doc.to_string());
+        let mut context = json!({"credentials":{(origin):held}});
+        work.file("held.json", context.to_string());
+        work.run(&["context", "set", "doc", "api", "@held.json"], 0);
+        let call = ["invoke", "doc", "read", "--preflight"];
+        let open = work.run(&[&call[..], &["--no-input"]].concat(), 3);
+        for said in ["CONTEXT_REQUIRED", "is not supplied", line] {
+            assert!(notes(&open).contains(said), "{}", notes(&open));
+        }
+        // A person who takes no part in the choice makes none.
+        let question = "Use it? [y/N]";
+        let left = work.terminal(&call, &[(question, "")], 3);
+        assert!(!notes(&left).contains("test-token"), "{}", notes(&left));
+        // One who chooses it can store the choice for this operation.
+        work.terminal(&call, &[(question, "y"), ("3) do not store", "2")], 0);
+        work.run(&[&call[..], &["--no-input"]].concat(), 0);
+        // Choosing the server first chooses no login either.
+        work.run(&["context", "remove", "doc", "api"], 0);
+        work.run(&["context", "set", "doc", "api", "@held.json"], 0);
+        doc["sources"]["api"]["data"]["document"]["servers"] =
+            json!([{"url":origin},{"url":"https://other.example"}]);
+        work.file("servers", doc.to_string());
+        work.run(&["context", "set", "servers", "api", "@held.json"], 0);
+        work.terminal(
+            &["invoke", "servers", "read", "--preflight"],
+            &[("> ", "1"), ("3) do not store", "3"), (question, "")],
+            3,
+        );
+        // The call's own context chooses it too.
+        context["security"] = match login {
+            "" => json!([]),
+            name => json!([name]),
+        };
+        work.file("chosen.json", context.to_string());
+        work.run(&["context", "remove", "doc", "api"], 0);
+        work.run(&[&call[..], &["--no-input"]].concat(), 3);
+        work.run(
+            &[&call[..], &["--no-input", "--context", "@chosen.json"]].concat(),
+            0,
+        );
+    }
 }
 
 #[test]
@@ -2245,8 +2318,10 @@ fn an_input_schema_too_large_or_unreadable_to_compare_says_nothing() {
     }
 }
 
+/// A map takes its own part of an object and leaves the rest. Only an input
+/// that is no object has nothing for it to take.
 #[test]
-fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
+fn a_member_map_leaves_extra_input_that_the_operation_accepts() {
     let work = Work::new();
     let mut doc = document(
         KIND_31,
@@ -2255,12 +2330,13 @@ fn a_member_map_refuses_extra_input_that_the_operation_accepts() {
     );
     doc["operations"]["read"]["input"] = json!({"type":"object"});
     work.file("call.obi.json", doc.to_string());
-    let refused = work.run(&[INVOKE, &["--input", r#"{"extra":12}"#]].concat(), 3);
-    for fragment in [
-        "input-member-unplaced",
-        "no slot for the input member \"extra\"",
-        "correct /extra",
-    ] {
+    let preflight = [INVOKE, &["--preflight"]].concat();
+    work.run(
+        &[&preflight[..], &["--input", r#"{"extra":12}"#]].concat(),
+        0,
+    );
+    let refused = work.run(&[INVOKE, &["--input", "12"]].concat(), 3);
+    for fragment in ["input-not-object", "OA31-044"] {
         assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
     }
 }
@@ -2275,20 +2351,37 @@ fn forbidden_ordinary_headers_explain_the_openapi_rule() {
     let mut doc = document(
         KIND_31,
         json!({"document":api("3.1.0", "http://127.0.0.1:19950", json!({"/read":{"get":read}}))}),
-        json!({"path":"/read", "method":"get", "input":{}}),
+        json!({"path":"/read", "method":"get"}),
     );
     for schema in [
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
     ] {
         doc["operations"]["read"]["input"] = schema;
+        // Without a map, the input names each parameter and its place.
+        let binding = &mut doc["bindings"]["read.http"]["data"];
+        binding.as_object_mut().unwrap().remove("input");
         work.file("call.obi.json", doc.to_string());
         for name in headers {
-            let value = json!({(name):"caller-value"}).to_string();
+            let value = json!({"header":{(name):"caller-value"}}).to_string();
             let refused = work.run(&[INVOKE, &["--input", &value]].concat(), 3);
             for fragment in [name, "OpenAPI ignores", "OA31-032"] {
                 assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
             }
+        }
+        // A map that does not use a member of that name sends no such header.
+        doc["bindings"]["read.http"]["data"]["input"] = json!({});
+        work.file("call.obi.json", doc.to_string());
+        for name in headers {
+            let value = json!({(name):"caller-value"}).to_string();
+            work.run(&[INVOKE, &["--input", &value, "--preflight"]].concat(), 0);
+        }
+        // A map that does use it is refused before any input.
+        doc["bindings"]["read.http"]["data"]["input"] = json!({"header":{"Accept":"Accept"}});
+        work.file("call.obi.json", doc.to_string());
+        let refused = work.run(&[INVOKE, &["--input", r#"{"Accept":"x"}"#]].concat(), 2);
+        for fragment in ["Accept", "OpenAPI ignores", "OA31-032"] {
+            assert!(notes(&refused).contains(fragment), "{}", notes(&refused));
         }
     }
 }
@@ -5979,8 +6072,6 @@ fn a_swagger_body_outside_the_content_type_enum_is_unsent_and_its_omission_sent(
 const NATIVE_NOTE: &str = "writeNote.author";
 /// The author's binding of the POST that maps the `Content-Type` header.
 const MAPPED_NOTE: &str = "tagNote.author";
-/// The refusal of an input member an input map places nowhere.
-const UNPLACED: &str = "openbindings.openapi.input-member-unplaced";
 
 /// The author's own bindings of the POST in NOTES_DOC: NATIVE_NOTE with no
 /// input map, and MAPPED_NOTE placing its contentType member in the
@@ -6111,9 +6202,8 @@ fn a_swagger_pull_offers_no_content_type_header_and_checks_keep_an_authored_one(
 /// its case or value: in the native request, or through the author's map,
 /// including a mapped null, empty array or empty object. Through the pulled
 /// binding it is refused as a native header if pull wrote no map; if pull
-/// wrote one, a `Content-Type` member it maps nowhere is no header data but
-/// is refused unsent as an unplaced member (OA31-044), not as a reserved
-/// header. After each refusal, an ordinary
+/// wrote one, a `Content-Type` member it maps nowhere is no header data, and
+/// the call goes out without it (OA31-044). After each refusal, an ordinary
 /// omission through the pulled binding is the next request, a POST with no
 /// Content-Type and no body, as is one through the native binding.
 #[test]
@@ -6181,32 +6271,15 @@ fn a_swagger_content_type_header_on_an_omitted_body_is_refused_unsent() {
         let input = input.to_string();
         let output = call(binding, input.as_str());
         notes_refused_unsent(&output, binding, &input);
-        // A reserved header, not a member left unplaced.
-        let said = notes(&output);
-        let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
-        assert_ne!(
-            report["diagnostic"]["reason"], UNPLACED,
-            "{binding} {input}: {said}"
-        );
         server.empty();
         omitted(key.as_str());
         server.empty();
     }
-    // A member the pulled map places nowhere is no header data, and the map
-    // refuses it as unplaced before any request, whatever the operation's
-    // input schema accepts.
+    // A member the pulled map places nowhere is no header data. It is never
+    // sent, and the call goes out as it does without it.
     if pulled_map {
         let input = json!({"Content-Type":TAR}).to_string();
-        let output = call(key.as_str(), &input);
-        notes_refused_unsent(&output, key.as_str(), &input);
-        assert_eq!(output.status.code(), Some(3), "{input}: {}", notes(&output));
-        let said = notes(&output);
-        let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
-        assert_eq!(report["code"], "ERR_REFUSED", "{input}: {said}");
-        assert_eq!(report["diagnostic"]["reason"], UNPLACED, "{input}: {said}");
-        assert!(said.contains("OA31-044"), "{input}: {said}");
-        server.empty();
-        omitted(key.as_str());
+        omitted_with(key.as_str(), &input);
         server.empty();
     }
 }
@@ -6353,4 +6426,63 @@ fn an_interrupt_during_the_upload_reports_cancellation() {
     assert!(output.stdout.is_empty());
     let said = notes(&output);
     assert!(said.contains("cancelled by SIGINT"), "{said}");
+}
+
+/// Real prunes of documents whose `paths` holds something no kind reads as an operation.
+#[test]
+fn prune_keeps_bindings_while_a_place_under_paths_was_not_read() {
+    let get = |id: &str| json!({"operationId":id, "responses":{"204":{"description":"Done"}}});
+    let healthy = json!({"/health":{"get":get("health")}, "/pots":{"get":get("readPot")}});
+    for (kind, version) in [
+        (KIND_20, "2.0"),
+        (KIND_30, "3.0.4"),
+        (KIND_31, "3.1.1"),
+        (openbindings_openapi::KIND_32, "3.2.0"),
+    ] {
+        for (paths, code, said) in [
+            (
+                json!({"/health":healthy["/health"], "pots":healthy["/pots"]}),
+                3,
+                "/paths/pots",
+            ),
+            (json!({"$ref":"./paths.yml"}), 3, "/paths/$ref"),
+            (
+                json!({"/pots":{"GET":get("readPot")}}),
+                3,
+                "/paths/~1pots/GET",
+            ),
+            (json!({"/pots":{"$ref":"#/info"}}), 3, "/paths/~1pots/$ref"),
+            (Value::Null, 3, "/paths"),
+            (json!({"/health":healthy["/health"]}), 0, ""),
+            (json!({}), 0, ""),
+        ] {
+            let mut doc = renamed_pot("/", "");
+            doc["sources"]["api"]["kind"] = json!(kind);
+            let description = &mut doc["sources"]["api"]["data"]["document"];
+            if kind != KIND_20 {
+                *description = api(version, "https://pots.example.test", json!({}));
+            }
+            description["paths"] = paths.clone();
+            if paths.is_null() {
+                description.as_object_mut().unwrap().remove("paths");
+            }
+            let work = Work::new();
+            work.file("doc.obi", doc.to_string());
+            let prune = work.run(&["source", "pull", "doc.obi", "--prune"], code);
+            if code == 0 {
+                doc["bindings"] = json!({});
+                assert_eq!(written(&work, "doc.obi"), doc, "{kind} {paths}");
+                continue;
+            }
+            assert_eq!(work.read("doc.obi"), doc.to_string());
+            let notes = notes(&prune);
+            assert!(notes.contains("could not read every place"), "{notes}");
+            assert!(
+                notes.contains(&format!(
+                    "\nhint: correct the OpenAPI description at {said} "
+                )),
+                "{notes}"
+            );
+        }
+    }
 }

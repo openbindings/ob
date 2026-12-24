@@ -77,7 +77,7 @@ try:
             os.write(master, answer.encode() + (b"\n\x04" if paste else b"\n"))
     while True:
         if time.monotonic() >= deadline:
-            raise RuntimeError("terminal did not close")
+            raise RuntimeError(f"terminal did not close: {transcript.decode(errors='replace')}")
         data = read_some()
         if data is None:
             break

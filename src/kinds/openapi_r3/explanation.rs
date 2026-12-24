@@ -671,7 +671,9 @@ fn open_logins(
             Some(format!("{} ({state})", shown(&names)))
         })
         .collect();
-    if logins.len() < 2 {
+    // The only login offered is open too where its credential is held and
+    // the kind still asked before any request.
+    if logins.len() < 2 && (sent || !held) {
         return Vec::new();
     }
     let mut lines = vec![format!("possible logins: {}", logins.join(", "))];
@@ -752,8 +754,8 @@ fn challenge_reason(
     if selected.is_some() && offered == 0 {
         explanation.unoffered_choice = Some(("security", "unrecognized alternative".into()));
         "security-not-offered"
-    } else if satisfied > 0 && offered > 1 {
-        // Credentials for one of several do not choose it.
+    } else if satisfied > 0 && (offered > 1 || selected.is_none()) {
+        // Credentials for a login do not choose it.
         "security-choice"
     } else {
         let mut lines = Vec::new();
