@@ -362,8 +362,7 @@ fn declared_right(loss: &openbindings_source_pull::OmittedEntry) -> bool {
             | "request-charset-unsendable"
             | "request-representation-excluded"
             | "form-body-non-object"
-            | "form-header-unusable"
-            | "form-part-unsendable",
+            | "form-header-unusable",
             _,
         ) => true,
         _ => false,

@@ -2437,8 +2437,6 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
     let digest = json!({"security":[{"digest":[]}]});
     let login = json!({"security":[{"basic":[]}]});
     let host_header = json!({"parameters":[{"name":"Host", "in":"header", "required":true, "schema":{"type":"string"}}]});
-    let encoded = json!({"requestBody":{"required":true, "content":{"multipart/form-data":{
-        "schema":{"type":"object", "required":["file"], "properties":{"file":{"type":"string", "contentEncoding":"base64"}}}}}}});
     for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.1")] {
         for (id, method, fault, status, kept) in [
             // The author may have renamed the operation, so its name rules nothing out.
@@ -2452,12 +2450,7 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
             ("read", "post", &digest, "excluded", false),
             ("read", "post", &host_header, "excluded", false),
             ("read", "trace", &login, "excluded", false),
-            ("read", "post", &encoded, "excluded", false),
         ] {
-            // Only 3.1 gives `contentEncoding` a meaning.
-            if std::ptr::eq(fault, &encoded) && kind == KIND_30 {
-                continue;
-            }
             let work = Work::new();
             let mut moved = json!({"operationId":id, "responses":{"204":{"description":"Done"}}});
             for (field, value) in fault.as_object().unwrap() {
