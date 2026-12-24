@@ -2806,7 +2806,8 @@ fn an_update_keeps_only_what_was_checked() {
         not("one", "http://127.0.0.1:7", "calls go to other servers now"),
         "  signs in at a place it did not: \"https://b.test/token\", for the source \"api\"\n"
             .into(),
-        "  calls \"reveal\" with the login \"two\" that you chose\n".into(),
+        // Its key stays behind, as is said above.
+        "  calls \"reveal\" with the login \"two\" that you chose; that login needs a new key\n".into(),
         "  the kept login is \"one\", but the new description offers \"sign\" or \"two\"; a call stops until you choose again: \"open\"\n".into(),
     ] {
         assert!(review.contains(&part), "{part}: {review}");
@@ -2873,9 +2874,9 @@ fn an_update_says_what_a_program_runs_now() {
         "the sign-in for the source \"cli\" stays in use, with the environment that you chose\n";
     assert!(said.contains(stays), "{said}");
     // It is for the program that it was given for, and for no other.
-    let said = review(tool("rm", ""));
-    let runs = "now runs \"rm list\", and not \"notes list\" (ob acme notes)\n";
-    let not = "the sign-in for the source \"cli\" is not used: ob cannot tell whether it would go where it did, and nowhere else\n";
+    let said = review(tool("other-notes", ""));
+    let runs = "now runs \"other-notes list\", and not \"notes list\" (ob acme notes)\n";
+    let not = "the sign-in for the source \"cli\", with the environment that you chose, is not used: ob cannot tell whether it would go where it did, and nowhere else\n";
     assert!(said.contains(runs) && said.contains(not), "{said}");
     accept(&work, "acme", "new.obi");
     assert_eq!(work.stored()[0].1, json!(true));
@@ -3670,7 +3671,10 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
     let choice = json!({"server": {"variables": {"p": p}}});
     let secret = json!({"credentials": {(chosen.clone()): {"user": "k-1"}}, "security": ["user"]});
     let stops = "; a call stops until you choose again: ";
-    let two = json!([template(&[&p, &other])[0], {"url": default}]);
+    let first = &template(&[&p, &other])[0];
+    let mut deeper = first.clone();
+    deeper["url"] = json!("http://127.0.0.1:{p}/v2");
+    let (two, both) = (json!([first, {"url": default}]), json!([first, deeper]));
     let unused = json!([{"url": default, "variables": {"p": {"default": other}}}]);
     for of_operation in [false, true] {
         for (servers, says) in [
@@ -3687,10 +3691,12 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
                     "{kept}but the new description has no server variable \"p\"{stops}"
                 )),
             ),
+            // The choice still leads to one server, the same as before.
+            (two.clone(), None),
             (
-                two.clone(),
+                both.clone(),
                 Some(format!(
-                    "{kept}and the new description has several servers to choose from{stops}"
+                    "{kept}and several servers of the new description take that{stops}"
                 )),
             ),
             (

@@ -722,6 +722,22 @@ fn open_logins(
     lines
 }
 
+/// What a person can choose in place of a login that is not offered, as the
+/// context has it. Empty where the challenge asks for something else.
+fn usable_logins(challenge: &ContextChallenge, mask: &MessageMask) -> Vec<String> {
+    let schema = challenge.schema();
+    let logins: Vec<_> = branches(schema.value().view())
+        .filter_map(|branch| {
+            let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
+            let none = if names.is_empty() { " (no login)" } else { "" };
+            let names = election_names(names.into_iter(), mask);
+            Some(format!("{{\"security\":{names}}}{none}"))
+        })
+        .collect();
+    let said = || format!("this call can take {}", crate::text::series(&logins, "or"));
+    (!logins.is_empty()).then(said).into_iter().collect()
+}
+
 /// The pinned adapter offers either a server or usable security sets. Its
 /// credential schemas key the required schemes by the elected origin.
 fn challenge_reason(
@@ -791,6 +807,7 @@ fn challenge_reason(
     }
     if selected.is_some() && offered == 0 {
         explanation.unoffered_choice = Some(("security", "its login names are not shown".into()));
+        explanation.open_choice = usable_logins(challenge, mask);
         "security-not-offered"
     } else if satisfied > 0 && (offered > 1 || selected.is_none()) {
         // Credentials for a login do not choose it.

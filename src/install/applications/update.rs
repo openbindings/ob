@@ -791,7 +791,8 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
     let source = text::excerpt(&sign_in.source);
     let which = which(sign_in);
     let words = (sign_in.stored.as_ref()).and_then(|stored| stored.held.as_ref());
-    let needs = |held: &Held| match sign_in.lacks_one(held) {
+    // A new key helps only where a call takes that login.
+    let needs = |held: &Held| match !sign_in.idle && sign_in.lacks_one(held) {
         true => "; that login needs a new key",
         false => "",
     };
@@ -1230,6 +1231,11 @@ mod tests {
                 list.unwrap().ends_with("; that login needs a new key"),
                 needs
             );
+            // No new key helps where no call takes that login.
+            found.idle = true;
+            let kept =
+                format!("{WHICH} is kept, {end}, and no call uses it until you choose again");
+            assert_eq!(sign_in(&found)[0], kept);
         }
     }
 

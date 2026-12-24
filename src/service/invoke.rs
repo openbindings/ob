@@ -1680,7 +1680,7 @@ async fn execute(
                     if let Some(error) = call.refused_choice(&held, ch, &explanation) {
                         return Err(error);
                     }
-                    if let Some((missing, effective)) =
+                    if let Some((missing, effective, others)) =
                         call.stored_challenge(ch, &mut held, control)
                     {
                         let Some(missing) = missing else {
@@ -1688,6 +1688,9 @@ async fn execute(
                             continue;
                         };
                         explanation = call.explain_challenge(&missing, Some(&effective));
+                        if explanation.open_choice.is_empty() {
+                            explanation.open_choice = others;
+                        }
                         context = Some(effective);
                         challenge = Some(missing);
                     }
@@ -1753,10 +1756,14 @@ async fn execute(
 
 /// Why ob does not answer a challenge from what it holds when that changes
 /// the value the caller gave at `place`.
-fn changes(place: &str) -> String {
+fn changes(place: &str, why: &kinds::Explanation) -> String {
+    let label = (why.unoffered_choice.as_ref())
+        .filter(|(member, _)| *member == place)
+        .map(|(_, label)| format!(": {}", text::visible(label)));
     format!(
-        "the context gives a {} the binding does not accept, and ob does not choose another in its place",
-        text::visible(place)
+        "the context gives a {} the binding does not accept, and ob does not choose another in its place{}",
+        text::visible(place),
+        label.unwrap_or_default()
     )
 }
 /// The refusal of --input arguments that hold no JSON value. An empty file or
@@ -3144,7 +3151,8 @@ impl Call<'_> {
                 }
                 return Err(error);
             }
-            if let Some((missing, effective)) = challenge
+            let mut others = vec![];
+            if let Some((missing, effective, usable)) = challenge
                 .as_ref()
                 .and_then(|ch| self.stored_challenge(ch, held, control))
             {
@@ -3152,7 +3160,7 @@ impl Call<'_> {
                 if missing.is_none() {
                     continue;
                 }
-                challenge = missing;
+                (challenge, others) = (missing, usable);
             }
             let mut unchosen = None;
             if let Some(ch) = &challenge
@@ -3168,11 +3176,15 @@ impl Call<'_> {
                             Some(held.answered(ch, answer, self.provider.login_choice())?)
                         }
                         Unasked::Changes(place) => {
-                            unchosen = Some(changes(&place));
+                            let why = self.explain_challenge(ch, context.as_ref());
+                            unchosen = Some(changes(&place, &why));
                             None
                         }
                         _ if self.opts.may_ask() => {
-                            let why = self.explain_challenge(ch, context.as_ref());
+                            let mut why = self.explain_challenge(ch, context.as_ref());
+                            if why.open_choice.is_empty() {
+                                why.open_choice.append(&mut others);
+                            }
                             Some(
                                 self.acquire(ch, context.as_ref(), &why, held)
                                     .await
@@ -3220,7 +3232,10 @@ impl Call<'_> {
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
                     err.report.text_details = why.text_details;
-                    err.report.text_details.extend(why.open_choice);
+                    err.report.text_details.extend(match why.open_choice {
+                        open if open.is_empty() => others,
+                        open => open,
+                    });
                     err.report
                         .text_details
                         .extend(self.opts.context_note(why.context_note.as_ref()).cloned());
@@ -3318,6 +3333,7 @@ impl Call<'_> {
         error.report.challenge = error.frame.data.clone();
         error.report.context_rejected = true;
         error.report.diagnostic = why.diagnostic.clone();
+        error.report.text_details = why.open_choice.clone();
         Some(error)
     }
 
@@ -3360,20 +3376,22 @@ impl Call<'_> {
     }
 
     /// Where the operation does not offer the login stored for the whole
-    /// source: the challenge that remains without that choice, if any, and
-    /// what the call then holds. The choice is no part of either.
+    /// source: the challenge that remains without that choice, if any, what the
+    /// call then holds, and in words which logins it can take instead. The
+    /// choice is no part of the first two.
     fn stored_challenge(
         &self,
         ch: &ContextChallenge,
         held: &mut Held,
         control: &CancellationToken,
-    ) -> Option<(Option<ContextChallenge>, Context)> {
+    ) -> Option<(Option<ContextChallenge>, Context, Vec<String>)> {
         let login = self.provider.login_choice();
         let values = held.by_source_choice(login)?;
         let set_aside = self
             .provider
             .stored_challenge(&self.binding, ch, values, control)?;
-        if let Some((member, label)) = &self.explain_challenge(ch, Some(values)).unoffered_choice {
+        let why = self.explain_challenge(ch, Some(values));
+        if let Some((member, label)) = &why.unoffered_choice {
             self.say_change(format!(
                 "the {member} choice stored for source {} ({}) was not used, because this operation does not offer it",
                 text::visible(&self.binding.source_key()),
@@ -3381,7 +3399,7 @@ impl Call<'_> {
             ));
         }
         held.set_aside(&set_aside.1, login);
-        Some(set_aside)
+        Some((set_aside.0, set_aside.1, why.open_choice))
     }
     fn explain_challenge(
         &self,
@@ -3772,7 +3790,7 @@ impl Call<'_> {
         }
         let (given, choice) = match unasked {
             Unasked::Changes(place) if withdrawn && login == Some(&*place) => {
-                (false, Some(changes(&place)))
+                (false, Some(changes(&place, explanation)))
             }
             Unasked::Next(answer) => {
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
@@ -3783,12 +3801,12 @@ impl Call<'_> {
                     return Err(missing(rejected, false, None));
                 }
                 let mut err = missing(rejected, true, None);
-                err.details.insert(0, changes(&place));
+                err.details.insert(0, changes(&place, explanation));
                 return Err(err);
             }
             Unasked::Given => (true, None),
             Unasked::Choose(_) if explanation.anonymous_rejected => (false, None),
-            Unasked::Choose(place) => (false, Some(changes(place))),
+            Unasked::Choose(place) => (false, Some(changes(place, explanation))),
             Unasked::Lacking => (false, None),
         };
         let refused = refused || given || choice.is_some();

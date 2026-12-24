@@ -2779,14 +2779,54 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
         j.file("given.json", given.to_string());
         for offered in [&either, &json!([{}])] {
             pull(offered);
-            call(&j, "open", &["--context", "@given.json"], 3);
+            let stopped = call(&j, "open", &["--context", "@given.json"], 3);
+            stopped.says(&["in its place: [\"user\"]", "given.json"]);
+            says_what_it_can_take(&stopped, offered);
             assert!(!host.has_received(), "{edition} {offered}");
         }
+        // One for this operation stops it too, also where no login is needed.
+        // What it says is enough to go on.
+        let own = |login: &Value| {
+            let own = ["context", "set", DOC, "kiln", "--operation", "open", "-"];
+            j.input(&own, Some(&json!({"security":login}).to_string()), 0);
+        };
+        for offered in [&either, &json!([{}]), &json!([{"admin":[]}])] {
+            pull(offered);
+            store(&one, &host.url, &["user"]);
+            own(&one);
+            for options in [&[][..], &["--preflight"]] {
+                let stopped = call(&j, "open", options, 3);
+                stopped.says(&[
+                    "choice for this operation ([\"user\"])",
+                    "--operation open -",
+                ]);
+                says_what_it_can_take(&stopped, offered);
+            }
+            assert!(!host.has_received(), "{edition} {offered}");
+        }
+        pull(&either);
+        store(&one, &host.url, &["user"]);
+        own(&json!([]));
+        host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+        call(&j, "open", &[], 0);
+        j.run(
+            &["context", "remove", DOC, "kiln", "--operation", "open"],
+            0,
+        );
+        // The only login offered is named too where one for the source is set aside.
+        pull(&json!([{"admin":[]}]));
+        store(&one, &host.url, &["user"]);
+        for options in [&[][..], &["--preflight"]] {
+            let stopped = call(&j, "open", options, 3);
+            says_what_it_can_take(&stopped, &json!([{"admin":[]}]));
+        }
+        assert!(!host.has_received(), "{edition}");
         // Without a login: nothing is stored for another one, or there is none.
-        for (offered, names) in [
-            (&either, &["user"][..]),
-            (&json!([{}]), &["user", "admin"]),
-            (&json!([]), &["user", "admin"]),
+        for (offered, names, refused) in [
+            (&either, &["user"][..], 3),
+            // There is no login to ask for, so the answer of the service stands.
+            (&json!([{}]), &["user", "admin"], 1),
+            (&json!([]), &["user", "admin"], 1),
         ] {
             pull(offered);
             store(&one, &host.url, names);
@@ -2795,7 +2835,7 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
             assert_eq!(sent.err.matches(note).count(), 1, "{}", sent.err);
             // Where the service wants one, that chooses none either.
             host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(401, ""));
-            let refused = j.run(&["invoke", DOC, "open", "--no-input"], 3);
+            let refused = j.run(&["invoke", DOC, "open", "--no-input"], refused);
             assert!(!refused.err.contains(admin), "{}", refused.err);
         }
         #[cfg(unix)]
@@ -2816,6 +2856,18 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
             call(&j, "both", &[], 0);
         }
         j.finish();
+    }
+}
+
+/// The text, and not only the JSON, names each login that a call can take.
+fn says_what_it_can_take(stopped: &Report, offered: &Value) {
+    let line = (stopped.err.lines()).find(|line| line.contains("this call can take "));
+    let line = line.unwrap_or_else(|| panic!("{}", stopped.err));
+    for login in offered.as_array().unwrap() {
+        let names: Vec<_> = login.as_object().unwrap().keys().collect();
+        let said = json!({"security":names}).to_string();
+        assert!(line.contains(&said), "{said}: {line}");
+        assert!(!names.is_empty() || line.contains("(no login)"), "{line}");
     }
 }
 

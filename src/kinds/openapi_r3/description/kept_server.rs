@@ -256,7 +256,7 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
 enum Filled {
     /// It goes to the server that they lead to.
     Goes,
-    /// There are several servers, so a person chooses one.
+    /// Several servers take them, so a person chooses one.
     Asks,
     /// No server takes them.
     Refused,
@@ -270,8 +270,9 @@ fn filled(servers: &[ServerDescription], chosen: &[(String, String)]) -> Filled 
     let Some(first) = servers.iter().find(takes) else {
         return Filled::Refused;
     };
+    // Where only one of several takes them, the choice leads to that one.
     let is_used = |(name, _): &(String, String)| first.url.contains(&format!("{{{name}}}"));
-    match servers.iter().any(|server| server.url != first.url) {
+    match (servers.iter().filter(takes)).any(|server| server.url != first.url) {
         true => Filled::Asks,
         false if chosen.iter().all(is_used) => Filled::Goes,
         false => Filled::Unused,
@@ -308,7 +309,7 @@ fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<N
     let now: Vec<_> = now.iter().flatten().collect();
     let ends = match found {
         Filled::Goes => return None,
-        Filled::Asks => "and the new description has several servers to choose from".to_owned(),
+        Filled::Asks => "and several servers of the new description take that".to_owned(),
         Filled::Unused => "but the server of the new description does not use all of that".into(),
         Filled::Refused => {
             let taken = |(name, value): &&(String, String)| {

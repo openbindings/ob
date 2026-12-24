@@ -1358,7 +1358,8 @@ mod tests {
             [("addTask", false), ("tasks", true), ("never", false)]
         );
         let keep = review.passages["api"].keep(&stored).unwrap();
-        assert_eq!(keep.places, ["/key", "/login"]);
+        // The source is the same, so all that it holds stays.
+        assert_eq!(keep.places, [""]);
         let choices = BTreeMap::from([("listTasks".into(), "tasks".into())]);
         assert_eq!(keep.choices, choices);
         // Its own login is the one that it uses, and others use the source's.
