@@ -607,7 +607,9 @@ fn a_paused_program_has_not_ended() {
 fn what_has_a_group_of_its_own_outlives_the_stop() {
     test(|| async {
         let folder = Folder::new();
-        let script = "set -m; sleep 20 & echo $! > noted; echo $$ > starts; exec yes";
+        // Not `set -m`: without a terminal, dash leaves its jobs in its group.
+        let script = r#"perl -e 'setpgrp; open(F, ">noted"); print F "$$\n"; close F; exec "sleep", "20"' &
+            until [ -s noted ]; do sleep 0.01; done; echo $$ > starts; exec yes"#;
         let result = sh(
             &folder,
             script,
