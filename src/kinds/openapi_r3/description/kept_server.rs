@@ -92,7 +92,7 @@ type Servers = (OpenApi, Option<reqwest::Url>);
 
 /// Fill supplied variables once. A variable left in the path does not
 /// prevent an absolute authority from identifying the credential origin.
-fn kept_url(server: JsonRef<'_>) -> Option<String> {
+pub(super) fn kept_url(server: JsonRef<'_>) -> Option<String> {
     if let Some(base) = server.get("baseUrl") {
         return Some(reqwest::Url::parse(&base.as_str()?).ok()?.to_string());
     }

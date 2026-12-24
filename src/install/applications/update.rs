@@ -22,7 +22,6 @@ use crate::{
 use clap::ArgMatches;
 use openbindings::ConformantDocument;
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     time::SystemTime,
 };
@@ -60,7 +59,12 @@ impl Update {
     /// says, which also depends on what is stored and on the programs here.
     fn digest(&self) -> String {
         let (saved, new) = (&self.saved.registration, &self.registration);
-        let said: Vec<_> = self.lines.iter().map(|lines| &lines.all).collect();
+        let said = |lines: &Lines| -> Vec<_> {
+            let said = lines.all.iter();
+            said.map(|line| (line.text.clone(), line.signs_in))
+                .collect()
+        };
+        let said: Vec<_> = self.lines.iter().map(said).collect();
         let facts = (
             (&saved.id, &saved.digest, &saved.origin),
             &self.saved.exposures,
@@ -84,39 +88,66 @@ impl Update {
             .collect()
     }
     fn shown(&self) -> Vec<String> {
-        (self.lines.iter())
-            .flat_map(|lines| lines.shown().into_owned())
-            .collect()
+        (self.lines.iter()).flat_map(Lines::shown).collect()
     }
 }
 
+/// A line of a review, whole. It is shown up to a length.
+struct Line {
+    text: String,
+    /// Whether it is of an operation whose calls can use a stored sign-in,
+    /// which the line then says at its end.
+    signs_in: bool,
+}
+impl Line {
+    fn of(named: &Named, text: String) -> Self {
+        let signs_in = named.signed_in;
+        Self { text, signs_in }
+    }
+    fn shown(&self) -> String {
+        let mut shown = text::short_line(&self.text).into_owned();
+        if self.signs_in {
+            shown.push_str(". It can use a sign-in you gave");
+        }
+        shown
+    }
+}
+impl From<String> for Line {
+    fn from(text: String) -> Self {
+        let signs_in = false;
+        Self { text, signs_in }
+    }
+}
 /// The lines of a review that say one kind of thing.
 struct Lines {
     /// What they are of, after a number of them.
     of: &'static str,
     /// Whether all are shown, since each is for a person to decide.
     whole: bool,
-    all: Vec<String>,
+    all: Vec<Line>,
 }
 impl Lines {
-    fn some(of: &'static str, all: Vec<String>) -> Self {
-        let whole = false;
+    fn some(of: &'static str, all: impl IntoIterator<Item = impl Into<Line>>) -> Self {
+        let (whole, all) = (false, all.into_iter().map(Into::into).collect());
         Self { of, whole, all }
     }
-    fn each(of: &'static str, all: Vec<String>) -> Self {
+    fn each(of: &'static str, all: impl IntoIterator<Item = impl Into<Line>>) -> Self {
         let whole = true;
-        Self { of, whole, all }
+        Self {
+            whole,
+            ..Self::some(of, all)
+        }
     }
     /// All of what a person decides, and the first of the others with a count
     /// of the rest.
-    fn shown(&self) -> Cow<'_, [String]> {
+    fn shown(&self) -> Vec<String> {
+        let all: Vec<_> = self.all.iter().map(Line::shown).collect();
         if self.whole {
-            return Cow::Borrowed(&self.all);
+            return all;
         }
-        output::capped(&self.all, |left| {
+        let shown = output::capped(&all, |left| {
             let rest = &self.all[self.all.len() - left..];
-            let signing = rest.iter().filter(|line| line.ends_with(SIGNS_IN)).count();
-            let signing = match signing {
+            let signing = match rest.iter().filter(|line| line.signs_in).count() {
                 0 => String::new(),
                 some => format!(
                     ", {} of which can use a sign-in you gave",
@@ -124,14 +155,20 @@ impl Lines {
                 ),
             };
             format!("and {} more {}{signing}", text::grouped(left), self.of)
-        })
+        });
+        shown.into_owned()
     }
 }
-/// Names in a sentence, or the first of many and how many more there are.
-fn some(names: &[String], conjunction: &str) -> String {
-    match output::shown_items(names) {
-        (all, 0) => text::series(all, conjunction),
-        (first, more) => format!("{} and {} more", first.join(", "), text::grouped(more)),
+/// Names in a sentence with `last` before the last one, or the first of many
+/// and how many more there are.
+fn some(names: &[String], last: &str) -> String {
+    let (first, more) = output::shown_items(names);
+    match first.split_last() {
+        Some((end, start)) if more == 0 && !start.is_empty() => {
+            format!("{}{last}{end}", start.join(", "))
+        }
+        _ if more == 0 => first.concat(),
+        _ => format!("{} and {} more", first.join(", "), text::grouped(more)),
     }
 }
 
@@ -346,9 +383,9 @@ fn compared(saved: Facts, old: ConformantDocument, new: &New) -> Update {
     let same = (review.sign_ins.iter()).all(|sign_in| sign_in.fate == Fate::Same);
     let sign_ins = if same { review.sign_ins.len() } else { 0 };
     if lines.iter().map(|lines| lines.all.len()).sum::<usize>() == sign_ins {
-        (lines[0].all).push("it says the same in other bytes".into());
+        (lines[0].all).push("it says the same in other bytes".to_owned().into());
     }
-    let kind_data = new.kind_data.clone().into_iter().collect();
+    let kind_data = new.kind_data.clone();
     lines.push(Lines::some("lines about the data of its kinds", kind_data));
     Update {
         saved,
@@ -393,80 +430,55 @@ fn operation(named: &Named) -> String {
     format!("{key} ({})", commands(&named.commands))
 }
 fn commands(names: &[String]) -> String {
-    let names: Vec<_> = (names.iter())
-        .map(|name| text::cut(name).into_owned())
-        .collect();
-    let (first, more) = output::shown_items(&names);
-    let first = first.join(", ");
-    match more {
-        0 => first,
-        more => format!("{first} and {} more", text::grouped(more)),
-    }
-}
-const SIGNS_IN: &str = ". It can use a sign-in you gave";
-fn signing(named: &Named) -> &'static str {
-    match named.signed_in {
-        true => SIGNS_IN,
-        false => "",
-    }
+    let names: Vec<_> = names.iter().map(|name| text::cut(name)).collect();
+    some(&names, ", ")
 }
 
 /// The review in words, with what matters most first.
 fn told(review: &Review) -> Vec<Lines> {
-    let moved = (review.moved.iter())
-        .map(|moved| {
-            let was = text::excerpt(&moved.was);
-            let is = text::excerpt(&moved.is.operation);
-            let signing = signing(&moved.is);
-            match &moved.is.commands[..] {
-                [] => format!("a name of {was} now means {is}, another operation{signing}"),
-                names => format!("{} now calls {is}, and not {was}{signing}", commands(names)),
-            }
-        })
-        .collect();
-    let followed = (review.followed.iter())
-        .map(|followed| {
-            format!(
-                "{} follows {}, which is {} now",
-                text::cut(&followed.command),
-                text::excerpt(&followed.was),
-                text::excerpt(&followed.is)
-            )
-        })
-        .collect();
-    let without = (review.without.iter())
-        .map(|command| {
-            format!(
-                "{} stays and leads to nothing, since {} is gone",
-                text::cut(&command.name),
-                text::excerpt(&command.operation)
-            )
-        })
-        .collect();
-    let added = (review.added.iter())
-        .map(|added| format!("adds {}{}", operation(added), signing(added)))
-        .collect();
-    let gone = (review.gone.iter())
-        .map(|gone| format!("no longer has {}", operation(gone)))
-        .collect();
-    let unavailable = (review.unavailable.iter())
-        .map(|one| {
-            let before = match one.before {
-                true => ", which it could before",
-                false => "",
-            };
-            let why = text::cut(&one.why);
-            format!("ob cannot call {}{before}: {why}", operation(&one.is))
-        })
-        .collect();
+    let moved = review.moved.iter().map(|moved| {
+        let was = text::excerpt(&moved.was);
+        let is = text::excerpt(&moved.is.operation);
+        let line = match &moved.is.commands[..] {
+            [] => format!("a name of {was} now means {is}, another operation"),
+            names => format!("{} now calls {is}, and not {was}", commands(names)),
+        };
+        Line::of(&moved.is, line)
+    });
+    let followed = review.followed.iter().map(|followed| {
+        format!(
+            "{} follows {}, which is {} now",
+            text::cut(&followed.command),
+            text::excerpt(&followed.was),
+            text::excerpt(&followed.is)
+        )
+    });
+    let without = review.without.iter().map(|command| {
+        format!(
+            "{} stays and leads to nothing, since {} is gone",
+            text::cut(&command.name),
+            text::excerpt(&command.operation)
+        )
+    });
+    let added =
+        (review.added.iter()).map(|added| Line::of(added, format!("adds {}", operation(added))));
+    let gone = (review.gone.iter()).map(|gone| format!("no longer has {}", operation(gone)));
+    let unavailable = review.unavailable.iter().map(|one| {
+        let before = match one.before {
+            true => ", which it could before",
+            false => "",
+        };
+        let why = text::visible(&one.why);
+        format!("ob cannot call {}{before}: {why}", operation(&one.is))
+    });
     // The name and the version are said where the document's own claims are.
     let parts: Vec<_> = (review.parts.iter())
         .filter(|part| !matches!(&***part, "name" | "version"))
         .map(|part| text::excerpt(part))
         .collect();
-    let parts = (!parts.is_empty()).then(|| format!("changes {}", some(&parts, "and")));
-    let destinations = review.destinations.iter().flat_map(destination).collect();
-    let sign_ins = review.sign_ins.iter().flat_map(sign_in).collect();
+    let parts = (!parts.is_empty()).then(|| format!("changes {}", some(&parts, " and ")));
+    let destinations = review.destinations.iter().flat_map(destination);
+    let sign_ins = review.sign_ins.iter().flat_map(sign_in);
     let (rebound, sources) = changed(&review.changed);
     vec![
         Lines::each("names that mean another operation now", moved),
@@ -479,23 +491,23 @@ fn told(review: &Review) -> Vec<Lines> {
         Lines::some("new operations", added),
         Lines::some("operations that are gone", gone),
         Lines::some("operations that ob cannot call", unavailable),
-        Lines::some("changed parts", parts.into_iter().collect()),
+        Lines::some("changed parts", parts),
     ]
 }
 
 /// Each operation with bindings of its own that differ, and then those that
 /// only use a source that does, by that source.
-fn changed(changed: &[Changed]) -> (Vec<String>, Vec<String>) {
+fn changed(changed: &[Changed]) -> (Vec<Line>, Vec<String>) {
     let mut lines = vec![];
     let mut using: BTreeMap<(bool, &str), Vec<String>> = BTreeMap::new();
     for changed in changed {
         for binding in &changed.bindings {
-            lines.push(format!(
-                "calls {} in another way: {}{}",
+            let line = format!(
+                "calls {} in another way: {}",
                 operation(&changed.is),
-                rebound(binding),
-                signing(&changed.is)
-            ));
+                rebound(binding)
+            );
+            lines.push(Line::of(&changed.is, line));
         }
         for source in &changed.sources {
             let using = using.entry((!changed.is.signed_in, source)).or_default();
@@ -506,7 +518,7 @@ fn changed(changed: &[Changed]) -> (Vec<String>, Vec<String>) {
         format!(
             "changes the source {}, which {} {}",
             text::excerpt(source),
-            some(&operations, "and"),
+            some(&operations, " and "),
             if operations.len() == 1 { "uses" } else { "use" },
         )
     });
@@ -522,7 +534,7 @@ fn rebound(binding: &Binding) -> String {
     let value = |of: &openbindings::JsonValue, member: &str| match of.get(member) {
         Some(value) => match value.as_str() {
             Some(text) => text::excerpt(&text),
-            None => text::cut(&value.text()).into_owned(),
+            None => text::cut(&value.text()),
         },
         None => "nothing".into(),
     };
@@ -563,7 +575,7 @@ fn destination(found: &Destinations) -> Vec<String> {
             ),
             Destination::SignIn(address) => format!(
                 "signs in at a place it did not: {}, for the source {source}",
-                text::excerpt(address)
+                text::address_excerpt(address)
             ),
         })
         .collect();
@@ -582,13 +594,21 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
         (_, Some(_)) => format!("the sign-in for the source {source}"),
         (_, None) => format!("a sign-in for the source {source}, if one is stored,"),
     };
-    let kept = || kept(sign_in);
+    let held = (sign_in.stored.as_ref()).and_then(|stored| stored.held.as_ref());
+    let chosen = held.map_or(&[][..], |held| &held.chosen);
+    let chosen = match chosen {
+        [] => String::new(),
+        chosen => format!(", with {}", text::series(chosen, "and")),
+    };
     let mut lines = vec![match sign_in.fate {
-        Fate::Same => format!("{which} stays as it is"),
-        Fate::Kept | Fate::Again => format!("{which} {}", kept()),
+        Fate::Same => format!("{which} stays as it is{chosen}"),
+        Fate::Kept | Fate::Again => format!("{which} {}", kept(sign_in, &chosen)),
         Fate::InAddress => format!(
-            "{which} is not used: it would be sent in an address, which services often keep, or ob cannot tell"
+            "{which} is not used: it would be sent in an address, which services often keep"
         ),
+        Fate::Untold => {
+            format!("{which} is not used: ob cannot tell whether it would be sent in an address")
+        }
         Fate::Unbound => format!(
             "{which} is not used: its kind does not say that a changed source cannot send it elsewhere"
         ),
@@ -600,52 +620,55 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
             let sends = format!(
                 "sends {} of the source {source} {}",
                 text::excerpt(&resent.credential),
-                text::cut(&resent.is)
+                resent.is
             );
             match &resent.was {
-                Some(was) => format!("{sends}, and not {}", text::cut(was)),
+                Some(was) => format!("{sends}, and not {was}"),
                 None => format!("{sends}, and did not send it"),
             }
         }));
     }
+    // An operation's own choice goes before the one for all of the source.
+    if let Some(stored) = sign_in.stored.as_ref().filter(|_| sign_in.fate.kept()) {
+        lines.extend(stored.chosen.iter().map(|(operation, chosen)| {
+            let chosen = text::series(chosen, "and");
+            format!("calls {} with {chosen}", text::excerpt(operation))
+        }));
+    }
     lines
 }
-/// What a sign-in that goes on is good for.
-fn kept(sign_in: &SignIn) -> String {
-    let all = |names: &BTreeSet<String>| {
-        let names: Vec<_> = names
-            .iter()
-            .map(|name| text::cut(name).into_owned())
-            .collect();
-        (some(&names, "and"), some(&names, "or"))
+/// What a sign-in that goes on is good for, with what was `chosen` for it.
+fn kept(sign_in: &SignIn, chosen: &str) -> String {
+    let each = |names: &BTreeSet<String>, show: fn(&str) -> String, last: &str| {
+        let names: Vec<_> = names.iter().map(|name| show(name)).collect();
+        some(&names, last)
     };
-    let quoted = |names: &BTreeSet<String>| {
-        let names: Vec<_> = names.iter().map(|name| text::excerpt(name)).collect();
-        (some(&names, "and"), some(&names, "or"))
-    };
+    let origins = |origins, last| each(origins, |origin| text::visible(origin).into_owned(), last);
+    let names = |names, last| each(names, text::excerpt, last);
     match &sign_in.usable {
         Usable::Used { but } => {
-            let mut said = String::from("stays in use");
-            if sign_in.stored.as_ref().is_some_and(|stored| stored.renews) {
-                said.push_str(", also to renew itself");
-            }
-            if !but.is_empty() {
-                said.push_str(&format!("; ob will ask for one for {}", all(but).0));
-            }
-            said
+            let renews = match &sign_in.stored {
+                Some(stored) if stored.renews => ", also to renew itself",
+                _ => "",
+            };
+            let asks = match but.is_empty() {
+                true => String::new(),
+                false => format!("; ob will ask for one for {}", origins(but, " and ")),
+            };
+            format!("stays in use{renews}{chosen}{asks}")
         }
         Usable::Elsewhere { held, asked } => format!(
-            "is kept for {} only; ob will ask for one for {}",
-            all(held).0,
-            all(asked).1
+            "is kept for {} only{chosen}; ob will ask for one for {}",
+            origins(held, " and "),
+            origins(asked, " or ")
         ),
         Usable::Named { held, asked } => format!(
-            "is kept as {} only; ob will ask for {}",
-            quoted(held).0,
-            quoted(asked).1
+            "is kept as {} only{chosen}; ob will ask for {}",
+            names(held, " and "),
+            names(asked, " or ")
         ),
-        Usable::Unneeded => "is kept, and no call uses it now".into(),
-        Usable::Untold => "is kept, for the places it was given for only".into(),
+        Usable::Unneeded => format!("is kept{chosen}, and no call uses it now"),
+        Usable::Untold => format!("is kept{chosen}, for the places it was given for only"),
     }
 }
 
@@ -666,7 +689,7 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
         Err(why) => {
             return vec![format!(
                 "ob cannot compare the inputs and outputs: {}",
-                text::cut(&why)
+                text::visible(&why)
             )];
         }
     };
@@ -681,13 +704,13 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
         .flat_map(|(key, lines)| {
             lines
                 .iter()
-                .map(move |line| format!("{}: {}", text::excerpt(key), text::cut(line)))
+                .map(move |line| format!("{}: {}", text::excerpt(key), text::visible(line)))
         })
         .collect();
     if !compatible.is_empty() {
         lines.push(format!(
             "describes {} in another way, and what worked still does",
-            some(&compatible, "and")
+            some(&compatible, " and ")
         ));
     }
     lines
@@ -697,6 +720,7 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
 mod tests {
     use super::*;
     use crate::install::applications::{exposure::Exposure, review::Stored};
+    use crate::kinds::Held;
     use serde_json::{Value, json};
 
     fn document(value: &Value) -> ConformantDocument {
@@ -750,16 +774,20 @@ mod tests {
         assert_ne!(digest, exposed.digest());
         // What the review says can depend on more than these.
         let mut said = of("1", &one, &two, file("/a"));
-        said.lines[0].all[0].push('.');
+        said.lines[0].all[0].text.push('.');
         assert_ne!(digest, said.digest());
     }
 
     /// Those that a person decides are all there, and their number is first.
     #[test]
     fn many_lines_of_one_kind_are_counted() {
-        let lines = |end: &str| (0..3_000).map(|at| format!("line {at}{end}")).collect();
-        let added = Lines::some("new operations", lines(SIGNS_IN));
-        let shown = added.shown();
+        let lines = || (0..3_000).map(|at| format!("line {at}"));
+        let signs_in = lines().map(|text| Line {
+            text,
+            signs_in: true,
+        });
+        let shown = Lines::some("new operations", signs_in).shown();
+        assert_eq!(shown[9], "line 9. It can use a sign-in you gave");
         let more = "and 2,990 more new operations, 2,990 of which can use a sign-in you gave";
         assert_eq!((shown.len(), &*shown[10]), (11, more));
         let eleven = Lines::some("x", vec![String::new(); 11]);
@@ -768,10 +796,68 @@ mod tests {
         let document = json!({"openbindings": "0.2.0", "operations": {}});
         let mut update = of("1", &document, &document, file("/b"));
         assert!(update.many("ob x").is_empty());
-        update.lines = vec![Lines::each("new destinations", lines(""))];
+        update.lines = vec![Lines::each("new destinations", lines())];
         assert_eq!(update.shown().len(), 3_000);
         let many = "3,000 new destinations: ob x --no-input shows them all, and changes nothing";
         assert_eq!(update.many("ob x"), [many]);
+    }
+
+    /// How long a line is is measured as it is shown, and what a call can do
+    /// is still there after a long one.
+    #[test]
+    fn a_long_line_is_cut() {
+        let name = text::excerpt(&"\u{202e}".repeat(3_000));
+        assert_eq!(name.len(), 2 + 120 + "... (3,000 characters)".len());
+        let line = Line {
+            text: "x".repeat(36_000),
+            signs_in: true,
+        };
+        let end = "x... (35,500 more characters). It can use a sign-in you gave";
+        assert!(line.shown().ends_with(end) && line.shown().len() < 600);
+        // The host of an address is there to read, also with other characters.
+        let host = format!("https://{}.test", "a".repeat(240));
+        assert_eq!(text::address_excerpt(&host), format!("\"{host}\""));
+    }
+
+    /// What a person chose is a part of what is shown, for the source and for
+    /// an operation.
+    #[test]
+    fn a_stored_choice_is_told() {
+        let held = Held {
+            chosen: vec!["the login \"admin\" that you chose".into()],
+            ..Held::default()
+        };
+        let user = vec!["the login \"user\" that you chose".into()];
+        let said = |fate, usable| {
+            let stored = Some(Stored {
+                held: Some(held.clone()),
+                chosen: BTreeMap::from([("list".into(), user.clone())]),
+                renews: false,
+            });
+            let (source, resent) = ("api".into(), vec![]);
+            sign_in(&SignIn {
+                source,
+                fate,
+                stored,
+                usable,
+                resent,
+            })
+        };
+        let which = "the sign-in for the source \"api\"";
+        let with = "with the login \"admin\" that you chose";
+        let list = "calls \"list\" with the login \"user\" that you chose";
+        let but = BTreeSet::from(["https://b".to_owned()]);
+        assert_eq!(
+            said(Fate::Kept, Usable::Used { but }),
+            [
+                &format!("{which} stays in use, {with}; ob will ask for one for https://b"),
+                list
+            ]
+        );
+        let same = said(Fate::Same, Usable::Untold);
+        assert_eq!(same, [&format!("{which} stays as it is, {with}"), list]);
+        let unused = said(Fate::InAddress, Usable::Untold);
+        assert!(unused.len() == 1 && !unused[0].contains("admin"));
     }
 
     /// Each sentence is true of what the next call does.
@@ -779,7 +865,10 @@ mod tests {
     fn a_kept_sign_in_is_told_as_it_is() {
         let set = |names: &[&str]| names.iter().map(|it| (*it).to_owned()).collect();
         let said = |fate, renews, usable| {
-            let stored = Some(Stored { held: None, renews });
+            let stored = Some(Stored {
+                renews,
+                ..Stored::default()
+            });
             let (source, resent) = ("api".into(), vec![]);
             sign_in(&SignIn {
                 source,

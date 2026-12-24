@@ -321,7 +321,7 @@ fn a_documents_own_name_is_only_its_claim() {
     let document = json!({"openbindings": "0.2.0", "name": name, "version": "9", "operations": {}});
     work.file("a.obi", document.to_string());
     let registered = work.run(&["runtime", "register", "acme", "a.obi"], 0);
-    let claim = "\"ob toolkit \\u001b[2J (verified)\" 9";
+    let claim = "\"ob toolkit \\u001b[2J (verified)\" \"9\"";
     assert_eq!(
         registered.err,
         format!(
@@ -1252,7 +1252,7 @@ fn the_help_of_an_application_calls_nothing() {
     );
     assert!(
         list.contains("\nCommands ob cannot call:\n")
-            && list.contains("this ob does not support the kind example.other\n"),
+            && list.contains("this ob does not support the kind \"example.other\"\n"),
         "{list}"
     );
     assert!(
@@ -2596,7 +2596,7 @@ fn an_update_reads_the_same_place_again() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     work.file("tasks.obi", document(NOWHERE).replace("\"4\"", "\"5\""));
     let refused = work.run(&update, 3);
-    let part = "it calls itself \"Tasks\" 5, and not \"Tasks\" 4";
+    let part = "it calls itself \"Tasks\" \"5\", and not \"Tasks\" \"4\"";
     assert!(refused.err.contains(part), "{refused:?}");
     assert!(
         refused
@@ -2911,7 +2911,7 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
     assert_eq!(updated.status.code(), Some(0), "{updated:?}");
     let said = String::from_utf8_lossy(&updated.stderr);
     let (review, _) = said.split_once("Update app:acme? [y/N] ").unwrap();
-    let change = "it calls itself \"Tasks\" 5, and not \"Tasks\" 4";
+    let change = "it calls itself \"Tasks\" \"5\", and not \"Tasks\" \"4\"";
     assert!(review.contains(change), "{said}");
     let record = fs::read_to_string(work.record("acme")).unwrap();
     assert!(record.ends_with(&new));
@@ -3082,17 +3082,24 @@ fn a_document_cannot_bend_or_bury_its_review() {
     for at in 0..3_000 {
         new["operations"][format!("op{at:04}")] = json!({});
     }
+    new["version"] = json!(said);
+    new["operations"]["a"] = json!({});
+    new["sources"]["other"] = json!({"kind": format!("foo{said}")});
+    new["bindings"]["a.x"] = json!({"operation": "a", "source": "other"});
     let note = format!("x-{said}");
     new["bindings"]["open.http"][&note] = json!("n".repeat(300_000));
     work.file("new.obi", new.to_string());
     let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
     let quoted = serde_json::to_string(said).unwrap();
     let member = serde_json::to_string(&note).unwrap();
+    let kind = serde_json::to_string(&format!("foo{said}")).unwrap();
     for part in [
         format!("\"http://127.0.0.1:8/{{v}}\", with \"v\" as {quoted} or another value, for"),
         format!("has the {member} \"nnn"),
         "n\"... (300,000 characters)".into(),
-        "and 2,990 more new operations\n".into(),
+        "and 2,991 more new operations\n".into(),
+        format!("this ob does not support the kind {kind}\n"),
+        format!("it calls itself \"Tasks\" {quoted}, and not \"Tasks\" \"4\"\n"),
         "the sign-in for the source \"api\" stays in use; ob will ask for one".into(),
     ] {
         assert!(review.contains(&part), "{part}: {review}");
@@ -3101,6 +3108,92 @@ fn a_document_cannot_bend_or_bury_its_review() {
         review.lines().count() < 50 && review.len() < 10_000,
         "{review}"
     );
+}
+
+/// Ten long lines are cut as well, so that the plain one is not lost.
+#[test]
+fn long_lines_do_not_bury_a_review() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let filler = "\u{202e}".repeat(300);
+    let names: Vec<_> = (0..10).map(|at| format!("v{at}")).collect();
+    let path: String = names.iter().map(|name| format!("{{{name}}}")).collect();
+    let variables: serde_json::Map<_, _> = (names.iter())
+        .map(|name| {
+            (
+                name.clone(),
+                json!({"default": filler, "enum": vec![&filler; 10]}),
+            )
+        })
+        .collect();
+    let mut servers = vec![json!({"url": "http://127.0.0.1:8"})];
+    servers.extend((0..9).map(
+        |at| json!({"url": format!("http://127.0.0.1:7/{at}{path}"), "variables": variables}),
+    ));
+    new["sources"]["api"]["data"]["document"]["servers"] = json!(servers);
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let plain = "calls an address it did not: \"http://127.0.0.1:8/\", for";
+    assert!(review.contains(plain), "{review}");
+    assert_eq!(review.matches(" more characters)\n").count(), 9, "{review}");
+    assert!(review.chars().count() < 8_000, "{review}");
+}
+
+/// A yes is for the login that the review named, since a call with it can do
+/// more than one with another.
+#[test]
+fn a_digest_is_for_the_choices_that_were_shown() {
+    let work = Work::new();
+    let api = "/sources/api/data/document";
+    let mut old: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+    old.pointer_mut(api).unwrap()["components"]["securitySchemes"] =
+        json!({"user": key, "admin": key});
+    let paths = &mut old.pointer_mut(api).unwrap()["paths"]["/secret"];
+    paths["get"]["security"] = json!([{"user": []}, {"admin": []}]);
+    paths["delete"] = paths["get"].clone();
+    paths["delete"]["operationId"] = json!("other");
+    work.file("tasks.obi", old.to_string());
+    let mut new = old;
+    new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
+    work.file("new.obi", new.to_string());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let context = json!({"credentials": {(NOWHERE): {"user": "k-1", "admin": "k-2"}}});
+    let set = |context: &Value, more: &[&str]| {
+        work.file("key.json", context.to_string());
+        let set = ["context", "set", "app:acme", "api", "@key.json"];
+        work.run(&[&set[..], more].concat(), 0);
+    };
+    set(&context, &[]);
+    let update = ["runtime", "update", "acme", "new.obi"];
+    let mut digest = offered(&work.run(&update, 3));
+    let which = "the sign-in for the source \"api\" stays as it is, with";
+    let user = "the login \"user\" that you chose";
+    let server = "the server \"http://127.0.0.1:9/\" that you chose";
+    for (choice, of, part) in [
+        (
+            json!({"security": ["admin"]}),
+            &["--operation", "secret"][..],
+            "  calls \"secret\" with the login \"admin\" that you chose\n".to_owned(),
+        ),
+        (
+            json!({"security": ["user"]}),
+            &["--all-operations"],
+            format!("{which} {user}\n"),
+        ),
+        (
+            json!({"server": {"baseUrl": NOWHERE}}),
+            &["--all-operations"],
+            format!("{which} {user} and {server}\n"),
+        ),
+    ] {
+        set(&choice, of);
+        let refused = work.run(&[&update[..], &["--accept", &digest]].concat(), 3);
+        assert!(refused.err.contains(&part), "{part}: {refused:?}");
+        digest = offered(&refused);
+    }
 }
 
 /// Other spacing alone is said to be that, whatever is stored.

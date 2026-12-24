@@ -853,7 +853,10 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
     let claims = &registration.claims;
     let name = crate::json::quoted(claims.name.as_deref()?);
     Some(match &claims.version {
-        Some(version) => format!("{} {}", text::visible(&name), text::visible(version)),
+        Some(version) => {
+            let version = crate::json::quoted(version);
+            format!("{} {}", text::visible(&name), text::visible(&version))
+        }
         None => text::visible(&name).into_owned(),
     })
 }

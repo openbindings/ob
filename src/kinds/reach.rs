@@ -29,13 +29,16 @@ pub struct Sent {
     pub signs_in_at: BTreeSet<String>,
 }
 
-/// The credentials that stored context holds.
+/// What stored context holds for the calls of a source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     /// The origins that each was given for, by its name.
     pub given: BTreeMap<String, BTreeSet<String>>,
     /// Whether the context also says which server calls go to.
     pub server: bool,
+    /// Each choice that calls follow, in words, such as `the login "admin" that
+    /// you chose`.
+    pub chosen: Vec<String>,
 }
 
 /// Two addresses are the same only where all of `exact` is, and `shown` can

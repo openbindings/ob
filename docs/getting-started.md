@@ -497,7 +497,7 @@ update it:
 ```console
 $ ob runtime update tasks
 app:tasks would change:
-  it calls itself "Tasks" 2, and not "Tasks"
+  it calls itself "Tasks" "2", and not "Tasks"
   the sign-in for the source "api" stays as it is
 Update app:tasks? [y/N] y
 updated tasks to what /home/sam/ob-practice/tasks.obi.json had
@@ -516,7 +516,7 @@ takes to make that one change.
 ```console
 $ ob runtime show tasks
 name           tasks
-calls itself   "Tasks" 2
+calls itself   "Tasks" "2"
 origin         /home/sam/ob-practice/tasks.obi.json
 digest         sha256:bf43306ffa38d5097a94115f30951f8010e71287713715d4920452101d6f405a
 registered     2026-12-24T07:19:16Z
@@ -544,7 +544,7 @@ $ ob runtime restore documents
 app:documents
 restored documents as it comes with this ob; its commands: docs
 $ ob docs --help
-The registered application documents, which calls itself "documents" 1
+The registered application documents, which calls itself "documents" "1"
 app:documents was registered from this ob, as documents
 
 Usage: ob [ob's options] docs <command> [options]

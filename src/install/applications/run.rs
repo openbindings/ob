@@ -25,6 +25,7 @@ use crate::{
 use clap::Command;
 use ob_expose::{Candidate, Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
+use openbindings_context::Context;
 use openbindings_invocation::{BindingRequest, CancellationToken};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -633,8 +634,12 @@ pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Op
     Some(found.map(|found| {
         let builtins = installed_kinds::builtins();
         let provider = builtins.for_invoke(&source.kind());
+        let held = |context: &Context| provider?.held(context.value().value().view());
+        let chosen =
+            |(operation, choice): (&String, _)| Some((operation.clone(), held(choice)?.chosen));
         Stored {
-            held: provider.and_then(|it| it.held(found.context.value().value().view())),
+            held: held(&found.context),
+            chosen: found.choices.iter().filter_map(chosen).collect(),
             renews: !found.renewal_places.is_empty(),
         }
     }))
@@ -662,7 +667,10 @@ impl<'a> Supported<'a> {
             return Ok(None);
         }
         let provider = self.builtins.for_invoke(kind);
-        let none = || format!("this ob does not support the kind {kind}");
+        let none = || {
+            let kind = text::excerpt(kind);
+            format!("this ob does not support the kind {kind}")
+        };
         provider.map(Some).ok_or_else(none)
     }
     /// The same, and what the kind says of the binding itself. Context can

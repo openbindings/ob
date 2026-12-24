@@ -6,8 +6,9 @@ use openbindings_cli::text::{posix, powershell};
 use std::borrow::Cow;
 
 pub(crate) use openbindings_cli::text::{
-    cut, escape, excerpt, grouped, hint_url, member_without_userinfo, needs_escape, public_url,
-    resource_lines, resource_url, series, shell, uncredentialed, visible,
+    address_excerpt, cut, escape, excerpt, grouped, hint_url, member_without_userinfo,
+    needs_escape, public_url, resource_lines, resource_url, series, shell, short_line,
+    uncredentialed, visible,
 };
 
 /// Quote a document operand, spelling an option-like relative path explicitly.

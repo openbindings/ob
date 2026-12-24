@@ -1050,7 +1050,10 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     fs::remove_file(desk.path("notes")).unwrap();
     for (name, why) in [
         ("mine", "no program file is known for notes"),
-        ("other", "this ob does not support the kind example.other"),
+        (
+            "other",
+            "this ob does not support the kind \"example.other\"",
+        ),
     ] {
         let page = desk.run(&[name, "add-note", "--help"]).out;
         assert!(page.contains(why) && page.contains("--due "), "{page}");

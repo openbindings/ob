@@ -1,6 +1,6 @@
 //! Where the calls of a source's bindings go, and which credentials they put
 //! in an address.
-use super::{OpenApi, Value, binding_method, embedded};
+use super::{OpenApi, Value, binding_method, embedded, kept_server::kept_url};
 use crate::{
     kinds::{Address, Destination, Held, Reach, Sent},
     text,
@@ -44,12 +44,26 @@ pub(in crate::kinds::openapi_r3) fn reach(
     }
 }
 
-/// The credentials in a stored context, by origin and scheme name.
+/// The credentials in a stored context, by origin and scheme name, and which
+/// login and server it chooses.
 pub(in crate::kinds::openapi_r3) fn held(context: JsonRef<'_>) -> Option<Held> {
-    let mut held = Held {
-        server: context.get("server").is_some(),
-        ..Held::default()
-    };
+    let mut held = Held::default();
+    if let Some(logins) = context.get("security") {
+        let logins: Option<Vec<_>> = (logins.elements()?)
+            .map(|login| Some(text::excerpt(&login.as_str()?)))
+            .collect();
+        held.chosen.push(match &logins?[..] {
+            [] => "no login, as you chose".into(),
+            [login] => format!("the login {login} that you chose"),
+            logins => format!("the logins {} that you chose", text::series(logins, "and")),
+        });
+    }
+    if let Some(server) = context.get("server") {
+        held.server = true;
+        let url = kept_url(server)?;
+        let url = text::address_excerpt(&text::uncredentialed(&url));
+        held.chosen.push(format!("the server {url} that you chose"));
+    }
     let Some(credentials) = context.get("credentials") else {
         return Some(held);
     };
@@ -83,7 +97,7 @@ fn address(server: &ServerDescription, base: Option<&reqwest::Url>) -> Destinati
         false => resolved(&server.url, base),
         true => text::uncredentialed(&server.url).into_owned(),
     };
-    let (mut exact, mut shown) = (url.clone(), text::excerpt(&url));
+    let (mut exact, mut shown) = (url.clone(), text::address_excerpt(&url));
     let mut left = 0;
     let variables = server.variables.as_ref().and_then(Value::members);
     let used =
@@ -386,10 +400,23 @@ mod tests {
             ("other".into(), origins(&["https://b.test"])),
             ("third".into(), BTreeSet::new()),
         ]);
-        let server = false;
-        assert_eq!(told, Some(Held { given, server }));
-        let chosen = held(json!({"server": {"baseUrl": "https://a.test"}})).unwrap();
+        let expected = Held {
+            given,
+            ..Held::default()
+        };
+        assert_eq!(told, Some(expected));
+        let server = json!({"baseUrl": "https://u:p@a.test/v1?key=s-6"});
+        let chosen = held(json!({"server": server, "security": ["admin"]})).unwrap();
         assert!(chosen.server && chosen.given.is_empty());
+        let words = [
+            "the login \"admin\" that you chose",
+            "the server \"https://a.test/v1\" that you chose",
+        ];
+        assert_eq!(chosen.chosen, words);
+        let chosen = |context| held(context).unwrap().chosen;
+        assert_eq!(chosen(json!({"security": []})), ["no login, as you chose"]);
+        let both = ["the logins \"a\" and \"b\" that you chose"];
+        assert_eq!(chosen(json!({"security": ["a", "b"]})), both);
         assert_eq!(held(json!({"credentials": "s-5"})), None);
     }
 }

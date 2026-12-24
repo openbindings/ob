@@ -2,7 +2,7 @@
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
 use super::{
-    BindingCheck, BindingProblem, CallEnd, Destination, Explanation, Provider, Registry,
+    BindingCheck, BindingProblem, CallEnd, Destination, Explanation, Held, Provider, Registry,
     Uncallable, Unchecked,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
@@ -86,6 +86,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             to: reach.reach(source, bindings),
             ..super::Reach::default()
         }))
+        .with_held(held)
         .with_explanation(Rc::new(move |end, _| match end {
             CallEnd::Invocation { control, .. } => {
                 let diagnostic = control.diagnostic();
@@ -103,6 +104,21 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         .marked_one_input()
         .marked_preview();
     registry.register(provider);
+}
+
+/// What a stored context chooses for the tool, and no value of a variable.
+fn held(context: JsonRef<'_>) -> Option<Held> {
+    let mut held = Held::default();
+    for (member, what) in [("program", "program file"), ("folder", "folder")] {
+        if let Some(path) = context.get(member) {
+            let path = crate::text::excerpt(&path.as_str()?);
+            (held.chosen).push(format!("the {what} {path} that you chose"));
+        }
+    }
+    if context.get("environment").is_some() {
+        held.chosen.push("the environment that you chose".into());
+    }
+    Some(held)
 }
 
 /// The kind's name for a class of refusals.

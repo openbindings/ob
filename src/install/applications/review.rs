@@ -2,7 +2,7 @@
 //! is saved. Values alone, as in [super::registration]: the runtime says what
 //! its commands lead to and what each kind can tell of a source, and it words
 //! and saves the answer.
-use crate::kinds::{Destination, Held, Reach, Sent};
+use crate::kinds::{Destination, Held, Reach};
 use openbindings::{ConformantDocument, JsonRef, JsonValue, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,10 +93,12 @@ pub(crate) struct SignIn {
     pub resent: Vec<Resent>,
 }
 /// What is stored for one source, without any credential.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stored {
     /// None where the kind cannot tell.
     pub held: Option<Held>,
+    /// What a person chose for one operation, in the kind's words, by its key.
+    pub chosen: BTreeMap<String, Vec<String>>,
     /// Whether it can renew a credential.
     pub renews: bool,
 }
@@ -151,6 +153,8 @@ pub(crate) enum Fate {
     Kept,
     /// It would now be sent in an address.
     InAddress,
+    /// The kind cannot tell whether it would.
+    Untold,
     /// The kind does not say that a changed source cannot misdirect it.
     Unbound,
     OtherKind,
@@ -185,20 +189,19 @@ pub(crate) fn fate(
         return Fate::Unbound;
     }
     let (Some(before), Some(now)) = (&was.1.credentials, &reach.credentials) else {
-        return Fate::InAddress;
+        return Fate::Untold;
     };
     // It can be one that the version before did not use, and one before that
-    // did. Where the names are not known, it can be any.
-    let held = stored.and_then(|stored| stored.held.as_ref());
-    let moves = |(name, is): (&String, &Sent)| {
-        is.in_address
-            && held.is_none_or(|held| held.given.contains_key(name))
-            && !before.get(name).is_some_and(|was| was.in_address)
-    };
-    if now.iter().any(moves) {
-        return Fate::InAddress;
+    // did.
+    let mut moves = (now.iter())
+        .filter(|(name, is)| is.in_address && !before.get(*name).is_some_and(|was| was.in_address))
+        .peekable();
+    match stored.and_then(|stored| stored.held.as_ref()) {
+        // Where the names are not known, it can be any.
+        None if moves.peek().is_some() => Fate::Untold,
+        Some(held) if moves.any(|(name, _)| held.given.contains_key(name)) => Fate::InAddress,
+        _ => Fate::Kept,
     }
-    Fate::Kept
 }
 
 /// The stored credentials that the later version sends in another way. Where
@@ -336,6 +339,15 @@ pub(crate) fn review(
     stored: impl Fn(&Source) -> Option<Option<Stored>>,
 ) -> Review {
     let (mut fates, mut sign_ins) = (BTreeMap::new(), vec![]);
+    let stored = |source: &Source| {
+        let mut found = stored(source);
+        if let Some(Some(stored)) = &mut found {
+            // A choice for another operation is followed by no call.
+            let is = |key: &String| new.document.operations().iter().any(|it| it.key() == *key);
+            stored.chosen.retain(|key, _| is(key));
+        }
+        found
+    };
     let reach = |version: &Version, key: &str| version.reach.get(key).cloned().unwrap_or_default();
     for source in old.document.sources().into_iter().flatten() {
         let key = source.key();
@@ -535,7 +547,7 @@ fn destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinds::Address;
+    use crate::kinds::{Address, Sent};
     use serde_json::{Value, json};
 
     fn document(value: &Value) -> ConformantDocument {
@@ -585,9 +597,9 @@ mod tests {
         Stored {
             held: Some(Held {
                 given: given.collect(),
-                server: false,
+                ..Held::default()
             }),
-            renews: false,
+            ..Stored::default()
         }
     }
     /// As ob derives it, for a group at `ob acme` and one command, `ob tasks`,
@@ -864,16 +876,12 @@ mod tests {
         assert_eq!(change(other(), more()), Fate::Kept);
         let fate = |stored: &Stored| sign_in(other(), more(), stored).fate;
         assert_eq!(fate(&given(&["more"])), Fate::InAddress);
-        let unnamed = Stored {
-            held: None,
-            renews: false,
-        };
-        assert_eq!(fate(&unnamed), Fate::InAddress);
+        assert_eq!(fate(&Stored::default()), Fate::Untold);
         let untold = Reach {
             credentials: None,
             ..sent(false)
         };
-        assert_eq!(change(other(), untold), Fate::InAddress);
+        assert_eq!(change(other(), untold), Fate::Untold);
         let unbound = Reach {
             bound: false,
             ..sent(false)

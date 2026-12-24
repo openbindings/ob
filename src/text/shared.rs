@@ -47,25 +47,44 @@ pub fn quoted(value: &str) -> String {
     text
 }
 
-/// The most of one name or value that a message about a document repeats.
-const LONG: usize = 300;
-/// [quoted], or for a long text its beginning and how long it is. That is
-/// said outside the quotes, where the text's author cannot write.
-pub fn excerpt(value: &str) -> String {
-    match value.char_indices().nth(LONG) {
-        Some((end, _)) => format!("{}{}", quoted(&value[..end]), cut_from(value)),
-        None => quoted(value),
-    }
+/// [quoted], or for a long name its beginning and how long it is. That is
+/// said outside the quotes, where the name's author cannot write.
+pub fn excerpt(name: &str) -> String {
+    beginning(name, 120, quoted)
+}
+/// The same for an address, whose host is never cut.
+pub fn address_excerpt(address: &str) -> String {
+    beginning(address, 300, quoted)
 }
 /// The same for text that has its own quotes, such as a JSON value.
-pub fn cut(text: &str) -> Cow<'_, str> {
-    match text.char_indices().nth(LONG) {
-        Some((end, _)) => Cow::Owned(format!("{}{}", visible(&text[..end]), cut_from(text))),
-        None => visible(text),
-    }
+pub fn cut(text: &str) -> String {
+    beginning(text, 200, |text| visible(text).into_owned())
 }
-fn cut_from(text: &str) -> String {
-    format!("... ({} characters)", grouped(text.chars().count()))
+/// As much of `text` as fits, by what is shown of it: an escape is up to
+/// twelve characters.
+fn beginning(text: &str, most: usize, show: impl Fn(&str) -> String) -> String {
+    let around = show("").chars().count();
+    let mut room = most;
+    for (at, c) in text.char_indices() {
+        let taken = show(c.encode_utf8(&mut [0; 4])).chars().count() - around;
+        let Some(left) = room.checked_sub(taken) else {
+            let length = grouped(text.chars().count());
+            return format!("{}... ({length} characters)", show(&text[..at]));
+        };
+        room = left;
+    }
+    show(text)
+}
+/// A line that can be read at once, of one whose parts are escaped already.
+pub fn short_line(line: &str) -> Cow<'_, str> {
+    const LINE: usize = 500;
+    match line.char_indices().nth(LINE) {
+        Some((end, _)) => {
+            let left = grouped(line[end..].chars().count());
+            Cow::Owned(format!("{}... ({left} more characters)", &line[..end]))
+        }
+        None => Cow::Borrowed(line),
+    }
 }
 
 /// `c` as a JSON string escapes it: `\u202e`, or two surrogates.
