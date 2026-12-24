@@ -17,7 +17,9 @@ Register-ArgumentCompleter -Native -CommandName 'ob' -ScriptBlock ({
         if ($element -is [StringConstantExpressionAst]) { $element.Value } else { $element.Extent.Text }
     })
     $ob = Get-Command ob -CommandType Application -ErrorAction Ignore | Select-Object -First 1
-    if ($ob -and !($before.Count -and ('__OB_OWN__'.Split(' ') -ccontains $before[0]))) {
+    # Only a program itself is asked. PowerShell leaves the arguments of a .cmd
+    # or .bat file for cmd.exe to read, which could run what has been typed.
+    if ($ob -and $ob.Extension -in '', '.exe' -and !($before.Count -and ('__OB_OWN__'.Split(' ') -ccontains $before[0]))) {
         $status = $global:LASTEXITCODE
         $PSNativeCommandUseErrorActionPreference = $false
         $found = @(& $ob ob-complete "--last=$wordToComplete" @before 2>$null)

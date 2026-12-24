@@ -7,6 +7,10 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "support/shells.rs"]
+mod shells;
+use shells::installed;
+
 struct Work(tempfile::TempDir);
 impl Work {
     fn new() -> Self {
@@ -75,10 +79,6 @@ fn folder_of_ob() -> &'static Path {
 fn good(run: Output) -> String {
     assert!(run.status.success(), "{run:?}");
     String::from_utf8(run.stdout).unwrap()
-}
-fn installed(program: &str) -> bool {
-    let version = Command::new(program).arg("--version").output();
-    version.is_ok_and(|run| run.status.success())
 }
 
 fn tasks() -> Value {
@@ -364,7 +364,7 @@ fn bashes() -> Vec<PathBuf> {
 #[cfg(unix)]
 #[test]
 fn bash_completes_the_commands_of_applications() {
-    if !installed(PYTHON) {
+    if !installed("bash") || !installed(PYTHON) {
         return;
     }
     let work = Work::new();
@@ -419,6 +419,26 @@ fn bash_completes_the_commands_of_applications() {
             // More than one word fits `m`, one of them ob's own.
             assert_eq!(got.unwrap(), *expected, "{}: {line}", bash.display());
         }
+    }
+    // A person's own IFS changes neither ob's own words nor these.
+    let split = work.path("split.bash");
+    let own = fs::read_to_string(&script).unwrap() + "\nIFS=$'\\n\\t'\n";
+    fs::write(&split, own).unwrap();
+    for bash in bashes() {
+        let run = (work.program(PYTHON).arg(support("completion_bash.py")))
+            .args([&bash, &split, &work.0.path().to_owned()])
+            .args(["ob val", "ob my tasks l", "ob list --status o"])
+            .output()
+            .unwrap();
+        let received: Value = serde_json::from_str(&good(run)).unwrap();
+        assert_eq!(
+            received,
+            json!([
+                ["validate"],
+                ["my", "tasks", "list-tasks"],
+                ["list", "--status", "open"]
+            ])
+        );
     }
     // An interface that goes needs no new script.
     work.ob(&["runtime", "remove", "tasks"]);
@@ -528,6 +548,40 @@ foreach ($case in @(
     assert!(!work.path("ran").exists());
 }
 
+/// PowerShell leaves the arguments of a batch file for cmd.exe to read, which
+/// runs what follows a &, so Tab must not start one.
+#[test]
+fn powershell_asks_no_batch_file() {
+    let work = Work::new();
+    let script = work.ob(&["completion", "powershell"]);
+    assert!(script.contains("if ($ob -and $ob.Extension -in '', '.exe' -and "));
+    if !cfg!(windows) || !installed("pwsh") {
+        return;
+    }
+    fs::write(work.path("ob.ps1"), script).unwrap();
+    fs::create_dir(work.path("first")).unwrap();
+    let makes = |file: &str| format!("@echo x> \"{}\"\r\n", work.path(file).display());
+    fs::write(work.path("first/ob.cmd"), makes("asked")).unwrap();
+    fs::write(work.path("canary.cmd"), makes("ran")).unwrap();
+    let check = r#"
+$ErrorActionPreference = 'Stop'
+$env:PATH = "$PWD\first;$env:PATH"
+. ./ob.ps1
+foreach ($line in "ob a'&'canary.cmd ", "ob a'&'canary.cmd", 'ob ') {
+    $null = TabExpansion2 $line $line.Length
+}
+if ((Test-Path asked) -or (Test-Path ran)) { throw 'Tab ran a batch file' }
+# The wrapper is the ob that a person's own Enter would run.
+ob
+if (!(Test-Path asked)) { throw 'the wrapper is not found' }
+"#;
+    fs::write(work.path("check.ps1"), check).unwrap();
+    let run = (work.program("pwsh"))
+        .args(["-NoProfile", "-File", "check.ps1"])
+        .output();
+    good(run.unwrap());
+}
+
 #[test]
 fn fish_completes_the_commands_of_applications() {
     if !installed("fish") {
@@ -550,7 +604,10 @@ fn fish_completes_the_commands_of_applications() {
             .args(["--no-config", "-c", ask, line])
             .output();
         let shown = good(run.unwrap());
+        // fish also gives words that only contain what is typed.
+        let typed = line.rsplit(' ').next().unwrap();
         let words = shown.lines().map(|line| line.split('\t').next().unwrap());
+        let words = words.filter(|word| word.starts_with(typed));
         let mut words: Vec<_> = words.collect();
         words.sort();
         assert_eq!(words, expected, "{line}");

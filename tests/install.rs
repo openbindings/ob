@@ -12,6 +12,9 @@ use std::{
     thread,
 };
 
+#[path = "support/shells.rs"]
+mod shells;
+use shells::installed;
 #[path = "support/warnings.rs"]
 mod warnings;
 
@@ -147,14 +150,6 @@ impl Drop for Install {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
-}
-/// Whether the shell `command` runs is installed: it answers --version. On
-/// Windows `bash` names WSL's launcher, which fails with no Linux installed.
-fn installed(mut command: Command) -> bool {
-    command
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success())
 }
 fn text(b: &[u8]) -> &str {
     std::str::from_utf8(b).unwrap()
@@ -1424,7 +1419,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
         }
         // Execute bash's completer in every command context. Also verify the
         // powershell completer's per-command model (pwsh is optional).
-        if shell == "bash" && installed(Command::new("bash")) {
+        if shell == "bash" && installed("bash") {
             s.file("ob.bash", script);
             let mut calls = String::from("source ob.bash\n");
             for (path, flags) in &commands {
@@ -1516,7 +1511,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
             );
             assert_eq!(model["ob completion"]["commands"], json!([]));
         }
-        if shell == "powershell" && installed(Command::new("pwsh")) {
+        if shell == "powershell" && installed("pwsh") {
             s.file("ob.ps1", script);
             s.file(
                 "check.ps1",
@@ -1552,7 +1547,7 @@ foreach ($case in @(
                 .unwrap();
             assert!(run.status.success(), "{}", text(&run.stderr));
         }
-        if shell == "zsh" && installed(Command::new("zsh")) {
+        if shell == "zsh" && installed("zsh") {
             s.file("_ob", script);
             let mut check = include_str!("support/completion.zsh").to_owned();
             for (path, flags) in &commands {
@@ -1573,7 +1568,7 @@ foreach ($case in @(
                 .unwrap();
             assert!(run.status.success(), "{}", text(&run.stderr));
         }
-        if shell == "fish" && installed(Command::new("fish")) {
+        if shell == "fish" && installed("fish") {
             s.file("ob.fish", script);
             let output = Command::new("fish")
                 .args([
@@ -4371,7 +4366,7 @@ fn completion_offers_only_what_each_word_can_be() {
     // where a file goes, never as a fallback (e2e3-ci F3), and after an @
     // for a value given as @FILE; no values after a flag whose value must
     // follow = (e2e-ci).
-    if installed(Command::new("bash")) {
+    if installed("bash") {
         let bash = script("bash");
         assert!(
             !bash.contains("-o default") && !bash.contains("-o bashdefault"),
@@ -4472,10 +4467,7 @@ fn completion_offers_only_what_each_word_can_be() {
         "fish offers values after a flag"
     );
     // A real interactive zsh, pressing Tab.
-    if cfg!(unix)
-        && installed(Command::new("zsh"))
-        && Command::new("python3").arg("--version").output().is_ok()
-    {
+    if cfg!(unix) && installed("zsh") && installed("python3") {
         fs::create_dir(s.0.join("functions")).unwrap();
         s.file("functions/_ob", &zsh);
         s.file("x.json", "{}");
@@ -4629,7 +4621,7 @@ replies ob invoke x.json op --context @
             shell.display()
         );
         // A real interactive bash, pressing Tab, then Enter.
-        if cfg!(unix) && Command::new("python3").arg("--version").output().is_ok() {
+        if cfg!(unix) && installed("python3") {
             let run = Command::new("python3")
                 .arg(concat!(
                     env!("CARGO_MANIFEST_DIR"),

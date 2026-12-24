@@ -366,6 +366,8 @@ _ob_at_files() {
 # of registered interfaces. ob gives a line for each word, the word before a
 # tab, and its status is 0 where only these can stand there.
 _ob_or_application() {
+    # The person's own may split nothing at a space.
+    local IFS=$' \t\n'
     local line="${COMP_LINE:0:COMP_POINT}" words=() n=-1 i cur found only
     if [[ $COMP_CWORD -gt 1 && " __OB_OWN__ " == *" ${COMP_WORDS[1]} "* ]]; then
         _ob "$@"
