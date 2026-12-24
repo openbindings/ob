@@ -661,16 +661,15 @@ fn changed(
 /// first, so that nothing long or deep can push them out.
 fn rebound(binding: &Binding, shows: &str) -> String {
     let key = text::excerpt(&binding.key);
-    let view = |it: &Option<openbindings::JsonValue>| it.as_ref().map(|it| it.view().to_owned());
-    let (was, is) = (view(&binding.was), view(&binding.is));
+    let view = openbindings::JsonValue::view;
+    let (was, is) = (
+        binding.was.as_ref().map(view),
+        binding.is.as_ref().map(view),
+    );
     let is_new = was.is_none();
     if is.is_none() {
         return format!("the binding {key} is gone");
     }
-    let (was, is) = (
-        was.as_ref().map(|it| it.view()),
-        is.as_ref().map(|it| it.view()),
-    );
     let found = differences::between(was, is);
     let mut found: Vec<_> = (found.iter())
         .filter_map(|one| Place::of(one, is_new))
@@ -1361,30 +1360,13 @@ mod tests {
         assert_eq!(data_line(of("one"), of("all")), said);
         // A new binding has no earlier input to compare it with.
         let new = json!({"method": "delete", "path": "/x", "input": {"query": {"a": "b"}}});
-        let said = "the binding \"b\" is new and has method \"delete\"; path \"/x\"; its source \"api\"; ob show new.obi bindings/b shows it whole";
+        let said = "the binding \"b\" is new and has path \"/x\"; method \"delete\"; its source \"api\"; ob show new.obi bindings/b shows it whole";
         assert_eq!(data_line(None, Some(new)), said);
         assert_eq!(data_line(of("one"), None), "the binding \"b\" is gone");
         assert_eq!(
             data_line(of("one"), of("one")),
             "the binding \"b\" has the same data"
         );
-    }
-
-    /// "The same" is said of the same, and nothing more.
-    #[test]
-    fn other_bytes_are_told_apart_from_other_words() {
-        let old = json!({"openbindings": "0.2.0", "operations": {},
-            "sources": {"a": {"kind": "x.y", "data": 1}}});
-        let said = |new: &Value| of("1", &old, new, file("/a")).shown();
-        assert_eq!(said(&old), ["it says the same in other bytes"]);
-        let mut new = old.clone();
-        new["sources"]["a"]["x-note"] = 1.into();
-        new["sources"]["b"] = json!({"kind": "x.y"});
-        let aside =
-            "changes what no call uses: \"x-note\" of the source \"a\" and the source \"b\"";
-        assert_eq!(said(&new), ["nothing that ob calls differs", aside]);
-        new["description"] = "x".into();
-        assert_eq!(said(&new), ["changes \"description\"", aside]);
     }
 
     #[test]

@@ -180,7 +180,7 @@ fn value(of: Option<JsonRef<'_>>, apart: usize) -> (String, bool) {
     // What comes before is there to find the place by, and takes no more than
     // a part of the room, however it is written.
     let mut start = 0;
-    if length(&whole.chars().take(apart + 1).collect::<String>()) > MOST {
+    if length(&whole.chars().take(apart).collect::<String>()) > MOST / 2 {
         let before: Vec<_> = whole.chars().take(apart).collect();
         let mut room = MOST / 4;
         start = apart;
@@ -271,7 +271,7 @@ mod tests {
         .concat();
         assert!(said.contains("from its character 171 on"), "{said}");
         let long = format!("{}1", "9".repeat(300));
-        let [was, is] = [&long, "7"].map(|it| JsonValue::parse(it).unwrap());
+        let [was, is] = [&*long, "7"].map(|it| JsonValue::parse(it).unwrap());
         let found = between(Some(was.view()), Some(is.view()));
         assert_eq!(found[0].now(), ("7".into(), false));
         assert!(found[0].said().1);

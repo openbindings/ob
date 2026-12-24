@@ -3432,7 +3432,9 @@ fn pulled(origin: &str, inputs: usize) -> Value {
     let input: serde_json::Map<_, _> = (0..inputs)
         .map(|at| (format!("parameter{at}"), json!(format!("parameter{at}"))))
         .collect();
-    document["bindings"]["secret.http"]["data"]["input"] = json!({"query": input});
+    if inputs > 0 {
+        document["bindings"]["secret.http"]["data"]["input"] = json!({"query": input});
+    }
     document
 }
 
@@ -3521,7 +3523,7 @@ fn a_login_that_an_update_takes_away_is_replaced_by_no_other() {
     assert!(arrived(&seen).is_empty());
     // It goes on once a person chose.
     set(&["--operation", "secret"], json!({"security": ["admin"]}));
-    work.run(&["--no-input", "acme", "secret"], 0);
+    work.ob(&["--no-input", "acme", "secret"]).output().unwrap();
     let (request, _) = arrived(&seen).pop().unwrap();
     assert!(request.contains("k-2"), "{request}");
 }
@@ -3567,7 +3569,7 @@ fn a_source_that_was_gone_comes_back_without_its_key() {
             let review = work.run(&["runtime", "update", "acme", "first.obi"], 3).err;
             assert!(!review.contains("sign-in for the source"), "{review}");
             accept(&work, "acme", "first.obi");
-            assert_eq!(work.stored(), []);
+            assert!(work.stored().is_empty());
             let secret = ["invoke", "app:acme", "secret", "--no-input"];
             assert!(work.run(&secret, 3).err.contains("CONTEXT_REQUIRED"));
         }

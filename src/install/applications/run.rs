@@ -18,7 +18,7 @@ use crate::{
     commands, document_limits, installed_kinds,
     kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider, Recalled, Registry, Then},
     programs,
-    service::{self, carry::Stored, store as contexts},
+    service::{carry::Stored, store as contexts},
     syntax::Usage,
     text,
 };
@@ -650,7 +650,7 @@ pub(super) fn version(
 /// What is stored for a source of the document with this key in the context
 /// store. The outer None is where ob cannot tell without asking a person.
 pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Option<Stored>> {
-    let found = crate::service::store::stored(document, source)?;
+    let found = contexts::stored(document, source)?;
     let builtins = installed_kinds::builtins();
     let provider = builtins.for_invoke(&source.kind());
     Some(found.map(|found| Stored::read(provider, &found)))
