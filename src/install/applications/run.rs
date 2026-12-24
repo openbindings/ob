@@ -22,10 +22,13 @@ use crate::{
     text,
 };
 use clap::Command;
-use ob_expose::{Exposure, Input, Opt, Read, Refusal, Takes};
+use ob_expose::{Candidate, Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
 use openbindings_invocation::{BindingRequest, CancellationToken};
-use std::{collections::BTreeSet, ffi::OsString};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+};
 
 /// What ob's words are, once those of an application are read.
 pub(crate) enum Words {
@@ -68,17 +71,9 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
         };
     }
     let own = root.find_subcommand("invoke").expect("invoke command");
-    let (options, mut named) = given.split_at(own_options(own, &given));
-    // ob help <command> is ob <command> --help, as it is for ob's own.
+    let (options, named) = given.split_at(own_options(own, &given).min(given.len()));
     let known = |word: &String| root.find_subcommand(word).is_some();
-    let mut help = false;
-    if let [first, rest @ ..] = named
-        && options.is_empty()
-        && first == "help"
-        && (rest.first()).is_some_and(|next| !known(next) && commands::topic(next).is_none())
-    {
-        (help, named) = (true, rest);
-    }
+    let (help, named) = after_help(root, options, named);
     let Some(first) = named.first() else {
         return Words::Ob(args);
     };
@@ -202,6 +197,94 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     }
 }
 
+/// ob help <command> is ob <command> --help, as it is for ob's own: whether
+/// the words ask so, and those that name the command.
+fn after_help<'a>(root: &Command, options: &[String], named: &'a [String]) -> (bool, &'a [String]) {
+    let ours =
+        |word: &String| root.find_subcommand(word).is_some() || commands::topic(word).is_some();
+    match named {
+        [first, rest @ ..]
+            if options.is_empty() && first == "help" && !rest.first().is_some_and(ours) =>
+        {
+            (true, rest)
+        }
+        _ => (false, named),
+    }
+}
+
+/// What can stand in place of `last` after the words `before` it, from the
+/// paths and the documents that help and a call read, and whether a word of
+/// ob's own can stand there too. It asks no service and no program, and what
+/// ob cannot read gives no word.
+pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Candidate>, bool) {
+    let own = root.find_subcommand("invoke").expect("invoke command");
+    let at = own_options(own, before);
+    if at > before.len() {
+        // The value of one of ob's own options.
+        return (vec![], false);
+    }
+    let (options, named) = before.split_at(at);
+    let (help, named) = after_help(root, options, named);
+    let first = named.first();
+    if first.is_some_and(|first| paths::fixed(first) || !names::shaped(first)) {
+        return (vec![], true);
+    }
+    let (all, _) = applications();
+    match find(&all, named) {
+        Found::Nothing if first.is_some() => return (vec![], true),
+        Found::Nothing => {}
+        Found::Above(count) if count == named.len() => {}
+        Found::Above(_) | Found::Two(..) => return (vec![], false),
+        Found::One(facts, exposed) => {
+            let mut words = named[exposed.address.words().len()..].to_vec();
+            words.push(last.to_owned());
+            return (within(facts, exposed, words, help), false);
+        }
+    }
+    let mut next = BTreeMap::new();
+    for (facts, exposed) in every(&all) {
+        let path = exposed.address.words();
+        if path.starts_with(named) && !paths::fixed(&path[0]) {
+            let word = &path[named.len()];
+            let ends = path.len() == named.len() + 1;
+            let leads = ends.then(|| leads(exposed.operation.as_deref(), &facts.registration.name));
+            next.insert(word.clone(), leads);
+        }
+    }
+    let next = (next.into_iter())
+        .filter(|(word, _)| word.starts_with(last))
+        .map(|(word, description)| Candidate { word, description });
+    (next.collect(), first.is_none())
+}
+/// The same after an accepted path. A command that ob cannot call is offered
+/// too, as the listing names it.
+fn within(
+    facts: &Facts,
+    exposed: &Exposed<Path>,
+    mut words: Vec<String>,
+    help: bool,
+) -> Vec<Candidate> {
+    let group = exposed.operation.is_none();
+    // After -- a word names a command, as it does in a call.
+    if group && words.len() > 1 && words[0] == "--" {
+        words.remove(0);
+    }
+    // Help takes the command's name and nothing after it.
+    if help && !(group && words.len() == 1) {
+        return vec![];
+    }
+    let Some(document) = conformant(&facts.registration) else {
+        return vec![];
+    };
+    let limits = document_limits::preparation();
+    let any = |_: &Binding| Ok(());
+    match &exposed.operation {
+        Some(key) => ob_expose::Command::new(&document, key, &limits, any)
+            .map_or_else(Vec::new, |command| command.complete(&words)),
+        None => Exposure::new(&document, limits, any).complete(&words),
+    }
+}
+
 fn applications() -> Applications {
     let store = match Store::read() {
         Ok(Some(store)) => store,
@@ -305,7 +388,8 @@ fn paths_of<'a>(found: impl Iterator<Item = Accepted<'a>>) -> String {
 }
 
 /// How many words from the first on are ob's own options for a call and their
-/// values. Any other option ends them, and ob's own parser judges it.
+/// values, more than there are where the last one still lacks its value. Any
+/// other option ends them, and ob's own parser judges it.
 fn own_options(invoke: &Command, given: &[String]) -> usize {
     let mut at = 0;
     while let Some(word) = given.get(at).filter(|word| word.starts_with('-')) {
@@ -322,7 +406,7 @@ fn own_options(invoke: &Command, given: &[String]) -> usize {
             at += own.get_num_args().map_or(1, |number| number.max_values());
         }
     }
-    at.min(given.len())
+    at
 }
 /// The option of a call that ob has under this name. The input is the
 /// operation's, so it is none of ob's here.
@@ -575,7 +659,7 @@ fn typed(name: &str) -> String {
 
 /// The first line of a text the document's author wrote, as one line of a
 /// page: nothing in it reaches the terminal raw, or makes a second line.
-fn line(description: Option<&str>) -> String {
+pub(crate) fn line(description: Option<&str>) -> String {
     const LONG: usize = 100;
     let first = (description.unwrap_or_default().lines())
         .map(str::trim)

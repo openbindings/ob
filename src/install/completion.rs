@@ -8,19 +8,65 @@
 //! name and marks a directory itself where readline cannot (bash 3, which
 //! has no compopt, and after an @), and zsh still offers options after a
 //! repeatable positional and completes a value given as @FILE as bash does.
+//!
+//! The commands of registered interfaces are in no script, since they come
+//! and go. For a line that is not plainly one of ob's own commands, a script
+//! asks ob while Tab is pressed ([answer]).
+use super::applications::{paths, run};
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     io::{self, Write},
 };
 
 /// The URL schemes ob reads (R1): what a URL argument completes to.
 const SCHEMES: [&str; 2] = ["http://", "https://"];
 
+/// How a script asks for the words of registered interfaces:
+/// `ob ob-complete --last=<word> [<word before it>...]`. The last word is
+/// attached since a shell can drop an empty one. This is for the scripts of
+/// the same ob alone, and may change with them: it is no command, and no page
+/// names it. No registered interface's path can start with it, as with any `ob-` word.
+pub(crate) const ASK: &str = "ob-complete";
+
+/// Answers with a line for each word: the word, a tab, and one line about it,
+/// which may be empty. No shell reads anything into the word, and nothing in
+/// the line reaches a terminal raw. The status is 0 where only these words can
+/// stand there, and 1 where those of the script can too.
+pub(crate) fn answer(root: &Command, asked: &[OsString], out: &mut impl Write) -> io::Result<u8> {
+    let mut words: Vec<_> = (asked.iter())
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    let last = match words.first().and_then(|word| word.strip_prefix("--last=")) {
+        Some(last) => last.to_owned(),
+        None => return Ok(1),
+    };
+    words.remove(0);
+    let (found, own) = run::complete(root, &words, &last);
+    for candidate in found {
+        let said = run::line(candidate.description.as_deref());
+        writeln!(out, "{}\t{said}", candidate.word)?;
+    }
+    out.flush()?;
+    Ok(own.into())
+}
+
+/// ob's own commands that no registered interface can have, for which a script need
+/// not ask. `ob help` takes the command of a registered interface too.
+fn own(command: &Command) -> String {
+    let names = command.get_subcommands().map(Command::get_name);
+    let own: Vec<_> = names
+        .filter(|name| paths::fixed(name) && *name != "help")
+        .collect();
+    own.join(" ")
+}
+
 pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) -> io::Result<()> {
     command.build();
+    let own = own(command);
     if shell == "powershell" {
         let mut tree = BTreeMap::new();
         collect(command, "ob".to_owned(), &mut tree);
@@ -28,6 +74,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         return out.write_all(
             include_str!("powershell.ps1")
                 .replace("__OB_COMMANDS__", &json)
+                .replace("__OB_OWN__", &own)
                 .as_bytes(),
         );
     }
@@ -43,8 +90,9 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         Shell::Zsh => zsh(&script),
         _ => script,
     };
-    out.write_all(script.as_bytes())?;
+    out.write_all(script.replace("__OB_OWN__", &own).as_bytes())?;
     if shell == Shell::Fish {
+        out.write_all(FISH_APPLICATIONS.replace("__OB_OWN__", &own).as_bytes())?;
         deep_fish(&model, &mut Vec::new(), out)?;
         for path in urls(&model) {
             writeln!(
@@ -314,6 +362,40 @@ _ob_at_files() {
         compopt -o nospace
     fi
 }
+# Completes a word of ob: _ob for ob's own commands, and ob itself for those
+# of registered interfaces. ob gives a line for each word, the word before a
+# tab, and its status is 0 where only these can stand there.
+_ob_or_application() {
+    # The person's own may split nothing at a space.
+    local IFS=$' \t\n'
+    local line="${COMP_LINE:0:COMP_POINT}" words=() n=-1 i cur found only
+    if [[ $COMP_CWORD -gt 1 && " __OB_OWN__ " == *" ${COMP_WORDS[1]} "* ]]; then
+        _ob "$@"
+        return
+    fi
+    # COMP_WORDS is split at = and : as well: join what has no space between.
+    for ((i = 0; i <= COMP_CWORD; i++)); do
+        if [[ $n -lt 0 || $line == [[:space:]]* ]]; then
+            line="${line#"${line%%[![:space:]]*}"}"
+            n=$((n + 1))
+            words[n]=""
+        fi
+        ((i < COMP_CWORD)) || break
+        words[n]="${words[n]}${COMP_WORDS[i]}"
+        line="${line#"${COMP_WORDS[i]}"}"
+    done
+    cur="${words[n]}$line"
+    unset "words[n]"
+    found="$(command ob ob-complete "--last=$cur" "${words[@]:1}" 2>/dev/null </dev/null)"
+    only=$?
+    COMPREPLY=()
+    ((only == 0)) || _ob "$@"
+    # readline replaces only what follows the last = or :, which is $2.
+    cur="${cur%"$2"}"
+    while IFS=$'\t' read -r i _; do
+        [[ -n $i ]] && COMPREPLY+=("${i#"$cur"}")
+    done < <(printf '%s\n' "$found")
+}
 "#;
 
 /// Read a value attached to its option with `=`, such as `--format=json`,
@@ -452,6 +534,8 @@ fn bash(script: &str, blocks: &BTreeMap<String, Block>) -> String {
                         .is_some_and(|o| matches!(*o, "bashdefault" | "default"))
                 {
                     words.next();
+                } else if word == "_ob" {
+                    kept.push("_ob_or_application");
                 } else {
                     kept.push(word);
                 }
@@ -543,6 +627,53 @@ _ob_at_files_always() {
 }
 "#;
 
+/// The zsh function that completes a word of ob: `_ob_own`, as clap wrote it,
+/// for ob's own commands, and ob itself for those of registered interfaces.
+const ZSH_APPLICATIONS: &str = r#"
+_ob() {
+    local -i more=0
+    _ob_applications && return
+    _ob_own "$@" || (( more ))
+}
+# The words of registered interfaces: a line for each, with a tab between
+# the word and what it is. The status is 0 where only these can stand there.
+_ob_applications() {
+    (( CURRENT > 1 )) || return 1
+    (( CURRENT > 2 )) && [[ " __OB_OWN__ " == *" $words[2] "* ]] && return 1
+    local found line word said
+    local -a before all
+    local -i only
+    before=("${(@Q)words[2,CURRENT-1]}")
+    (( CURRENT > 2 )) || before=()
+    found="$(command ob ob-complete "--last=${(Q)PREFIX}" "${before[@]}" 2>/dev/null </dev/null)"
+    only=$?
+    for line in "${(@f)found}"; do
+        word="${line%%$'\t'*}" said="${line#*$'\t'}"
+        # _describe reads a backslash as escaping what follows it.
+        said="${said//\\/\\\\}"
+        [[ -n $word ]] && all+=("${word//:/\\:}${said:+:$said}")
+    done
+    (( $#all )) && _describe -t applications 'command of a registered interface' all && more=1
+    return only
+}
+"#;
+
+/// The fish functions that ask ob for the words of registered interfaces,
+/// in the form fish reads: a word, a tab and what it is.
+const FISH_APPLICATIONS: &str = r#"
+function __fish_ob_may_be_application
+    set -l words (commandline -opc)
+    not contains -- "$words[2]" __OB_OWN__
+end
+function __fish_ob_applications
+    set -l words (commandline -opc)
+    set -l last (commandline -ct)
+    set -e words[1]
+    command ob ob-complete "--last=$last" $words 2>/dev/null </dev/null
+end
+complete -c ob -n "__fish_ob_may_be_application" -f -a "(__fish_ob_applications)"
+"#;
+
 /// Three corrections to clap's zsh specs. A URL argument offers the schemes
 /// ob reads, with no space after one, where `_urls` offered file:, ftp://
 /// and gopher:// too. A repeatable positional, such as validate's
@@ -557,9 +688,10 @@ fn zsh(script: &str) -> String {
     );
     let script = script.replacen(
         "autoload -U is-at-least\n",
-        &format!("autoload -U is-at-least\n{ZSH_AT_FILES}"),
+        &format!("autoload -U is-at-least\n{ZSH_AT_FILES}{ZSH_APPLICATIONS}"),
         1,
     );
+    let script = script.replacen("\n_ob() {\n    typeset", "\n_ob_own() {\n    typeset", 1);
     script
         .split_inclusive('\n')
         .map(|line| {

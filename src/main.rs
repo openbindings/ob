@@ -385,6 +385,12 @@ fn enter(args: Vec<OsString>, run: Run) -> u8 {
 
 fn command(args: Vec<OsString>, run: &Rc<Run>) -> io::Result<u8> {
     let mut command = commands::root();
+    if args
+        .get(1)
+        .is_some_and(|word| word == install::completion::ASK)
+    {
+        return install::completion::answer(&command, &args[2..], &mut run.stdout());
+    }
     let args = match install::applications::run::words(&command, args) {
         Words::Ob(args) => syntax::end_of_help_options(args),
         Words::Page(page) => return print(page, run),

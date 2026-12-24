@@ -450,6 +450,10 @@ sending POST to http://127.0.0.1:4010, the description's server. No context is s
 `ob`'s own options go before the path, such as `ob --preflight tasks list-tasks`.
 `--at` with `register` does both steps in one.
 
+With the script that `ob completion` prints for your shell, the Tab key
+completes these commands, their options and the values a schema lists. The
+script stays the same when you register or remove an interface.
+
 One operation can also have a command to itself, with or without the group:
 
 ```console

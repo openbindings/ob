@@ -4,9 +4,13 @@ Usage: ob completion <shell>
 
 Print a completion script for bash, zsh, fish or powershell on standard
 output. It completes command names, option names and fixed choices, such
-as -F text|json and the names of help topics. It does not complete names
-read from a document, such as operation keys, since completing them
-would mean reading the document at each keystroke.
+as -F text|json and the names of help topics.
+
+It also completes the commands of registered interfaces and their
+options. The script asks ob for them each time, so it need not be saved
+again when an interface changes. This reads what ob has saved and calls
+nothing. Other names from a document, such as the operation for
+ob invoke, are not completed.
 
 Save the script where your shell loads completions, as its own
 instructions say, for example:

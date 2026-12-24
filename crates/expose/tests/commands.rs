@@ -882,7 +882,7 @@ fn completion_offers_no_word_that_a_shell_acts_on() {
             "x$(touch${{IFS}}ran)":{{"enum":["v"]}},"y`ran`":{{"type":"object","properties":{{"z":{{}}}}}},
             "~":{{}},"*":{{}},"été":{{}},"@at,+%":{{}},
             "v":{{"enum":["ok","$(ran)","a b","a|b","'","\"","\\","{{a,b}}","a=b","!1"]}}}}}}}},
-            "$(ran)":{{}}}},{BOUND}"#
+            "$(ran)":{{}},"%self":{{}}}},{BOUND}"#
     ));
     assert_eq!(complete(&all, &[""]), ["op", "a/b:c"]);
     assert_eq!(

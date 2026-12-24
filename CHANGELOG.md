@@ -27,7 +27,9 @@ and is not kept.
   operations that register, list, remove and restore applications and check a
   document, for `ob invoke` to call. `ob` asks before it runs a program that a
   document registered by such a call names. A file whose name starts with `app:`
-  is now written `./app:<name>`.
+  is now written `./app:<name>`. The scripts of `ob completion` complete these
+  commands, their options and fixed choices, and need not be saved again when
+  a registered interface changes.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.

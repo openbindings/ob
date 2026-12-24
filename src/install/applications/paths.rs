@@ -35,7 +35,7 @@ const KEPT: [&str; 10] = [
 ];
 
 /// Whether a first word is ob's, whatever a record says.
-pub(super) fn fixed(word: &str) -> bool {
+pub(crate) fn fixed(word: &str) -> bool {
     FIXED.contains(&word)
 }
 

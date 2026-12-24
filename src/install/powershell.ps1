@@ -9,6 +9,32 @@ Register-ArgumentCompleter -Native -CommandName 'ob' -ScriptBlock ({
     $expect = $null
     $positionals = $false
     $start = $cursorPosition - $wordToComplete.Length
+    # The words of registered interfaces, which only ob can tell: a line for
+    # each, with a tab between the word and what it is. The status is 0 where
+    # only these can stand there.
+    $before = @(foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1)) {
+        if ($element.Extent.EndOffset -gt $start) { break }
+        if ($element -is [StringConstantExpressionAst]) { $element.Value } else { $element.Extent.Text }
+    })
+    $ob = Get-Command ob -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    # Only a program itself is asked. PowerShell leaves the arguments of a .cmd
+    # or .bat file for cmd.exe to read, which could run what has been typed.
+    if ($ob -and $ob.Extension -in '', '.exe' -and !($before.Count -and ('__OB_OWN__'.Split(' ') -ccontains $before[0]))) {
+        $status = $global:LASTEXITCODE
+        $PSNativeCommandUseErrorActionPreference = $false
+        $found = @(& $ob ob-complete "--last=$wordToComplete" @before 2>$null)
+        $only = $global:LASTEXITCODE -eq 0
+        $global:LASTEXITCODE = $status
+        foreach ($line in $found) {
+            $word, $said = $line -split "`t", 2
+            if (!$said) { $said = $word }
+            # Bare, a comma makes two words, @ at the start a variable, and --%
+            # ends PowerShell's own reading of the line.
+            $typed = if ($word -match '[@,%]') { "'$word'" } else { $word }
+            [CompletionResult]::new($typed, $word, [CompletionResultType]::ParameterValue, $said)
+        }
+        if ($only) { return }
+    }
     foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1)) {
         if ($element.Extent.EndOffset -gt $start) { break }
         $word = $element.Extent.Text

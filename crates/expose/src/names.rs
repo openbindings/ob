@@ -71,7 +71,8 @@ pub(crate) fn plain(text: &str) -> bool {
 /// `compgen -W` is. Any other word works when it is typed, but is never suggested.
 pub(crate) fn inert(text: &str) -> bool {
     let own = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+,".contains(c);
-    text.chars().all(own)
+    // fish puts the number of its process in place of this one.
+    text.chars().all(own) && text != "%self"
 }
 /// Whether a member's name can be part of an option's.
 pub(crate) fn nameable(name: &str, top: bool) -> bool {
