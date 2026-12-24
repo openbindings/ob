@@ -76,6 +76,8 @@ struct Pulled {
     // --apply target or affect the source's current count or drift verdict.
     supplement: Option<openbindings_source_pull::PullNotice>,
     binding_problems: BTreeMap<String, BindingProblem>,
+    /// What the media type of a binding of this source does to a value.
+    media_notes: Vec<(String, String)>,
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
     additions: Additions,
@@ -826,9 +828,11 @@ fn stage(
     let proposals = proposal::offered(&report, full.document());
     additions.find_unneeded(&report, full.document(), &proposals);
     let binding_problems = binding_problems(row, &report, &full, one(m, "obi"));
+    let media_notes = media_notes(row, &full);
     let mut pull = Pulled {
         supplement: None,
         binding_problems,
+        media_notes,
         report,
         selective_snapshot: None,
         additions,
@@ -853,6 +857,19 @@ fn stage(
         pull.selective_snapshot = Some(full);
     }
     Ok(pull)
+}
+
+fn media_notes(row: &Row, document: &ConformantDocument) -> Vec<(String, String)> {
+    let Some(provider) = row.provider else {
+        return Vec::new();
+    };
+    (document.bindings().into_iter().flatten())
+        .filter(|binding| binding.source_key() == row.key)
+        .filter_map(|binding| {
+            let note = provider.media_note(&binding)?;
+            Some((format!("bindings/{}", binding.key()), note))
+        })
+        .collect()
 }
 
 /// A kind can identify a binding that refuses every call even in a partial

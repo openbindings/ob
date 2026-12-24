@@ -1,4 +1,4 @@
-use super::{qualified, response::RedirectLocation};
+use super::{description::forms, qualified, response::RedirectLocation};
 use crate::kinds::{
     CONNECT_FAILED, CONTENT_SHOWN, Hop,
     exchange::{MessageMask, OBSERVATION_STOPPED},
@@ -74,12 +74,15 @@ pub(super) fn explain<T: Transport>(
                         .unremoved_coding
                         .as_ref()
                         .is_some_and(|coding| coding.invalid_gzip);
+                // The host can still explain the coding if the kind did not.
+                let (reason, failed) = (!invalid_body)
+                    .then(|| response_message(diagnostic, response.status(), &mask))
+                    .unzip();
                 exchange.diagnosed = Exchange::masked_response(Response {
                     origin: response.origin(),
                     status: response.status(),
-                    // The host can still explain the coding if the kind did not.
-                    reason: (!invalid_body)
-                        .then(|| diagnostic_message(diagnostic, &mask, CONTENT_SHOWN)),
+                    reason,
+                    failed: failed.unwrap_or_default(),
                     retry_after: response.retry_after(),
                     // The response is the expression's input. Do not repeat it in
                     // diagnostics, even when evaluation failed after dispatch.
@@ -280,8 +283,10 @@ pub(super) fn explain<T: Transport>(
     explained
 }
 
+/// `text` from `start` on, masked at the values its spans mark.
 fn masked_reason(
     text: &str,
+    start: usize,
     spans: Option<&[openbindings_openapi::MessageSpan]>,
     mask: &MessageMask,
     limit: usize,
@@ -308,9 +313,31 @@ fn masked_reason(
                 _ => return None,
             }
         }
+        ranges.retain(|range| range.end > start);
+        for range in &mut ranges {
+            *range = range.start.saturating_sub(start)..range.end - start;
+        }
         (at == text.len()).then_some(ranges)
     });
-    mask.show(text, ranges.as_deref(), limit)
+    mask.show(&text[start..], ranges.as_deref(), limit)
+}
+
+/// Why a response gave no value, and whether the reason began by saying that
+/// its status made the call fail. ob says that itself, so the words are left
+/// out. They are found before masking, which can hide digits of the status.
+fn response_message(
+    diagnostic: &OpenApiDiagnostic,
+    status: u16,
+    mask: &MessageMask,
+) -> (crate::kinds::Shown, bool) {
+    let text = diagnostic.to_string();
+    let failed = format!("The server answered with status {status}, so the call did not succeed");
+    if text.starts_with(&failed) {
+        let spans = diagnostic.message_spans();
+        let reason = masked_reason(&text, failed.len(), spans, mask, CONTENT_SHOWN);
+        return (reason, true);
+    }
+    (diagnostic_message(diagnostic, mask, CONTENT_SHOWN), false)
 }
 
 fn diagnostic_message(
@@ -341,6 +368,7 @@ fn diagnostic_message(
     }
     masked_reason(
         &diagnostic.to_string(),
+        0,
         diagnostic.message_spans(),
         mask,
         bound,
@@ -1662,7 +1690,22 @@ fn call_remedy(
                 || format!("binding data{target}"),
                 |b| format!("/bindings/{}/data{target}", pointer_key(b.key())),
             );
-            let step = format!("correct {pointer} in the OBI document");
+            let step = if code == "request-media-unchosen" {
+                let types = match binding.and_then(forms::open_form_has_file) {
+                    Some(true) => {
+                        format!("{}, the type that sends a file as a file", forms::MULTIPART)
+                    }
+                    Some(false) => format!(
+                        "the type the service expects, {} or {}",
+                        forms::URL_ENCODED,
+                        forms::MULTIPART
+                    ),
+                    None => "the type the service expects".into(),
+                };
+                format!("set {pointer} in the OBI document to {types}")
+            } else {
+                format!("correct {pointer} in the OBI document")
+            };
             match part.as_deref().and_then(show) {
                 Some(command) => format!("{step}. {command} shows the binding"),
                 None => step,
@@ -1862,6 +1905,7 @@ mod tests {
             ];
             let shown = masked_reason(
                 "/payload/name /payload/name",
+                0,
                 Some(&spans),
                 &MessageMask::for_call(None),
                 usize::MAX,

@@ -1010,10 +1010,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     result.says(&[&format!("ob context set {DOC} kiln -")]);
     assert!(!result.err.contains("--operation"));
     assert_eq!(report["diagnostic"]["origin"], offline);
-    assert_eq!(
-        report["diagnostic"]["clientCause"]["code"],
-        "TransportFailure"
-    );
+    assert_eq!(report["diagnostic"]["clientCause"]["code"], "NotSent");
     assert_eq!(
         report["diagnostic"]["clientCause"]["reason"],
         "connection-refused"
@@ -1307,29 +1304,37 @@ fn a_failure_shows_the_resolved_request_path_and_masks_sent_values() {
         0,
     );
     let path = "/api/v1/api.artic.edu/api/v1/items";
-    host.expect(
-        Wire::new("GET", format!("{path}?page=7&label={LABEL}"), "*/*"),
-        Reply::new(404, "unknown path"),
-    );
-    let report = call(
-        &j,
-        "items",
-        &[
-            "--frames",
-            "--input",
-            &json!({"page":"7", "label":LABEL}).to_string(),
-        ],
-        1,
-    );
-    assert!(
-        report.err.contains(&format!(
-            "GET {path}?page=<masked>&label=<masked>: {} answered with status 404",
-            host.url
-        )),
-        "{}",
-        report.err
-    );
-    assert!(!report.out.contains(path));
+    // A value that the status holds too does not make ob say the status twice.
+    for page in ["7", "4"] {
+        host.expect(
+            Wire::new("GET", format!("{path}?page={page}&label={LABEL}"), "*/*"),
+            Reply::new(404, "unknown path"),
+        );
+        let report = call(
+            &j,
+            "items",
+            &[
+                "--frames",
+                "--input",
+                &json!({"page":page, "label":LABEL}).to_string(),
+            ],
+            1,
+        );
+        assert!(
+            report.err.contains(&format!(
+                "GET {path}?page=<masked>&label=<masked>: {} answered with status 404, so the call did not succeed (OA31-117)",
+                host.url
+            )),
+            "{}",
+            report.err
+        );
+        assert!(
+            !report.err.contains("The server answered"),
+            "{}",
+            report.err
+        );
+        assert!(!report.out.contains(path));
+    }
     j.finish();
 }
 

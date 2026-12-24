@@ -125,6 +125,10 @@ struct DispatchState {
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
     in_flight: RefCell<Option<PendingDispatch>>,
+    /// Whether anyone takes a notice, and whether the call has given its one.
+    listening: Cell<bool>,
+    told: Cell<bool>,
+    notice: RefCell<Option<String>>,
 }
 
 struct PendingDispatch {
@@ -199,6 +203,37 @@ impl Dispatches {
 
     pub fn observe<F: Future>(&self, call: F) -> impl Future<Output = F::Output> {
         DISPATCHES.scope(self.0.clone(), call)
+    }
+
+    /// Run `call`, and give `say` what its transport tells of it before the
+    /// transport goes on.
+    pub async fn telling<F: Future>(&self, call: F, mut say: impl FnMut(String)) -> F::Output {
+        self.0.listening.set(true);
+        let mut call = std::pin::pin!(call);
+        std::future::poll_fn(|cx| {
+            if let Some(notice) = self.0.notice.take() {
+                say(notice);
+            }
+            call.as_mut().poll(cx)
+        })
+        .await
+    }
+}
+
+/// Tell whoever runs the operation's call something about it, before its
+/// first request is sent. Later requests, of a redirect or a new attempt,
+/// tell nothing more. The run's warnings are out of a transport's reach.
+pub async fn tell_first(notice: impl FnOnce() -> Option<String>) {
+    let Ok(state) = DISPATCHES.try_with(Rc::clone) else {
+        return;
+    };
+    if !state.listening.get() || state.told.replace(true) {
+        return;
+    }
+    state.notice.replace(notice());
+    // However the call is polled, it goes on only when the notice is taken.
+    while state.notice.borrow().is_some() {
+        tokio::task::yield_now().await;
     }
 }
 
@@ -708,6 +743,9 @@ pub struct Response<'a> {
     pub status: u16,
     /// The kind's reason, masked at its marked value spans.
     pub reason: Option<Shown>,
+    /// Whether the reason began by saying that the status made the call fail.
+    /// Those words are not in `reason`.
+    pub failed: bool,
     /// Its `Retry-After` field value, when it has one.
     pub retry_after: Option<&'a str>,
     /// Its content, when it has some the kind could give.
@@ -897,6 +935,7 @@ impl Exchange {
                     origin: response.origin.to_owned(),
                     status: response.status,
                     reason: response.reason,
+                    failed: response.failed,
                     retry_after: (response.retry_after)
                         .and_then(|value| shown(value.as_bytes(), FIELD_SHOWN)),
                     content: response.content.map(|content| {
@@ -1249,6 +1288,7 @@ impl Exchange {
             _ => String::new(),
         };
         let reason = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref());
+        let goes_on = self.diagnosed.as_ref().is_some_and(|d| d.failed);
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
             // The adapter's reason already says why it read no further.
@@ -1287,14 +1327,16 @@ impl Exchange {
                 let mut answer = format!(
                     "{origin} answered with status {status}{}{}",
                     self.retry_after(),
-                    if failed {
+                    if failed || goes_on {
                         ", so the call did not succeed"
                     } else {
                         ""
                     }
                 );
                 if let Some(reason) = reason {
-                    answer.push_str(": ");
+                    if !goes_on {
+                        answer.push_str(": ");
+                    }
                     answer.push_str(&reason.line());
                 }
                 with_failure(answer)
@@ -1693,6 +1735,7 @@ mod tests {
             origin,
             status,
             reason: None,
+            failed: false,
             retry_after: None,
             content: Some(content),
             proxy: None,

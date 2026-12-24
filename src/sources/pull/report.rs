@@ -2667,6 +2667,7 @@ fn warnings(
         notes.warn(Warning::from(warning).with_text_details(shown));
     }
     let mut losses: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut settled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (a, _) in added(p)
         .into_iter()
         .filter(|(_, chosen)| !selective || *chosen)
@@ -2676,6 +2677,12 @@ fn warnings(
             let message = text::visible(&word(loss.message())).into_owned();
             let binding = format!("bindings/{}", text::visible(&word(a.binding())));
             let item = (binding, message);
+            let member = loss.details().and_then(|details| {
+                let remedy = details.get("remedy")?;
+                (remedy.get("kind")?.as_str()? == "bindingData")
+                    .then(|| remedy.get("target")?.as_str().map(Cow::into_owned))?
+            });
+            settled.entry(code.clone()).or_default().extend(member);
             if let Some((_, items)) = losses.iter_mut().find(|(c, _)| *c == code) {
                 items.push(item);
             } else {
@@ -2698,6 +2705,7 @@ fn warnings(
             SourceFinding::Loss {
                 code: &code,
                 message: &items[0].1,
+                members: &settled[&code],
             },
             &commands,
         );
@@ -2727,6 +2735,16 @@ fn warnings(
             )
         };
         notes.warn(warning.hints(explained.hints));
+    }
+    // A pull of named entries speaks of those alone.
+    for (label, note) in &p.media_notes {
+        if !selective || p.applied.contains(label) {
+            notes.warn(format!(
+                "{key}: {}: {}",
+                text::visible(label),
+                text::visible(note)
+            ));
+        }
     }
     // An addition is brought in by what needs it, so one nothing needs is
     // left, and the pull says so (choice 77, item 25). One --add left, or a

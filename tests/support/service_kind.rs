@@ -516,6 +516,7 @@ impl BindingInvoker for Fixture {
                         origin: "https://api.test".into(),
                         status: 429,
                         reason: None,
+                        failed: false,
                         retry_after: Some(shown("7")),
                         content: Some(Content::Text(shown(
                             "{\"title\":\"Slow down\",\n \"token\":\"<masked>\",\"bell\":\"\u{7}\"}",

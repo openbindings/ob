@@ -201,6 +201,7 @@ fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
         origin: &hop.origin,
         status: 401,
         reason: None,
+        failed: false,
         retry_after: outcome
             .header("Retry-After")
             .and_then(|v| std::str::from_utf8(v).ok()),

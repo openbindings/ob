@@ -30,6 +30,7 @@ use text::quoted;
 type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
+pub(super) mod forms;
 mod kept_server;
 mod reach;
 pub(super) use kept_server::{left_out, logins_of, unused_choice, without_login};
@@ -587,12 +588,17 @@ pub(super) fn embedded(data: JsonRef<'_>) -> Option<OpenApi> {
 pub(super) fn bound_operation(
     binding: &openbindings::Binding,
 ) -> Option<dynamic_openapi_client::Operation> {
+    Some(bound(binding)?.1)
+}
+
+/// The description of `binding`'s source, and the operation it names there.
+fn bound(binding: &openbindings::Binding) -> Option<(OpenApi, dynamic_openapi_client::Operation)> {
     let data = binding.data()?;
     let path = data.get("path")?.as_str()?;
     let method = binding_method(data.view())?.1;
-    embedded(binding.source().value().get("data")?)?
-        .operation(&path, method)
-        .ok()
+    let description = embedded(binding.source().value().get("data")?)?;
+    let operation = description.operation(&path, method).ok()?;
+    Some((description, operation))
 }
 
 pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)> {

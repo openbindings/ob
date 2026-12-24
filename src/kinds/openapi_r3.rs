@@ -535,12 +535,14 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let explain = api.clone();
         let preflight = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
-        // The 2.0 preview takes no cookie or formData parameter.
+        // Swagger 2.0 has no cookie parameters, and only it has formData.
         let native = match edition {
             Edition::OpenApi32 => {
                 "the native HTTP request: path, query, querystring, header, cookie and body"
             }
-            Edition::Swagger20 => "the native HTTP request: path, query, header and body",
+            Edition::Swagger20 => {
+                "the native HTTP request: path, query, header, formData, filename and body"
+            }
             _ => "the native HTTP request: path, query, header, cookie and body",
         };
         let provider = Provider::new(kind, "built-in", api.clone())
@@ -579,6 +581,10 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_held(description::held)
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
+            .with_media_note(description::forms::file_as_text)
+            .with_preflight_note(|binding| {
+                reference_notice(&description::bound_operation(binding)?)
+            })
             .with_binding_diagnostic(explanation::binding_diagnostic)
             .with_stored_challenge(
                 Rc::new(move |binding, challenge, stored, control| {
@@ -642,6 +648,25 @@ impl<T: BindingInvoker + 'static> BindingInvoker for Observed<T> {
     ) -> Self::Preflight<'_> {
         self.0.handle_preflight(request, control)
     }
+}
+
+/// What a call leaves out because its operation keeps it behind a `$ref`, which
+/// no OpenAPI edition defines there. Said before the call sends anything.
+pub fn reference_notice(operation: &dynamic_openapi_client::Operation) -> Option<String> {
+    let reference = operation.value().get("$ref")?;
+    let place = reference
+        .as_str()
+        .map(text::resource_url)
+        .filter(|place| !place.is_empty())
+        .map_or_else(
+            || "another place in the description".to_owned(),
+            |place| place.into_owned(),
+        );
+    Some(format!(
+        "{} {} also points to {place} with a \"$ref\", which a call does not follow: a parameter, body or login described only there is left out",
+        text::visible(operation.method().as_str()),
+        text::visible(operation.path()),
+    ))
 }
 
 /// Only the first request goes to the description's server. A redirect is a

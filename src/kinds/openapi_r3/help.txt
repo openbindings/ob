@@ -60,20 +60,20 @@ one. Give an absolute http or https URL without userinfo, query or fragment.
 Requests
 Pull keeps operationId dots. Method and path keys use underscores instead.
 These kinds take at most one input. Bindings can map it to path, query, header,
-body, cookie (3.x) and querystring (3.2). Pull maps the request body to payload.
+body, cookie (3.x), querystring (3.2) and formData (Swagger 2.0). Pull maps the
+body to payload, or each Swagger 2.0 form field to a member, a file in Base64.
   ob invoke tasks.obi.json createTask \
     --input '{"payload":{"title":"Plan the release"}}'
 To use a required object payload's own members as the operation's input,
 write "body": "*" in the binding's input map. Pull keeps this authored map.
-POST and PUT default to JSON for objects under a sole */*. Set media in the
-binding to choose another type or settle ambiguous text or bytes. Set it too
-for several types or a range in a PATCH, 3.2 QUERY or additional method, and
-for a patch document type beside another. An omitted optional body needs none.
-Pull --check shows these choices and response choices separately. partMedia
-sends a range-only part. Pull can omit an optional part if another is sendable.
-A 3.x form sends no file's own name by itself. To send it, add a text member to
-the operation's input, such as fileName, and "filename":{"file":"fileName"}
-beside "body" in the input map, where file is the form's member.
+POST and PUT, and in Swagger 2.0 all but PATCH, default to JSON for objects
+under a sole */*. Set media in the binding to choose another type or settle
+ambiguous text or bytes, several types or a range in a PATCH, 3.2 QUERY or
+additional method, a patch document type beside another, or a Swagger 2.0 form
+that can go two ways. partMedia sends a range-only part. Pull --check shows
+these choices, and can omit an optional part if another is sendable.
+To send a file's own name, add a text member such as fileName to the input, and
+"filename":{"<form member>":"fileName"} beside "body" or "formData" in its map.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin

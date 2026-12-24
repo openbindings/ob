@@ -1178,6 +1178,30 @@ fn no_command_hides_another() {
     );
 }
 
+/// A word of a path looks like no file, address or drive on any system.
+#[test]
+fn a_command_path_holds_no_dot_slash_backslash_or_colon() {
+    let work = Work::new();
+    work.file("tasks.obi", commands(NOWHERE));
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    let before = fs::read(work.record("tasks")).unwrap();
+    for mark in ['.', '/', '\\', ':'] {
+        for path in [
+            format!("a{mark}b"),
+            format!("{mark}a"),
+            format!("a{mark}"),
+            format!("papers a{mark}b"),
+        ] {
+            let run = work.run(
+                &["runtime", "expose", "tasks", "listTasks", "--at", &path],
+                2,
+            );
+            assert!(run.err.contains("the path of a command is"), "{run:?}");
+        }
+    }
+    assert_eq!(fs::read(work.record("tasks")).unwrap(), before);
+}
+
 /// What is stored for an application is found by its registration, so it
 /// stays when a command moves, and the same operation of another
 /// application, at a path of its own, has none of it.

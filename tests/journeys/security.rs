@@ -799,7 +799,7 @@ fn redirected_operations() {
                 let args = ["--yes", "--input", r#"{"payload":8}"#];
                 let text = call(&j, "write", &args, 1);
                 text.says(&["confirmation at a terminal"]);
-                assert!(!text.err.contains("TransportFailure"));
+                assert!(!text.err.contains("TransportFailure") && !text.err.contains("NotSent"));
                 start.expect(
                     bearer(Wire::new("POST", "/items", "*/*").body(JSON, "8")),
                     moved(status, format!("{}/new", other.url)),

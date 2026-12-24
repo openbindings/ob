@@ -2,6 +2,7 @@
 use super::SourceNote;
 use openbindings::JsonRef;
 use openbindings_source_pull::{OmittedEntry, PullNotice, PullReport};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub enum SourceFinding<'a> {
@@ -17,6 +18,8 @@ pub enum SourceFinding<'a> {
     Loss {
         code: &'a str,
         message: &'a str,
+        /// JSON Pointers to the members of the bindings' data that settle it.
+        members: &'a BTreeSet<String>,
     },
     Omission(&'a OmittedEntry),
     BindingNotice(&'a PullNotice),
