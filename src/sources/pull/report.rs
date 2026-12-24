@@ -2736,6 +2736,16 @@ fn warnings(
         };
         notes.warn(warning.hints(explained.hints));
     }
+    // A pull of named entries speaks of those alone.
+    for (label, note) in &p.media_notes {
+        if !selective || p.applied.contains(label) {
+            notes.warn(format!(
+                "{key}: {}: {}",
+                text::visible(label),
+                text::visible(note)
+            ));
+        }
+    }
     // An addition is brought in by what needs it, so one nothing needs is
     // left, and the pull says so (choice 77, item 25). One --add left, or a
     // proposal not applied needs, is no such one.

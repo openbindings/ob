@@ -4809,6 +4809,32 @@ mod tests {
         assert_eq!(entries[0]["message"], "left out", "{report}");
     }
 
+    /// A call polled again before anyone takes the notice still waits for it.
+    #[test]
+    fn a_call_goes_on_only_when_its_notice_is_taken() {
+        let order = RefCell::new(Vec::new());
+        let dispatches = kinds::Dispatches::default();
+        let call = async {
+            let mut sending = std::pin::pin!(async {
+                kinds::tell_first(|| Some("left out".into())).await;
+                order.borrow_mut().push("request".to_owned());
+            });
+            std::future::poll_fn(|cx| {
+                if sending.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(());
+                }
+                sending.as_mut().poll(cx)
+            })
+            .await;
+        };
+        let say = |notice| order.borrow_mut().push(notice);
+        runtime()
+            .ok()
+            .unwrap()
+            .block_on(dispatches.observe(dispatches.telling(call, say)));
+        assert_eq!(*order.borrow(), ["left out", "request"]);
+    }
+
     #[test]
     fn a_store_lock_deadline_after_dispatch_does_not_suggest_retrying() {
         let deadline = Rc::new(Deadline::new(Some(Duration::ZERO)));

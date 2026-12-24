@@ -629,6 +629,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
+            .with_media_note(description::forms::file_as_text)
             .with_preflight_note(|binding| {
                 reference_notice(&description::bound_operation(binding)?)
             })

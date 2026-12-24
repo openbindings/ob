@@ -443,6 +443,11 @@ fn swagger_forms_and_files_go_from_pull_to_call() {
                 json!([url_encoded, multipart]),
                 json!([{"in":"formData","name":"glaze","type":"string"}]),
             ),
+            (
+                "scan",
+                json!([url_encoded, multipart]),
+                json!([text("glaze"), {"in":"formData","name":"report","type":"file"}]),
+            ),
         ],
     );
     let pulled = add(&j, &spec);
@@ -450,12 +455,17 @@ fn swagger_forms_and_files_go_from_pull_to_call() {
         r#"add the member "filename_report", a string, to the operation's input"#,
         r#""filename": {"report": "filename_report"} beside "formData" in the binding's input"#,
         "the binding's media must name one",
-        "write the operation and a binding whose data names its path, its method or additionalMethod, and in media the type the service expects",
-        "to send it, write media and the type the service expects in the binding's data, beside path and method",
+        "write the operation and a binding whose data names its path, its method or additionalMethod, and in media the type the service expects: multipart/form-data where the form has a file, and otherwise that or application/x-www-form-urlencoded, as in",
+        r#""method":"post","media":"multipart/form-data"}"#,
+        r#"in the binding's data, beside path and method: multipart/form-data where the form has a file, and otherwise that or application/x-www-form-urlencoded, as in "media":"multipart/form-data""#,
     ]);
+    assert!(!pulled.err.contains("text/xml"), "{}", pulled.err);
     validate(&j);
     call(&j, "maybe", &["--input", r#"{"glaze":"ash"}"#], 3).says(&[
-        "set /bindings/maybe.kiln/data/media in the OBI document to the type the service expects",
+        "set /bindings/maybe.kiln/data/media in the OBI document to the type the service expects, application/x-www-form-urlencoded or multipart/form-data",
+    ]);
+    call(&j, "scan", &["--input", r#"{"glaze":"ash"}"#], 3).says(&[
+        "set /bindings/scan.kiln/data/media in the OBI document to multipart/form-data, the type that sends a file as a file",
     ]);
     let mut doc = j.obi();
     assert!(doc["bindings"].get("either.kiln").is_none());
@@ -510,6 +520,22 @@ fn swagger_forms_and_files_go_from_pull_to_call() {
     call(&j, "either", &["--input", r#"{"glaze":"ash"}"#], 0);
     expect_form("/maybe", "ash");
     call(&j, "maybe", &["--input", r#"{"glaze":"ash"}"#], 0);
+
+    // The other type sends a file as text, as the binding says. Pull and
+    // validate mention it, and neither fails.
+    let remark = "the file \"report\" goes as Base64 text in an ordinary form field, since the binding's media names application/x-www-form-urlencoded. The service also takes multipart/form-data, which sends a file as a file";
+    let pull = ["source", "pull", DOC, "kiln"];
+    let kinds = ["validate", DOC, "--kinds"];
+    for media in [url_encoded, multipart] {
+        let mut doc = j.obi();
+        doc["bindings"]["scan.kiln"]["data"]["media"] = json!(media);
+        j.file(DOC, doc.to_string());
+        for (command, named) in [(&pull[..], "bindings/scan.kiln: "), (&kinds[..], "")] {
+            let said = j.run(command, 0);
+            let count = said.err.matches(&format!("{named}{remark}")).count();
+            assert_eq!(count, usize::from(media == url_encoded), "{}", said.err);
+        }
+    }
     j.finish();
 }
 

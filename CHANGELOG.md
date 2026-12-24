@@ -364,7 +364,8 @@ and is not kept.
   binding of such an operation as changed.
 - An empty Swagger 2.0 array under `collectionFormat: multi` is refused, since
   nothing sent would tell it from an absent parameter. The next pull reports a
-  binding with such an array as changed.
+  binding with such an array as changed. A single value for an array parameter
+  goes as an array of that one item. It was refused.
 - A string body under a sole `*/*` in Swagger 2.0 needs `media` in the binding for
   every method, not only POST, PUT and PATCH.
 

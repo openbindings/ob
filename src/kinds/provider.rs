@@ -104,9 +104,10 @@ type Narrowed = Rc<
         Option<&JsonValue>,
     ) -> Option<String>,
 >;
+/// A sentence on a whole binding.
+type BindingNote = fn(&Binding) -> Option<String>;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
-type PreflightNote = fn(&Binding) -> Option<String>;
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
@@ -419,7 +420,8 @@ pub struct Provider {
     declared: Rc<Declared>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
-    preflight_note: Option<PreflightNote>,
+    media_note: Option<BindingNote>,
+    preflight_note: Option<BindingNote>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
     plan: Option<Plan>,
@@ -562,6 +564,7 @@ impl Provider {
             declared: Rc::default(),
             invocation_binding_check: None,
             binding_notes: None,
+            media_note: None,
             preflight_note: None,
             binding_diagnostic: None,
             explain: None,
@@ -828,7 +831,19 @@ impl Provider {
     }
 
     #[must_use]
-    pub(super) fn with_preflight_note(mut self, note: PreflightNote) -> Self {
+    pub(super) fn with_media_note(mut self, note: BindingNote) -> Self {
+        self.media_note = Some(note);
+        self
+    }
+
+    /// What the media type `binding` names does to a value it sends, where the
+    /// author may expect something else.
+    pub fn media_note(&self, binding: &Binding) -> Option<String> {
+        self.media_note?(binding)
+    }
+
+    #[must_use]
+    pub(super) fn with_preflight_note(mut self, note: BindingNote) -> Self {
         self.preflight_note = Some(note);
         self
     }
@@ -848,6 +863,9 @@ impl Provider {
         let mut notes = self
             .binding_notes
             .map_or_else(Vec::new, |notes| notes(data));
+        if let Some(note) = self.media_note(binding) {
+            notes.push((data.get("media").unwrap_or(data), note));
+        }
         if let Some(used) = self.used_input(binding)
             && let Some(unused) = self.declared.unused(binding, &used)
         {

@@ -42,6 +42,19 @@ fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option
     })
 }
 
+/// What to say of the types an open `media` can name, and one as an example.
+/// The adapter's message for a form names the rule for forms.
+fn media_choice(message: &str) -> (&'static str, &'static str) {
+    if message.contains("(OA20-029)") {
+        (
+            ": multipart/form-data where the form has a file, and otherwise that or application/x-www-form-urlencoded",
+            super::description::forms::MULTIPART,
+        )
+    } else {
+        ("", "text/xml")
+    }
+}
+
 pub(super) fn explain(
     finding: SourceFinding<'_>,
     data: Option<JsonRef<'_>>,
@@ -132,10 +145,15 @@ pub(super) fn explain(
             }
         }
         // The binding is written, and a call that needs the type is refused until it has one.
-        SourceFinding::Loss { members, .. } if members.contains("/media") => explained.hints.push(format!(
-            "to send it, write media and the type the service expects in the binding's data, beside path and method, as in \"media\":\"text/xml\". {} then proposes the input it needs, if any",
-            hints.pull(" --check")
-        )),
+        SourceFinding::Loss {
+            members, message, ..
+        } if members.contains("/media") => {
+            let (choice, example) = media_choice(message);
+            explained.hints.push(format!(
+                "to send it, write media and the type the service expects in the binding's data, beside path and method{choice}, as in \"media\":\"{example}\". {} then proposes the input it needs, if any",
+                hints.pull(" --check")
+            ));
+        }
         SourceFinding::Loss { .. } => {}
         SourceFinding::BindingNotice(notice) => {
             if notice.code().as_str().as_deref()
@@ -209,8 +227,9 @@ pub(super) fn explain(
             {
                 let check = hints.pull(" --check");
                 let apply = hints.pull(" --apply='bindings/<key>'");
+                let (choice, example) = media_choice(&loss.message().as_str().unwrap_or_default());
                 explained.hints.push(format!(
-                    "in your editor, write the operation and a binding whose data names its path, its method or additionalMethod, and in media the type the service expects, as in {{\"path\":\"/items\",\"method\":\"post\",\"media\":\"text/xml\"}}. {check} proposes the input and output the description supplies. {apply} writes the proposal"
+                    "in your editor, write the operation and a binding whose data names its path, its method or additionalMethod, and in media the type the service expects{choice}, as in {{\"path\":\"/items\",\"method\":\"post\",\"media\":\"{example}\"}}. {check} proposes the input and output the description supplies. {apply} writes the proposal"
                 ));
             }
             Some("openbindings.openapi.binding-key-occupied") => {

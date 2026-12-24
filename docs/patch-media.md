@@ -21,7 +21,7 @@ For any other method with a body, such as POST and PUT:
 
 - A string body whose only declared type is `*/*`, under POST and PUT and in Swagger 2.0 under every method. An object there goes as JSON.
 - In Swagger 2.0, several declared types without JSON among them, such as `application/xml` beside `text/xml`, and a string body where a declared type carries text or the description declares no type.
-- A Swagger 2.0 form that can go as `application/x-www-form-urlencoded` or as `multipart/form-data`. A call that sends a file needs no choice, since only `multipart/form-data` carries files.
+- A Swagger 2.0 form that can go as `application/x-www-form-urlencoded` or as `multipart/form-data`. Where the form can hold a file, name `multipart/form-data`: it sends a file as a file. Under `application/x-www-form-urlencoded`, `ob` sends a file as Base64 text in an ordinary field, and `ob source pull` and `ob validate --kinds` mention a binding that chooses this. Without `media`, a call that sends a file goes as `multipart/form-data`, and one without a file is refused.
 - A patch document type beside another declared type. The patch document types are JSON Patch, JSON Merge Patch, `application/json-patch-query+json`, `application/senml-etch+json`, `application/xml-patch+xml`, `application/yang-patch+json` and `application/yang-patch+xml`.
 
 The order of the declarations never decides, and neither do the formats ob can encode. In 3.2, a declared type ob cannot write, such as `application/jsonl`, counts too. A sole type needs no choice, and neither does JSON beside a form or text under POST or PUT.
