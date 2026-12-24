@@ -271,7 +271,7 @@ pub(super) fn render(
             for hint in renames {
                 notes.hint(hint);
             }
-            steps.collect(doc, row, p, m, mode, has_bundle);
+            steps.collect(row, p, m, mode, has_bundle);
             let mut key_collision = false;
             let mut shown_remedies = BTreeSet::new();
             for loss in latest(p).omitted().into_iter().flatten() {
@@ -2005,15 +2005,7 @@ impl Steps {
         });
         &mut self.named[index]
     }
-    fn collect(
-        &mut self,
-        doc: &Document,
-        row: &Row,
-        p: &Pulled,
-        m: &ArgMatches,
-        mode: Mode,
-        has_bundle: bool,
-    ) {
+    fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode, has_bundle: bool) {
         let key = row.key.clone();
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
@@ -2068,7 +2060,8 @@ impl Steps {
             self.proposals.push(key.clone());
         }
         let remaining = unmatched(p).count();
-        if !flag(m, "prune") && remaining > 0 && can_prune(latest(p), doc) {
+        let commands = SourceCommands::new(one(m, "obi"), &row.key);
+        if !flag(m, "prune") && remaining > 0 && can_prune(row, latest(p), &commands) {
             self.prune.push(key.clone());
             self.prune_count += remaining;
         }
@@ -2464,7 +2457,8 @@ fn warnings(
             .unwrap_or_default();
         let explained = row.explain(SourceFinding::Omission(&loss), &commands);
         let bundled_cause = explained.bundled_omission_cause.filter(|_| has_bundle);
-        let sentence = bundled_cause
+        let cause_alone = bundled_cause.or(explained.omission_cause);
+        let sentence = cause_alone
             .clone()
             .or(explained.sentence)
             .unwrap_or_else(|| word(loss.message()));
@@ -2485,7 +2479,7 @@ fn warnings(
         omissions.add(
             cause,
             (
-                (loss, explained.omission_at, bundled_cause),
+                (loss, explained.omission_at, cause_alone),
                 item,
                 message,
                 group,
