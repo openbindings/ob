@@ -40,9 +40,15 @@ const PIPE: usize = 1 << 20;
 const KILLED: Duration = Duration::from_secs(1);
 /// How often a program being stopped is looked at.
 const LOOK: Duration = Duration::from_millis(5);
-/// How often at least the group is killed. A process can start another while the
-/// signal goes round, and that one is missed.
+/// How often the group is killed at least, and on macOS how often in a row with
+/// nobody left to kill. A process can start another while the signal goes round
+/// there, and that one is missed.
 const KILLS: usize = 5;
+/// Whether a signal to a group can miss a process that another starts meanwhile,
+/// and the answer tells whether anybody was there. Linux does one before the
+/// other, so none is missed, and it counts the ended program until that is
+/// collected, so the answer tells nothing.
+const MISSES: bool = cfg!(target_vendor = "apple");
 /// How long the end of the program goes unseen at most if this process was
 /// started with its signal blocked.
 const UNSEEN: Duration = Duration::from_millis(250);
@@ -252,7 +258,8 @@ impl Running {
     }
 
     /// Send the signal `times` times at least and, if that is more than once,
-    /// until all is quiet or the limit passes.
+    /// until all is quiet or the limit passes. Where a signal can miss one, all
+    /// is quiet when it found nobody that many times in a row.
     fn signal_until_quiet(&mut self, signal: Signal, limit: Duration, times: usize) {
         let limit = Instant::now() + limit;
         let mut scrap = vec![0; CHUNK];
@@ -266,8 +273,9 @@ impl Running {
             if sent == 0 || times > 1 {
                 // An error means that nothing is left to signal, or nothing
                 // this user may signal.
-                let _ = process::kill_process_group(pid(&self.child), signal);
-                sent += 1;
+                let found = process::kill_process_group(pid(&self.child), signal).is_ok();
+                let again = MISSES && found && times > 1;
+                sent = if again { 0 } else { sent + 1 };
             }
             // Both are read, so that a program held by a full pipe goes on.
             let closed =

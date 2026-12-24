@@ -11,8 +11,9 @@
 //!
 //! What a stop does not reach: a process that left the program's group, or one
 //! that runs as another user. Leaving the group is usual. The jobs of a script
-//! with `set -m` do it, and so does what `timeout` runs. If ob itself is killed
-//! outright, the program goes on.
+//! with `set -m` do it, and so does what `timeout` runs. Nor, on macOS, does it
+//! surely reach a group that starts processes faster than they are killed: it
+//! gives up after a second. If ob itself is killed outright, the program goes on.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 use std::{io, ops::ControlFlow, path::Path, process::ExitStatus, time::Duration};

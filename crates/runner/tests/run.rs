@@ -636,6 +636,31 @@ fn what_has_a_group_of_its_own_outlives_the_stop() {
     });
 }
 
+/// Each of many starts the next and ends, for at most three seconds, all in the
+/// group of one program. A signal to the group misses some of them each time.
+#[test]
+fn many_processes_that_keep_starting_others_are_stopped() {
+    test(|| async {
+        let hop = br#"$SIG{TERM} = "IGNORE"; $end = time + 3; open(F, ">>starts"); print F "$$\n"; close F;
+            while (time < $end) { my $next = fork; next unless defined $next; exit 0 if $next; }
+            open(F, ">>survived"); print F "$$\n";"#;
+        let script = "for one in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            perl hop.pl >/dev/null 2>&1 </dev/null & done; exec sleep 20";
+        let folder = Folder::new();
+        fs::write(folder.path().join("hop.pl"), hop).unwrap();
+        let limits = Limits::default();
+        let mut call = Box::pin(sh(&folder, script, &limits));
+        tokio::select! {
+            ended = &mut call => panic!("ended by itself: {ended:?}"),
+            () = folder.wait_for(20) => {}
+        }
+        drop(call);
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        let survived = fs::read_to_string(folder.path().join("survived")).unwrap_or_default();
+        assert_eq!(survived.lines().count(), 0);
+    });
+}
+
 /// Each generation starts the next and ends, for at most three seconds.
 #[test]
 fn a_process_that_keeps_starting_another_is_stopped() {
