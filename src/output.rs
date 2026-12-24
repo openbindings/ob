@@ -280,6 +280,9 @@ impl Warning {
             capped: false,
         }
     }
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
         self.details.push(line.into());
     }

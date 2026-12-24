@@ -7,6 +7,7 @@ mod names;
 mod paths;
 mod registration;
 pub(crate) mod run;
+pub(super) mod runtime;
 mod store;
 
 use super::folder::Unreadable;
@@ -28,6 +29,8 @@ const PREFIX: &str = "app:";
 /// context store's key for an application is of this form, so what is stored
 /// for one is never used for another registered later under its name.
 const ID: &str = "id:";
+/// The runtime's own OBI. No registration can have the name.
+const RUNTIME: &str = "app:runtime";
 
 /// Whether an argument names a registered application rather than a file.
 pub(crate) fn is_application(argument: &str) -> bool {
@@ -43,6 +46,10 @@ fn trouble(message: String) -> Problem {
 /// The document an `app:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
+    if argument == RUNTIME {
+        let runtime = &bundled::RUNTIME;
+        return Ok((runtime.document.into(), runtime.origin()));
+    }
     let (store, name) = found(argument)?;
     let (facts, bytes) =
         (store.document(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
@@ -78,6 +85,7 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
                 None => from,
             })
         }
+        Origin::Supplied => Some(format!("{asked}, which a call registered,")),
         Origin::File { .. } | Origin::Bundled { .. } | Origin::Piped => None,
     }
 }
@@ -86,7 +94,7 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
 pub(crate) fn key(argument: &str) -> Result<String> {
     // Of an application named `id`, what [exactly] gives starts like a key.
     let its_key = |rest: &str| rest.starts_with(ID) && exact(argument).is_none();
-    if argument.strip_prefix(PREFIX).is_some_and(its_key) {
+    if argument == RUNTIME || argument.strip_prefix(PREFIX).is_some_and(its_key) {
         return Ok(argument.to_owned());
     }
     let (store, name) = found(argument)?;
@@ -164,6 +172,21 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
         }
     }
     if unread { Err(()) } else { Ok(None) }
+}
+
+/// Whether the tool of `source` is this ob, where `key` is the context store's
+/// key for the document that has it. It is for a document that this ob ships
+/// and nobody has changed since. No other document can say it.
+pub(crate) fn is_run_by_ob(key: &str, source: &openbindings::Source) -> bool {
+    if key == RUNTIME {
+        return bundled::RUNTIME.is_run_by(source);
+    }
+    let Ok(Some((store, name))) = held(key) else {
+        return false;
+    };
+    let facts = store.facts(&name).ok();
+    let shipped = facts.and_then(|facts| bundled::shipped(&facts.registration));
+    shipped.is_some_and(|bundled| bundled.is_run_by(source))
 }
 
 /// The store and the name of the application an `app:` argument names.
@@ -270,6 +293,41 @@ pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Result<Origin> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tool of a source is this ob only for the very source that ob ships,
+    /// in the document that ships it.
+    #[test]
+    fn only_a_shipped_source_is_run_by_this_ob() {
+        let shipped: serde_json::Value = serde_json::from_str(bundled::RUNTIME.document).unwrap();
+        let runs = |place: &str, key: &str, change: &dyn Fn(&mut serde_json::Value)| {
+            let mut source = shipped["sources"]["ob"].clone();
+            change(&mut source);
+            let document = serde_json::json!({
+                "openbindings": "0.2.0", "operations": {}, "sources": {key: source}
+            });
+            let read = crate::document_limits::validate(document.to_string().as_bytes()).unwrap();
+            let document = read.conformant().unwrap();
+            is_run_by_ob(place, &document.source(key).unwrap())
+        };
+        assert!(runs(RUNTIME, "ob", &|_| ()));
+        for place in [
+            "/tmp/runtime.obi.json",
+            "https://a.test/app:runtime",
+            "app:other",
+        ] {
+            assert!(!runs(place, "ob", &|_| ()), "{place}");
+        }
+        assert!(!runs(RUNTIME, "other", &|_| ()));
+        assert!(!runs(RUNTIME, "ob", &|source| source["kind"] =
+            "local.usage-7.6.r1".into()));
+        assert!(!runs(RUNTIME, "ob", &|source| {
+            let text = source["data"]["document"].as_str().unwrap();
+            source["data"]["document"] = text.replace("cmd", " cmd").into();
+        }));
+        assert!(!runs(RUNTIME, "ob", &|source| {
+            source.as_object_mut().unwrap().remove("data");
+        }));
+    }
 
     #[test]
     fn a_document_without_an_origin_never_becomes_the_persons_own() {

@@ -23,7 +23,64 @@ use crate::{
     text,
 };
 use clap::ArgMatches;
+use openbindings::ConformantDocument;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Why ob made no change.
+pub(super) enum Stopped {
+    /// Every reason found. A command says the first, and a call of the
+    /// runtime's own operation gives them all.
+    Refused(Vec<Reason>),
+    Failed(Problem),
+}
+pub(super) struct Reason {
+    /// For a program that calls the runtime.
+    pub code: &'static str,
+    /// The application, and the path of ob, that stand in the way.
+    pub application: Option<String>,
+    pub address: Option<String>,
+    pub problem: Problem,
+}
+impl Reason {
+    pub fn of(code: &'static str, problem: Problem) -> Self {
+        Self {
+            code,
+            application: None,
+            address: None,
+            problem,
+        }
+    }
+}
+impl Stopped {
+    /// One reason, which concerns `application`.
+    pub fn by(code: &'static str, application: &str, problem: Problem) -> Self {
+        Self::Refused(vec![Reason {
+            application: Some(application.to_owned()),
+            ..Reason::of(code, problem)
+        }])
+    }
+    /// By a record that ob must leave as it is.
+    fn unusable(store: &Store, name: &str, unread: Unreadable) -> Self {
+        Self::by("record-not-usable", name, unreadable(store, name, unread))
+    }
+}
+impl From<Problem> for Stopped {
+    fn from(problem: Problem) -> Self {
+        Self::Failed(problem)
+    }
+}
+impl From<Stopped> for Problem {
+    fn from(stopped: Stopped) -> Self {
+        match stopped {
+            Stopped::Failed(problem) => problem,
+            Stopped::Refused(reasons) => {
+                let first = reasons.into_iter().next();
+                first.expect("a refusal has a reason").problem
+            }
+        }
+    }
+}
+type Change<T> = std::result::Result<T, Stopped>;
 
 const REGISTER: &str = "runtime register";
 /// Its argument, as usage names it.
@@ -57,20 +114,8 @@ pub(in crate::install) fn register(
     let validate = read::validate(given, OBI);
     let kind_data = crate::validate::kind_data_warning(given, &document, &loaded, &validate)
         .map_err(|e| trouble(crate::obi::reason(&e)))?;
-    let facts = Facts {
-        registration: Registration::new(
-            random_id()?,
-            name.to_owned(),
-            &document,
-            origin(given, &loaded)?,
-            utc(SystemTime::now()),
-        ),
-        exposures,
-    };
-    let store = Store::write()?;
-    free(&store, name)?;
-    let mut warnings = accepted(&store, &facts.exposures, None)?;
-    store.save(&facts, &document.as_bytes())?;
+    let origin = origin(given, &loaded)?;
+    let (facts, mut warnings) = keep(name, &document, origin, exposures)?;
     warnings.extend(kind_data.map(Warning::new));
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     let registration = &facts.registration;
@@ -91,23 +136,46 @@ pub(in crate::install) fn register(
         .done(format!("application {name} was registered"))
         .warnings(warnings))
 }
-fn free(store: &Store, name: &str) -> Result<()> {
+/// Saves a new registration, unless its name or a path of it is taken.
+pub(super) fn keep(
+    name: &str,
+    document: &ConformantDocument,
+    origin: Origin,
+    exposures: Vec<Exposure<Path>>,
+) -> Change<(Facts, Vec<Warning>)> {
+    let now = utc(SystemTime::now());
+    let registration = Registration::new(random_id()?, name.to_owned(), document, origin, now);
+    let facts = Facts {
+        registration,
+        exposures,
+    };
+    let store = Store::write()?;
+    free(&store, name)?;
+    let warnings = accepted(&store, &facts.exposures, None)?;
+    store.save(&facts, &document.as_bytes())?;
+    Ok((facts, warnings))
+}
+pub(super) fn free(store: &Store, name: &str) -> Change<()> {
     if !store.holds(name)? {
         return Ok(());
     }
-    Err(Problem::new(
+    let taken = Problem::new(
         Status::Refused,
         CODE,
         format!("an application is already registered as {name}"),
     )
     .hint(format!(
         "register this one under another name, or remove that one first: ob runtime remove {name}"
-    )))
+    ));
+    Err(Stopped::by("name-taken", name, taken))
 }
 
 /// Warns of an application that a person could take for one that comes with
 /// ob, because of its name or a command. Either is anyone's to use.
-fn mistaken(registration: &Registration, exposures: &[Exposure<Path>]) -> Option<Warning> {
+pub(super) fn mistaken(
+    registration: &Registration,
+    exposures: &[Exposure<Path>],
+) -> Option<Warning> {
     if matches!(registration.origin, Origin::Bundled { .. }) {
         return None;
     }
@@ -143,7 +211,7 @@ fn accepted(
     store: &Store,
     proposed: &[Exposure<Path>],
     replaced: Option<(&str, &[Exposure<Path>])>,
-) -> Result<Vec<Warning>> {
+) -> Change<Vec<Warning>> {
     let mut all = Vec::new();
     let mut warnings = Vec::new();
     for (name, facts) in store.all(|_| ())? {
@@ -166,26 +234,32 @@ fn accepted(
     fits(&all, proposed)?;
     Ok(warnings)
 }
-fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> Result<()> {
+fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> Change<()> {
     let every: Vec<_> = all.iter().flat_map(|(_, exposures)| exposures).collect();
     let found = conflicts(&every, Path::reserved, proposed);
-    let Some(first) = found.first() else {
+    if found.is_empty() {
         return Ok(());
-    };
+    }
     let refused = |message: String| Problem::new(Status::Refused, CODE, message);
-    Err(match first {
-        Conflict::Reserved(path) => refused(format!(
-            "{path} cannot lead to an application: ob keeps the word {} for itself",
-            path.words()[0]
-        ))
-        .hint("--at takes a path that starts with another word".into()),
+    let reason = |conflict: &Conflict<'_, Path>| match conflict {
+        Conflict::Reserved(path) => Reason {
+            address: Some(path.to_string()),
+            ..Reason::of(
+                "address-not-allowed",
+                refused(format!(
+                    "{path} cannot lead to an application: ob keeps the word {} for itself",
+                    path.words()[0]
+                ))
+                .hint("--at takes a path that starts with another word".into()),
+            )
+        },
         Conflict::Overlaps(path, other) => {
             let holds =
                 |(_, held): &&(String, Vec<_>)| held.iter().any(|e| std::ptr::eq(e, *other));
             let holder = all.iter().find(holds).map_or("", |(name, _)| name);
             let taken = &other.address;
             let leads = leads(other.operation.as_deref(), holder);
-            refused(if *path == taken {
+            let problem = refused(if *path == taken {
                 format!("ob {path} is taken: it leads to {leads}")
             } else {
                 format!("ob {path} cannot stand beside ob {taken}, which leads to {leads}")
@@ -193,9 +267,16 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> R
             .hint(format!(
                 "ob runtime unexpose {holder} --at {} frees the path",
                 text::shell(&taken.to_string())
-            ))
+            ));
+            Reason {
+                code: "address-taken",
+                application: Some(holder.to_owned()),
+                address: Some(taken.to_string()),
+                problem,
+            }
         }
-    })
+    };
+    Err(Stopped::Refused(found.iter().map(reason).collect()))
 }
 
 /// Reads one application for a change, held against every other writer.
@@ -300,8 +381,8 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         None => bundled.exposures(),
     };
     let yes = args.get_flag("yes");
-    let (digest, mut differences) = match restored(bundled, &initial, json, |_| yes)? {
-        Restored::Done(answer) => return Ok(answer),
+    let (digest, mut differences) = match restored(bundled, &initial, |_| yes)? {
+        Restored::Done(back) => return Ok(back.answer(json)),
         Restored::Differs(digest, differences) => (digest, differences),
     };
     let application = argument(name);
@@ -313,9 +394,9 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         // They are said once.
         differences.clear();
         if crate::service::ask("Put it in place of the saved one? [y/N] ")?
-            && let Restored::Done(answer) = restored(bundled, &initial, json, |now| now == digest)?
+            && let Restored::Done(back) = restored(bundled, &initial, |now| now == digest)?
         {
-            return Ok(answer);
+            return Ok(back.answer(json));
         }
     }
     let mut problem = Problem::new(
@@ -341,19 +422,42 @@ fn eprint(line: &str, details: &[String]) -> Result<()> {
         .map_err(|e| trouble(crate::obi::reason(&e)))
 }
 
-enum Restored {
-    Done(Answer),
+pub(super) enum Restored {
+    Done(Box<Back>),
     /// The saved document is whole and another one. It has this digest.
     Differs(String, Vec<String>),
 }
+/// A restored application.
+pub(super) struct Back {
+    pub facts: Facts,
+    /// Whether it has the ID it had, and so what is stored for it.
+    pub same: bool,
+    pub warnings: Vec<Warning>,
+}
+impl Back {
+    fn answer(self, json: bool) -> Answer {
+        let name = &self.facts.registration.name;
+        let answer = if json {
+            Answer::report("application", report(&self.facts))
+        } else {
+            Answer::text(format!("{}\n", argument(name)))
+        };
+        answer
+            .summary(format!(
+                "restored {name} as it comes with this ob; its commands: {}",
+                commands(&self.facts.exposures)
+            ))
+            .done(format!("application {name} was restored"))
+            .warnings(self.warnings)
+    }
+}
 /// Restores under one lock and with one rename. `agreed` says whether a whole
 /// document with a digest may give way to another version.
-fn restored(
+pub(super) fn restored(
     bundled: &bundled::Bundled,
     initial: &[Exposure<Path>],
-    json: bool,
     agreed: impl Fn(&str) -> bool,
-) -> Result<Restored> {
+) -> Change<Restored> {
     let name = bundled.name;
     let document = bundled.document();
     let digest = fingerprint(&document.as_bytes());
@@ -370,7 +474,7 @@ fn restored(
     // The ID is what finds a stored sign-in, so it stays where ob can read it.
     let (id, kept) = match saved {
         Ok(facts) if facts.registration.origin != bundled.origin() => {
-            return Err(Problem::new(
+            let another = Problem::new(
                 Status::Refused,
                 CODE,
                 format!(
@@ -382,7 +486,8 @@ fn restored(
             .hint(format!(
                 "ob runtime register <name> {} keeps it under another name; then ob runtime remove {name}",
                 argument(name)
-            )));
+            ));
+            return Err(Stopped::by("name-taken", name, another));
         }
         Ok(facts) => {
             let saved = &facts.registration;
@@ -400,9 +505,9 @@ fn restored(
                     versions[1], versions[0]
                 )));
             }
-            (facts.registration.id, facts.exposures)
+            (Some(facts.registration.id), facts.exposures)
         }
-        Err(Unreadable::Missing) => (random_id()?, vec![]),
+        Err(Unreadable::Missing) => (None, vec![]),
         Err(Unreadable::Invalid) => {
             let id = match store.identity(name) {
                 Ok(Some((id, Some(origin)))) if origin == bundled.origin() => {
@@ -410,7 +515,7 @@ fn restored(
                 }
                 // As far as it can be read it is a person's own.
                 Ok(Some((_, Some(_)))) => {
-                    return Err(Problem::new(
+                    let another = Problem::new(
                         Status::Refused,
                         CODE,
                         format!(
@@ -418,15 +523,20 @@ fn restored(
                             argument(name)
                         ),
                     )
-                    .hint(format!("ob runtime remove {name} removes it")));
+                    .hint(format!("ob runtime remove {name} removes it"));
+                    return Err(Stopped::by("name-taken", name, another));
                 }
-                Err(unread @ Unreadable::Io(_)) => return Err(unreadable(&store, name, unread)),
+                Err(unread @ Unreadable::Io(_)) => {
+                    return Err(Stopped::unusable(&store, name, unread));
+                }
                 _ => None,
             };
-            (id.map_or_else(random_id, Ok)?, vec![])
+            (id, vec![])
         }
-        Err(unread) => return Err(unreadable(&store, name, unread)),
+        Err(unread) => return Err(Stopped::unusable(&store, name, unread)),
     };
+    let same = id.is_some();
+    let id = id.map_or_else(random_id, Ok)?;
     let mut exposures = Vec::new();
     for new in initial.iter().filter(|new| !kept.contains(new)) {
         match kept.iter().find(|own| own.address.overlaps(&new.address)) {
@@ -440,11 +550,18 @@ fn restored(
             None => exposures.push(new.clone()),
         }
     }
-    let accepted = accepted(&store, &exposures, Some((name, &kept))).map_err(|problem| {
-        problem.hint(format!(
-            "ob runtime restore {name} --at <path> gives it another command"
-        ))
-    })?;
+    let accepted =
+        accepted(&store, &exposures, Some((name, &kept))).map_err(|stopped| match stopped {
+            Stopped::Refused(mut reasons) => {
+                let hint =
+                    format!("ob runtime restore {name} --at <path> gives it another command");
+                for reason in &mut reasons {
+                    reason.problem.hints.push(hint.clone());
+                }
+                Stopped::Refused(reasons)
+            }
+            failed => failed,
+        })?;
     warnings.extend(accepted);
     if damaged {
         let aside = store.set_aside(name)?;
@@ -459,31 +576,17 @@ fn restored(
         warnings.push(Warning::new(said).hints(hints));
     }
     exposures.extend(kept);
+    let now = utc(SystemTime::now());
     let facts = Facts {
-        registration: Registration::new(
-            id,
-            name.to_owned(),
-            &document,
-            bundled.origin(),
-            utc(SystemTime::now()),
-        ),
+        registration: Registration::new(id, name.to_owned(), &document, bundled.origin(), now),
         exposures,
     };
     store.save(&facts, &document.as_bytes())?;
-    let answer = if json {
-        Answer::report("application", report(&facts))
-    } else {
-        Answer::text(format!("{}\n", argument(name)))
-    };
-    Ok(Restored::Done(
-        answer
-            .summary(format!(
-                "restored {name} as it comes with this ob; its commands: {}",
-                commands(&facts.exposures)
-            ))
-            .done(format!("application {name} was restored"))
-            .warnings(warnings),
-    ))
+    Ok(Restored::Done(Box::new(Back {
+        facts,
+        same,
+        warnings,
+    })))
 }
 /// What a person looks at first when one document is to take the place of
 /// another: its version, its operations, and which other parts differ.
@@ -645,23 +748,34 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> 
 
 pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     let name = arg(args, "name")?;
-    let nothing = || {
-        Ok(Answer::text(String::new()).summary(format!(
+    let Some((forgotten, warnings)) = removed(name)? else {
+        return Ok(Answer::text(String::new()).summary(format!(
             "already absent: application {}",
             text::visible(name)
-        )))
+        )));
     };
+    let mut summary = format!("removed application {name}");
+    if forgotten > 0 {
+        summary.push_str(" and the context stored for it");
+    }
+    Ok(Answer::text(String::new())
+        .summary(summary)
+        .warnings(warnings))
+}
+/// Removes an application and what is stored for it: how many entries that
+/// were, and what a person should know. None where there is no application.
+pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
     if !names::shaped(name) || Store::read()?.is_none() {
-        return nothing();
+        return Ok(None);
     }
     let store = Store::write()?;
     let id = match store.id(name) {
         Ok(id) => id,
-        Err(Unreadable::Missing) => return nothing(),
+        Err(Unreadable::Missing) => return Ok(None),
         // The file may be whole. Once it can be opened, ob can tell what is
         // stored for the application.
         Err(unread @ (Unreadable::Exposed(_) | Unreadable::Io(_))) => {
-            return Err(unreadable(&store, name, unread));
+            return Err(Stopped::unusable(&store, name, unread));
         }
         Err(_) => None,
     };
@@ -674,7 +788,7 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     // source, and the document does.
     let sources = match store.document(name) {
         Ok((_, document)) => source_keys(&document),
-        Err(unread @ Unreadable::Io(_)) => return Err(unreadable(&store, name, unread)),
+        Err(unread @ Unreadable::Io(_)) => return Err(Stopped::unusable(&store, name, unread)),
         Err(_) => vec![],
     };
     let forget = || match &key {
@@ -708,13 +822,7 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
                 .hints(vec!["ob context list shows what is stored".into()]),
         );
     }
-    let mut summary = format!("removed application {name}");
-    if forgotten > 0 {
-        summary.push_str(" and the context stored for it");
-    }
-    Ok(Answer::text(String::new())
-        .summary(summary)
-        .warnings(warnings))
+    Ok(Some((forgotten, warnings)))
 }
 fn source_keys(document: &[u8]) -> Vec<String> {
     (crate::document_limits::document(document).ok())
@@ -766,6 +874,7 @@ fn shown(registration: &Registration) -> String {
             format!("{from}, as {}", text::visible(name))
         }
         Origin::Piped => "a pipe".into(),
+        Origin::Supplied => "a call to app:runtime".into(),
     }
 }
 fn report(facts: &Facts) -> Json {
@@ -801,6 +910,7 @@ fn report(facts: &Facts) -> Json {
             ("current", Json::Bool(bundled::current(registration))),
         ],
         Origin::Piped => vec![("type", Json::string("piped"))],
+        Origin::Supplied => vec![("type", Json::string("supplied"))],
     };
     Json::Object(vec![
         ("name", Json::string(&registration.name)),

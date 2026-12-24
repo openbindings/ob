@@ -1,14 +1,16 @@
 //! The applications that come inside this ob: ordinary documents and the
-//! commands each starts with. Coming with ob gives one no permission, no
-//! sign-in and no other way to run than a document of anyone's. They are part
-//! of the program, so they are here whatever has happened to ob's files.
+//! commands each starts with. Coming with ob gives one no permission and no
+//! sign-in, and it runs as a document of anyone's does. Only this is known of
+//! it: the ob that its source names is this one, and not the first in `PATH`.
+//! They are part of the program, so they are here whatever has happened to
+//! ob's files.
 use super::{
     Origin, Registration,
     exposure::{Address, Exposure},
     paths::Path,
     registration::fingerprint,
 };
-use openbindings::ConformantDocument;
+use openbindings::{ConformantDocument, Source};
 
 /// This build of ob. Another that comes with applications of its own has
 /// another name here, so that theirs are never taken for these.
@@ -16,10 +18,21 @@ pub(super) const DISTRIBUTION: &str = "ob";
 
 pub(super) struct Bundled {
     pub name: &'static str,
-    document: &'static str,
+    pub document: &'static str,
     /// Paths, each with the operation at it, or none for all of them.
     commands: &'static [(&'static str, Option<&'static str>)],
 }
+
+/// The key of the source, in each of these documents, whose tool is this ob.
+const ITSELF: &str = "ob";
+
+/// The runtime's own OBI, `app:runtime`. It is always there, so it is no
+/// registration, and nothing restores, exposes or removes it.
+pub(super) static RUNTIME: Bundled = Bundled {
+    name: "runtime",
+    document: include_str!("bundled/runtime.obi.json"),
+    commands: &[],
+};
 
 /// One, as an example. How the tools of ob divide into applications is open.
 pub(super) static ALL: [Bundled; 1] = [Bundled {
@@ -34,9 +47,11 @@ pub(super) fn named(name: &str) -> Option<&'static Bundled> {
 /// Whether this ob comes with exactly the document that is registered, as the
 /// record says. A name proves nothing, since anyone may use it.
 pub(super) fn current(registration: &Registration) -> bool {
-    ALL.iter().any(|bundled| {
-        registration.origin == bundled.origin()
-            && registration.digest == fingerprint(bundled.document.as_bytes())
+    shipped(registration).is_some()
+}
+pub(super) fn shipped(registration: &Registration) -> Option<&'static Bundled> {
+    (ALL.iter().chain([&RUNTIME])).find(|bundled| {
+        registration.origin == bundled.origin() && registration.digest == bundled.digest()
     })
 }
 /// The application that starts with a command at `path`, above it or below.
@@ -61,6 +76,24 @@ impl Bundled {
             .ok()
             .and_then(|validation| validation.conformant())
             .expect("a document that comes with ob is conformant")
+    }
+    pub fn digest(&self) -> String {
+        fingerprint(self.document.as_bytes())
+    }
+    /// Whether the tool of `source` is this ob: it is the very source that this
+    /// document ships.
+    pub fn is_run_by(&self, source: &Source) -> bool {
+        let document = self.document();
+        let own = (source.key() == ITSELF).then(|| document.source(ITSELF));
+        own.flatten().is_some_and(|own| {
+            let same = match (own.data(), source.data()) {
+                (Some(own), Some(data)) => {
+                    own.to_owned().semantic_eq(&data.to_owned()) == Some(true)
+                }
+                (own, data) => own.is_none() && data.is_none(),
+            };
+            same && own.kind() == source.kind()
+        })
     }
     pub fn exposures(&self) -> Vec<Exposure<Path>> {
         let exposure = |(path, operation): &(&str, Option<&str>)| Exposure {

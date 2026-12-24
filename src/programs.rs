@@ -28,8 +28,14 @@ pub(crate) struct Itself {
 /// `source` is what ob read there for this call. A record must match both, the
 /// source by its key, its kind and its data: a document can change where it is.
 #[cfg(not(all(unix, test)))]
-pub(crate) fn registered(_document: &str, _source: &openbindings::Source) -> Option<Itself> {
-    None
+pub(crate) fn registered(document: &str, source: &openbindings::Source) -> Option<Itself> {
+    if !crate::install::applications::is_run_by_ob(document, source) {
+        return None;
+    }
+    Some(Itself {
+        file: env::current_exe().ok()?,
+        in_memory: false,
+    })
 }
 #[cfg(all(unix, test))]
 pub(crate) use crate::loopback::registered;

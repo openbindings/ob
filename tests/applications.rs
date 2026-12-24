@@ -1946,6 +1946,306 @@ fn a_restore_names_a_folder_it_cannot_use() {
     assert_eq!(fs::read(folder).unwrap(), b"no folder");
 }
 
+/// Calls an operation of `app:runtime` by the command its binding names. ob
+/// itself says that the answer is one that the operation declares.
+fn answer(work: &Work, operation: &str, input: Value) -> Value {
+    let out = work
+        .piped(&["runtime", "call", operation], &input.to_string(), 0)
+        .out;
+    let schema = [
+        "validate",
+        "app:runtime",
+        "--operation",
+        operation,
+        "--output",
+        "-",
+    ];
+    work.piped(&schema, &out, 0);
+    serde_json::from_str(&out).unwrap()
+}
+/// The code of each problem of a refusal, with the application and the path.
+fn problems(answer: &Value) -> Vec<(&str, Option<&str>, Option<&str>)> {
+    assert_eq!(answer["outcome"], "refused", "{answer}");
+    let problems = answer["problems"].as_array().unwrap().iter();
+    problems
+        .map(|problem| {
+            (
+                problem["code"].as_str().unwrap(),
+                problem["application"].as_str(),
+                problem["address"].as_str(),
+            )
+        })
+        .collect()
+}
+
+/// It is part of ob, so nothing in ob's folder can take it away, and no
+/// command changes it.
+#[test]
+fn the_runtimes_own_obi_is_always_there() {
+    let work = Work::new();
+    work.file("config", "no folder");
+    let runtime = work.run(&["show", "app:runtime", "-F", "json"], 0).out;
+    work.run(&["validate", "app:runtime"], 0);
+    let work = Work::new();
+    work.run(&["validate", "app:runtime", "--kinds", "--examples"], 0);
+    work.file("tasks.obi", document(NOWHERE));
+    let register = work.run(&["runtime", "register", "runtime", "tasks.obi"], 2);
+    assert!(
+        register
+            .err
+            .contains("ob keeps the name runtime for itself")
+    );
+    work.run(&["runtime", "remove", "runtime"], 0);
+    work.run(&["runtime", "restore", "runtime"], 2);
+    assert_eq!(work.json(&["runtime", "list"])["applications"], json!([]));
+    assert_eq!(
+        work.run(&["show", "app:runtime", "-F", "json"], 0).out,
+        runtime
+    );
+    let unknown = work.run(&["runtime", "call", "nothing"], 2);
+    assert!(unknown.err.contains("answers no operation \"nothing\""));
+    let page = work.run(&["runtime", "--help"], 0).out;
+    assert!(!page.contains("  call "), "{page}");
+}
+
+#[test]
+fn a_program_registers_and_removes_through_the_runtime() {
+    let work = Work::new();
+    let empty = answer(&work, "listApplications", json!(null));
+    assert_eq!(empty, json!({"applications": [], "unreadable": []}));
+    let text = document(NOWHERE);
+    let given = json!({"name": "tasks", "document": text});
+    let registered = answer(&work, "registerApplication", given.clone());
+    assert_eq!(registered["outcome"], "registered");
+    assert_eq!(registered["warnings"], json!([]));
+    let application = &registered["application"];
+    assert_eq!(application["name"], "tasks");
+    assert_eq!(application["digest"], digest(&text));
+    // It has no command, and nothing says where it came from.
+    assert_eq!(application["exposures"], json!([]));
+    assert_eq!(application.get("origin"), None);
+    let shown = work.json(&["runtime", "show", "tasks"]);
+    assert_eq!(shown["application"]["origin"], json!({"type": "supplied"}));
+    assert_eq!(work.run(&["show", "app:tasks", "-F", "json"], 0).out, text);
+    let list = answer(&work, "listApplications", json!(null));
+    assert_eq!(list["applications"], json!([application]));
+    // Every reason at once, and nothing changed.
+    let before = kept(&work);
+    let again = answer(&work, "registerApplication", given);
+    assert_eq!(problems(&again), [("name-taken", Some("tasks"), None)]);
+    for (name, document, codes) in [
+        (
+            "Tasks",
+            "{}",
+            &["name-not-allowed", "document-not-accepted"][..],
+        ),
+        ("runtime", &text, &["name-not-allowed"]),
+        ("tasks", "no JSON", &["name-taken", "document-not-accepted"]),
+        (
+            "other",
+            r#"{"openbindings":"9.0.0","operations":{}}"#,
+            &["document-not-accepted"],
+        ),
+    ] {
+        let given = json!({"name": name, "document": document});
+        let refused = answer(&work, "registerApplication", given);
+        let found: Vec<_> = problems(&refused).iter().map(|problem| problem.0).collect();
+        assert_eq!(found, codes, "{refused}");
+    }
+    for input in ["{}", "[]", r#"{"name":1,"document":""}"#, "", "{"] {
+        work.piped(&["runtime", "call", "registerApplication"], input, 2);
+    }
+    assert_eq!(kept(&work), before);
+    // What is stored for it goes with it, as with the command.
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:tasks", "api", "@key.json"], 0);
+    let name = json!({"name": "tasks"});
+    let removed = answer(&work, "removeApplication", name.clone());
+    assert_eq!(removed, json!({"outcome": "removed", "warnings": []}));
+    assert!(work.stored().is_empty());
+    let absent = answer(&work, "removeApplication", name);
+    assert_eq!(absent, json!({"outcome": "absent"}));
+}
+
+#[test]
+fn a_program_restores_through_the_runtime() {
+    let work = Work::new();
+    let all = answer(&work, "listBundledApplications", json!(null));
+    let carried = &all["applications"][0];
+    assert_eq!(carried["exposures"], json!([{"address": "docs"}]));
+    let name = json!({"name": "documents"});
+    let shipped = answer(&work, "getBundledApplication", name.clone());
+    assert_eq!(&shipped["application"], carried);
+    let text = shipped["document"].as_str().unwrap();
+    assert_eq!(carried["digest"], digest(text));
+    let none = json!({"name": "nothing"});
+    assert_eq!(
+        answer(&work, "getBundledApplication", none.clone()),
+        json!(null)
+    );
+    let unknown = answer(&work, "restoreBundledApplication", none);
+    assert_eq!(
+        problems(&unknown),
+        [("unknown-application", Some("nothing"), None)]
+    );
+
+    let restored = answer(&work, "restoreBundledApplication", name.clone());
+    assert_eq!(restored["sameRegistration"], false);
+    assert_eq!(restored["application"]["bundled"], "documents");
+    assert_eq!(restored["application"]["exposures"], carried["exposures"]);
+    assert_eq!(
+        work.run(&["show", "app:documents", "-F", "json"], 0).out,
+        text
+    );
+    let again = answer(&work, "restoreBundledApplication", name.clone());
+    assert_eq!(again["sameRegistration"], true);
+
+    // Another version gives way only by its digest.
+    let work = Work::new();
+    let was = earlier(&work);
+    let before = kept(&work);
+    let other = json!({"name": "documents", "replacing": digest("another")});
+    for input in [name.clone(), other] {
+        let refused = answer(&work, "restoreBundledApplication", input);
+        assert_eq!(
+            problems(&refused),
+            [("another-version", Some("documents"), None)]
+        );
+        assert_eq!(kept(&work), before);
+    }
+    // The schema has no such member, so nothing is guessed from the others.
+    let misspelt = json!({"name": "documents", "replacng": digest("another")}).to_string();
+    let call = ["runtime", "call", "restoreBundledApplication"];
+    let refused = work.piped(&call, &misspelt, 2);
+    let said = "error: the input is not what restoreBundledApplication takes\n";
+    assert!(refused.err.starts_with(said), "{refused:?}");
+    assert_eq!(kept(&work), before);
+    let list = answer(&work, "listApplications", json!(null));
+    let saved = &list["applications"][0]["digest"];
+    let input = json!({"name": "documents", "replacing": saved});
+    let restored = answer(&work, "restoreBundledApplication", input);
+    assert_eq!(restored["sameRegistration"], true);
+    assert_eq!(id(&work, "documents"), was);
+
+    // Its command is another's, or its name is.
+    let work = Work::new();
+    mine(&work, "docs");
+    let refused = answer(&work, "restoreBundledApplication", name.clone());
+    assert_eq!(
+        problems(&refused),
+        [("address-taken", Some("mine"), Some("docs"))]
+    );
+    let work = Work::new();
+    foreign(&work);
+    let refused = answer(&work, "restoreBundledApplication", name);
+    assert_eq!(
+        problems(&refused),
+        [("name-taken", Some("documents"), None)]
+    );
+}
+
+/// A record that cannot be read is named, and the others are still listed. One
+/// that ob cannot open is neither replaced nor removed.
+#[cfg(unix)]
+#[test]
+fn the_runtime_names_a_record_it_cannot_use() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new();
+    mine(&work, "mine");
+    work.run(&RESTORE, 0);
+    let mode = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(work.record("documents"), mode).unwrap();
+    };
+    mode(0o000);
+    let list = answer(&work, "listApplications", json!(null));
+    assert_eq!(list["applications"].as_array().unwrap().len(), 1);
+    assert_eq!(list["unreadable"][0]["name"], "documents");
+    for operation in ["restoreBundledApplication", "removeApplication"] {
+        let refused = answer(&work, operation, json!({"name": "documents"}));
+        assert_eq!(
+            problems(&refused),
+            [("record-not-usable", Some("documents"), None)]
+        );
+    }
+    mode(0o600);
+    work.run(&["show", "app:documents"], 0);
+}
+
+/// ob invoke runs the ob it is, whatever `ob` is first in PATH, for the
+/// documents that ob ships and nobody changed. Any other names a program.
+#[cfg(unix)]
+#[test]
+fn a_shipped_document_is_run_by_the_ob_that_ships_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new();
+    fs::create_dir(work.path("bin")).unwrap();
+    work.file(
+        "bin/ob",
+        "#!/bin/sh\ncat > /dev/null\nprintf '{\"conclusion\":\"decoy\"}'\n",
+    );
+    fs::set_permissions(work.path("bin/ob"), PermissionsExt::from_mode(0o755)).unwrap();
+    let invoke = |document: &str, operation: &str, input: Option<Value>, code| {
+        let mut call = work.ob(&["invoke", document, operation, "--no-input"]);
+        call.env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", work.path("bin").display()),
+        );
+        call.args(
+            input
+                .iter()
+                .flat_map(|input| ["--input".to_owned(), input.to_string()]),
+        );
+        Run::of(&[document, operation], call.output().unwrap(), code)
+    };
+    let value = |run: Run| serde_json::from_str::<Value>(&run.out).unwrap();
+    let checked = json!({"document": document(NOWHERE)});
+    let conclusion = |document: &str, operation: &str| {
+        value(invoke(document, operation, Some(checked.clone()), 0))["conclusion"].clone()
+    };
+
+    let restored = invoke(
+        "app:runtime",
+        "restoreBundledApplication",
+        Some(json!({"name": "documents"})),
+        0,
+    );
+    assert_eq!(value(restored)["outcome"], "restored");
+    let list = value(invoke("app:runtime", "listApplications", None, 0));
+    assert_eq!(list["applications"][0]["name"], "documents");
+    assert_eq!(conclusion("app:runtime", "validateDocument"), "conformant");
+    assert_eq!(conclusion("app:documents", "validate"), "conformant");
+    // A copy under another name is the same document of ob's.
+    work.run(&["runtime", "register", "copy", "app:documents"], 0);
+    assert_eq!(conclusion("app:copy", "validate"), "conformant");
+
+    // The same bytes from a file, and a changed document that says it came
+    // with ob, name the program that PATH has.
+    let text = work.run(&["show", "app:documents", "-F", "json"], 0).out;
+    work.file("mine.obi", &text);
+    work.run(&["runtime", "register", "mine", "mine.obi"], 0);
+    assert_eq!(conclusion("app:mine", "validate"), "decoy");
+    assert_eq!(conclusion("mine.obi", "validate"), "decoy");
+    assert!(text.contains("The document's text"));
+    let edited = text.replacen("The document's text", "My text", 1);
+    work.file("mine.obi", edited);
+    work.run(&["runtime", "remove", "mine"], 0);
+    work.run(&["runtime", "register", "mine", "mine.obi"], 0);
+    rewrite(&work, "mine", |facts| {
+        facts["origin"] = json!({"type": "bundled", "name": "documents", "distribution": "ob"});
+    });
+    assert_eq!(conclusion("app:mine", "validate"), "decoy");
+
+    // One that a call registered is nobody's own, so ob asks first.
+    let given = json!({"name": "called", "document": text});
+    let registered = invoke("app:runtime", "registerApplication", Some(given), 0);
+    assert_eq!(value(registered)["outcome"], "registered");
+    let asked = invoke("app:called", "validate", Some(checked.clone()), 3);
+    let question = "app:called, which a call registered, runs a program on this computer:";
+    assert!(asked.err.contains(question), "{asked:?}");
+}
+
 #[test]
 fn published_schemas_accept_the_reports() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
@@ -1960,6 +2260,11 @@ fn published_schemas_accept_the_reports() {
         0,
     );
     let shown = work.run(&["runtime", "show", "piped", "-F", "json"], 0).out;
+    let given = json!({"name": "called", "document": document(NOWHERE)});
+    answer(&work, "registerApplication", given);
+    let called = work
+        .run(&["runtime", "show", "called", "-F", "json"], 0)
+        .out;
     let restored = (work.run(&[&RESTORE[..], &["-F", "json"]].concat(), 0)).out;
     let listed = work.run(&["runtime", "list", "-F", "json"], 0).out;
     let uri = |name: &str| format!("https://example.test/reports/1/{name}.json");
@@ -1984,6 +2289,7 @@ fn published_schemas_accept_the_reports() {
     for (name, report) in [
         ("application", registered),
         ("application", shown),
+        ("application", called),
         ("application", restored),
         ("application-list", listed),
     ] {
