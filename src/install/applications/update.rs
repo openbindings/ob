@@ -1079,13 +1079,13 @@ mod tests {
                 format!("\"add\" {words}")
             ]
         );
-        assert_eq!(sources, [source.clone()]);
+        assert_eq!(sources, std::slice::from_ref(&source));
         let (lines, sources) = one(Some(Recalled::Same));
         assert_eq!(
             lines,
             [format!("sends the same for \"list\" as before: {data}")]
         );
-        assert_eq!(sources, [source.clone()]);
+        assert_eq!(sources, std::slice::from_ref(&source));
         let (lines, sources) = one(Some(Recalled::Untold));
         assert_eq!(
             lines,

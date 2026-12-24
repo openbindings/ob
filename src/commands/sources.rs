@@ -127,10 +127,9 @@ Options:
                                --dry-run and --pull
   -q, --quiet                  With --check, print nothing; answer
                                through the exit status
-      --keep-context           Keep the stored context that new data of
-                               the same kind uses as before, if it
-                               cannot redirect a credential, as with
-                               the built-in OpenAPI kinds
+      --keep-context           Keep stored context that new data of the
+                               same kind uses as before, as with the
+                               built-in OpenAPI kinds
       --pull                   Pull the source's additions in the same write.
                                Changes and removals wait for ob source pull.
       --prefix <prefix>        With --pull, store the prefix for later pulls

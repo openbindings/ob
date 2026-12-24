@@ -2739,7 +2739,8 @@ fn each_registration_has_its_own_sign_in() {
     let again = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
     work.run(&again, 0);
     assert_ne!(id(&work, "acme"), was);
-    assert_eq!(work.stored(), [("app:other".to_owned(), json!(false))]);
+    let of_other = format!("app:id:{}", id(&work, "other"));
+    assert_eq!(work.stored(), [(of_other, json!(false))]);
     work.run(&["--no-input", "acme", "secret"], 3);
     assert_eq!(sent(&["acme", "secret"]), None);
     assert_eq!(sent(&["other", "secret"]), of("GET", "k-2"));

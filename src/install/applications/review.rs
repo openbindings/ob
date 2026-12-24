@@ -956,7 +956,7 @@ mod tests {
         };
         assert_eq!(not(sent(false)), None);
         assert_eq!(not(sent(true)), Some(Why::InAddress));
-        let place = |sent: &mut Sent| drop(sent.signs_in_at.insert("https://login.test".into()));
+        let place = |sent: &mut Sent| sent.signs_in_at = ["https://login.test".into()].into();
         assert_eq!(not(now(place)), Some(Why::OtherSignIn));
         let form = |sent: &mut Sent| sent.form = "a token";
         assert_eq!(not(now(form)), Some(Why::OtherForm("a token")));
