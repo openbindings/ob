@@ -839,7 +839,7 @@ mod tests {
             (source, reach)
         });
         // A call asks which one where there are two.
-        let used = document.operations().iter().filter_map(|operation| {
+        let used = document.operations().into_iter().filter_map(|operation| {
             let [binding] = &operation.bindings()[..] else {
                 return None;
             };
@@ -871,7 +871,7 @@ mod tests {
             let is = source.key() == "api" && same(Some(source.value()), Some(api.value()));
             Some(is.then(|| given(&["key"])))
         };
-        review(&version(&first()), &version(&value), stored)
+        self::review(&version(&first()), &version(&value), stored)
     }
 
     #[test]
@@ -1160,9 +1160,9 @@ mod tests {
         assert_eq!(review.sign_ins[0].fate, Fate::NoSource);
         assert!((review.changed.iter()).all(|changed| changed.is.signs_in.is_none()));
         // Nothing is said of a source for which nothing is stored.
-        let none = review(&version(&first()), &version(&first()), |_| Some(None));
+        let none = self::review(&version(&first()), &version(&first()), |_| Some(None));
         assert!(none.sign_ins.is_empty());
-        let untold = review(&version(&first()), &version(&first()), |_| None);
+        let untold = self::review(&version(&first()), &version(&first()), |_| None);
         assert!(untold.sign_ins[0].stored.is_none());
     }
 
@@ -1335,7 +1335,7 @@ mod tests {
                 };
                 assert!(!left.fate.goes_on() && left.stored.is_none());
             }
-            let none = review(&version(&first()), &version(is), |_| Some(None));
+            let none = self::review(&version(&first()), &version(is), |_| Some(None));
             assert!(none.sign_ins.is_empty() && none.empty == empty);
         }
         // It is the same one, and all stays.

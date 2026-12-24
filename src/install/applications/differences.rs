@@ -1,7 +1,7 @@
 //! What is not the same in two values of a document, place by place. A person
 //! decides by it, so each place is there, and a value too long to show whole is
 //! shown where it differs.
-use crate::{service::carry::same, text};
+use crate::{json::quoted, service::carry::same, text};
 use openbindings::JsonRef;
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -169,10 +169,10 @@ fn value(of: Option<JsonRef<'_>>, apart: usize) -> (String, bool) {
         _ => {}
     }
     let whole = characters(value);
-    let length = |text: &str| text::quoted(text).chars().count() - 2;
+    let length = |text: &str| quoted(text).chars().count() - 2;
     if length(&whole) <= MOST {
         let shown = match value.as_str() {
-            Some(text) => text::quoted(&text),
+            Some(text) => quoted(&text),
             None => text::visible(&whole).into_owned(),
         };
         return (shown, false);

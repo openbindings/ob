@@ -1068,7 +1068,10 @@ mod tests {
         assert!(shown.contains("n... (2,500 more characters). It can use"));
         // The host of an address is there to read, also with other characters.
         let host = format!("https://{}.test", "a".repeat(240));
-        assert_eq!(text::address_excerpt(&host), format!("\"{host}\""));
+        assert_eq!(
+            openbindings_cli::text::address_excerpt(&host),
+            format!("\"{host}\"")
+        );
     }
 
     /// A sign-in for `api` with the credentials `key` and `more`, each with why
