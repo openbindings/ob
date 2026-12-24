@@ -1,0 +1,224 @@
+# Calling a command-line program with ob
+
+An OpenBindings interface document (OBI) can describe a program on your
+computer as well as a service. `ob` then runs the program for each call. Its
+arguments, options and standard input come from the operation's input, and what
+it writes becomes the output. This works on macOS and Linux, and the kind it
+uses, `local.usage-7.7.r1`, is a preview.
+
+Two texts are involved:
+
+- A [Usage](https://usage.jdx.dev) file describes the program as it is: its
+  commands, arguments, options and exit statuses. It knows nothing of OBIs.
+- The OBI's binding says how one operation uses one of those commands.
+
+## Try it
+
+`docs/examples` has a small notebook program, `notes`, its Usage file and an OBI
+for it. It needs Python 3. [Install](getting-started.md#install) puts `ob` on
+your `PATH`. Then, from the checkout:
+
+```sh
+mkdir ../ob-notes
+cp docs/examples/notes docs/examples/notes.usage.kdl docs/examples/notes.obi.json ../ob-notes/
+cd ../ob-notes
+export PATH="$PWD:$PATH"
+```
+
+```console
+$ ob invoke notes.obi.json addNote --input '{"title":"Fix the gate","tags":["home","garden"],"body":"The latch sticks."}'
+using binding addNote.cli
+"note 1"
+$ ob invoke notes.obi.json findNotes --input '{"word":"gate"}'
+using binding findNotes.cli
+[{"title":"Fix the gate","tags":["home","garden"],"body":"The latch sticks."}]
+```
+
+`--preflight` shows what a call would run, and runs nothing:
+
+```console
+$ ob invoke notes.obi.json addNote --input '{"title":"Oil the hinge","tags":["home"]}' --preflight
+{"binding":"addNote.cli","source":"cli","challenge":null,"run":{"environment":null,"file":"/home/sam/ob-notes/notes","folder":"/home/sam/ob-notes","stdin":null,"words":["add","--tag","home","Oil the hinge"]}}
+```
+
+## Write the source
+
+The source holds the text of the Usage file. This is the one for `notes`:
+
+```kdl
+name "notes"
+bin "notes"
+cmd "add" help="Add a note" {
+  arg "<title>"
+  flag "--tag <tag>" var=#true help="A label. Repeat it for more"
+}
+cmd "find" help="Find notes by a word of the title" {
+  arg "<word>"
+  flag "--limit <count>" help="Stop after this many"
+  flag "--format <format>"
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+  exit_code 1 "no title has the word"
+  exit_code 3 "the notebook is damaged"
+}
+```
+
+`bin` is the program that `ob` looks for in the folders of `PATH`. `var=#true`
+lets an option be given more than once. `output` names a form the program can
+write, and `select` names the option that chooses it.
+
+Put the text in an OBI with `jq` and `ob source add`:
+
+```sh
+ob init mine.obi.json --name Notes
+jq -n --rawfile document notes.usage.kdl '{$document}' > source.json
+ob source add mine.obi.json cli --kind local.usage-7.7.r1 --data @source.json
+```
+
+There is no pull for this kind. You write the operations and their bindings in
+the file, and choose names that would still make sense without this program.
+
+## Write a binding
+
+An operation from `notes.obi.json`, and its binding:
+
+```json
+"addNote": {
+  "input": {
+    "type": "object",
+    "properties": {
+      "title": { "type": "string" },
+      "tags": { "type": "array", "items": { "type": "string" } },
+      "body": { "type": "string" }
+    },
+    "required": ["title"]
+  },
+  "output": { "type": "string" }
+}
+```
+
+```json
+"addNote.cli": {
+  "operation": "addNote",
+  "source": "cli",
+  "data": {
+    "command": "add",
+    "input": {
+      "args": { "title": "title" },
+      "flags": { "tag": "tags" },
+      "stdin": "body"
+    },
+    "output": "$trim($)"
+  }
+}
+```
+
+`command` is the command as you would type it after the program's name, such as
+`add` or `remote add`. Leave it out for a program without commands.
+
+### From the input to the program
+
+In `input`, the name on the left is the program's and the text on the right is a
+member of the operation's input.
+
+| Part | What it gives the program |
+| --- | --- |
+| `args` | Arguments, by their names in the Usage file |
+| `flags` | Options, by their names in the Usage file without the hyphens. A list repeats an option that has `var=#true`. For a switch, the member is `true` or `false` |
+| `stdin` | Standard input, as text. With `"stdinFraming": "json"`, the value is written as JSON |
+
+- `{"const": "20"}` in place of a member's name gives the same value in every
+  call.
+- A member the caller leaves out gives no word. If the program requires that
+  argument or option, `ob` refuses the call and starts nothing.
+- The value of an argument or option must be text. For a number, and for
+  anything else a map cannot say, make `input` a JSONata expression that gives
+  an object with `args`, `flags` and `stdin`:
+  `"{'args': {'word': word}, 'flags': {'limit': $string(limit)}}"`.
+- `ob` writes values that start with a hyphen so that the program does not take
+  them for options. No shell reads the words, so nothing needs quoting.
+
+### From the program to the output
+
+Standard output becomes one value.
+
+| You want | In the binding |
+| --- | --- |
+| The text as it is | Nothing |
+| JSON, where the Usage file declares an output for it | `"format": "json"`, with that output's name. `ob` adds the option that selects it |
+| JSON, where the file declares no outputs | `"stdoutFraming": "json"` |
+| Something made from either | `output`, a JSONata expression. `$` is what the program wrote |
+
+### Exit statuses
+
+0 is success. Any other status means that the call failed, and `ob` then shows
+the status, what the Usage file says of it and the end of standard error.
+
+Some programs use another status for an ordinary answer, such as 1 for "nothing
+found". List those in `failure`. The call then succeeds, with what the program
+wrote as its output:
+
+```json
+"findNotes.cli": {
+  "operation": "findNotes",
+  "source": "cli",
+  "data": {
+    "command": "find",
+    "format": "json",
+    "input": { "args": { "word": "word" }, "flags": { "limit": { "const": "20" } } },
+    "failure": [1]
+  }
+}
+```
+
+```console
+$ ob invoke notes.obi.json findNotes --input '{"word":"boat"}'
+using binding findNotes.cli
+[]
+$ echo $?
+0
+```
+
+Status 3 is not in the list, so a damaged notebook is still a failure:
+
+```console
+$ echo broken > notes.json
+$ ob invoke notes.obi.json findNotes --input '{"word":"gate"}'
+using binding findNotes.cli
+error: findNotes.cli did not complete; the call may have taken effect: notes find ended with exit status 3: the notebook is damaged (openbindings.usage.status)
+  notes said:
+    notes.json is not a notebook
+$ rm notes.json
+```
+
+`output` does not apply to a status in that list. Where such a status needs an
+output of its own, make `failure` a JSONata expression. It gives the output, or
+nothing if the call failed, and `$status` holds the status.
+
+## Check it
+
+```sh
+ob validate notes.obi.json --kinds
+ob invoke notes.obi.json addNote --input '{"title":"Fix the gate"}' --preflight
+```
+
+The first finds a command, argument or option that the Usage file does not have.
+The second shows the exact words. `ob kind local.usage-7.7.r1` lists everything a
+binding can hold, and `ob kind local.usage-7.7.r1 -F json` has it as a schema.
+
+## What to know before you share one
+
+- `ob` runs the program of an OBI in your own file without a question. For an
+  OBI it fetched from a URL, it shows the program, the words and the input
+  first, and asks. This stays so after you register that OBI.
+- The program can do whatever you can do.
+- An OBI does not bring the program with it. Whoever uses it needs a program of
+  that name in their `PATH`, or gives its file as context:
+  `ob context set notes.obi.json cli @context.json`, with
+  `{"program": "/opt/notes/bin/notes"}` in the file.
+
+`ob help programs` has the rest: folders, environment, time limits and calls
+inside calls. [Give a document its own
+commands](getting-started.md#give-a-document-its-own-commands) turns
+`ob invoke notes.obi.json addNote` into `ob notes add-note`.

@@ -1058,3 +1058,64 @@ fn validate_and_kind_know_the_kind() {
     );
     assert_eq!(desk.starts(), 0);
 }
+
+/// docs/command-line-programs.md and the example it uses say the same thing,
+/// and the example works.
+#[test]
+fn the_documented_notebook_works() {
+    let docs = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/docs"));
+    let page = fs::read_to_string(docs.join("command-line-programs.md")).unwrap();
+    let example = |name: &str| fs::read_to_string(docs.join("examples").join(name)).unwrap();
+    let blocks = |language: &str| -> Vec<&str> {
+        let open = format!("```{language}\n");
+        let after = page.split(open.as_str()).skip(1);
+        after
+            .map(|text| text.split("```").next().unwrap())
+            .collect()
+    };
+    let document: Value = serde_json::from_str(&example("notes.obi.json")).unwrap();
+    let usage = example("notes.usage.kdl");
+    assert_eq!(document["sources"]["cli"]["data"]["document"], usage);
+    assert_eq!(blocks("kdl"), [usage]);
+    let shown: Vec<Value> = (blocks("json").iter())
+        .map(|block| serde_json::from_str(&format!("{{{block}}}")).unwrap())
+        .collect();
+    let bindings: Vec<_> = (shown.iter())
+        .flat_map(|block| block.as_object().unwrap())
+        .filter(|(key, _)| key.ends_with(".cli"))
+        .collect();
+    assert_eq!(bindings.len(), 2);
+    for (key, binding) in bindings {
+        assert_eq!(*binding, document["bindings"][key], "{key}");
+    }
+
+    let desk = Desk::new();
+    desk.write("notes.obi.json", &example("notes.obi.json"));
+    desk.write("notes", &example("notes"));
+    let checked = desk.run(&["validate", "notes.obi.json", "--kinds"]);
+    assert_eq!(checked.code, Some(0), "{checked:?}");
+    let words = |operation: &str, input: Value| {
+        let input = input.to_string();
+        let args = [
+            "invoke",
+            "notes.obi.json",
+            operation,
+            "--input",
+            &input,
+            "--preflight",
+        ];
+        let end = desk.run(&args);
+        serde_json::from_str::<Value>(&end.out).unwrap()["run"]["words"].clone()
+    };
+    assert_eq!(
+        words(
+            "addNote",
+            json!({"title": "Oil the hinge", "tags": ["home"]})
+        ),
+        json!(["add", "--tag", "home", "Oil the hinge"])
+    );
+    assert_eq!(
+        words("findNotes", json!({"word": "gate"})),
+        json!(["find", "--limit", "20", "--format", "json", "gate"])
+    );
+}

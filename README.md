@@ -1,6 +1,6 @@
 # OpenBindings CLI (`ob`)
 
-This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes four built-in previews, `local.openapi-3.2.r4`, `local.openapi-3.1.r3`, `local.openapi-3.0.r3` and `local.openapi-2.0.r3`, for their respective OpenAPI and Swagger 2.0 descriptions and the HTTP APIs they describe, and can register other tools for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
+This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes five built-in previews. Four of them, `local.openapi-3.2.r4`, `local.openapi-3.1.r3`, `local.openapi-3.0.r3` and `local.openapi-2.0.r3`, are for their respective OpenAPI and Swagger 2.0 descriptions and the HTTP APIs they describe. A fifth, `local.usage-7.7.r1`, runs [command-line programs](docs/command-line-programs.md) on this computer. Other tools can be registered for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
 
 ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 
@@ -86,6 +86,25 @@ as a client does not declare those callbacks or webhooks as dependencies
 of the client. Pull coverage alone cannot establish which receivers the
 provider needs.
 
+## Give a document its own commands
+
+`ob` can keep an OBI under a name, as an application, and give it commands. This
+is a preview.
+
+```sh
+ob runtime register tasks tasks.obi.json   # app:tasks now stands for a copy of it
+ob runtime expose tasks --at tasks         # every operation, below ob tasks
+ob tasks create-task --payload.title "Fix the gate"
+ob runtime expose tasks getTask --at task  # one operation, at a path of its own
+ob runtime unexpose tasks --at task        # takes that path away again
+ob runtime remove tasks                    # the application, its commands and stored keys
+ob runtime restore documents               # an application that comes with ob
+```
+
+A registration needs no command: `ob invoke app:tasks listTasks` works without
+one. [Getting started](docs/getting-started.md#give-a-document-its-own-commands)
+goes through these steps with the practice API.
+
 ## Command families
 
 | Area | Commands |
@@ -93,8 +112,8 @@ provider needs.
 | Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `context` (`set`, `list`, `remove`) |
-| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `remove`; a preview) |
-| Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces` |
+| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `remove`, `expose`, `unexpose`, `restore`; a preview) |
+| Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,

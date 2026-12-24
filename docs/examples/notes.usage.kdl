@@ -1,0 +1,16 @@
+name "notes"
+bin "notes"
+cmd "add" help="Add a note" {
+  arg "<title>"
+  flag "--tag <tag>" var=#true help="A label. Repeat it for more"
+}
+cmd "find" help="Find notes by a word of the title" {
+  arg "<word>"
+  flag "--limit <count>" help="Stop after this many"
+  flag "--format <format>"
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+  exit_code 1 "no title has the word"
+  exit_code 3 "the notebook is damaged"
+}
