@@ -2703,7 +2703,7 @@ fn a_source_choice_is_set_aside_where_no_login_is_needed() {
     j.input(
         &["context", "set", DOC, "kiln", "-"],
         Some(
-            &json!({"security":["auth"],"credentials":{(&host.url):{"other":credential}}})
+            &json!({"security":["auth"],"credentials":{(&j.servers[0].url):{"other":credential}}})
                 .to_string(),
         ),
         0,

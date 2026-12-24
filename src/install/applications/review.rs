@@ -1404,7 +1404,7 @@ mod tests {
                     Some((there && source.kind() == "a.tool").then(|| given(&["key"])))
                 };
                 let (old, new) = (version(&first()), version(is));
-                let found = super::review(&old, &new, stored, |_| true, |_, _| vec![]);
+                let found = super::review(&old, &new, stored, |_| true, |_, _, _| vec![]);
                 assert_eq!(found.empty, empty);
                 let [left] = &found.sign_ins[..] else {
                     panic!("{:?}", found.sign_ins);
