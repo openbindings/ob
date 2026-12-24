@@ -297,7 +297,6 @@ impl Origin {
         }
     }
 
-    #[cfg(unix)]
     pub fn has_received(&self) -> bool {
         !self.script.lock().unwrap().received.is_empty()
     }

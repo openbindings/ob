@@ -416,7 +416,7 @@
             "conclusion": "non-conformant",
             "specification": {
               "release": "0.2.0",
-              "revision": "7f9d9b6980325d4ad90e7696ff857af7a2d15cf2"
+              "revision": "fb14d9f6d3464ad6b910a1fa493f456f8f3298ad"
             },
             "rules": {
               "OBI-01": "met",

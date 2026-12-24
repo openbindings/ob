@@ -355,13 +355,18 @@ fn a_call_that_is_refused_runs_nothing_either_way() {
     let gone = desk.context(&json!({"folder": desk.at("gone")}));
     let good = document(GOOD);
     for rest in [
-        &["check", "--input", r#"{"other":1}"#][..],
-        &["check", "--input", r#"{"document":1}"#],
+        &["check", "--input", r#"{"document":1}"#][..],
         &["check", "--input", &good, "--context", &gone],
     ] {
         let ended = desk.same(RUNTIME, rest, 0);
         assert_eq!(ended.code, Some(3), "{ended:?}");
     }
+    // A member that the binding does not use changes nothing of the run.
+    let plain = desk.same(RUNTIME, &["check", "--input", &good], 1);
+    let extra = json!({"document": GOOD, "other": 1}).to_string();
+    let ended = desk.same(RUNTIME, &["check", "--input", &extra], 1);
+    assert_eq!((ended.code, &ended.out), (Some(0), &plain.out));
+    assert_eq!(ended.runs, plain.runs);
     // The person sees the same program before the run.
     let ended = desk.same(RUNTIME, &["check", "--input", &good, "--preflight"], 0);
     assert_eq!(ended.code, Some(0), "{ended:?}");

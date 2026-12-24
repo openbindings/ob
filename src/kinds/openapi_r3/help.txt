@@ -6,9 +6,9 @@ local.openapi-2.0.r3. Preflight places its calls by each operation's schemes,
 host and basePath against the source location, and refuses what it cannot place.
 A 3.2 description gets local.openapi-3.2.r4. It answers a successful 2xx NDJSON,
 JSON Lines or JSON text sequence response (+json-seq included) with one value
-per record as it arrives. Each record's body value is a one-element array
-holding it. Unmapped output and an identity mapping give that shape, even when
-the record is an array. An output mapping runs per record and can suppress one.
+per record as it arrives. The value is the record itself, an array only when
+the record is one. An output mapping runs per record and can suppress one. In
+an output map, "*" needs a record that is an object.
 A malformed record or mapping error after a value ends the call unsuccessfully,
 and earlier values remain. An empty sequence gives none. A complete
 application/json array is one value. The failure member, map or JSONata, sees
@@ -20,20 +20,20 @@ Review its sources' bindings, then give --kind local.openapi-3.2.r4 --replace.
 Credentials
 ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key
 credentials by origin, then by OpenAPI scheme name. The security array names
-one alternative. A source-wide choice can adapt. After a 401, ob may resend
-even a POST with another stored key and reports it. ob keeps a security choice
-from --operation or --context and refuses it if the operation does not offer
-it. If the service rejects the chosen credentials, ob asks again at a terminal
-if it can ask for those credentials alone. Otherwise it returns the challenge.
-In OpenAPI 3.2, if a scheme the operation offers needs a resource ob lacks,
+one alternative. Where an operation offers several, holding a credential does
+not choose one: set security, or answer at a terminal. ob keeps a security
+choice from --operation or --context and refuses it if the operation does not
+offer it, and sets a choice for the whole source aside there. If the service
+rejects the credentials, ob never sends another login's. It asks for them
+again at a terminal if it can ask for those alone, or returns the challenge.
+If a scheme the operation offers needs a resource ob lacks,
 supply it or set security to the exact keys of a fully resolved alternative
-with unambiguous scopes or roles. While the resource is missing, credentials
-alone never elect an alternative, and a 401 never switches the selected one.
-An empty set selects only a declared anonymous alternative. Fully described
-services work as above. An administrator can store a security or server
-choice for one operation. Credentials stay in the source context, keyed by
-origin. For this example, place {"security":["bearerAuth"]} in choice.json.
-  ob context set tasks.obi.json httpApi --operation listTasks @choice.json
+with unambiguous scopes or roles. An empty set selects only a declared
+anonymous alternative. An administrator can store a security or server choice
+for every operation, or with --operation for one. Credentials stay in the
+source context, keyed by origin. For this example, place
+{"security":["bearerAuth"]} in choice.json.
+  ob context set tasks.obi.json httpApi --all-operations @choice.json
 Callers run plain ob invoke tasks.obi.json listTasks. See 'ob help invoking'.
 
 Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
@@ -126,7 +126,7 @@ openbindings.openapi.response-media-mismatch and
 openbindings.openapi.response-media-undeclared.
 On CONTEXT_REQUIRED, reason has the prefix openbindings.openapi. followed by
 missing (credentials needed), credential-origin (a needed credential was given
-under another origin), security-choice (choose among satisfied alternatives),
+under another origin), security-choice (choose among the alternatives),
 security-not-offered (the supplied set is unavailable), server-choice (choose
 a server or its variables), server-base-url (supply a base URL), rejected
 (the service refused credentials) or anonymous-unauthorized (an anonymous 401).

@@ -1,4 +1,4 @@
-//! The 313 cases that come with the rules, unchanged, from the data of a source
+//! The 315 cases that come with the rules, unchanged, from the data of a source
 //! and a binding to the end of the call. First with a delivery that starts
 //! nothing and acts as the case says, then with real programs.
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tail};
@@ -6,7 +6,6 @@ use ob_usage::{Binding, Class, Refusal, document, read, second_input};
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -25,7 +24,7 @@ fn cases() -> Vec<JsonValue> {
             cases.extend(list.view().elements().unwrap().map(JsonRef::to_owned));
         }
     }
-    assert_eq!(cases.len(), 313);
+    assert_eq!(cases.len(), 315);
     cases
 }
 
@@ -40,26 +39,6 @@ enum End {
     ContextRequired,
     Failed(&'static str, String),
     Value(Option<JsonValue>),
-}
-
-/// The names that an input schema declares. No case has a reference in one.
-fn declared(schema: JsonRef<'_>, names: &mut BTreeSet<String>) {
-    let text = |name: JsonRef<'_>| name.as_str().unwrap().into_owned();
-    let properties = schema.get("properties").and_then(JsonRef::members);
-    names.extend(
-        properties
-            .into_iter()
-            .flatten()
-            .map(|member| text(member.name)),
-    );
-    let required = schema.get("required").and_then(JsonRef::elements);
-    names.extend(required.into_iter().flatten().map(text));
-    for key in ["allOf", "anyOf", "oneOf"] {
-        let branches = schema.get(key).and_then(JsonRef::elements);
-        for branch in branches.into_iter().flatten() {
-            declared(branch, names);
-        }
-    }
 }
 
 /// Make the call of a case with `delivery`, which gets the run.
@@ -79,13 +58,6 @@ async fn call(case: &JsonValue, context: Option<&JsonValue>, delivery: &impl Del
         Ok(binding) => binding,
         Err(refusal) => return End::Refused(refusal),
     };
-    if let (Some(placed), Some(schema)) = (binding.placed(), case.get("operationInput")) {
-        let mut names = BTreeSet::new();
-        declared(schema, &mut names);
-        if let Some(name) = names.iter().find(|name| !placed.contains(name.as_str())) {
-            return End::Refused(Binding::unplaced(name));
-        }
-    }
     if case.get("secondInput").is_some() {
         return End::Refused(second_input());
     }
@@ -321,7 +293,7 @@ async fn every_case_ends_as_the_rules_say() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(checked, 309);
+    assert_eq!(checked, 311);
 }
 
 /// Every case that says how a run ends, with a program that ends that way.
@@ -354,6 +326,7 @@ async fn a_real_program_gives_the_same_ends() {
 
 #[cfg(unix)]
 async fn with_a_program(case: &JsonValue) -> Result<(), String> {
+    use std::collections::BTreeSet;
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path().canonicalize().unwrap();
     let here = |name: &str| folder.join(name);

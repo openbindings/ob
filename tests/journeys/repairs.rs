@@ -257,6 +257,7 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
     };
     let wire = |method: &str| Wire::new(method, "/items", "*/*");
     let refuse = |method: &str| host.expect(wire(method), Reply::new(401, ""));
+    #[cfg(unix)]
     let accept = |method: &str| {
         host.expect(wire(method).field("x-example", key), Reply::new(204, ""));
     };
@@ -303,28 +304,30 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
             call(&j, operation, &[], 0);
         }
     }
-    // A choice for the whole source adapts to each operation.
+    // One stored for every operation stands the same way, on each of them.
     j.run(&["context", "remove", DOC, "kiln"], 0);
     let mut shared = credentials.clone();
     shared["security"] = json!([]);
     store(&[], &shared);
+    let every =
+        format!("ob context set {DOC} kiln --all-operations - stores it for every operation");
     for (operation, method) in [("read", "GET"), ("write", "POST")] {
-        for args in [&[][..], &["-Fjson"][..]] {
-            refuse(method);
-            accept(method);
-            let result = call(&j, operation, args, 0);
-            let change = "auth replaces the anonymous alternative";
-            let retry = "sent the request again with auth after HTTP 401";
-            if args.is_empty() {
-                result.says(&[change, retry]);
-            } else {
-                let report = diagnostic(&result);
-                super::runner::check_report_schema(&report, "invoke-note.json");
-                let changes = &report["diagnostic"]["credentialChanges"];
-                assert!(changes[0].as_str().unwrap().contains(change));
-                assert!(changes[1].as_str().unwrap().contains(retry));
-            }
-        }
+        refuse(method);
+        let refused = call(&j, operation, &[], 3);
+        refused.says(&["refused the anonymous request with status 401", &every]);
+        assert!(!refused.err.contains("auth replaces"), "{}", refused.err);
+    }
+    #[cfg(unix)]
+    {
+        refuse("GET");
+        accept("GET");
+        let question =
+            "the service refused the call without credentials. Send it again with auth? [y/N] ";
+        let used = j.terminal(&["invoke", DOC, "read"], &[(question, "y"), ("> ", "1")], 0);
+        used.says(&["replaced 1 member: security"]);
+        assert!(!used.err.contains("for operation read:"), "{}", used.err);
+        accept("POST");
+        call(&j, "write", &[], 0);
     }
     j.finish();
 }
@@ -462,11 +465,7 @@ fn an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection() 
     );
     let wire = || Wire::new("POST", "/items", "*/*");
     host.expect(wire(), Reply::new(204, ""));
-    j.terminal(
-        &["invoke", DOC, "write"],
-        &[("> ", "3"), ("[Y/n] ", "y")],
-        0,
-    );
+    j.terminal(&["invoke", DOC, "write"], &[("> ", "3"), ("> ", "2")], 0);
     host.expect(wire(), Reply::new(401, ""));
     call(&j, "write", &[], 3).says(&[
         "refused the anonymous request with status 401",
@@ -557,7 +556,7 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
     refuse(wire("POST", &[("x-one", one)]));
     let stopped = j.terminal(
         &["invoke", DOC, "write", "--context", "@ctx.json"],
-        &[("> ", "1"), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
+        &[("> ", "1"), ("> ", "3"), (ask, ""), (ask, "")],
         3,
     );
     assert!(
@@ -587,7 +586,8 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
     )
     .says(&["rejected the credentials for one and two"]);
 
-    // Where nobody chose for this operation, the keys ob holds still answer.
+    // A choice of no credentials for every operation is replaced only by a
+    // person too, though ob holds a key.
     pull(json!([{},{"one":[]},{"two":[]}]));
     store(
         &[],
@@ -595,7 +595,7 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
     );
     refuse(wire("POST", &[]));
     host.expect(wire("POST", &[("x-one", one)]), Reply::new(204, ""));
-    j.terminal(&["invoke", DOC, "write"], &[], 0);
+    j.terminal(&["invoke", DOC, "write"], &[("> ", "1"), ("> ", "3")], 0);
     j.finish();
 }
 

@@ -302,10 +302,10 @@ fn refresh_compares_preflight_with_the_choices_each_entry_would_receive() {
         json!([{"source":"api","operation":"moved","binding":"moved.api","status":"unknown","currentContextRequired":true}])
     );
 
-    // A call to choose or moved can borrow read's unique applicable choice.
-    // Dropping the record makes all three newly need it.
+    // A choice for every operation answers all three. Dropping the record
+    // makes them newly need it.
     s.ob_in(
-        &["context", "set", "doc", "api", "--operation", "read", "-"],
+        &["context", "set", "doc", "api", "--all-operations", "-"],
         &json!({"server":first}).to_string(),
     )
     .code(0);
@@ -531,7 +531,10 @@ fn matching_proposals_do_not_settle_record_conflicts() {
     legacy["sources"]["api"]["x-ob-pull"] = json!({"kept":{"items.api":"legacy"}});
     s.put_json("doc", &legacy);
     let text = pull(&["--check"]).code(1).stdout;
-    assert!(text.contains("requires at least 2 items"), "{text}");
+    assert!(
+        text.contains("writing it would widen the authored output"),
+        "{text}"
+    );
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),
         "{text}"
@@ -564,11 +567,14 @@ fn an_unassessed_record_conflict_remains_visible() {
     let entry = &first["sources"][0]["report"]["existing"][0];
     assert_eq!(
         entry["reasonCode"],
-        "openbindings.openapi.sequence-record-output-conflict"
+        "openbindings.openapi.sequence-record-output-indeterminate"
     );
     let kept = s.json("doc");
     let text = pull(&["--check"]).code(4).stdout;
-    assert!(text.contains("requires at least 2 items"), "{text}");
+    assert!(
+        text.contains("writing it would widen the authored output"),
+        "{text}"
+    );
     assert!(!text.contains("saved observation"));
     assert!(
         !text.contains("nothing stale, unmatched or in conflict"),

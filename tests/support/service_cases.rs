@@ -198,7 +198,7 @@ impl Run {
         let s = String::from_utf8(o.stdout).unwrap();
         let out = s
             .strip_prefix("\nrunning 1 test\n")
-            .unwrap_or_else(|| panic!("test harness: {s}"))
+            .unwrap_or_else(|| panic!("test harness: {s}{}", String::from_utf8_lossy(&o.stderr)))
             .to_owned();
         crate::warnings::check(out.as_bytes(), &o.stderr);
         Self {

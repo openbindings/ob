@@ -37,7 +37,7 @@ and is not kept.
   fetched from a URL, ob shows the program, its words and its input and asks,
   and `--yes` allows it. `--preflight` shows what would run. This works on
   macOS and Linux. See `ob help programs`.
-- `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
+- `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
@@ -70,8 +70,10 @@ and is not kept.
   their values as text.
 - API-key parameters take their value from input or saved context. In `invoke`,
   ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
-- Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
-  whose input map has no place for a declared input member.
+- `ob validate --kinds` warns of declared input members that the member map of
+  an OpenAPI or command-line binding does not use. A binding may use a part of
+  the input, so the warning fails nothing. Pull and invocation take such a
+  binding, and a call ignores the members it does not use.
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid
@@ -419,7 +421,7 @@ and is not kept.
 - Invoke offers transport recovery hints when a request receives no usable response, response content fails, context names a refused destination, or the context store is busy.
 - Invoke saves an approved terminal answer after an attempt uses it or ends without a fresh challenge. Preflight still saves immediately.
 - Browser sign-in offers the last successful public OAuth client ID for the same authorization endpoint and token server origin.
-- Invoke and preflight distinguish missing context from rejected values, explain when a stored choice can be lent, and clarify what `--yes` approves.
+- Invoke and preflight distinguish missing context from rejected values, say how to store a choice for one operation or for every one, and clarify what `--yes` approves.
 
 - Source refresh hints include `--keep-context` when the kind can carry an existing context record safely.
 - A redirect warning names the recorded source location and how it is used for refreshes and any relative servers.
@@ -608,9 +610,9 @@ and is not kept.
   as a header parameter; body values are shown as the server echoed them.
 - A choice a person makes among an operation's alternatives, the security
   alternative or server a built-in OpenAPI kind elects per call, is stored
-  for that operation, beside the credentials stored for the source, and
-  ob makes it for another operation only where that one offers it and no
-  other stored choice fits. ob never replaces an election `--context`
+  where that person says, in the one question that stores the answer: for
+  every operation of the API, or for this one alone. A choice for one
+  operation never serves another. ob never replaces an election `--context`
   gives: one the operation does not offer stops the call with the
   challenge (exit 3), and the warning that ob replaced it is gone.
 - `ob context list` shows the names in each stored object at every depth,
@@ -629,6 +631,10 @@ and is not kept.
   source's object stays. An object with any other member, such as a
   credential, is refused (exit 2), as is a name that identifies no
   operation bound to the source.
+- `ob context set --all-operations` stores a choice, such as the login a
+  built-in OpenAPI kind uses, for every operation of a source and keeps the
+  credentials stored there. A choice stored for one operation still wins
+  there, and the summary names that operation.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when
@@ -666,12 +672,28 @@ and is not kept.
   no longer makes a retained recursive schema look stale.
 
 - Invoke and preflight refuse a stored security choice the operation does
-  not offer. A source-wide preference can still adapt. Invoke reports the
-  change and any request sent again after a 401, including in JSON.
+  not offer. They set aside one stored for the whole source and say so,
+  including in JSON. A choice set aside chooses no other login: where one is
+  still to be chosen, ob asks or stops, and sends nothing.
+- A pull that could not read every place under an OpenAPI description's
+  `paths` no longer counts as complete, so `--prune` keeps the bindings of the
+  operations it may have missed and says which place to correct.
+- In a mapping expression, `$$` is the whole input for an empty array too. An
+  OpenAPI `output` expression that reads an event can call `$json(text)`.
+- When the document of a login's scheme is missing, a call asks which login to
+  use, for every OpenAPI 3 edition, also where only one can be used. It was
+  refused.
+- Input that ends in an error cancels the call. Only its proper end finishes it.
+- Holding a credential does not choose between logins. Where an operation
+  offers several and nobody chose, ob asks, or stops with the challenge
+  (exit 3). The error names each login and whether ob has its credential,
+  and gives the commands that store a choice. When a service rejects a login, ob never sends another one it
+  holds credentials for, whether the choice was stored for the operation or
+  for the whole source.
 - Browser sign-in and renewal refuse unsupported OAuth token types. Bearer
   works in any letter case. An omitted type still means Bearer.
 
-- When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. A choice stored for the whole source still adapts to each operation.
+- When a service rejects an anonymous request, ob keeps a choice of no credentials stored for that operation. It sends one request and returns the challenge with the command that replaces the choice. At a terminal it asks before using a stored credential in its place. The same holds for a choice stored for the whole source.
 
 - What a person chooses at ob's menu after a rejection governs the rest of the call. When the service rejects those credentials too, ob asks for them again or returns the challenge. It no longer sends the credentials of another alternative.
 
@@ -679,14 +701,12 @@ and is not kept.
 
 - Source pull and its check say how to point an unmatched binding at its new target, before any command that prunes, when the report names no rename candidate. They leave the advice out when the pull offers no target the binding could use and a target was left out or could not be read.
 
-- The warning that a call uses a choice stored for another operation gives the command that stores it for the whole source, when that source has no stored object to replace.
-
 - A pull proposal warns when it drops an author's `format` because the old and
   new explicit types have no non-null type in common. Changes to `contentEncoding`
   and `contentMediaType` follow the source.
 - Commands that require conformance report the first validation finding and count the other findings. An invalid version shows its finding first. URL read refusals distinguish an access denial from a sign-in challenge, tell callers to check their access after a denial and retain the read evidence in JSON. Source repair hints carry an explicit `--location`.
 
-- Stored choices outside the current challenge leave sibling server choices available. A conflicting or incomplete choice prevents lending. Replacement checks and previews point to a dry-run pull of the proposed source. Hints for applying proposals tell callers to write that source first. Pull warns when pruning a binding discards authored fields while adding a binding for the same operation.
+- Replacement checks and previews point to a dry-run pull of the proposed source. Hints for applying proposals tell callers to write that source first. Pull warns when pruning a binding discards authored fields while adding a binding for the same operation.
 
 - The piped document overview includes operation descriptions. An invoke lookup gives the keys and HTTP targets for a split OpenAPI operation ID, and names unread Path Items. Text shows ten split keys and ten unread Path Items at most, with the respective counts left. JSON lists all of them.
 
@@ -1093,8 +1113,7 @@ and is not kept.
   They show values only for choices the matching source entry's kind declares.
   Other values stay masked, including every value in a stale or unchecked
   record. The OpenAPI kinds show scheme names, server and server variables.
-  Server URLs omit userinfo, query and fragment. A call and its preflight
-  name the operation that lent a choice.
+  Server URLs omit userinfo, query and fragment.
   An unattended call names a matching record left behind when a document moved.
 - `ob context set` names dropped nested members by path. `--dry-run` previews
   the replacement, including when `--operation` selects an operation's choices.

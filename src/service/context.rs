@@ -144,8 +144,9 @@ pub(super) fn stored_message(
     dry_run: bool,
     provider: Option<&Provider>,
 ) -> Result<()> {
+    let own = own_choices(&stored.own_choices);
     if !stored.changed {
-        writeln!(crate::output::stderr(), "no change")?;
+        writeln!(crate::output::stderr(), "no change{own}")?;
         return Ok(());
     }
     let source = text::visible(source);
@@ -178,8 +179,24 @@ pub(super) fn stored_message(
             said.join(", ")
         ));
     }
-    writeln!(crate::output::stderr(), "{line}")?;
+    writeln!(crate::output::stderr(), "{line}{own}")?;
     Ok(())
+}
+/// A choice for every operation leaves the ones stored for single
+/// operations, which still win there: the clause that names those.
+fn own_choices(operations: &[String]) -> String {
+    let names = || operations.iter().map(|name| text::visible(name));
+    match operations.len() {
+        0 => String::new(),
+        1 => format!(
+            "; operation {} keeps its own choice",
+            names().next().unwrap()
+        ),
+        n => format!(
+            "; {n} operations keep their own choices: {}",
+            names().collect::<Vec<_>>().join(", ")
+        ),
+    }
 }
 /// What storing changed of members, a clause each, as the summary says
 /// them: `replaced 1 member: security`.
@@ -350,6 +367,20 @@ pub(super) fn merged(
 pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
     parse(pruned(context.value().value().view(), "", places).as_bytes())
 }
+/// The members of `context` that `other` holds with the same value.
+pub(super) fn shared(context: &Context, other: &Context) -> Result<Context> {
+    let differs = |(name, value): &(String, JsonRef<'_>)| {
+        let same = (other.value().value().get(name))
+            .and_then(|held| held.to_owned().semantic_eq(&(*value).to_owned()));
+        (same != Some(true)).then(|| format!("/{}", super::challenge::token(name)))
+    };
+    let places: Vec<_> = members(context).iter().filter_map(differs).collect();
+    without(context, &places)
+}
+/// Whether `context` holds every member of `part` with the same value.
+pub(super) fn holds(context: &Context, part: &Context) -> bool {
+    shared(part, context).is_ok_and(|same| members(&same).len() == members(part).len())
+}
 /// Replace the string at a credential's pointer, preserving every other value.
 pub(super) fn renewed(context: &Context, place: &str, access: &str) -> Option<Context> {
     let root = context.value().value();
@@ -454,20 +485,22 @@ pub(super) fn run(
             let data = entry.get("data");
             let key = Key::new(doc, source, &kind, data)?;
             let provider = registry.get(&kind);
-            let chosen = if let Some(name) = operation_arg() {
-                let operation = operation(doc, &loaded, name, source)?;
-                let choices = provider.map(Provider::choices).unwrap_or_default();
-                if choices.is_empty() {
-                    return Err(Error::usage(format!(
-                        "kind {} of source {} names no choice ob stores for an operation, so --operation stores nothing for it",
-                        text::visible(&kind),
-                        text::visible(source)
-                    )).hint("omit --operation to set source context"));
-                }
-                Some((operation, choices))
-            } else {
-                None
+            let scope = match operation_arg() {
+                Some(name) => Some(Scope::Operation(operation(doc, &loaded, name, source)?)),
+                None if m.get_flag("all-operations") => Some(Scope::All),
+                None => None,
             };
+            let choices = provider.map(Provider::choices).unwrap_or_default();
+            if let Some(scope) = &scope
+                && choices.is_empty()
+            {
+                let option = scope.option();
+                return Err(Error::usage(format!(
+                    "kind {} of source {} names no choice ob stores for an operation, so {option} stores nothing for it",
+                    text::visible(&kind),
+                    text::visible(source)
+                )).hint(format!("omit {option} to set source context")));
+            }
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","context set was interrupted while reading the value. Nothing was stored").hint("run ob context set again with @FILE")) },
@@ -475,11 +508,14 @@ pub(super) fn run(
                 }
             })?;
             let dry_run = m.get_flag("dry-run");
-            let stored = match chosen {
-                Some((operation, choices)) => {
-                    only_choices(&value, choices, &operation, doc, source)?;
+            if let Some(scope) = &scope {
+                only_choices(&value, choices, scope, doc, source)?;
+            }
+            let stored = match scope {
+                Some(Scope::Operation(operation)) => {
                     store.set_choice(&key, &operation, &value, dry_run)?
                 }
+                Some(Scope::All) => store.set_choice_for_all(&key, &value, dry_run)?,
                 None => {
                     let stored = store.set(&key, &value, dry_run)?;
                     if let Some(provider) = provider {
@@ -516,19 +552,39 @@ pub(super) fn run(
     }
     Ok(0)
 }
-/// Refuse an object ob context set --operation would store that has a
-/// member that is no choice its kind makes per operation, `choices`, since
-/// credentials and the rest of a source's context are stored for the
-/// source; or that has no member, which chooses nothing.
+/// The operations ob context set stores choices for.
+enum Scope {
+    /// One, by its key.
+    Operation(String),
+    /// Every operation of the source.
+    All,
+}
+impl Scope {
+    fn option(&self) -> &'static str {
+        match self {
+            Self::Operation(_) => "--operation",
+            Self::All => "--all-operations",
+        }
+    }
+}
+/// Refuse an object ob context set --operation or --all-operations would
+/// store that has a member that is no choice its kind makes per operation,
+/// `choices`, since credentials and the rest of a source's context are
+/// stored for the source; or that has no member, which chooses nothing.
 fn only_choices(
     value: &Context,
     choices: &[&str],
-    operation: &str,
+    scope: &Scope,
     doc: &str,
     source: &str,
 ) -> Result<()> {
     let names: Vec<String> = members(value).into_iter().map(|(name, _)| name).collect();
     if names.is_empty() {
+        let Scope::Operation(operation) = scope else {
+            return Err(Error::usage(
+                "the object has no members, so it chooses nothing for the source's operations",
+            ));
+        };
         return Err(Error::usage(format!(
             "the object has no members, so it chooses nothing for operation {}",
             text::visible(operation)
@@ -548,8 +604,9 @@ fn only_choices(
         return Ok(());
     }
     Err(Error::usage(format!(
-        "the object has {}, which --operation does not store: it stores only {}, and the rest of a source's context is stored for the source",
+        "the object has {}, which {} does not store: it stores only {}, and the rest of a source's context is stored for the source",
         text::series(&others, "and"),
+        scope.option(),
         text::series(
             &choices.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(),
             "and"
