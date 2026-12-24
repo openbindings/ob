@@ -692,8 +692,8 @@ and is not kept.
   it, `ob invoke` at a terminal offers to move that record, its choices
   included.
 - `ob source add --replace` that keeps a replaced source's stored context,
-  with `--keep-context` or a yes at a terminal, keeps the whole record for
-  the new entry, the choices stored for its operations included.
+  with `--keep-context` or a yes at a terminal, keeps what the new entry uses
+  as before, the choices stored for its operations included.
 - `ob context set --operation <name>` stores the choices for one operation,
   by its key or an alias, such as the server a built-in OpenAPI kind calls
   it on, and `ob context remove --operation <name>` removes them; the

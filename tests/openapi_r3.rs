@@ -4332,8 +4332,7 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
 }
 
 /// Decision panel 2026-12-02, round 2, row 78: --keep-context keeps the
-/// whole record for the new entry, the choices stored for the source's
-/// operations included.
+/// choices stored for the source's operations with the rest.
 #[test]
 fn keep_context_keeps_the_choices_stored_for_operations() {
     let work = Work::new();

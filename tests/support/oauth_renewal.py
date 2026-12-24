@@ -593,12 +593,11 @@ def exercise(binary, stack, scenario):
     sign_in()
     flow = spec["components"]["securitySchemes"]["login"]["flows"]["authorizationCode"]
     flow["tokenUrl"] = issuer + "/other"
+    # Neither token goes on where people sign in for it at another place.
     source("--replace", "--keep-context")
-    listed(False)
-    assert all(s not in record() for s in renewals)
-    state.accepted = "expired"
+    assert not list((config / "contexts").glob("?" * 64))
     ob(*invoke, "--no-input", code=3)
-    state.saw("Bearer access-one")
+    state.saw()
     flow["tokenUrl"] = issuer + "/token"
     source("--replace")
     sign_in()

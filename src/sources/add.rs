@@ -898,10 +898,38 @@ fn write_checked(
             checked.provider,
             same_kind,
         )? {
-            Some(Kept { goes_on, left }) => {
-                let whole = left.is_empty();
-                for left in left {
-                    not_kept(&mut result, path, key, left);
+            Some(Kept {
+                goes_on,
+                left,
+                renewal,
+            }) => {
+                let whole = left.is_empty() && !renewal;
+                for (credential, why) in left {
+                    let source = text::visible(key);
+                    let what = match (credential, &goes_on) {
+                        (Some(one), _) => {
+                            format!("the stored credential {one} of source {source} is")
+                        }
+                        (None, Some(_)) => {
+                            format!("each credential stored for source {source} is")
+                        }
+                        (None, None) => format!("the context stored for source {source} is"),
+                    };
+                    result
+                        .warnings
+                        .push(Warning::new(format!("{what} not kept: {why}")).hints(vec![
+                            format!(
+                                "ob context set {} {} - stores context for the new entry",
+                                hint_document(path),
+                                text::shell(key)
+                            ),
+                        ]));
+                }
+                if goes_on.is_some() && renewal {
+                    result.warnings.push(Warning::new(format!(
+                        "the renewal token stored for source {} is not kept: it is only for the entry it was given for",
+                        text::visible(key)
+                    )));
                 }
                 if let Some((record, keep)) = goes_on {
                     let dry = preview(m);
@@ -1311,6 +1339,8 @@ struct Kept {
     goes_on: Option<(crate::service::store::Found, crate::service::carry::Keep)>,
     /// The credentials that are not kept, or none for all of it, and why.
     left: Vec<(Option<String>, String)>,
+    /// Whether there was a renewal token, which stays behind in any case.
+    renewal: bool,
 }
 
 /// What the replacement of a source by one of the same kind keeps of its stored
@@ -1364,10 +1394,12 @@ fn kept(
     // A renewal stays bound to the entry it was given for.
     passage.renews = false;
     let left = left(passage.fate, Some(&stored), &passage.credentials(&stored));
+    let renewal = !stored.renews.is_empty();
     let Some(keep) = passage.keep(&stored) else {
         return Ok(Some(Kept {
             goes_on: None,
             left,
+            renewal,
         }));
     };
     let yes = flagged
@@ -1382,29 +1414,10 @@ fn kept(
         true => Some(Kept {
             goes_on: Some((keep.of(&record)?, keep)),
             left,
+            renewal,
         }),
         false => None,
     })
-}
-/// Says what a new entry does not keep, why, and what to do about it.
-fn not_kept(
-    result: &mut Finish,
-    path: &str,
-    key: &str,
-    (credential, why): (Option<String>, String),
-) {
-    let source = text::visible(key);
-    let what = match credential {
-        None => format!("the context stored for source {source}"),
-        Some(one) => format!("the stored credential {one} of source {source}"),
-    };
-    result.warnings.push(
-        Warning::new(format!("{what} is not kept: {why}")).hints(vec![format!(
-            "ob context set {} {} - stores context for the new entry",
-            hint_document(path),
-            text::shell(key)
-        )]),
-    );
 }
 /// What the add wrote, in one line: the entry's kind, description and size,
 /// and the delegate that checked it, if one did.
