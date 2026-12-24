@@ -136,9 +136,16 @@ pub(crate) struct Unoffered {
     /// The choice, and what there is, in the kind's words.
     pub said: String,
     pub then: Then,
-    /// Whether they had it before, so that this is a change.
+    /// Whether they did something else before, so that this is a change.
     pub before: bool,
-    pub operations: Vec<String>,
+    pub calls: Vec<Through>,
+}
+/// The calls of an operation: all of them, or those through one binding, where
+/// a call has a choice of several and they differ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Through {
+    pub operation: String,
+    pub binding: Option<String>,
 }
 /// An operation whose calls use a source now.
 pub(crate) struct Use {
@@ -147,6 +154,8 @@ pub(crate) struct Use {
     /// The one that a choice for it is stored with, if one is.
     pub stored: Option<String>,
     pub is: String,
+    /// The binding that a call uses, where that is known: before, and now.
+    pub through: [Option<String>; 2],
 }
 /// What a person chose for one operation.
 #[derive(Debug, PartialEq, Eq)]
@@ -237,11 +246,25 @@ impl SignIn {
         sign_in
     }
 
+    /// Whether what a person chose goes on. Where the kind can tell what is
+    /// stored, it does also to a version whose use of a credential it cannot.
+    pub fn choices_go_on(&self) -> bool {
+        match self.fate {
+            Fate::Checked => self.stored.as_ref().is_none_or(Stored::is_known),
+            Fate::Untold => self.stored.as_ref().is_some_and(Stored::is_known),
+            fate => fate.goes_on(),
+        }
+    }
+    /// Whether the kind knows something of what is stored for the source.
+    pub fn is_any(&self) -> bool {
+        self.stored.as_ref().is_none_or(Stored::is_any)
+    }
+
     /// Whether calls can use what goes on.
     fn is_of_use(&self, is: &Reach) -> bool {
-        let known = |stored: &Stored| stored.held.is_some() || self.fate != Fate::Checked;
         self.fate.goes_on()
-            && self.stored.as_ref().is_none_or(known)
+            && self.choices_go_on()
+            && (self.fate != Fate::Checked || self.is_any())
             && match self.credentials.is_empty() {
                 true => {
                     (self.fate == Fate::Same)
@@ -254,8 +277,29 @@ impl SignIn {
     /// Whether a call of this operation uses nothing of it, since it stops for
     /// another choice or goes on without a login.
     pub fn sends_none(&self, operation: &str) -> bool {
+        let all = |it: &Through| it.binding.is_none() && it.operation == operation;
         (self.unoffered.iter())
-            .any(|one| one.then != Then::Stays && one.operations.iter().any(|it| it == operation))
+            .filter(|one| matches!(one.then, Then::Stops | Then::NoLogin))
+            .any(|one| one.calls.iter().any(all))
+    }
+
+    /// Whether calls with this choice stop for a credential, since one that its
+    /// login takes stays behind.
+    pub fn lacks_one(&self, held: &Held) -> bool {
+        let of = |login: &String, goes_on: bool| {
+            let mut credentials = self.credentials.iter();
+            credentials.any(|one| one.name == *login && one.not.is_none() == goes_on)
+        };
+        (held.login.iter().flatten()).any(|login| of(login, false) && !of(login, true))
+    }
+    /// The same for the calls of an operation.
+    fn call_lacks_one(&self, operation: &str) -> bool {
+        let own = (self.chosen.iter())
+            .find(|chosen| chosen.operation == operation && chosen.goes_on)
+            .map(|chosen| &chosen.held)
+            .filter(|held| held.login.is_some());
+        let of_source = self.stored.as_ref().and_then(|stored| stored.held.as_ref());
+        (own.or(of_source)).is_some_and(|held| self.lacks_one(held))
     }
 
     /// What a person chose for the calls of an operation: for itself first, and
@@ -361,7 +405,7 @@ impl Version {
     }
     /// The operations whose calls use a source, each with its key in the
     /// version before.
-    fn uses(&self, source: &str, passage: &Passage) -> Vec<Use> {
+    fn uses(&self, source: &str, passage: &Passage, used: &BTreeMap<String, String>) -> Vec<Use> {
         let before = |is: &str| {
             let mut follows = passage.follows.iter();
             let found = follows.find(|(_, now)| now.as_deref() == Some(is));
@@ -377,6 +421,10 @@ impl Version {
                         Fate::Again => Some(operation.to_owned()),
                         _ => was.clone(),
                     },
+                    through: [
+                        was.as_ref().and_then(|was| used.get(was)).cloned(),
+                        self.used.get(operation).cloned(),
+                    ],
                     was,
                     is: operation.to_owned(),
                 }
@@ -394,7 +442,7 @@ impl Version {
             .collect();
         let of_use: Vec<_> = (sources.iter())
             .filter_map(|source| signs_in.get(&**source))
-            .filter(|sign_in| !sign_in.sends_none(operation))
+            .filter(|sign_in| !sign_in.sends_none(operation) && !sign_in.call_lacks_one(operation))
             .collect();
         let chosen: BTreeSet<_> = (of_use.iter())
             .flat_map(|sign_in| sign_in.chosen_for(operation))
@@ -462,13 +510,14 @@ fn passage(
 /// Compares two versions. `stored` says what is stored for a source of
 /// either, as far as the runtime can tell, and `left` whether something can be
 /// that is for some earlier version of that source. `unoffered` says which
-/// choices stored for a source these uses of it do not have.
+/// choices stored for a source these uses of it do not have, once the
+/// credentials at some places, JSON Pointers, are left behind.
 pub(crate) fn review(
     old: &Version,
     new: &Version,
     stored: impl Fn(&Source) -> Option<Option<Stored>>,
     left: impl Fn(&Source) -> bool,
-    unoffered: impl Fn(&Source, &[Use]) -> Vec<Unoffered>,
+    unoffered: impl Fn(&Source, &[Use], &[String]) -> Vec<Unoffered>,
 ) -> Review {
     let (mut passages, mut sign_ins, mut empty) = (BTreeMap::new(), vec![], vec![]);
     let reach = |version: &Version, key: &str| version.reach.get(key).cloned().unwrap_or_default();
@@ -495,9 +544,11 @@ pub(crate) fn review(
         }
         if let Some(stored) = found.map_or(Some(None), |found| found.map(Some)) {
             let mut sign_in = SignIn::new(key, sides, &passage, stored);
-            if passage.fate.goes_on() {
-                let uses = new.uses(key, &passage);
-                sign_in.unoffered = unoffered(&holds, &uses);
+            if sign_in.choices_go_on() {
+                let uses = new.uses(key, &passage, &old.used);
+                let left = sign_in.credentials.iter().filter(|one| one.not.is_some());
+                let left: Vec<_> = left.map(|one| one.at.clone()).collect();
+                sign_in.unoffered = unoffered(&holds, &uses, &left);
                 sign_in.idle = !uses.is_empty() && uses.iter().all(|it| sign_in.sends_none(&it.is));
             }
             sign_ins.push(sign_in);
@@ -808,7 +859,7 @@ mod tests {
         new: &Version,
         stored: impl Fn(&Source) -> Option<Option<Stored>>,
     ) -> Review {
-        super::review(old, new, stored, |_| false, |_, _| vec![])
+        super::review(old, new, stored, |_| false, |_, _, _| vec![])
     }
     /// As ob derives it, for a group at `ob acme` and one command, `ob tasks`,
     /// for `listTasks`.
@@ -1166,6 +1217,31 @@ mod tests {
         assert!(untold.sign_ins[0].stored.is_none());
     }
 
+    /// Where the kind cannot tell how a credential would be sent, none goes on,
+    /// and what a person chose does: without it a call would use a default.
+    #[test]
+    fn a_choice_goes_on_where_no_credential_can() {
+        let mut stored = given(&["key"]);
+        let held = stored.held.as_mut().unwrap();
+        (held.choices, held.chosen) = (vec!["/login".into()], vec!["a login".into()]);
+        stored
+            .chosen
+            .insert("listTasks".into(), Some(Held::default()));
+        let mut old = first();
+        old["sources"]["api"]["data"]["v"] = 0.into();
+        let (old, mut new) = (version(&old), version(&first()));
+        new.reach.get_mut("api").unwrap().credentials = None;
+        let found = review(&old, &new, |_| Some(Some(stored.clone())));
+        let sign_in = &found.sign_ins[0];
+        assert_eq!(sign_in.fate, Fate::Untold);
+        assert_eq!(sign_in.credentials[0].not, Some(Why::Unread));
+        let keep = found.passages["api"].keep(&stored).unwrap();
+        assert_eq!(
+            (&keep.places[..], keep.choices.len()),
+            (&["/login".to_owned()][..], 1)
+        );
+    }
+
     /// Each credential is checked by itself.
     #[test]
     fn a_credential_goes_on_only_to_the_use_it_had() {
@@ -1352,7 +1428,8 @@ mod tests {
         new["sources"]["api"]["data"]["v"] = 2.into();
         let (old, new) = (version(&first()), version(&new));
         let found = |then: Then, of: &[&str]| {
-            let unoffered = |source: &Source, uses: &[Use]| {
+            let unoffered = |source: &Source, uses: &[Use], left: &[String]| {
+                assert!(left.is_empty());
                 assert_eq!(source.key(), "api");
                 let uses = uses.iter().map(|it| (it.was.as_deref(), &*it.is));
                 let was = [
@@ -1365,7 +1442,12 @@ mod tests {
                     said: String::new(),
                     then,
                     before: true,
-                    operations: of.iter().map(|it| (*it).to_owned()).collect(),
+                    calls: (of.iter())
+                        .map(|it| Through {
+                            operation: (*it).to_owned(),
+                            binding: None,
+                        })
+                        .collect(),
                 }]
             };
             let stored = |_: &Source| Some(Some(given(&["key"])));
@@ -1459,6 +1541,13 @@ mod tests {
         assert_eq!(review.passages["api"].keep(&unknown), None);
         let left = carry::left(sign_in.fate, Some(&unknown), &sign_in.credentials);
         assert_eq!(left, [(None, "ob cannot tell what it is".to_owned())]);
+        // Nor does the rest go on without a choice that ob cannot read.
+        let mut own = given(&["key"]);
+        let passage = &review.passages["api"];
+        assert!(passage.keep(&own).is_some());
+        own.chosen.insert("listTasks".into(), None);
+        assert!(passage.keep(&own).is_none() && passage.credentials(&own).is_empty());
+        assert_eq!(carry::left(passage.fate, Some(&own), &[]), left);
         assert!((review.changed.iter()).all(|changed| changed.is.signs_in.is_none()));
     }
 

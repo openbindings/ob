@@ -2699,6 +2699,152 @@ fn a_source_choice_is_set_aside_where_no_login_is_needed() {
     let note = "the security choice stored for source kiln (it names a login the API description does not declare) was not used, because this operation does not offer it";
     let ready = call(&j, "open", &["--preflight"], 0);
     assert_eq!(ready.err.matches(note).count(), 1, "{}", ready.err);
+    // The key of the optional login is no choice of it.
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({"security":["auth"],"credentials":{(&host.url):{"other":credential}}})
+                .to_string(),
+        ),
+        0,
+    );
+    for options in [&["--preflight"][..], &[]] {
+        call(&j, "open", options, 3).says(&["CONTEXT_REQUIRED"]);
+    }
+    j.finish();
+}
+
+/// The same operation where something is stored for the login that it offers:
+/// that was not chosen, so nothing is sent before a person chooses, and one who
+/// chooses to have no login gets that. A login of more or fewer schemes than the
+/// chosen one is another login too.
+#[test]
+#[ignore = "requires loopback to count the requests and what they carry"]
+fn a_source_choice_is_replaced_by_no_optional_login() {
+    let (user, admin) = ("chosen-user-credential", "stored-admin-credential");
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("offer another login or none under {edition}"), 1);
+        j.protect(&[user, admin]);
+        let host = &j.servers[0];
+        let mut both = empty("both");
+        both["security"] = json!([{"user":[]},{"user":[],"admin":[]}]);
+        let paths = json!({"/open":{"get":empty("open")},"/both":{"get":both}});
+        let mut spec = api(edition, &host.url, paths);
+        let scheme = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+        spec["components"] =
+            json!({"securitySchemes":{"user":scheme("X-User"),"admin":scheme("X-Admin")}});
+        add(&j, &spec);
+        let first = j.obi();
+        let pull = |offered: &Value| {
+            let mut doc = first.clone();
+            doc["sources"]["kiln"]["data"]["document"]["paths"]["/open"]["get"]["security"] =
+                offered.clone();
+            j.file(DOC, doc.to_string());
+        };
+        let store = |chosen: &Value, origin: &str, names: &[&str]| {
+            let of = |name: &&str| (*name).to_owned();
+            let secret = |name: &str| if name == "user" { user } else { admin };
+            let keys: serde_json::Map<_, _> = (names.iter())
+                .map(|name| (of(name), json!(secret(name))))
+                .collect();
+            let context = json!({"security":chosen,"credentials":{(origin):keys}});
+            let set = ["context", "set", DOC, "kiln", "-"];
+            j.input(&set, Some(&context.to_string()), 0);
+        };
+        let note = "was not used, because this operation does not offer it";
+        let (one, two) = (json!(["user"]), json!(["user", "admin"]));
+        let either = json!([{},{"admin":[]}]);
+        let together = json!([{},{"user":[],"admin":[]}]);
+        let elsewhere = "https://elsewhere.test";
+        for (offered, chosen, origin, names) in [
+            (&either, &one, &*host.url, &["user", "admin"][..]),
+            // For another server, which is stored all the same.
+            (&either, &one, elsewhere, &["admin"]),
+            (&together, &one, &host.url, &["user", "admin"]),
+            // Only a part of it.
+            (&together, &one, &host.url, &["user"]),
+            (&either, &two, &host.url, &["user", "admin"]),
+        ] {
+            pull(offered);
+            store(chosen, origin, names);
+            for options in [&[][..], &["--preflight"]] {
+                let stopped = call(&j, "open", options, 3);
+                stopped.says(&["CONTEXT_REQUIRED"]);
+                assert_eq!(stopped.err.matches(note).count(), 1, "{}", stopped.err);
+            }
+            assert!(!host.has_received(), "{edition} {offered} {chosen}");
+        }
+        // One given for this call is not set aside either.
+        let given = json!({"security":["user"],"credentials":{(&host.url):{"admin":admin}}});
+        j.file("given.json", given.to_string());
+        for offered in [&either, &json!([{}])] {
+            pull(offered);
+            call(&j, "open", &["--context", "@given.json"], 3);
+            assert!(!host.has_received(), "{edition} {offered}");
+        }
+        // Without a login: nothing is stored for another one, or there is none.
+        for (offered, names) in [
+            (&either, &["user"][..]),
+            (&json!([{}]), &["user", "admin"]),
+            (&json!([]), &["user", "admin"]),
+        ] {
+            pull(offered);
+            store(&one, &host.url, names);
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+            let sent = call(&j, "open", &[], 0);
+            assert_eq!(sent.err.matches(note).count(), 1, "{}", sent.err);
+            // Where the service wants one, that chooses none either.
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(401, ""));
+            let refused = j.run(&["invoke", DOC, "open", "--no-input"], 3);
+            assert!(!refused.err.contains(admin), "{}", refused.err);
+        }
+        #[cfg(unix)]
+        {
+            pull(&either);
+            store(&one, &host.url, &["user", "admin"]);
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+            let menu = [("> ", "1"), ("> ", "2")];
+            j.terminal(&["invoke", DOC, "open"], &menu, 0)
+                .says(&["no login", "only for open"]);
+            // It is stored for this operation, and for no other one.
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+            assert!(!call(&j, "open", &[], 0).err.contains(note));
+            host.expect(
+                Wire::new("GET", "/both", "*/*").field("x-user", user),
+                Reply::new(204, ""),
+            );
+            call(&j, "both", &[], 0);
+        }
+        j.finish();
+    }
+}
+
+/// An answer about a server settles no login: the call goes on with the one that
+/// was chosen, and asks where one is only stored, also where none is needed.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to see what the call carries"]
+fn a_server_that_is_asked_for_leaves_the_login_as_it_was() {
+    let mut j = Journey::new("choose a server beside an optional login", 2);
+    let credential = "optional-login-credential";
+    j.protect(&[credential]);
+    let (host, second) = (&j.servers[0], &j.servers[1]);
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["servers"] = json!([{"url":host.url},{"url":second.url}]);
+    spec["components"] =
+        json!({"securitySchemes":{"one":{"type":"apiKey","in":"header","name":"X-One"}}});
+    spec["security"] = json!([{},{"one":[]}]);
+    add(&j, &spec);
+    let context = json!({"security":["one"],"credentials":{(&host.url):{"one":credential}}});
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&context.to_string()), 0);
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-one", credential),
+        Reply::new(204, ""),
+    );
+    let server = [("> ", "1"), ("> ", "3")];
+    j.terminal(&["invoke", DOC, "read"], &server, 0);
+    assert!(!second.has_received());
     j.finish();
 }
 

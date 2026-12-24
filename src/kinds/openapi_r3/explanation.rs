@@ -576,9 +576,10 @@ fn reask_security(
 }
 
 /// Ask the adapter what this operation needs without a stored, unoffered
-/// choice. Where it then needs nothing and offers a call without a login, that
-/// is the call. Another login that a credential is there for is none that a
-/// person chose, so the challenge stays.
+/// choice. Where it then needs nothing, the call goes on without a login if one
+/// is not needed and nothing is stored for another. It then says so itself, so
+/// that the adapter elects none. Another login that a credential is there for
+/// is none that a person chose, so the challenge stays.
 pub(super) fn stored_challenge<T>(
     api: &OpenApi<T>,
     binding: &openbindings::Binding,
@@ -606,12 +607,17 @@ pub(super) fn stored_challenge<T>(
     match api.preflight_details(&request, control).ok()? {
         Preflight::Challenge(ch) => Some((Some(ch), context)),
         Preflight::Ready => {
-            let schema = challenge.schema();
-            let anonymous = branches(schema.value().view()).any(|branch| {
-                let login = branch.at("/properties/security");
-                login.is_some_and(|login| offered_schemes(login).next().is_none())
-            });
-            Some(((!anonymous).then(|| challenge.clone()), context))
+            let offered = super::description::bound_operation(binding)
+                .and_then(|operation| super::description::logins_of(&operation));
+            if !offered.is_some_and(|it| super::description::without_login(value.view(), &it)) {
+                return Some((Some(challenge.clone()), context));
+            }
+            let none = JsonValue::parse("[]").ok()?;
+            let none = Document::from_json(context.value().value().clone())
+                .set("/security", &none)
+                .ok()?;
+            let none = none.value().clone();
+            Some((None, openbindings_context::Context::try_from(none).ok()?))
         }
         _ => None,
     }

@@ -1,10 +1,12 @@
 //! Where the calls of a source's bindings go, and which credentials they put
 //! in an address.
 use super::{
-    super::credential_path, OpenApi, Value, binding_method, embedded, kept_server::kept_url,
+    super::credential_path,
+    OpenApi, Value, binding_method, embedded,
+    kept_server::{kept_url, kept_variables, said_variables},
 };
 use crate::{
-    kinds::{Address, Destination, Given, Held, Reach, Sent, Server},
+    kinds::{Address, Destination, Given, Held, Reach, Sent, Server, unread_choice},
     text,
 };
 use dynamic_openapi_client::{
@@ -52,54 +54,88 @@ pub(in crate::kinds::openapi_r3) fn reach(
 }
 
 /// The credentials in a stored context, by origin and scheme name, and which
-/// login and server it chooses. None for a member that is not the kind's.
+/// login and server it chooses. Where one of these choices is not in the kind's
+/// form, that is told. A call refuses such a context.
 pub(in crate::kinds::openapi_r3) fn held(context: JsonRef<'_>) -> Option<Held> {
     let mut held = Held::default();
     for member in context.members()? {
-        let (name, value) = (member.name.as_str()?, member.value);
-        match &*name {
-            "security" => {
-                let logins = value.elements()?;
-                let logins: Option<Vec<_>> = logins
-                    .map(|login| Some(text::excerpt(&login.as_str()?)))
-                    .collect();
-                held.chosen.push(match &logins?[..] {
-                    [] => "no login, as you chose".into(),
-                    [login] => format!("the login {login} that you chose"),
-                    logins => format!("the logins {} that you chose", text::series(logins, "and")),
-                });
-            }
-            "server" => {
-                let url = kept_url(value)?;
-                held.server = Some(origin(&url, None).map_or(Server::Untold, Server::At));
-                let url = text::address_excerpt(&text::uncredentialed(&url));
-                held.chosen.push(format!("the server {url} that you chose"));
-            }
-            "credentials" => {
-                for entry in value.members()? {
-                    let origin = entry.name.as_str()?;
-                    // One that is not written as an origin applies to no request.
-                    let canonical = reqwest::Url::parse(&origin)
-                        .is_ok_and(|url| url.origin().ascii_serialization() == origin);
-                    for member in entry.value.members()? {
-                        let name = member.name.as_str()?.into_owned();
-                        held.given.push(Given {
-                            at: credential_path(&origin, &name),
-                            name,
-                            origin: canonical.then(|| origin.clone().into_owned()),
-                        });
+        let (name, value) = (member.name.as_str(), member.value);
+        let words = match name.as_deref() {
+            Some("security") => match logins(value) {
+                Some(logins) => {
+                    let shown: Vec<_> = logins.iter().map(|login| text::excerpt(login)).collect();
+                    held.login = Some(logins);
+                    match &shown[..] {
+                        [] => "no login, as you chose".into(),
+                        [login] => format!("the login {login} that you chose"),
+                        logins => {
+                            format!("the logins {} that you chose", text::series(logins, "and"))
+                        }
                     }
+                }
+                None => unread_choice("login"),
+            },
+            Some("server") => match kept_variables(value) {
+                // It chooses nothing.
+                Some(variables) if variables.is_empty() => continue,
+                // The description says where they lead.
+                Some(variables) => format!("{} that you chose", said_variables(&variables)),
+                None => match kept_url(value) {
+                    Some(url) => {
+                        held.server = Some(origin(&url, None).map_or(Server::Untold, Server::At));
+                        let url = text::address_excerpt(&text::uncredentialed(&url));
+                        format!("the server {url} that you chose")
+                    }
+                    None => {
+                        held.server = Some(Server::Untold);
+                        unread_choice("server")
+                    }
+                },
+            },
+            Some("credentials") => {
+                match given(value) {
+                    Some(given) => held.given = given,
+                    None => held.unread = true,
                 }
                 continue;
             }
-            _ => return None,
-        }
-        held.choices.push(format!("/{name}"));
+            _ => {
+                held.unread = true;
+                continue;
+            }
+        };
+        held.choices.push(format!("/{}", name?));
+        held.chosen.push(words);
     }
     Some(held)
 }
+fn logins(value: JsonRef<'_>) -> Option<Vec<String>> {
+    let mut logins = value.elements()?;
+    logins.try_fold(vec![], |mut all, login| {
+        all.push(login.as_str()?.into_owned());
+        Some(all)
+    })
+}
+fn given(value: JsonRef<'_>) -> Option<Vec<Given>> {
+    let mut given = vec![];
+    for entry in value.members()? {
+        let origin = entry.name.as_str()?;
+        // One that is not written as an origin applies to no request.
+        let canonical = reqwest::Url::parse(&origin)
+            .is_ok_and(|url| url.origin().ascii_serialization() == origin);
+        for member in entry.value.members()? {
+            let name = member.name.as_str()?.into_owned();
+            given.push(Given {
+                at: credential_path(&origin, &name),
+                name,
+                origin: canonical.then(|| origin.clone().into_owned()),
+            });
+        }
+    }
+    Some(given)
+}
 
-fn called(description: &OpenApi, binding: JsonRef<'_>) -> Option<Operation> {
+pub(super) fn called(description: &OpenApi, binding: JsonRef<'_>) -> Option<Operation> {
     let path = binding.get("path")?.as_str()?;
     description
         .operation(&path, binding_method(binding)?.1)
@@ -504,11 +540,54 @@ mod tests {
         let zone = json!({"url": "https://{zone}.test", "variables": {}});
         let untold = held(json!({"server": zone})).unwrap();
         assert_eq!(untold.server, Some(Server::Untold));
-        assert_eq!(held(json!({"token": "s-7"})), None);
+        // What is no choice is only told to be there, and holds nothing back.
+        for more in [json!({"token": "s-7"}), json!({"credentials": "s-5"})] {
+            let unread = held(more.clone()).unwrap();
+            assert!(unread.unread && unread.given.is_empty() && unread.choices.is_empty());
+            let mut both = more;
+            both["security"] = json!(["a"]);
+            let both = held(both).unwrap();
+            assert!(
+                both.unread
+                    && both.choices == ["/security"]
+                    && both.login == Some(vec!["a".into()])
+            );
+        }
         let chosen = |context| held(context).unwrap().chosen;
         assert_eq!(chosen(json!({"security": []})), ["no login, as you chose"]);
         let both = ["the logins \"a\" and \"b\" that you chose"];
         assert_eq!(chosen(json!({"security": ["a", "b"]})), both);
-        assert_eq!(held(json!({"credentials": "s-5"})), None);
+        // The variables of a server choose among what it offers.
+        let variables = |of: serde_json::Value| held(json!({"server": {"variables": of}})).unwrap();
+        let one = variables(json!({"port": "8080"}));
+        let words = "the server variable \"port\" as \"8080\" that you chose";
+        assert_eq!(
+            (one.choices, one.chosen),
+            (vec!["/server".into()], vec![words.into()])
+        );
+        assert_eq!(one.server, None);
+        assert_eq!(
+            variables(json!({"port": "80", "zone": "eu"})).chosen,
+            ["the server variables \"port\" as \"80\" and \"zone\" as \"eu\" that you chose"]
+        );
+        assert_eq!(variables(json!({})), Held::default());
+        // One that a call refuses goes on, so that the next one refuses it too.
+        for (context, what) in [
+            (json!({"security": "a"}), "login"),
+            (json!({"security": [1]}), "login"),
+            (json!({"server": "https://a.test"}), "server"),
+            (json!({"server": {"variables": {"port": 80}}}), "server"),
+            (json!({"server": {"variables": "s"}}), "server"),
+            (json!({"server": {"region": "eu"}}), "server"),
+            (json!({"server": {"url": 1}}), "server"),
+            (
+                json!({"server": {"url": "https://a.test", "region": "eu"}}),
+                "server",
+            ),
+        ] {
+            let held = held(context.clone()).unwrap();
+            assert_eq!(held.chosen, [unread_choice(what)], "{context}");
+            assert!(held.choices.len() == 1 && !held.unread, "{context}");
+        }
     }
 }

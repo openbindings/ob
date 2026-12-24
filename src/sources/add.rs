@@ -1319,9 +1319,14 @@ fn kept_context_warnings(
             result.warnings.push(warning);
         }
     };
-    // One that was not offered before either is no change.
+    // One that calls did the same with before is no change.
     let check = |context: JsonRef<'_>, targets: Option<[&[JsonRef<'_>]; 2]>| {
-        (check(context, targets).into_iter())
+        let asked = crate::kinds::KeptContext {
+            contexts: [context; 2],
+            targets,
+            own: targets.is_some(),
+        };
+        (check(asked).into_iter())
             .filter(|one| one.before)
             .map(|one| one.said)
             .collect()

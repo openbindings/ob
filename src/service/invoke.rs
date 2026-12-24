@@ -2643,6 +2643,22 @@ impl Held {
             withdrawn: self.withdrawn,
         }
     }
+    /// The context of the attempt after `answer`: what the challenge describes
+    /// and no more, unless it says nothing of a login, `login`, as one for a
+    /// server does. That settles none, so the attempt carries what the call
+    /// holds, the choice of a login too. Without it a kind could go on with no
+    /// login, or elect one.
+    fn next(
+        &self,
+        challenge: &ContextChallenge,
+        answer: &prompt::Answer,
+        login: Option<&str>,
+    ) -> Result<Context> {
+        match login.filter(|login| self.keeps && !prompt::described(challenge).contains(*login)) {
+            Some(_) => context::merged(self.values.as_ref(), &answer.value, &answer.open),
+            None => Ok(answer.value.clone()),
+        }
+    }
     /// What the call holds makes of the challenge unasked
     /// (panel-ob ruling 3): the one complete answer it and the schema make
     /// ([prompt::held]), unless an attempt carried exactly that already,
@@ -2653,7 +2669,8 @@ impl Held {
         let Some(answer) = prompt::held(ch, held, binding.document(), choices) else {
             return Unasked::Lacking;
         };
-        if self.carried(&answer.value) {
+        let next = self.next(ch, &answer, provider.login_choice());
+        if next.is_ok_and(|next| self.carried(&next)) {
             return Unasked::Given;
         }
         // An answer that gives another value where there is one changes what
@@ -2682,13 +2699,14 @@ impl Held {
             .then_some(self.values.as_ref()?)
     }
     /// The call goes on with `effective`: what it holds without the source's
-    /// choice of a login, `login`, which is then no choice of this call.
+    /// choice of a login, `login`, which is then no choice of this call. Nor is
+    /// the one that `effective` makes to have none.
     fn set_aside(&mut self, effective: &Context, login: Option<&str>) {
-        self.values = Some(effective.clone());
         self.withdrawn = true;
         let place = login.map(|login| format!("/{}", challenge::token(login)));
-        self.source_choice = (self.source_choice.take())
-            .and_then(|choice| context::without(&choice, place.as_slice()).ok());
+        let without = |context: &Context| context::without(context, place.as_slice()).ok();
+        self.values = without(effective);
+        self.source_choice = self.source_choice.as_ref().and_then(without);
     }
     /// An attempt is about to carry `context`.
     fn carry(&mut self, context: Option<&Context>) {
@@ -2718,9 +2736,15 @@ impl Held {
         }
         Ok(())
     }
-    /// The answer, which the next attempt carries, kept with what the call
-    /// holds.
-    fn answered(&mut self, answer: prompt::Answer) -> Result<Context> {
+    /// What the next attempt carries ([Held::next]), and the answer kept with
+    /// what the call holds.
+    fn answered(
+        &mut self,
+        challenge: &ContextChallenge,
+        answer: prompt::Answer,
+        login: Option<&str>,
+    ) -> Result<Context> {
+        let next = self.next(challenge, &answer, login)?;
         if self.keeps {
             let values = context::merged(self.values.as_ref(), &answer.value, &answer.open)?;
             self.values = Some(values);
@@ -2728,7 +2752,7 @@ impl Held {
         if answer.acquired {
             self.choice = Some(context::merged(self.choice.as_ref(), &answer.value, &[])?);
         }
-        Ok(answer.value)
+        Ok(next)
     }
 }
 /// Offer another call after a failed attempt. Keep supplied context only for the same source.
@@ -3140,7 +3164,9 @@ impl Call<'_> {
                 let next = match self.moved(held).await? {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
-                        Unasked::Next(answer) => Some(held.answered(answer)?),
+                        Unasked::Next(answer) => {
+                            Some(held.answered(ch, answer, self.provider.login_choice())?)
+                        }
                         Unasked::Changes(place) => {
                             unchosen = Some(changes(&place));
                             None
@@ -3750,7 +3776,7 @@ impl Call<'_> {
             }
             Unasked::Next(answer) => {
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
-                return held.answered(answer);
+                return held.answered(ch, answer, login);
             }
             Unasked::Changes(place) => {
                 if explanation.anonymous_rejected {
@@ -3985,7 +4011,7 @@ impl Call<'_> {
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
             }
         }
-        held.answered(answer)
+        held.answered(ch, answer, login)
     }
     /// An answer the person chose not to store serves this attempt alone,
     /// for a call and --preflight alike: say so, since the next call needs
@@ -4098,7 +4124,7 @@ pub(crate) async fn refresh_preflight(
         });
         match held.unasked(&challenge, binding, provider) {
             Unasked::Next(answer) if !refused => {
-                context = Some(held.answered(answer).ok()?);
+                context = Some(held.answered(&challenge, answer, login).ok()?);
             }
             _ => {
                 let choice = prompt::choice_only(

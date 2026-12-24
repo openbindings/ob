@@ -11,12 +11,14 @@ use super::{
     exposure::{Address, Exposure as Exposed},
     key_of, names,
     paths::{self, Path},
-    review::{Command as Called, Unoffered, Use, Version},
+    review::{Command as Called, Through, Unoffered, Use, Version},
     store::Facts,
 };
 use crate::{
     commands, document_limits, installed_kinds,
-    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider, Recalled, Registry, Then},
+    kinds::{
+        BindingCheck, CallEnd, InvocationBindingCheck, KeptContext, Provider, Recalled, Registry,
+    },
     programs,
     service::{carry::Stored, store as contexts},
     syntax::Usage,
@@ -664,12 +666,14 @@ pub(super) fn left(document: &str, source: &openbindings::Source) -> bool {
 
 /// What a person chose, and is stored for this source, that these uses of it do
 /// not have in the later version. A choice for one operation goes before the one
-/// for all of the source, as in a call.
+/// for all of the source, as in a call. The credentials at the places in `left`
+/// stay behind, so the calls do not have them.
 pub(super) fn not_offered(
     document: &str,
     (old, new): (&ConformantDocument, &ConformantDocument),
     source: &openbindings::Source,
     uses: &[Use],
+    left: &[String],
 ) -> Vec<Unoffered> {
     let Some(Some(found)) = contexts::stored(document, source) else {
         return vec![];
@@ -688,47 +692,64 @@ pub(super) fn not_offered(
     let Some(check) = check else {
         return vec![];
     };
-    let bindings = |document: &ConformantDocument, operation: Option<&str>| -> Vec<_> {
+    // The bindings that a call can use: the one it uses, or each of several
+    // where the caller has a choice.
+    let bindings = |document: &ConformantDocument, operation: Option<&str>, used: Option<&str>| {
         let operation = operation.and_then(|key| document.operation(key));
-        (operation.iter().flat_map(openbindings::Operation::bindings))
-            .filter(|binding| binding.source_key() == source.key())
-            .filter_map(|binding| binding.data())
-            .collect()
+        let all = operation.iter().flat_map(openbindings::Operation::bindings);
+        let all: Vec<_> = (all.filter(|binding| binding.source_key() == source.key()))
+            .filter_map(|binding| Some((binding.key().to_owned(), binding.data()?)))
+            .collect();
+        match all.iter().find(|(key, _)| Some(&**key) == used) {
+            Some(one) => vec![one.clone()],
+            None => all,
+        }
     };
     let mut all: Vec<Unoffered> = vec![];
     for one in uses {
         let stored = one.stored.as_deref().unwrap_or(&one.is);
-        let Ok(context) = found.for_operation(stored) else {
+        let Ok(held) = found.for_operation(stored) else {
             continue;
         };
-        let sides = [
-            bindings(old, one.was.as_deref()),
-            bindings(new, Some(&one.is)),
-        ];
-        let sides = sides.each_ref().map(|data| -> Vec<_> {
-            let data = data.iter();
-            data.map(openbindings::JsonValue::view).collect()
-        });
-        let of_its_own = (found.choices.get(stored))
+        let Ok(context) = crate::service::context::without(&held, left) else {
+            continue;
+        };
+        let own = (found.choices.get(stored))
             .is_some_and(|own| own.value().value().get("security").is_some());
-        let sides = sides.each_ref().map(|data| &data[..]);
-        for not in check(context.value().value().view(), Some(sides)) {
-            let then = match not.then {
-                // One for the operation alone is never set aside.
-                Then::NoLogin if of_its_own => Then::Stops,
-                then => then,
-            };
-            let as_one = |it: &&mut Unoffered| {
-                (&it.said, it.then, it.before) == (&not.said, then, not.before)
-            };
-            match all.iter_mut().find(as_one) {
-                Some(it) => it.operations.push(one.is.clone()),
-                None => all.push(Unoffered {
-                    said: not.said,
-                    then,
-                    before: not.before,
-                    operations: vec![one.is.clone()],
-                }),
+        let [was, is] = [
+            bindings(old, one.was.as_deref(), one.through[0].as_deref()),
+            bindings(new, Some(&one.is), one.through[1].as_deref()),
+        ];
+        let was: Vec<_> = was.iter().map(|(_, data)| data.view()).collect();
+        let each: Vec<_> = (is.iter())
+            .map(|(key, data)| {
+                let found = check(KeptContext {
+                    contexts: [held.value().value().view(), context.value().value().view()],
+                    targets: Some([&was, &[data.view()]]),
+                    own,
+                });
+                (key, found)
+            })
+            .collect();
+        let alike = each.iter().all(|(_, found)| *found == each[0].1);
+        for (key, found) in each.iter().take(if alike { 1 } else { each.len() }) {
+            for not in found {
+                let call = Through {
+                    operation: one.is.clone(),
+                    binding: (!alike).then(|| (*key).clone()),
+                };
+                let as_one = |it: &&mut Unoffered| {
+                    (&it.said, it.then, it.before) == (&not.said, not.then, not.before)
+                };
+                match all.iter_mut().find(as_one) {
+                    Some(it) => it.calls.push(call),
+                    None => all.push(Unoffered {
+                        said: not.said.clone(),
+                        then: not.then,
+                        before: not.before,
+                        calls: vec![call],
+                    }),
+                }
             }
         }
     }

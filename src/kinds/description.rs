@@ -112,18 +112,27 @@ impl DescriptionError {
     }
 }
 
-/// Compare a stored context with the replacement. Targets are absent for all
-/// that a source describes, and present for one operation: the data of its
-/// bindings before and now.
-pub type KeptContextCheck<'a> =
-    Box<dyn Fn(JsonRef<'_>, Option<[&[JsonRef<'_>]; 2]>) -> Vec<NotOffered> + 'a>;
+/// Compare a stored context with the replacement.
+pub type KeptContextCheck<'a> = Box<dyn Fn(KeptContext<'_>) -> Vec<NotOffered> + 'a>;
+/// What to compare.
+#[derive(Clone, Copy)]
+pub struct KeptContext<'a> {
+    /// What is stored for the version before, and what goes on of it.
+    pub contexts: [JsonRef<'a>; 2],
+    /// Absent for all that a source describes, and present for one operation:
+    /// the data of its bindings before and now.
+    pub targets: Option<[&'a [JsonRef<'a>]; 2]>,
+    /// Whether the login was chosen for the operation alone. Then a call goes
+    /// on with that one only.
+    pub own: bool,
+}
 
 /// A stored choice that the replacement does not offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotOffered {
     /// In words, what was chosen and what is offered.
     pub said: String,
-    /// Whether it was offered before.
+    /// Whether the calls did something else before, so that this is a change.
     pub before: bool,
     pub then: Then,
 }
@@ -132,10 +141,13 @@ pub struct NotOffered {
 pub enum Then {
     /// It stops, and a person chooses again.
     Stops,
-    /// It goes on without a login.
+    /// It goes on without a login, while nothing is stored for another one that
+    /// is offered.
     NoLogin,
     /// It goes where the person said, whatever the description offers.
     Stays,
+    /// It goes where the description says, and the choice changes nothing.
+    Unused,
 }
 
 /// A family can share one reader across its editions. The caller reads the

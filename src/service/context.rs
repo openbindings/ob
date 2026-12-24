@@ -368,7 +368,7 @@ pub(super) fn merged(
 /// `context` without the values at `places`, JSON Pointers into it, such as
 /// credentials a server rejected. Every other name and value keeps its
 /// exact spelling.
-pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
+pub(crate) fn without(context: &Context, places: &[String]) -> Result<Context> {
     parse(pruned(context.value().value().view(), "", places).as_bytes())
 }
 /// `context` with only the values at `places`, JSON Pointers into it. Each

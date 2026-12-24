@@ -120,11 +120,19 @@ fn held(context: JsonRef<'_>) -> Option<Held> {
                 held.chosen.push("the environment that you chose".into());
                 continue;
             }
-            _ => return None,
+            _ => {
+                held.unread = true;
+                continue;
+            }
         };
-        let path = crate::text::excerpt(&member.value.as_str()?);
         held.choices.push(format!("/{name}"));
-        (held.chosen).push(format!("the {what} {path} that you chose"));
+        held.chosen.push(match member.value.as_str() {
+            Some(path) => {
+                let path = crate::text::excerpt(&path);
+                format!("the {what} {path} that you chose")
+            }
+            None => super::unread_choice(what),
+        });
     }
     Some(held)
 }

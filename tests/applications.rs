@@ -2807,7 +2807,7 @@ fn an_update_keeps_only_what_was_checked() {
         "  signs in at a place it did not: \"https://b.test/token\", for the source \"api\"\n"
             .into(),
         "  calls \"reveal\" with the login \"two\" that you chose\n".into(),
-        "  the kept login is \"one\", but the new description offers \"sign\" or \"two\"; a call stops and asks for another choice: \"open\"\n".into(),
+        "  the kept login is \"one\", but the new description offers \"sign\" or \"two\"; a call stops until you choose again: \"open\"\n".into(),
     ] {
         assert!(review.contains(&part), "{part}: {review}");
     }
@@ -3512,7 +3512,7 @@ fn a_login_that_an_update_takes_away_is_replaced_by_no_other() {
     *new.pointer_mut(get).unwrap() = json!([{"admin": []}]);
     work.file("new.obi", new.to_string());
     let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
-    let stops = "  the kept login is \"user\", but the new description offers \"admin\"; a call stops and asks for another choice: \"secret\"\n";
+    let stops = "  the kept login is \"user\", but the new description offers \"admin\"; a call stops until you choose again: \"secret\"\n";
     assert!(review.contains(stops), "{review}");
     let kept = "  the sign-in for the source \"api\" is kept, with the login \"user\" that you chose, and no call uses it until you choose again\n";
     assert!(review.contains(kept), "{review}");
@@ -3526,6 +3526,273 @@ fn a_login_that_an_update_takes_away_is_replaced_by_no_other() {
     work.ob(&["--no-input", "acme", "secret"]).output().unwrap();
     let (request, _) = arrived(&seen).pop().unwrap();
     assert!(request.contains("k-2"), "{request}");
+}
+
+/// A login that is not needed is no reason to take another one. The review says
+/// what the next call does, and the service sees what it did.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_update_never_puts_an_optional_login_in_place_of_the_chosen_one() {
+    let (origin, seen) = service();
+    let offers = |security: &Value, place: &str| {
+        let mut document = pulled(&origin, 0);
+        let api = document.pointer_mut("/sources/api/data/document").unwrap();
+        api["components"]["securitySchemes"]["admin"] =
+            json!({"type": "apiKey", "in": place, "name": "X-Admin"});
+        api["paths"]["/open"]["get"]["security"] = security.clone();
+        document.to_string()
+    };
+    let stops = "; a call stops until you choose again: \"open\"\n";
+    let none =
+        "; as long as nothing is stored for another login, a call goes on without one: \"open\"\n";
+    let user = json!([{"user": []}]);
+    let both = json!([{"user": [], "admin": []}]);
+    let all = json!({"user": "k-1", "admin": "k-2"});
+    for (was, chosen, keys, is, says) in [
+        (
+            &user,
+            json!(["user"]),
+            &all,
+            json!([{}, {"admin": []}]),
+            stops,
+        ),
+        (
+            &user,
+            json!(["user"]),
+            &all,
+            json!([{}, {"user": [], "admin": []}]),
+            stops,
+        ),
+        (
+            &both,
+            json!(["user", "admin"]),
+            &all,
+            json!([{}, {"admin": []}]),
+            stops,
+        ),
+        (
+            &user,
+            json!(["user"]),
+            &json!({"user": "k-1"}),
+            json!([{}, {"admin": []}]),
+            none,
+        ),
+        // This key would be sent in the address now, so it does not go on.
+        (
+            &user,
+            json!(["user"]),
+            &all,
+            json!([{}, {"admin": []}]),
+            none,
+        ),
+        (&user, json!(["user"]), &all, json!([{}]), none),
+        (&user, json!(["user"]), &all, json!([]), none),
+    ] {
+        let work = Work::new();
+        let place = match says == none && *keys == all && is.as_array().unwrap().len() == 2 {
+            true => "query",
+            false => "header",
+        };
+        work.file("tasks.obi", offers(was, "header"));
+        work.file("new.obi", offers(&is, place));
+        work.run(
+            &["runtime", "register", "acme", "tasks.obi", "--at", "acme"],
+            0,
+        );
+        let context = json!({"credentials": {(origin.clone()): keys}, "security": chosen});
+        work.file("key.json", context.to_string());
+        work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+        let call = ["--no-input", "acme", "open"];
+        work.run(&call, 0);
+        assert!(arrived(&seen).pop().unwrap().0.contains("k-1"));
+        let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+        assert!(review.contains(says), "{is}: {review}");
+        accept(&work, "acme", "new.obi");
+        let code = if says == stops { 3 } else { 0 };
+        let preflight = ["invoke", "app:acme", "open", "--no-input", "--preflight"];
+        work.run(&preflight, code);
+        assert!(arrived(&seen).is_empty(), "{is}");
+        work.run(&call, code);
+        let sent = arrived(&seen);
+        assert_eq!(sent.len(), usize::from(code == 0), "{is}");
+        let carried =
+            |(request, _): &(String, _)| request.contains("k-1") || request.contains("k-2");
+        assert!(!sent.iter().any(carried), "{is}: {sent:?}");
+    }
+}
+
+/// Where a call has a choice of several bindings, each is told by itself.
+#[test]
+fn a_choice_that_one_of_several_bindings_does_not_offer_is_told() {
+    let work = Work::new();
+    let mut old = pulled(NOWHERE, 0);
+    old["bindings"]["open.more"] =
+        json!({"operation": "open", "source": "api", "data": {"path": "/secret", "method": "get"}});
+    let get = "/sources/api/data/document/paths/~1open/get/security";
+    *old.pointer_mut(get).unwrap() = json!([{"user": []}]);
+    let mut new = old.clone();
+    let get = "/sources/api/data/document/paths/~1secret/get/security";
+    *new.pointer_mut(get).unwrap() = json!([{"admin": []}]);
+    new["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("secret.http");
+    work.file("tasks.obi", old.to_string());
+    work.file("new.obi", new.to_string());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let keys = json!({"credentials": {(NOWHERE): {"user": "k-1"}}, "security": ["user"]});
+    work.file("key.json", keys.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let told = "a call stops until you choose again: \"open\" through the binding \"open.more\"\n";
+    assert!(review.contains(told), "{review}");
+}
+
+/// A server chosen by its variables alone is a choice as any other. It goes on
+/// where the new version takes it, and else the next call stops, for a source and
+/// for one operation: no call goes to the default instead.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
+    let ((chosen, at_chosen), (default, at_default)) = (service(), service());
+    let port = |origin: &str| origin.rsplit(':').next().unwrap().to_owned();
+    let (p, other) = (port(&chosen), port(&default));
+    let version = |title: &str, servers: Value| {
+        let mut document = pulled(&chosen, 0);
+        let api = document.pointer_mut("/sources/api/data/document").unwrap();
+        api["info"]["title"] = json!(title);
+        api["servers"] = servers;
+        document.to_string()
+    };
+    let template = |ports: &[&str]| json!([{"url": "http://127.0.0.1:{p}", "variables": {"p": {"default": other, "enum": ports}}}]);
+    let words = format!("the server variable \"p\" as \"{p}\"");
+    let kept = format!("the kept choice is {words}, ");
+    let choice = json!({"server": {"variables": {"p": p}}});
+    let secret = json!({"credentials": {(chosen.clone()): {"user": "k-1"}}, "security": ["user"]});
+    let stops = "; a call stops until you choose again: ";
+    let two = json!([template(&[&p, &other])[0], {"url": default}]);
+    let unused = json!([{"url": default, "variables": {"p": {"default": other}}}]);
+    for of_operation in [false, true] {
+        for (servers, says) in [
+            (template(&[&p, &other]), None),
+            (
+                template(&[&other]),
+                Some(format!(
+                    "{kept}but the new description offers \"{other}\" for \"p\"{stops}"
+                )),
+            ),
+            (
+                json!([{"url": default}]),
+                Some(format!(
+                    "{kept}but the new description has no server variable \"p\"{stops}"
+                )),
+            ),
+            (
+                two.clone(),
+                Some(format!(
+                    "{kept}and the new description has several servers to choose from{stops}"
+                )),
+            ),
+            (
+                unused.clone(),
+                Some(format!(
+                    "{kept}but the server of the new description does not use all of that; a call goes on without it: "
+                )),
+            ),
+        ] {
+            let work = Work::new();
+            work.file("tasks.obi", version("one", template(&[&p, &other])));
+            work.run(
+                &["runtime", "register", "acme", "tasks.obi", "--at", "acme"],
+                0,
+            );
+            let set = |more: &[&str], context: &Value| {
+                work.file("key.json", context.to_string());
+                let set = ["context", "set", "app:acme", "api", "@key.json"];
+                work.run(&[&set[..], more].concat(), 0);
+            };
+            let mut of_source = secret.clone();
+            if !of_operation {
+                of_source["server"] = choice["server"].clone();
+            }
+            set(&[], &of_source);
+            if of_operation {
+                set(&["--operation", "secret"], &choice);
+            }
+            let call = ["--no-input", "acme", "secret"];
+            work.run(&call, 0);
+            assert_eq!(arrived(&at_chosen).len(), 1);
+            work.file("new.obi", version("two", servers.clone()));
+            let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+            assert!(!review.contains("ob cannot tell"), "{review}");
+            match &says {
+                Some(says) => assert!(review.contains(&**says), "{says}: {review}"),
+                None => assert!(
+                    review.contains(&format!("with {words} that you chose"))
+                        || review.contains(&format!("and {words} that you chose")),
+                    "{review}"
+                ),
+            }
+            accept(&work, "acme", "new.obi");
+            let done = work.ob(&call).output().unwrap();
+            let code = done.status.code().unwrap();
+            let (sent, by_default) = (arrived(&at_chosen), arrived(&at_default));
+            assert_eq!(sent.len(), usize::from(says.is_none()), "{servers}");
+            match &says {
+                None => assert!(code == 0 && sent[0].0.contains("k-1"), "{sent:?}"),
+                Some(_) => assert_eq!(code, 3, "{done:?}"),
+            }
+            // The key is for the other server, whatever the call does.
+            assert!(by_default.is_empty(), "{by_default:?}");
+        }
+    }
+}
+
+/// What ob cannot read as a choice is told, for a source and for one operation.
+/// It goes on as it is, so that the next call is refused as the last one was.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_choice_that_cannot_be_read_stops_the_call() {
+    let (origin, seen) = service();
+    let old = pulled(&origin, 0);
+    let mut new = old.clone();
+    new["sources"]["api"]["data"]["document"]["info"]["title"] = json!("Other");
+    for (context, what) in [
+        (json!({"server": {"region": "eu"}}), "server"),
+        (json!({"security": "user"}), "login"),
+    ] {
+        for of_operation in [false, true] {
+            let work = Work::new();
+            work.file("tasks.obi", old.to_string());
+            work.file("new.obi", new.to_string());
+            work.run(
+                &["runtime", "register", "acme", "tasks.obi", "--at", "acme"],
+                0,
+            );
+            work.file("choice.json", context.to_string());
+            let set = ["context", "set", "app:acme", "api", "@choice.json"];
+            let scope = ["--operation", "open"];
+            let scope = if of_operation {
+                &scope[..]
+            } else {
+                &["--all-operations"]
+            };
+            work.run(&[&set[..], scope].concat(), 0);
+            let call = ["--no-input", "acme", "open"];
+            work.run(&call, 3);
+            let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+            let told = format!("with a choice of a {what} that ob cannot read, so that calls stop");
+            assert!(review.contains(&told), "{review}");
+            assert_eq!(
+                review.contains("calls \"open\" with a choice"),
+                of_operation,
+                "{review}"
+            );
+            accept(&work, "acme", "new.obi");
+            work.run(&call, 3);
+            assert!(arrived(&seen).is_empty());
+        }
+    }
 }
 
 /// A key that an update kept back does not come back with a later version, when

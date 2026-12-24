@@ -7,7 +7,8 @@ use super::{
     key_of, names, of_its_own, origin,
     registration::fingerprint,
     review::{
-        Aside, Binding, Changed, Destinations, Named, Review, SignIn, Unoffered, review, same_value,
+        Aside, Binding, Changed, Destinations, Named, Review, SignIn, Through, Unoffered, review,
+        same_value,
     },
     run,
     store::Facts,
@@ -18,7 +19,7 @@ use crate::{
     exit::Status,
     install::{Answer, arg, read, uncoded},
     installed_kinds,
-    kinds::{Destination, Recalled, Then},
+    kinds::{Destination, Held, Recalled, Then},
     obi::Problem,
     output::{self, Warning, Warnings},
     service::{
@@ -421,10 +422,10 @@ fn compared(saved: Facts, old: ConformantDocument, new: &New) -> Update {
         &after,
         |source| run::stored(&key, source),
         |source| run::left(&key, source),
-        |source, uses| run::not_offered(&key, documents, source, uses),
+        |source, uses, left| run::not_offered(&key, documents, source, uses, left),
     );
     let passed: Vec<_> = (review.passages.iter())
-        .filter(|(_, passage)| matches!(passage.fate, Fate::Checked | Fate::Same))
+        .filter(|(_, passage)| matches!(passage.fate, Fate::Checked | Fate::Untold | Fate::Same))
         .filter_map(|(source, passage)| {
             Some((
                 old.source(source)?,
@@ -790,7 +791,12 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
     let source = text::excerpt(&sign_in.source);
     let which = which(sign_in);
     let words = (sign_in.stored.as_ref()).and_then(|stored| stored.held.as_ref());
-    let words = with(words.map_or(&[][..], |held| &held.chosen));
+    let needs = |held: &Held| match sign_in.lacks_one(held) {
+        true => "; that login needs a new key",
+        false => "",
+    };
+    let needs = words.map_or("", needs);
+    let words = with(words.map_or(&[][..], |held| &held.chosen)) + needs;
     let going: Vec<_> = (sign_in.credentials.iter())
         .filter(|one| one.not.is_none())
         .collect();
@@ -802,6 +808,12 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
                 "{which} is kept{words}, and no call uses it until you choose again"
             ));
         }
+        Fate::Untold if !words.is_empty() && sign_in.choices_go_on() => {
+            lines.push(format!("the source {source} is still called{words}"));
+        }
+        Fate::Same | Fate::Checked if !none && !needs.is_empty() => {
+            lines.push(format!("{which} is kept{words}"));
+        }
         Fate::Checked if sign_in.stored.is_none() => lines.push(format!(
             "{which} stays in use where this version sends it as before, and nowhere else"
         )),
@@ -811,7 +823,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
         Fate::Same | Fate::Checked if none => {}
         Fate::Same => lines.push(format!("{which} stays as it is{words}")),
         // What the kind cannot read is not used.
-        Fate::Checked if (sign_in.stored.as_ref()).is_some_and(|it| it.held.is_none()) => {}
+        Fate::Checked if !sign_in.choices_go_on() || !sign_in.is_any() => {}
         Fate::Checked | Fate::Again => {
             let renews = (sign_in.stored.iter().flat_map(|stored| &stored.renews))
                 .any(|at| going.iter().any(|one| at.starts_with(&one.at)));
@@ -839,7 +851,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
             .map(unoffered),
     );
     lines.extend(left(sign_in));
-    if !sign_in.fate.goes_on() {
+    if !sign_in.choices_go_on() {
         return lines;
     }
     lines.extend(sign_in.resent.iter().map(|resent| {
@@ -864,11 +876,22 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
 }
 /// A choice that was offered and is not now, and what the calls do then.
 fn unoffered(one: &Unoffered) -> String {
-    let names: Vec<_> = one.operations.iter().map(|it| text::excerpt(it)).collect();
+    let name = |it: &Through| match &it.binding {
+        None => text::excerpt(&it.operation),
+        Some(binding) => format!(
+            "{} through the binding {}",
+            text::excerpt(&it.operation),
+            text::excerpt(binding)
+        ),
+    };
+    let names: Vec<_> = one.calls.iter().map(name).collect();
     let (calls, said) = (some(&names, " and "), &one.said);
     match one.then {
-        Then::Stops => format!("{said}; a call stops and asks for another choice: {calls}"),
-        Then::NoLogin => format!("{said}; a call goes on without a login: {calls}"),
+        Then::Stops => format!("{said}; a call stops until you choose again: {calls}"),
+        Then::NoLogin => format!(
+            "{said}; as long as nothing is stored for another login, a call goes on without one: {calls}"
+        ),
+        Then::Unused => format!("{said}; a call goes on without it: {calls}"),
         Then::Stays => format!("{said}; a call still goes to the one you gave: {calls}"),
     }
 }
@@ -876,12 +899,16 @@ fn unoffered(one: &Unoffered) -> String {
 /// all of the source.
 fn chosen(sign_in: &SignIn) -> Vec<String> {
     (sign_in.chosen.iter())
-        .filter(|chosen| chosen.goes_on && sign_in.fate.goes_on())
+        .filter(|chosen| chosen.goes_on && sign_in.choices_go_on())
         .filter(|chosen| !sign_in.sends_none(&chosen.operation))
         .map(|chosen| {
             let operation = text::excerpt(&chosen.operation);
             let words = text::series(&chosen.held.chosen, "and");
-            format!("calls {operation} with {words}")
+            let needs = match sign_in.lacks_one(&chosen.held) {
+                true => "; that login needs a new key",
+                false => "",
+            };
+            format!("calls {operation} with {words}{needs}")
         })
         .collect()
 }
@@ -895,6 +922,13 @@ fn left(sign_in: &SignIn) -> Vec<String> {
     let left = carry::left(sign_in.fate, sign_in.stored.as_ref(), &sign_in.credentials);
     let mut lines: Vec<_> = (left.into_iter())
         .map(|(credential, why)| match credential {
+            // What a person chose is named, where it does not go on either.
+            None if !sign_in.choices_go_on() => {
+                let held = (sign_in.stored.as_ref()).and_then(|stored| stored.held.as_ref());
+                let words = with(held.map_or(&[][..], |held| &held.chosen));
+                let comma = if words.is_empty() { "" } else { "," };
+                format!("{}{words}{comma} {end}: {why}", which(sign_in))
+            }
             None => format!("{} {end}: {why}", which(sign_in)),
             Some(one) => {
                 format!("the sign-in {one} of the source {source} {end}: {why}")
@@ -902,11 +936,16 @@ fn left(sign_in: &SignIn) -> Vec<String> {
         })
         .collect();
     let choices = (sign_in.chosen.iter())
-        .filter(|chosen| !chosen.goes_on && sign_in.fate.goes_on())
+        .filter(|chosen| !chosen.goes_on || !sign_in.choices_go_on())
         .map(|chosen| {
             let operation = text::excerpt(&chosen.operation);
             let words = text::series(&chosen.held.chosen, "and");
-            format!("{words} for {operation} is not kept: it does not call the source {source} now")
+            match sign_in.choices_go_on() {
+                true => format!(
+                    "{words} for {operation} is not kept: it does not call the source {source} now"
+                ),
+                false => format!("{words} for {operation} {end} either"),
+            }
         });
     lines.extend(choices);
     lines
@@ -960,7 +999,6 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
 mod tests {
     use super::*;
     use crate::install::applications::{exposure::Exposure, review::Chosen};
-    use crate::kinds::Held;
     use crate::service::carry::{Credential, Stored, Why};
     use serde_json::{Value, json};
 
@@ -1144,12 +1182,55 @@ mod tests {
         let not = format!(
             "{WHICH} is not used: it would be sent in an address, which services often keep"
         );
-        assert_eq!(sign_in(&none), [called, not, add, list]);
-        let untold = sign_in(&stored(Fate::Untold, [None, None], true));
-        assert!(
-            untold.len() == 1 && !untold[0].contains("admin"),
-            "{untold:?}"
+        assert_eq!(sign_in(&none), [called, not, add.clone(), list.clone()]);
+        // A credential that the kind cannot place stays behind, and a choice does
+        // not: the calls would else go on with a default.
+        let unread = || Some(Why::Unread);
+        let untold = sign_in(&stored(Fate::Untold, [unread(), unread()], true));
+        let not =
+            format!("{WHICH} is not used: ob cannot tell whether it would be sent in an address");
+        assert_eq!(
+            untold,
+            [
+                format!("the source \"api\" is still called, {with}"),
+                not,
+                add,
+                list
+            ]
         );
+        // Where no choice goes on, each is named.
+        let gone = sign_in(&stored(Fate::Unbound, [None, None], true));
+        assert_eq!(
+            gone[0],
+            format!(
+                "{WHICH}, {with}, is not used: ob cannot tell whether it would go where it did, and nowhere else"
+            )
+        );
+        let list = "the login \"user\" that you chose for \"list\" is not used either";
+        assert!(gone.contains(&list.to_owned()), "{gone:?}");
+    }
+
+    /// A login whose key stays behind is not said to be of use.
+    #[test]
+    fn a_chosen_login_without_its_key_is_told() {
+        for (name, needs) in [("key", true), ("more", false)] {
+            let mut found = stored(Fate::Checked, [Some(Why::InAddress), None], true);
+            let login = Some(vec![name.to_owned()]);
+            found.stored.as_mut().unwrap().held.as_mut().unwrap().login = login.clone();
+            found.chosen[0].held.login = login;
+            let lines = sign_in(&found);
+            let end = "with the login \"admin\" that you chose";
+            let first = match needs {
+                true => format!("{WHICH} is kept, {end}; that login needs a new key"),
+                false => format!("{WHICH} stays in use, {end}"),
+            };
+            assert_eq!(lines[0], first);
+            let list = lines.iter().find(|line| line.starts_with("calls \"list\""));
+            assert_eq!(
+                list.unwrap().ends_with("; that login needs a new key"),
+                needs
+            );
+        }
     }
 
     /// A call that will stop is not said to have a login.
@@ -1161,11 +1242,16 @@ mod tests {
             said: said.into(),
             then,
             before,
-            operations: vec!["list".into(), "find".into()],
+            calls: ["list", "find"]
+                .map(|it| Through {
+                    operation: it.into(),
+                    binding: None,
+                })
+                .into(),
         };
         found.unoffered = vec![one(Then::Stops, true)];
         let calls = "\"list\" and \"find\"";
-        let stops = format!("{said}; a call stops and asks for another choice: {calls}");
+        let stops = format!("{said}; a call stops until you choose again: {calls}");
         let lines = sign_in(&found);
         assert_eq!(lines[1], stops);
         assert!(!lines.iter().any(|line| line.starts_with("calls \"list\"")));
@@ -1182,8 +1268,12 @@ mod tests {
         );
         found.idle = false;
         for (then, end) in [
-            (Then::NoLogin, "a call goes on without a login"),
+            (
+                Then::NoLogin,
+                "as long as nothing is stored for another login, a call goes on without one",
+            ),
             (Then::Stays, "a call still goes to the one you gave"),
+            (Then::Unused, "a call goes on without it"),
         ] {
             found.unoffered = vec![one(then, true)];
             assert_eq!(sign_in(&found)[1], format!("{said}; {end}: {calls}"));

@@ -46,7 +46,13 @@ pub struct Held {
     /// Where calls go, if a choice says that.
     pub server: Option<Server>,
     /// Each of `choices` in words, such as `the login "admin" that you chose`.
+    /// One that the kind cannot read is told as that. It goes on as it is, so
+    /// that the kind refuses the next call too.
     pub chosen: Vec<String>,
+    /// The names of the credentials that a chosen login takes, if one is chosen.
+    pub login: Option<Vec<String>>,
+    /// Whether there is more, which the kind does not know. It is no choice.
+    pub unread: bool,
 }
 /// One stored credential, never its value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -95,4 +101,9 @@ pub enum Destination {
     Address(Address),
     /// The address of a place to sign in.
     SignIn(Address),
+}
+
+/// A stored choice that a kind cannot read, in words.
+pub fn unread_choice(what: &str) -> String {
+    format!("a choice of a {what} that ob cannot read, so that calls stop")
 }

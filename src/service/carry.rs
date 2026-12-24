@@ -34,6 +34,17 @@ impl Stored {
             renews: found.renewal_places.clone(),
         }
     }
+    /// Whether the kind can tell what it is. Else none of it goes on to another
+    /// version: a choice that stayed behind would leave its calls to what
+    /// another credential allows.
+    pub fn is_known(&self) -> bool {
+        self.held.is_some() && self.chosen.values().all(Option::is_some)
+    }
+    /// Whether there is something for the source that the kind knows.
+    pub fn is_any(&self) -> bool {
+        (self.held.as_ref())
+            .is_some_and(|held| !held.unread || !held.given.is_empty() || !held.choices.is_empty())
+    }
 }
 
 /// What becomes of all that is stored for a source.
@@ -43,7 +54,8 @@ pub(crate) enum Fate {
     Same,
     /// The source changed, and what passes the check goes on with it.
     Checked,
-    /// The kind cannot tell how one version or the other sends a credential.
+    /// The kind cannot tell how one version or the other sends a credential, so
+    /// none goes on. What a person chose does.
     Untold,
     /// The kind does not keep what is stored to one place, and the source leads
     /// to another now, or to one that the kind cannot tell.
@@ -76,6 +88,8 @@ pub(crate) enum Why {
     /// The servers depend on what a caller fills in, and the kind does not bind
     /// it to the origin it was given for.
     Untold,
+    /// The kind cannot tell how it would be sent.
+    Unread,
     /// The version before did not use it, so that nothing tells what for it
     /// was given.
     Unknown,
@@ -92,12 +106,14 @@ impl Why {
             Self::Unasked => "no call asks for it now".into(),
             Self::Uncalled => "calls go to other servers now".into(),
             Self::Untold => "ob cannot tell where it would be sent".into(),
+            Self::Unread => HOW.into(),
             Self::Unknown => {
                 "the version before did not use it, and ob cannot tell what it is for".into()
             }
         }
     }
 }
+const HOW: &str = "ob cannot tell whether it would be sent in an address";
 /// A stored credential, and why it stays behind, if it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Credential {
@@ -228,13 +244,15 @@ impl Passage {
                         .into_iter()
                         .any(|name| self.not(name, None, None).is_some())
             }
-            None => self.fate == Fate::Checked,
+            None => matches!(self.fate, Fate::Checked | Fate::Untold),
         }
     }
 
     /// Each stored credential, checked against its new use.
     pub fn credentials(&self, stored: &Stored) -> Vec<Credential> {
-        let Some(held) = &stored.held else {
+        let Some(held) = (stored.held.as_ref())
+            .filter(|_| !matches!(self.fate, Fate::Checked | Fate::Untold) || stored.is_known())
+        else {
             return vec![];
         };
         let servers = self.servers(stored);
@@ -247,6 +265,7 @@ impl Passage {
                     Fate::Checked | Fate::Same => {
                         self.not(&given.name, given.origin.as_deref(), servers.as_ref())
                     }
+                    Fate::Untold => Some(Why::Unread),
                     _ => None,
                 },
             })
@@ -337,12 +356,13 @@ impl Passage {
     /// What goes on to the new entry. None where that is nothing, and where the
     /// entry is the same and nothing in it changes.
     pub fn keep(&self, stored: &Stored) -> Option<Keep> {
-        if !matches!(self.fate, Fate::Checked | Fate::Same) {
-            return None;
+        match self.fate {
+            Fate::Same => {}
+            Fate::Checked | Fate::Untold if stored.is_known() => {}
+            _ => return None,
         }
         let checked = self.credentials(stored);
         let choices: BTreeMap<_, _> = (stored.chosen.iter())
-            .filter(|(_, held)| held.is_some() || self.fate == Fate::Same)
             .filter_map(|(was, _)| Some((was.clone(), self.now(was)?.to_owned())))
             .collect();
         if self.fate == Fate::Same
@@ -353,14 +373,16 @@ impl Passage {
             return None;
         }
         let places = match &stored.held {
+            // The entry is the same, and only what one operation chose is not.
+            _ if self.fate == Fate::Same && checked.iter().all(|one| one.not.is_none()) => {
+                vec![String::new()]
+            }
+            None => vec![],
             Some(held) => (checked.into_iter())
                 .filter(|one| one.not.is_none())
                 .map(|one| one.at)
                 .chain(held.choices.iter().cloned())
                 .collect(),
-            // The entry is the same, and only what one operation chose is not.
-            None if self.fate == Fate::Same => vec![String::new()],
-            None => vec![],
         };
         let keep = Keep {
             places,
@@ -380,26 +402,36 @@ pub(crate) fn left(
     credentials: &[Credential],
 ) -> Vec<(Option<String>, String)> {
     let whole = match fate {
-        Fate::Untold => "ob cannot tell whether it would be sent in an address",
+        Fate::Untold if stored.is_none_or(|it| !it.is_known()) => HOW,
         Fate::Unbound => "ob cannot tell whether it would go where it did, and nowhere else",
         Fate::OtherKind => "the source has another kind",
         Fate::NoSource => "the source is gone",
-        Fate::Checked if stored.is_some_and(|it| it.held.is_none()) => "ob cannot tell what it is",
-        Fate::Same | Fate::Checked | Fate::Again => "",
+        Fate::Checked if stored.is_some_and(|it| !it.is_known()) => UNREAD,
+        Fate::Checked | Fate::Untold if stored.is_some_and(|it| !it.is_any()) => UNREAD,
+        Fate::Same | Fate::Checked | Fate::Untold | Fate::Again => "",
     };
     if !whole.is_empty() {
         return vec![(None, whole.to_owned())];
     }
+    // The same entry stays whole, unless something of it does not go on.
+    let is_whole =
+        matches!(fate, Fate::Same | Fate::Again) && credentials.iter().all(|one| one.not.is_none());
+    let more = (stored.and_then(|stored| stored.held.as_ref()))
+        .filter(|held| held.unread && !is_whole)
+        .map(|_| "under a name that ob does not know".to_owned());
+    let unread = more.map(|more| (Some(more), UNREAD.to_owned()));
     if let [first, rest @ ..] = credentials
         && let Some(why) = &first.not
         && rest.iter().all(|one| one.not == first.not)
     {
-        return vec![(None, why.said())];
+        return [(None, why.said())].into_iter().chain(unread).collect();
     }
     (credentials.iter())
         .filter_map(|one| Some((Some(one.shown()), one.not.as_ref()?.said())))
+        .chain(unread)
         .collect()
 }
+const UNREAD: &str = "ob cannot tell what it is";
 
 fn fate(was: Side<'_>, is: Option<Side<'_>>) -> Fate {
     let Some(is) = is else {

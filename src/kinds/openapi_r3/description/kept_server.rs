@@ -1,10 +1,13 @@
 //! Check whether a source replacement removed a stored choice of a server or login.
 use super::{OpenApi, Value, default_server_url, embedded};
 use crate::{
-    kinds::{NotOffered, Then},
+    kinds::{KeptContext, NotOffered, Then},
     text,
 };
+use dynamic_openapi_client::{Operation, inspect::ServerDescription};
 use openbindings::JsonRef;
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::KeptContextCheck<'a> {
@@ -17,18 +20,20 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
             Some((embedded(data)?, base))
         })
     });
-    Box::new(move |context, targets| {
+    Box::new(move |asked| {
+        let context = asked.contexts[1];
         if context.get("server").is_none() && context.get("security").is_none() {
             return Vec::new();
         }
         let (Some(before), Some(after)) = (before.as_ref(), after.as_ref()) else {
             return Vec::new();
         };
-        let [was, is] = targets.map_or([None; 2], |of| of.map(Some));
+        let [was, is] = asked.targets.map_or([None; 2], |of| of.map(Some));
         let sides = [(before, was), (after, is)];
         [
+            removed_variables(context, sides),
             removed_server(context, sides),
-            removed_login(context, sides),
+            removed_login(asked, sides),
         ]
         .into_iter()
         .flatten()
@@ -40,9 +45,54 @@ type Servers = (OpenApi, Option<reqwest::Url>);
 /// A version of the description, and the bindings that are of interest in it.
 type Side<'a> = (&'a Servers, Option<&'a [JsonRef<'a>]>);
 
+/// The names and values of server variables.
+type Variables = Vec<(String, String)>;
+fn variables(value: JsonRef<'_>) -> Option<Variables> {
+    let member = |member: openbindings::JsonMember<'_>| {
+        let (name, value) = (member.name.as_str()?, member.value.as_str()?);
+        Some((name.into_owned(), value.into_owned()))
+    };
+    value.members()?.map(member).collect()
+}
+/// The variables of a server that is chosen by them alone, so that its URL is
+/// what the description says. None where a URL is given, or it is not read.
+pub(super) fn kept_variables(server: JsonRef<'_>) -> Option<Variables> {
+    let mut members = server.members()?;
+    match (members.next(), members.next()) {
+        (None, _) => Some(vec![]),
+        (Some(one), None) if one.name.as_str().as_deref() == Some("variables") => {
+            variables(one.value)
+        }
+        _ => None,
+    }
+}
+pub(super) fn said_variables(all: &[(String, String)]) -> String {
+    let said = |(name, value): &(String, String)| {
+        format!("{} as {}", text::excerpt(name), text::excerpt(value))
+    };
+    let all: Vec<_> = all.iter().map(said).collect();
+    let what = if all.len() == 1 {
+        "variable"
+    } else {
+        "variables"
+    };
+    format!("the server {what} {}", text::series(&all, "and"))
+}
+
 /// Fill supplied variables once. A variable left in the path does not
 /// prevent an absolute authority from identifying the credential origin.
 pub(super) fn kept_url(server: JsonRef<'_>) -> Option<String> {
+    let mut members = server.members()?;
+    let alone = members.len() == 1;
+    let is_read = members.all(|member| match member.name.as_str().as_deref() {
+        Some("url") => true,
+        Some("variables") => variables(member.value).is_some(),
+        Some("baseUrl") => alone,
+        _ => false,
+    });
+    if !is_read {
+        return None;
+    }
     if let Some(base) = server.get("baseUrl") {
         return Some(reqwest::Url::parse(&base.as_str()?).ok()?.to_string());
     }
@@ -67,16 +117,23 @@ pub(super) fn kept_url(server: JsonRef<'_>) -> Option<String> {
 
 /// A chosen login that is not offered. ob asks again for one then, and never
 /// uses another in its place.
-fn removed_login(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
+fn removed_login(asked: KeptContext<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
+    let [held, context] = asked.contexts;
     let names = context.get("security")?.elements()?;
     let names: Option<BTreeSet<_>> = names.map(|it| Some(it.as_str()?.into_owned())).collect();
     let chosen = names?;
     let offers = |((description, _), targets): Side<'_>| logins(description, targets);
+    // What a call does. None where the login is offered.
+    let then = |context: JsonRef<'_>, offered: &Logins| {
+        let without = !asked.own && without_login(context, offered);
+        (!offered.contains(&chosen)).then_some(match without {
+            true => Then::NoLogin,
+            false => Then::Stops,
+        })
+    };
     let offered = offers(is)?;
-    if offered.contains(&chosen) {
-        return None;
-    }
-    let before = offers(was).is_some_and(|offered| offered.contains(&chosen));
+    let now = then(context, &offered)?;
+    let before = is_new(was.1) || offers(was).is_some_and(|it| then(held, &it) != Some(now));
     let login = |names: &BTreeSet<String>| match names.is_empty() {
         true => "no login".to_owned(),
         false => {
@@ -84,59 +141,71 @@ fn removed_login(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOf
             text::series(&names, "and")
         }
     };
-    // The most logins that are named.
-    const SOME: usize = 10;
-    let mut others: Vec<_> = offered.iter().take(SOME).map(login).collect();
-    if others.is_empty() {
-        others.push("no login".into());
-    }
-    if offered.len() > SOME {
-        others.push(format!("{} more", text::grouped(offered.len() - SOME)));
-    }
+    let others = match offered.is_empty() {
+        true => "no login".into(),
+        false => some_of(offered.iter().map(login)),
+    };
     Some(NotOffered {
         said: format!(
             "the kept login is {}, but the new description offers {}",
             login(&chosen),
-            text::series(&others, "or")
+            others
         ),
         before,
-        then: match offered.contains(&BTreeSet::new()) {
-            true => Then::NoLogin,
-            false => Then::Stops,
-        },
+        then: now,
     })
+}
+/// Whether no call used the source before for what is asked about.
+fn is_new(targets: Option<&[JsonRef<'_>]>) -> bool {
+    targets.is_some_and(<[_]>::is_empty)
+}
+
+/// The logins that operations offer, each by its schemes. None of them is none.
+pub(in crate::kinds::openapi_r3) type Logins = BTreeSet<BTreeSet<String>>;
+
+/// Whether a call goes on without a login where the one that a person chose is
+/// not among the `offered`. It does where none is needed, and `context` holds
+/// nothing for another one: holding a part of one is no choice of it, and no
+/// choice against it either, so then a person chooses again.
+pub(in crate::kinds::openapi_r3) fn without_login(context: JsonRef<'_>, offered: &Logins) -> bool {
+    let origins = context.get("credentials").and_then(JsonRef::members);
+    let mut held = (origins.into_iter().flatten())
+        .flat_map(|origin| origin.value.members().into_iter().flatten())
+        .map(|credential| credential.name.as_str());
+    let of_one = |name: &str| offered.iter().any(|login| login.contains(name));
+    offered.contains(&BTreeSet::new()) && !held.any(|name| name.is_none_or(|name| of_one(&name)))
 }
 
 /// The logins that these bindings can choose among, or any operation.
-fn logins(
-    description: &OpenApi,
-    targets: Option<&[JsonRef<'_>]>,
-) -> Option<BTreeSet<BTreeSet<String>>> {
-    let operations: Vec<_> = match targets {
-        Some(bindings) => (bindings.iter())
-            .map(|binding| {
-                let path = binding.get("path")?.as_str()?;
-                let method = super::binding_method(*binding)?.1;
-                description.operation(&path, method).ok()
-            })
-            .collect::<Option<_>>()?,
-        None => description.operations().collect(),
-    };
+fn logins(description: &OpenApi, targets: Option<&[JsonRef<'_>]>) -> Option<Logins> {
     let mut found = BTreeSet::new();
-    for operation in operations {
-        let cancellation = dynamic_openapi_client::Cancellation::default();
-        let (read, None) = (operation.describe_for_security_selection(&cancellation)).ok()? else {
-            return None;
-        };
-        let names = |needs: Vec<&String>| needs.into_iter().cloned().collect::<BTreeSet<_>>();
-        if read.security.is_empty() {
-            found.insert(BTreeSet::new());
-        }
-        found.extend((read.security.iter()).map(|alternative| {
-            names(alternative.requirements.iter().map(|it| &it.name).collect())
-        }));
+    for operation in operations(description, targets)? {
+        found.extend(logins_of(&operation)?);
     }
     Some(found)
+}
+/// The operations of these bindings, or all. None where one is not found.
+fn operations(description: &OpenApi, targets: Option<&[JsonRef<'_>]>) -> Option<Vec<Operation>> {
+    match targets {
+        Some(bindings) => (bindings.iter())
+            .map(|binding| super::reach::called(description, *binding))
+            .collect(),
+        None => Some(description.operations().collect()),
+    }
+}
+/// The logins of one operation. None where a part of them cannot be read.
+pub(in crate::kinds::openapi_r3) fn logins_of(operation: &Operation) -> Option<Logins> {
+    let cancellation = dynamic_openapi_client::Cancellation::default();
+    let (read, None) = (operation.describe_for_security_selection(&cancellation)).ok()? else {
+        return None;
+    };
+    if read.security.is_empty() {
+        return Some([BTreeSet::new()].into());
+    }
+    let names = |of: &dynamic_openapi_client::inspect::SecurityAlternative| {
+        (of.requirements.iter()).map(|it| it.name.clone()).collect()
+    };
+    Some(read.security.iter().map(names).collect())
 }
 
 fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
@@ -159,7 +228,7 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
             text::public_url(url).into_owned()
         })
     };
-    let before = matches!(offers(was), Some(Offer::Matches));
+    let before = is_new(was.1) || matches!(offers(was), Some(Offer::Matches));
     let Offer::Others(choices) = offers(is)? else {
         return None;
     };
@@ -177,6 +246,113 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
         before,
         then: if own { Then::Stays } else { Then::Stops },
     })
+}
+
+/// What a call does with server variables that a person chose, and no URL.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filled {
+    /// It goes to the server that they lead to.
+    Goes,
+    /// There are several servers, so a person chooses one.
+    Asks,
+    /// No server takes them.
+    Refused,
+    /// The only server takes them, and the URL has no place for one.
+    Unused,
+}
+fn filled(servers: &[ServerDescription], chosen: &[(String, String)]) -> Filled {
+    let takes = |server: &&ServerDescription| {
+        (chosen.iter()).all(|(name, value)| takes(server, name, value) == Some(true))
+    };
+    let Some(first) = servers.iter().find(takes) else {
+        return Filled::Refused;
+    };
+    let is_used = |(name, _): &(String, String)| first.url.contains(&format!("{{{name}}}"));
+    match servers.iter().any(|server| server.url != first.url) {
+        true => Filled::Asks,
+        false if chosen.iter().all(is_used) => Filled::Goes,
+        false => Filled::Unused,
+    }
+}
+/// Whether the server takes this value. None where it has no such variable.
+fn takes(server: &ServerDescription, name: &str, value: &str) -> Option<bool> {
+    let variable = server.variables.as_ref()?.get(name)?;
+    let Some(values) = variable.get("enum") else {
+        return Some(true);
+    };
+    Some((values.elements()).is_some_and(|mut all| all.any(|one| one.as_str() == Some(value))))
+}
+
+/// Server variables that are chosen without a URL, where a call does something
+/// else with them than to fill them in.
+fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
+    let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
+    let servers = |((description, _), targets): Side<'_>| {
+        let of = |operation: Operation| operation.servers().ok();
+        operations(description, targets)?
+            .into_iter()
+            .map(of)
+            .collect::<Option<Vec<_>>>()
+    };
+    let now = servers(is)?;
+    let all: Vec<_> = now.iter().map(|it| filled(it, &chosen)).collect();
+    if all.contains(&Filled::Goes) {
+        return None;
+    }
+    let found = *all.first()?;
+    let before = is_new(was.1)
+        || servers(was).is_some_and(|was| !was.iter().any(|it| filled(it, &chosen) == found));
+    let now: Vec<_> = now.iter().flatten().collect();
+    let ends = match found {
+        Filled::Goes => return None,
+        Filled::Asks => "and the new description has several servers to choose from".to_owned(),
+        Filled::Unused => "but the server of the new description does not use all of that".into(),
+        Filled::Refused => {
+            let taken = |(name, value): &&(String, String)| {
+                !(now.iter()).any(|server| takes(server, name, value) == Some(true))
+            };
+            match chosen.iter().find(taken) {
+                None => "but no server of the new description takes these together".into(),
+                Some((name, _)) => {
+                    let offered: BTreeSet<_> = (now.iter())
+                        .filter_map(|server| server.variables.as_ref()?.get(name)?.get("enum"))
+                        .flat_map(|values| {
+                            let values = values.elements().into_iter().flatten();
+                            values
+                                .filter_map(|value| value.as_str().map(text::excerpt))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let name = text::excerpt(name);
+                    match offered.is_empty() {
+                        true => format!("but the new description has no server variable {name}"),
+                        false => {
+                            let offered = some_of(offered.into_iter());
+                            format!("but the new description offers {offered} for {name}")
+                        }
+                    }
+                }
+            }
+        }
+    };
+    Some(NotOffered {
+        said: format!("the kept choice is {}, {ends}", said_variables(&chosen)),
+        before,
+        then: match found {
+            Filled::Unused => Then::Unused,
+            _ => Then::Stops,
+        },
+    })
+}
+/// Some of these names, and how many more there are.
+fn some_of(names: impl ExactSizeIterator<Item = String>) -> String {
+    const SOME: usize = 10;
+    let count = names.len();
+    let mut shown: Vec<_> = names.take(SOME).collect();
+    if count > SOME {
+        shown.push(format!("{} more", text::grouped(count - SOME)));
+    }
+    text::series(&shown, "or")
 }
 
 enum Offer {
@@ -452,7 +628,11 @@ fn kept_server_warns_only_for_a_choice_the_replacement_removed() {
         let context = JsonValue::from_serializable(&json!({"server":server})).unwrap();
         Reader
             .kept_context_check(before.view(), after.view())
-            .unwrap()(context.view(), None)
+            .unwrap()(KeptContext {
+            contexts: [context.view(); 2],
+            targets: None,
+            own: false,
+        })
         .into_iter()
         .find(|note| note.before)
         .map(|note| note.said)
@@ -558,10 +738,11 @@ fn a_swagger_kept_choice_follows_each_operations_destination() {
             JsonValue::from_serializable(&json!({"path":path,"method":method})).unwrap()
         });
         let targets: Vec<_> = binding.iter().map(JsonValue::view).collect();
-        Reader.kept_context_check(old.view(), new.view()).unwrap()(
-            context.view(),
-            binding.as_ref().map(|_| [&targets[..]; 2]),
-        )
+        Reader.kept_context_check(old.view(), new.view()).unwrap()(KeptContext {
+            contexts: [context.view(); 2],
+            targets: binding.as_ref().map(|_| [&targets[..]; 2]),
+            own: false,
+        })
         .into_iter()
         .map(|note| {
             // The person's own address stays in use.
@@ -620,7 +801,12 @@ fn a_kept_login_that_is_not_offered_is_told() {
         let binding = binding.unwrap();
         let targets = [binding.view()];
         let check = Reader.kept_context_check(old.view(), new.view()).unwrap();
-        check(context.view(), (!all).then_some([&targets[..]; 2])).pop()
+        check(KeptContext {
+            contexts: [context.view(); 2],
+            targets: (!all).then_some([&targets[..]; 2]),
+            own: false,
+        })
+        .pop()
     };
     let gone = NotOffered {
         said: "the kept login is \"user\", but the new description offers \"admin\"".into(),
@@ -638,6 +824,78 @@ fn a_kept_login_that_is_not_offered_is_told() {
     // One that was not offered before is the person's own, and stops as well.
     let own = note(&admin, &admin, "user", false).unwrap();
     assert_eq!((own.before, own.then), (false, Then::Stops));
+}
+
+/// What a call does without the login that a person chose, in each case: with
+/// what is stored for another login, before and now.
+#[test]
+fn a_call_goes_on_without_a_login_only_where_none_is_configured() {
+    use super::{DescriptionReader, Reader};
+    use openbindings::JsonValue;
+    use serde_json::json;
+    let value = |it: serde_json::Value| JsonValue::from_serializable(&it).unwrap();
+    let data = |security: &serde_json::Value| {
+        let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+        value(json!({"document": {
+            "openapi": "3.1.1", "info": {"title": "t", "version": "1"},
+            "components": {"securitySchemes": {"admin": key, "other": key, "user": key}},
+            "paths": {"/a": {"get": {
+                "responses": {"200": {"description": "ok"}}, "security": security
+            }}}
+        }}))
+    };
+    let holds = |names: &[&str]| {
+        let held: BTreeMap<_, _> = names.iter().map(|name| (*name, "k")).collect();
+        value(json!({"security": ["user"], "credentials": {"https://other.test": held}}))
+    };
+    let binding = value(json!({"path": "/a", "method": "get"}));
+    let call = [binding.view()];
+    let told = |[old, new]: [&serde_json::Value; 2], [was, is]: [&[&str]; 2], own, new_call| {
+        let (old, new, was, is) = (data(old), data(new), holds(was), holds(is));
+        let check = Reader.kept_context_check(old.view(), new.view()).unwrap();
+        let before = if new_call { &[][..] } else { &call[..] };
+        let found = check(KeptContext {
+            contexts: [was.view(), is.view()],
+            targets: Some([before, &call[..]]),
+            own,
+        });
+        found.first().map(|one| (one.then, one.before))
+    };
+    let user = json!([{"user": []}]);
+    let (stops, none) = (Then::Stops, Then::NoLogin);
+    let both = json!([{"admin": [], "other": []}, {}]);
+    for (offers, held, then) in [
+        // Another login only, whether something is stored for it or not.
+        (json!([{"admin": []}]), &[][..], stops),
+        (json!([{"admin": []}]), &["admin"], stops),
+        // One, or none: nothing is stored for it, a part of it is, or all.
+        (json!([{}, {"admin": []}]), &[], none),
+        (json!([{}, {"admin": []}]), &["user"], none),
+        (json!([{}, {"admin": []}]), &["admin"], stops),
+        (both.clone(), &["other"], stops),
+        (both, &["admin", "other"], stops),
+        // None is needed, whatever is stored.
+        (json!([{}]), &["admin"], none),
+        (json!([]), &["admin"], none),
+    ] {
+        let found = told([&user, &offers], [held; 2], false, false);
+        assert_eq!(found, Some((then, true)), "{offers} {held:?}");
+        // One for the operation alone is never set aside.
+        let own = told([&user, &offers], [held; 2], true, false);
+        assert_eq!(own, Some((stops, true)), "{offers} {held:?}");
+        // It did so before, which is no change, unless the call is a new one.
+        let same = told([&offers, &offers], [held; 2], false, false);
+        assert_eq!(same, Some((then, false)), "{offers} {held:?}");
+        let first = told([&offers, &offers], [held; 2], false, true);
+        assert_eq!(first, Some((then, true)), "{offers} {held:?}");
+    }
+    // Neither offers the chosen one, and the call changes all the same.
+    let one_or_none = json!([{}, {"admin": []}]);
+    let with = |was, is| told([&json!([]), &one_or_none], [was, is], false, false);
+    assert_eq!(with(&["admin"], &["admin"]), Some((stops, true)));
+    assert_eq!(with(&["admin"], &[]), Some((none, false)));
+    let kept_back = told([&one_or_none; 2], [&["admin"], &[]], false, false);
+    assert_eq!(kept_back, Some((none, true)));
 }
 
 /// A Swagger 2.0 target the description lacks offers no servers to judge,
