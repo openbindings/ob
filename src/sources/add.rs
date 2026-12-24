@@ -1384,12 +1384,11 @@ fn kept(
         .map(|operation| (operation.clone(), Some(operation)))
         .collect();
     let reach = [old, new].map(|source| provider.reach(source.get("data"), None));
-    let side = |source: JsonRef<'_>, reach| Side {
+    let [was, is] = [(old, &reach[0]), (new, &reach[1])].map(|(source, reach)| Side {
         kind: provider.kind(),
         data: source.get("data"),
         reach,
-    };
-    let (was, is) = (side(old, &reach[0]), side(new, &reach[1]));
+    });
     let mut passage = Passage::new(was, Some(is), follows);
     // A renewal stays bound to the entry it was given for.
     passage.renews = false;

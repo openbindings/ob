@@ -26,10 +26,7 @@ use crate::{
 };
 use clap::ArgMatches;
 use openbindings::ConformantDocument;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::SystemTime,
-};
+use std::{collections::BTreeMap, time::SystemTime};
 
 const UPDATE: &str = "runtime update";
 const OBI: &str = "<obi>";
@@ -950,7 +947,7 @@ mod tests {
                     not,
                 })
                 .collect(),
-            asks: BTreeSet::new(),
+            asks: Default::default(),
             open: false,
             chosen: (["list", "add"].into_iter().zip([true, false]))
                 .filter(|_| login)
