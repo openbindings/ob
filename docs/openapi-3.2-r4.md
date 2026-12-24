@@ -27,7 +27,29 @@ For a successful 2xx response in a sequence media type, r4 gives one output valu
 
 A complete `application/json` array is one value. The `failure` mapping, in either form (map or JSONata), sees the complete representation of a non-2xx response. For a sequence or an event stream, that is one array of its records or events.
 
-`ob invoke` prints each value on its own line as it arrives, and `--frames` prints one output frame per value. A malformed record, or an `output` mapping error, after some values were given ends the call unsuccessfully. The values already printed remain. The exit status and the final error describe the whole call, as for any call that ends with an error. A printed value shows what the service sent, not that the service finished its work.
+`ob invoke` prints each value on its own line as it arrives, and `--frames` prints one output frame per value. A malformed record, or an `output` mapping error, after some values were given ends the call unsuccessfully. The values already printed remain. The exit status and the final error describe the whole call, as for any call that ends with an error. A printed value shows what the service sent, not that the service finished its work. ob's limits of 32 MiB and 1,000,000 JSON values hold for each record or event, not for the stream.
+
+An event stream (`text/event-stream`) works the same way. Each event is an object with its text in `data`, and `event`, `id` and `retry` where the service sent them.
+
+### In OpenAPI 3.0 and 3.1
+
+There a binding gives the whole response as one value unless it asks for more. A pull says so, and what to change:
+
+```json
+"chat.api": {
+  "operation": "chat",
+  "source": "api",
+  "data": {
+    "path": "/chat",
+    "method": "get",
+    "responseMedia": "text/event-stream",
+    "responseRecords": true,
+    "output": "data = '[DONE]' ? () : $json(data)"
+  }
+}
+```
+
+`$json(data)` gives the JSON in an event's text. This `output` also leaves out a last event `[DONE]`, which some services send and which is not JSON. Records of JSON Lines, NDJSON and JSON text sequences need no `output`. Make the operation's own output schema describe one record or event, since a pull no longer judges it.
 
 ## What OpenAPI 3.2 requests need
 

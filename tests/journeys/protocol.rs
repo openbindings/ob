@@ -28,7 +28,7 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
         let failure = call(&j, "read", flags, 1);
         failure.says(&[
             "exceeds the limit of 1,000,000 JSON values",
-            "ob has a fixed limit of 1,000,000 JSON values per response. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
+            "ob has a fixed limit of 1,000,000 JSON values per response, or per record or event of a stream. Ask for a smaller one if the operation offers a way, such as a page size or a filter.",
         ]);
         assert!(!failure.err.contains("limit: limits.nodes"));
         assert!(!failure.err.contains("raise limits.nodes"));
@@ -36,8 +36,20 @@ fn a_response_over_the_value_limit_offers_a_smaller_response() {
             let report: serde_json::Value =
                 serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
             assert_eq!(report["diagnostic"]["limit"], "limits.nodes");
+            assert_eq!(report["code"], "openbindings.openapi.response");
         }
     }
+    // A response taken in whole that nests too deep cannot be read either.
+    let deep = format!("{}{}", "[".repeat(130), "]".repeat(130));
+    host.expect(
+        Wire::new("GET", "/read", JSON),
+        Reply::new(200, deep.as_bytes()).field("Content-Type", JSON),
+    );
+    let failure = call(&j, "read", &["-Fjson"], 1);
+    let report: serde_json::Value =
+        serde_json::from_str(failure.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["diagnostic"]["limit"], "limits.depth", "{report}");
+    assert_eq!(report["code"], "openbindings.openapi.response");
     j.finish();
 }
 

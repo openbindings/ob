@@ -1,5 +1,8 @@
 use super::{qualified, response::RedirectLocation};
-use crate::kinds::{CONNECT_FAILED, CONTENT_SHOWN, Hop, exchange::MessageMask};
+use crate::kinds::{
+    CONNECT_FAILED, CONTENT_SHOWN, Hop,
+    exchange::{MessageMask, OBSERVATION_STOPPED},
+};
 use crate::kinds::{
     CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, RedirectConsent, Rejected,
     Response,
@@ -322,7 +325,7 @@ fn diagnostic_message(
     if diagnostic.limit() == Some("limits.body_bytes")
         && let Some(response) = diagnostic.response()
     {
-        let message = body_limit(response.status());
+        let message = body_limit(diagnostic, response.status());
         return mask.show(&message, Some(&[]), bound);
     }
     if diagnostic.limit() == Some("limits.nodes")
@@ -330,7 +333,8 @@ fn diagnostic_message(
     {
         let maximum = crate::text::grouped(super::options().limits.nodes);
         let message = format!(
-            "The response with status {} exceeds the limit of {maximum} JSON values (limits.nodes).",
+            "{} with status {} exceeds the limit of {maximum} JSON values (limits.nodes).",
+            limited(diagnostic),
             response.status()
         );
         return mask.show(&message, Some(&[]), bound);
@@ -343,11 +347,28 @@ fn diagnostic_message(
     )
 }
 
-fn body_limit(status: u16) -> String {
+fn body_limit(diagnostic: &OpenApiDiagnostic, status: u16) -> String {
     let maximum = crate::text::grouped(super::options().limits.body_bytes);
     format!(
-        "The response with status {status} exceeds ob's fixed body limit of {maximum} bytes (limits.body_bytes)."
+        "{} with status {status} exceeds ob's fixed body limit of {maximum} bytes (limits.body_bytes).",
+        limited(diagnostic)
     )
+}
+
+/// What a response limit was reached by. Where a response is read one record or
+/// event at a time, the limit holds for each, and the adapter's words say so.
+fn limited(diagnostic: &OpenApiDiagnostic) -> &'static str {
+    let item = diagnostic.message_spans().is_some_and(|spans| {
+        spans.iter().any(|span| {
+            matches!(span, openbindings_openapi::MessageSpan::Fixed(words)
+                if words.contains("one record or event of the response"))
+        })
+    });
+    if item {
+        "One record or event of the response"
+    } else {
+        "The response"
+    }
 }
 
 fn set_challenge_reason(explanation: &mut Explanation, reason: &'static str) {
@@ -823,7 +844,7 @@ impl Hop {
             Some("response body delivery failed") => Some("response-body-delivery"),
             // Only a response observed with a prefix ends with these.
             Some("invalid or incomplete gzip response") => Some("response-body-coding"),
-            Some("response observation stopped") => Some("response-observation-stopped"),
+            Some(OBSERVATION_STOPPED) => Some("response-observation-stopped"),
             _ => None,
         }
     }
@@ -1331,7 +1352,7 @@ fn describe(
     let raw_message = diagnostic.to_string();
     let status = exchange.hops.last().and_then(|hop| hop.status);
     let message = match (diagnostic.limit(), status) {
-        (Some("limits.body_bytes"), Some(status)) => body_limit(status),
+        (Some("limits.body_bytes"), Some(status)) => body_limit(diagnostic, status),
         _ => diagnostic_message(diagnostic, mask, usize::MAX).text,
     };
     let mut words = message.clone();
@@ -1655,7 +1676,7 @@ fn call_remedy(
             let maximum = crate::text::grouped(super::options().limits.nodes);
             if response {
                 format!(
-                    "ob has a fixed limit of {maximum} JSON values per response. Ask for a smaller one if the operation offers a way, such as a page size or a filter."
+                    "ob has a fixed limit of {maximum} JSON values per response, or per record or event of a stream. Ask for a smaller one if the operation offers a way, such as a page size or a filter."
                 )
             } else {
                 format!(
@@ -1664,7 +1685,7 @@ fn call_remedy(
             }
         }
         "implementationLimit" if target == "limits.body_bytes" && response => {
-            "ask for a smaller response if the operation offers a way, such as a page size or a filter".into()
+            "ask for a smaller response, or smaller records or events of a stream, if the operation offers a way, such as a page size or a filter".into()
         }
         "implementationLimit" => {
             format!("reduce the data or work to stay within ob's fixed OpenAPI limit {target}")

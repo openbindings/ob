@@ -11,6 +11,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::Receiver,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -162,6 +163,7 @@ pub struct Reply {
     delay: Duration,
     body_delay: Duration,
     advertised_length: Option<usize>,
+    pieces: Option<(Vec<Vec<u8>>, Receiver<()>)>,
     #[cfg(unix)]
     before_send: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -175,6 +177,7 @@ impl Reply {
             delay: Duration::ZERO,
             body_delay: Duration::ZERO,
             advertised_length: None,
+            pieces: None,
             #[cfg(unix)]
             before_send: None,
         }
@@ -204,6 +207,16 @@ impl Reply {
         self
     }
 
+    /// Send the content in pieces, each after the first once `gate` gives its
+    /// word. Without it, the content is cut off.
+    pub fn in_pieces(status: u16, pieces: &[&str], gate: Receiver<()>) -> Self {
+        let pieces = pieces.iter().map(|piece| piece.as_bytes().to_vec());
+        Self {
+            pieces: Some((pieces.collect(), gate)),
+            ..Self::new(status, "")
+        }
+    }
+
     #[cfg(unix)]
     pub fn before_send(mut self, before: impl FnOnce() + Send + 'static) -> Self {
         self.before_send = Some(Box::new(before));
@@ -222,6 +235,21 @@ impl Reply {
         let mut head = format!("HTTP/1.1 {status} Test\r\n");
         for (name, value) in self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if let Some((pieces, gate)) = self.pieces {
+            write!(
+                stream,
+                "{head}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )?;
+            for (i, piece) in pieces.iter().enumerate() {
+                if i > 0 && gate.recv_timeout(Duration::from_secs(10)).is_err() {
+                    return Ok(());
+                }
+                write!(stream, "{:x}\r\n", piece.len())?;
+                stream.write_all(piece)?;
+                stream.write_all(b"\r\n")?;
+            }
+            return stream.write_all(b"0\r\n\r\n");
         }
         write!(
             stream,

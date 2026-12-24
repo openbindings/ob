@@ -40,6 +40,19 @@ and is not kept.
   macOS and Linux. [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
+- A binding of an OpenAPI 3.0 or 3.1 operation can give one output value for each
+  record of a JSON Lines, NDJSON or JSON text sequence response, or for each
+  event of a `text/event-stream` one, as it arrives. Set `responseRecords` to
+  `true` and name the type in `responseMedia`. `"output": "$json(data)"` gives
+  the JSON in an event's text. A pull that adds such a binding says how. Without
+  `responseRecords`, the whole response stays one value.
+- A `multipart/form-data` upload in OpenAPI 3.x can carry the file's own name. The
+  binding's input map takes it from the operation's input, as in
+  `"filename": {"file": "fileName"}`. A pull that adds a binding says so for each
+  file. Without a name, a call sends what it sent before.
+- The limits of 32 MiB and 1,000,000 JSON values hold for each record or event of
+  a response read one by one, no longer for the whole stream. A stream that
+  stays open is no longer cut off for its total size.
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
@@ -316,6 +329,11 @@ and is not kept.
   the binding and its operation. The refusal names each proposal. Add
   `--apply=<entry>` for each one you accept. Other writes go ahead.
 
+- A response with more than 1,000,000 JSON values, or nested more than 128 levels
+  deep, ends a call to an OpenAPI operation with the code
+  `openbindings.openapi.response`. It was `ERR_EXECUTION_FAILED`. The exit status
+  stays 1.
+
 - A binding must name `media` where a patch document type, such as
   `application/json-patch+json`, stands beside another declared type, under any
   method. In OpenAPI 3.2 a QUERY and a method under `additionalOperations`
@@ -323,8 +341,20 @@ and is not kept.
   before any request, until it names `media`: `ob` used to send one of the
   types, such as JSON Patch for a POST that also declares `text/plain`, or JSON
   for a sole `*/*` under QUERY. Pull offers no binding for a required body of
-  this kind and explains the choice. See
+  this kind and explains the choice. A refresh that opens or changes the type
+  of a body names the binding under every method but GET and HEAD. See
   [docs/patch-media.md](docs/patch-media.md).
+
+- A Swagger 2.0 operation that declares `http` and `https` is called over
+  `https`. `ob` used to ask which one. `server.url` in context names the other.
+- A Swagger 2.0 response declared as `type: file` is Base64, whatever type the
+  service sends. It could come back as JSON or text. The next pull reports a
+  binding of such an operation as changed.
+- An empty Swagger 2.0 array under `collectionFormat: multi` is refused, since
+  nothing sent would tell it from an absent parameter. The next pull reports a
+  binding with such an array as changed.
+- A string body under a sole `*/*` in Swagger 2.0 needs `media` in the binding for
+  every method, not only POST, PUT and PATCH.
 
 - In OpenAPI 3.2, `deepObject` takes an object alone and `partMedia` no longer
   chooses the type of a whole query's member. `Accept` names

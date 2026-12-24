@@ -582,12 +582,13 @@ fn fields(v: JsonRef<'_>) -> Vec<(String, String)> {
         .into_iter()
         .flatten()
         .map(|m| {
+            let only_true = m.value.get("const").and_then(|v| v.as_bool()) == Some(true);
             let ty = m
                 .value
                 .get("format")
                 .or_else(|| m.value.get("type"))
                 .and_then(|v| v.as_str())
-                .unwrap_or(Cow::Borrowed("JSON"));
+                .unwrap_or(Cow::Borrowed(if only_true { "true" } else { "JSON" }));
             (
                 format!(
                     "{}: {}",

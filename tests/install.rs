@@ -238,7 +238,7 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
         (text(&refused.stdout), text(&refused.stderr)),
         (
             "",
-            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses local.openapi-3.1.r3, which carries one value each way per call; nothing was registered (ERR_DELEGATE)\n"
+            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses local.openapi-3.1.r3, which takes one input value per call; nothing was registered (ERR_DELEGATE)\n"
         )
     );
     assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), empty);
@@ -1930,7 +1930,7 @@ fn framed_elsewhere() -> Value {
 /// It says what the delegate pages say, in their words (choice 74).
 const REACH: &str = "hint: registering calls nothing; ob reaches a delegate only through bindings of a kind it invokes built in, which ob kind lists\n";
 /// A delegate OBI with every operation bound through the built-in OpenAPI
-/// 3.1 kind, which carries one value each way per call.
+/// 3.1 kind, which takes one input value per call.
 fn bound_through_openapi(contract: &str) -> Value {
     let mut doc: Value = serde_json::from_str(contract).unwrap();
     let ok = json!({"responses": {"200": {"description": "ok"}}});
@@ -1958,13 +1958,13 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     let s = Install::new();
     let frames = "openbindings.binding-invoker.invokeBinding exchanges a stream of frames, \
          but the binding ob would call it through";
-    let one_value = "uses local.openapi-3.1.r3, which carries one value each way per call; \
+    let one_input = "uses local.openapi-3.1.r3, which takes one input value per call; \
          nothing was registered (ERR_DELEGATE)";
     // The binding already uses a kind ob invokes built in, and none carries
     // frames, so no step follows: no hint (S6).
     let refusal = format!(
         "error: cannot register for invoke: {frames}, openbindings.binding-invoker.invokeBinding, \
-         {one_value}\n"
+         {one_input}\n"
     );
     // Refused before anything is written, with no correspondence hint.
     let refused = s.input(
@@ -3131,7 +3131,7 @@ fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
 
 /// The same for a preflight: preflightBinding ends in the carrying kind's
 /// challenge, not in the delegate's answer. invokeBinding's wire call ends
-/// sooner: the built-in kinds carry one value each way per call, so they
+/// sooner: the built-in kinds take one input value per call, so they
 /// refuse its second frame before anything is sent (choice 74).
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]

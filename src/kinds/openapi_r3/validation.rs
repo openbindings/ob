@@ -154,7 +154,6 @@ fn profile_refusal(refusal: &openbindings_openapi::Refusal) -> Option<Uncallable
                 | "header-parameter-unusable"
                 | "literal-unicode-path-unimplemented"
                 | "operation-description-unavailable"
-                | "operation-responses-absent"
                 | "parameter-declaration-unusable"
                 | "parameter-list-unusable"
                 | "parameter-name-unusable"
