@@ -506,6 +506,74 @@ fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
     );
 }
 
+/// That nothing was sent is said only where it is known. A kind that reports
+/// what it sends and reported nothing shows it. One that does not report leaves
+/// it open, and an output value shows the contrary whatever was reported. The
+/// words, the exit status, the report and the advice all follow from that.
+#[test]
+fn nothing_was_sent_is_said_only_where_it_is_known() {
+    let d = Dir::new();
+    let (echo, reporting) = ("fixture.echo", kinds::REPORTING_KIND);
+    const NOTHING: &str = "nothing was sent";
+    const MAY: &str = "the call may have taken effect";
+    let cases = [
+        // How it ends, whether the kind reports, the status, the words.
+        ("expire-before-dispatch", reporting, 2, NOTHING),
+        ("expire-before-dispatch", echo, 1, MAY),
+        ("expire-complete", reporting, 1, MAY),
+        ("cancelled", reporting, 2, NOTHING),
+        ("cancelled", echo, 1, MAY),
+        ("fail", reporting, 2, NOTHING),
+        ("fail", echo, 1, MAY),
+        // A refusal asserts that there was no effect, whoever makes it.
+        ("refused-before-sending", echo, 3, "refused the call"),
+        ("output-then-expire", reporting, 1, MAY),
+        ("output-then-expire", echo, 1, MAY),
+        ("output-then-fail", reporting, 1, MAY),
+        #[cfg(unix)]
+        ("interrupt-before-dispatch", reporting, 130, NOTHING),
+        #[cfg(unix)]
+        ("interrupt-before-dispatch", echo, 130, MAY),
+        #[cfg(unix)]
+        ("output-then-interrupt", reporting, 130, MAY),
+    ];
+    for (mode, kind, status, words) in cases {
+        d.echo(mode, kind, "");
+        let run = d.run(
+            &["invoke", "echo", "echo", "-Fjson", "--timeout", "60s"],
+            "",
+        );
+        let at = format!("{mode} {kind}: {}", run.err);
+        assert_eq!(run.code, status, "{at}");
+        let report: serde_json::Value =
+            serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+        let message = report["message"].as_str().unwrap();
+        assert!(message.contains(words), "{at}");
+        assert_eq!(message.contains(NOTHING), words == NOTHING, "{at}");
+        assert_eq!(report["mayHaveTakenEffect"], words == MAY, "{at}");
+        let again = ["run the command again", "retry when the provider is ready"];
+        if words != NOTHING {
+            assert!(!again.iter().any(|it| run.err.contains(it)), "{at}");
+        } else if status == 130 || mode == "cancelled" {
+            assert!(again.iter().any(|it| run.err.contains(it)), "{at}");
+        }
+        let phase = &report["diagnostic"]["phase"];
+        match mode {
+            "expire-before-dispatch" if kind == echo => assert_eq!(phase, "after-dispatch", "{at}"),
+            "expire-before-dispatch" => assert_eq!(phase, "call-preparation", "{at}"),
+            _ => (),
+        }
+    }
+    // Input that ob cannot read ends a call that is open. One value waits at a
+    // time, so the kind has the call by the time ob reads the third.
+    for (kind, status, words) in [(reporting, 2, NOTHING), (echo, 1, "may have taken effect")] {
+        d.echo("take-and-wait", kind, "");
+        let ended = d.run(&["invoke", "echo", "echo", "--input", "-"], "1 2 3 {x");
+        assert_eq!(ended.code, status, "{kind}: {}", ended.err);
+        assert!(ended.err.contains(words), "{kind}: {}", ended.err);
+    }
+}
+
 /// A delegate call ends before any frame came back. What the kind carrying
 /// it reports decides what ob says: only a refusal or a request for context
 /// states that the call had no effect. A connection lost after the request
@@ -1217,7 +1285,7 @@ fn interruption_wins_before_publication_in_the_same_poll() {
         #[cfg(unix)]
         ("interrupt-output", 130, true),
     ] {
-        d.echo(mode, "fixture.echo", "");
+        d.echo(mode, kinds::REPORTING_KIND, "");
         let preflight = mode == "expire-preflight";
         let flag = if preflight { "--preflight" } else { "--frames" };
         let run = d.run(
@@ -1403,7 +1471,7 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         closed.out,
         "{\"kind\":\"input_closed\",\"binding\":\"b\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
-    d.echo("wait-before-dispatch", "fixture.echo", "");
+    d.echo("wait-before-dispatch", kinds::REPORTING_KIND, "");
     // The input reader encounters malformed JSON before a request can leave.
     let invalid_stream = d.run(
         &["invoke", "echo", "echo", "--input", "-", "--frames"],
@@ -2088,7 +2156,7 @@ fn a_schema_without_a_verdict_does_not_affect_delivery() {
     let exact = r#"[9007199254740993123456789,1.23000e+34,"\ud800","\n"]"#;
     d.run(&[&args[..], &["--input", "-"]].concat(), exact)
         .exact(0, &format!("{exact}\n"), "using binding b\n");
-    d.echo("cancelled", "fixture.echo", "");
+    d.echo("cancelled", kinds::REPORTING_KIND, "");
     let cancelled = d.run(&args, "");
     assert_eq!(cancelled.code, 2);
     assert!(cancelled.err.contains("nothing was sent"));
@@ -2904,7 +2972,7 @@ fn the_first_streamed_value_is_parsed_before_the_call_opens() {
     );
     d.echo(
         "wait-before-dispatch",
-        "fixture.echo",
+        kinds::REPORTING_KIND,
         r#""input":{"type":"integer"}"#,
     );
     let later = echo(&["--input", "-"], &format!("{spaces}1 {{x"));
@@ -4115,7 +4183,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
 #[test]
 fn a_timeout_reported_by_the_provider_offers_the_other_binding() {
     let d = Dir::new();
-    fs::write(d.path("two"), r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"}},"bindings":{"first":{"operation":"echo","source":"api","data":"attempt-timeout"},"second":{"operation":"echo","source":"api"}}}"#).unwrap();
+    fs::write(d.path("two"), r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.reporting"}},"bindings":{"first":{"operation":"echo","source":"api","data":"attempt-timeout"},"second":{"operation":"echo","source":"api"}}}"#).unwrap();
     let result = d.run(
         &["invoke", "two", "echo", "--binding", "first", "-Fjson"],
         "",

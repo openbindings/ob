@@ -201,6 +201,8 @@ impl Observation {
                 let adapter = route.clone();
                 Box::pin(async move { Some(adapter.unreachable(op).await?.cause()) })
             }));
+        // The built-in kind that carries the calls to the delegate reports them.
+        provider = provider.marked_reporting();
         if let Some(rank) = rank(Role::Pull) {
             provider = provider.with_pull_rank(adapter(), rank);
         }

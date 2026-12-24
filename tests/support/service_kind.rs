@@ -22,6 +22,8 @@ use crate::task_fixture::{self, KIND, RECORDED_KIND};
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 pub(super) const REJECTION_KIND: &str = "fixture.rejection";
+/// fixture.echo, but ob is told that it reports what it sends.
+pub(super) const REPORTING_KIND: &str = "fixture.reporting";
 /// The Tasks HTTP source has a built-in invoker. Its MCP source has none.
 /// fixture.delegate is invoked through delegate d_91c2, a registration an
 /// earlier ob wrote and this ob's delegate add refuses (choice 74). It
@@ -39,6 +41,7 @@ pub(super) fn registry() -> Registry {
         "fixture.delegate",
         "fixture.located",
         REJECTION_KIND,
+        REPORTING_KIND,
     ] {
         let origin = if kind == "fixture.delegate" {
             "d_91c2"
@@ -67,6 +70,9 @@ pub(super) fn registry() -> Registry {
                 .with_choices(&["security", "server"])
                 .with_login_choice("security")
                 .with_choice_display(|_, value| Some(value.to_owned()));
+        }
+        if kind == REPORTING_KIND {
+            provider = provider.marked_reporting();
         }
         if kind == "fixture.located" {
             provider = provider.with_destination("its host as the context member host", "/host");
@@ -125,6 +131,7 @@ pub(super) fn registry() -> Registry {
         registry.register(
             Provider::new("test.remote@1", "d_0001", delegate.clone())
                 .with_invoker(delegate, 0)
+                .marked_reporting()
                 .with_carrier(Rc::new(move |error| carrier.carried(error))),
         );
     }
@@ -364,6 +371,32 @@ impl BindingInvoker for Fixture {
                     }
                 }
                 "wait-before-dispatch" => std::future::pending::<()>().await,
+                "take-and-wait" => {
+                    while io.next().await.is_some() {}
+                    std::future::pending::<()>().await;
+                }
+                #[cfg(unix)]
+                "interrupt-before-dispatch" => {
+                    // SAFETY: only the isolated fixture process receives this signal.
+                    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+                    std::future::pending::<()>().await;
+                }
+                // An output value of a request that was not reported, and once ob
+                // has taken it, the deadline passes, a signal comes or the call fails.
+                "output-then-expire" | "output-then-interrupt" | "output-then-fail" => {
+                    io.send(output("1")).await?;
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    match mode.as_str() {
+                        "output-then-expire" => crate::service::expire_invocation(),
+                        "output-then-fail" => return Err(InvocationError::execution_failed()),
+                        // SAFETY: only the isolated fixture process receives this signal.
+                        #[cfg(unix)]
+                        _ => assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0),
+                        #[cfg(not(unix))]
+                        _ => unreachable!("a mode of Unix"),
+                    }
+                    std::future::pending::<()>().await;
+                }
                 "wait" => {
                     dispatch();
                     std::future::pending::<()>().await
@@ -500,6 +533,7 @@ impl BindingInvoker for Fixture {
                         std::time::Duration::from_secs(1),
                     ));
                     self.record(vec![attempt]);
+                    dispatch_of(true)(true);
                     return Err(InvocationError::cancelled());
                 }
                 "answered" => {
@@ -678,12 +712,15 @@ fn dispatch() {
 
 /// A request on its way, until the result is given what became of it.
 fn dispatch_open() -> impl FnOnce(bool) {
+    dispatch_of(false)
+}
+fn dispatch_of(safe: bool) -> impl FnOnce(bool) {
     let request = crate::kinds::MaskedRequest {
         full: "POST /".into(),
         preview: None,
         without_query: None,
     };
-    crate::kinds::dispatch_started("https://service.test", &request, false, None, || true)
+    crate::kinds::dispatch_started("https://service.test", &request, safe, None, || true)
 }
 
 /// A binding whose data is `secured:<alternatives>[@<origin>]` or

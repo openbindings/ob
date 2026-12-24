@@ -101,7 +101,7 @@ Exit status:
        published at the origin given
   2    nothing sent: bad arguments, an unreadable document or input,
        no usable binding, a service the binding could not reach, or a
-       deadline or binding that cancelled the call before dispatch
+       call that ended while ob knew that nothing was sent
   3    refused: the document failed a check, a
        binding choice or approval is needed, or the binding refused
        the call or needs context

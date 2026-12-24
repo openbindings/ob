@@ -457,6 +457,7 @@ pub struct Provider {
     credential_aliases: bool,
     local_preflight: bool,
     own_errors: bool,
+    reports_sends: bool,
 }
 
 pub trait ProviderError {
@@ -605,6 +606,7 @@ impl Provider {
             credential_aliases: false,
             local_preflight: false,
             own_errors: false,
+            reports_sends: false,
         }
     }
 
@@ -718,6 +720,17 @@ impl Provider {
 
     pub fn preflight_sends_nothing(&self) -> bool {
         self.origin == "built-in" && self.local_preflight
+    }
+
+    /// Mark a provider that reports each request before it is sent
+    /// ([super::dispatch_started]) and each program before it starts
+    /// ([super::program_starting]), or hands its calls to one that does. Where
+    /// such a one reported nothing, ob says that nothing was sent. Of any
+    /// other, ob says that the call may have taken effect.
+    #[must_use]
+    pub fn marked_reporting(mut self) -> Self {
+        self.reports_sends = true;
+        self
     }
 
     /// Mark built-in support whose calls end only in errors of the kind's
@@ -1510,7 +1523,14 @@ impl BindingInvoker for Provider {
         c: CancellationToken,
     ) -> Self::Invoke<'_> {
         match &self.invoke {
-            Some((_, invoke)) => invoke((r, io), c),
+            Some((_, invoke)) if self.reports_sends => invoke((r, io), c),
+            Some((_, invoke)) => {
+                let call = invoke((r, io), c);
+                Box::pin(async move {
+                    super::exchange::unreported_attempt();
+                    call.await
+                })
+            }
             None => Box::pin(async { Err(InvocationError::refused()) }),
         }
     }

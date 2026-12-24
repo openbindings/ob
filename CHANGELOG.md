@@ -741,6 +741,10 @@ and is not kept.
 
 ### Fixed
 
+- `ob invoke` says that nothing was sent only when it knows. A call that gave an
+  output value, or whose kind does not tell `ob` what it sends, may have taken
+  effect. `ob` then says so, and does not advise to run it again. The OpenAPI and
+  Usage kinds tell `ob` of each request and program before it goes out.
 - In OpenAPI 3.2, an empty line in an NDJSON response is skipped instead of
   ending the call, and `failure` gets the events of an error's event stream as
   one array.

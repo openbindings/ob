@@ -275,13 +275,7 @@ pub(super) fn run(
                     // The signal's own status (129, 130, 131, 143), as shells expect, whether or not
                     // a request left; the message says which.
                     let signal = match status { 129 => "SIGHUP", 131 => "SIGQUIT", 143 => "SIGTERM", _ => "SIGINT" };
-                    let effect = if deadline.dispatches.may_have_taken_effect() {
-                        TAKEN_EFFECT
-                    } else if deadline.dispatches.any() {
-                        NO_CHANGE
-                    } else {
-                        deadline.nothing_sent()
-                    };
+                    let (_, effect) = deadline.effect();
                     let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled by {signal}{effect}"));
                     if !deadline.dispatches.any() {
                         let again = match deadline.runs.get() {
@@ -802,12 +796,8 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     }
     let (status, effect) = if opts.preflight {
         (4, "")
-    } else if !deadline.dispatches.any() {
-        (2, deadline.nothing_sent())
-    } else if deadline.dispatches.may_have_taken_effect() {
-        (1, TAKEN_EFFECT)
     } else {
-        (1, NO_CHANGE)
+        deadline.effect()
     };
     let mut error = Error::new(
         status,
@@ -828,15 +818,8 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     error
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
-    let unsent = !deadline.dispatches.any();
-    let (status, effect) = if unsent {
-        (2, "; nothing was sent")
-    } else if deadline.dispatches.may_have_taken_effect() {
-        (1, TAKEN_EFFECT)
-    } else {
-        (1, NO_CHANGE)
-    };
-    let hint = if unsent {
+    let (status, effect) = deadline.effect();
+    let hint = if !deadline.dispatches.any() {
         "the context store is busy. Run again when it is free, or give --timeout a longer deadline"
     } else {
         "the context store is busy. A longer --timeout gives ob more time to get the lock"
@@ -1135,6 +1118,18 @@ impl Deadline {
             diagnostic.insert("phase".into(), phase.into());
             diagnostic.insert("limit".into(), "caller-deadline".into());
             diagnostic.insert("limitSeconds".into(), duration.as_secs_f64().into());
+        }
+    }
+
+    /// What an end that the call did not reach by itself says of its effect, and
+    /// its status: 2 only where ob knows that nothing was sent.
+    fn effect(&self) -> (u8, &'static str) {
+        if self.dispatches.may_have_taken_effect() {
+            (1, TAKEN_EFFECT)
+        } else if self.dispatches.any() {
+            (1, NO_CHANGE)
+        } else {
+            (2, self.nothing_sent())
         }
     }
 
@@ -1721,6 +1716,10 @@ async fn execute(
                 // A challenge is the binding's, unless the kind carrying the
                 // call to a delegate raised it, which no answer reaches.
                 let carrier = call.provider.carrier(&error);
+                // The interface has both codes assert that there was no effect.
+                if matches!(error.code(), "CONTEXT_REQUIRED" | "ERR_REFUSED") {
+                    call.deadline.dispatches.ended_without_effect();
+                }
                 let mut challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some((retry, original)) = held.renewed.take()
                     && retry_refused(
@@ -4639,6 +4638,7 @@ fn terminal(
         _ if let Some(answered) = &answered => (1, text::visible(answered).into_owned()),
         _ if explanation.is_some_and(|e| e.unreached) => {
             // This attempt sent nothing, so any request counted is an earlier attempt's.
+            call.deadline.dispatches.never_left();
             let retried = carrier.is_none() && call.deadline.dispatches.any();
             (2, format!("{b} {}", unreached(retried)))
         }
@@ -4647,14 +4647,17 @@ fn terminal(
         "ERR_CANCELLED" => provider_cancelled(&b, preflight, call.deadline.dispatches.any()),
         "CONTEXT_REQUIRED" => (3, format!("{b} requires context")),
         _ if preflight => (4, format!("{b} could not answer preflight")),
+        _ if opened && !call.deadline.dispatches.any() => {
+            let effect = call.deadline.nothing_sent();
+            (2, format!("{b} did not complete{effect}"))
+        }
         _ => (1, format!("{b} did not complete")),
     };
     // A call that could not reach a delegate, for want of context ob never
     // sends one, says so in its own sentence, whatever its code.
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
-    let may_have_taken_effect = status == 1
-        && opened
-        && (!call.deadline.dispatches.any() || call.deadline.dispatches.may_have_taken_effect());
+    let may_have_taken_effect =
+        status == 1 && opened && call.deadline.dispatches.may_have_taken_effect();
     let sentence = if may_have_taken_effect && answered.is_none() {
         sentence + TAKEN_EFFECT
     } else {
@@ -4781,16 +4784,19 @@ fn provider_cancelled(binding: &str, preflight: bool, dispatched: bool) -> (u8, 
     )
 }
 
-fn closed_call(binding: &str, effect: &str) -> Error {
+fn closed_call(binding: &str, (status, effect): (u8, &str)) -> Error {
     Error::new(
-        1,
+        status,
         "ERR_TRANSPORT_CLOSED",
         format!(
             "the call through {} ended without a terminal frame{effect}",
             text::visible(binding)
         ),
     )
-    .hint("check the service for the result before retrying")
+    .hint(match status {
+        2 => "retry when the provider is ready",
+        _ => "check the service for the result before retrying",
+    })
 }
 
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
@@ -4837,7 +4843,8 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                         error.message.push_str(&format!("; ob cancelled the call{effect}"));
                     } else {
                         error.status = 2;
-                        error.message.push_str("; ob cancelled the call; nothing was sent");
+                        let effect = advice.call.deadline.nothing_sent();
+                        error.message.push_str(&format!("; ob cancelled the call{effect}"));
                     }
                     error
                 })?;
@@ -4855,6 +4862,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 advice.call.deadline.checkpoint().await;
                 outputs += 1;
                 advice.call.deadline.emitted.set(true);
+                advice.call.deadline.dispatches.output_arrived();
                 let line = if frames {
                     format!("{{\"kind\":\"output\"{},\"value\":{value}}}\n", binding())
                 } else {
@@ -4889,13 +4897,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 return Ok((Some(e), outputs));
             }
             _ => {
-                let effect = if advice.call.deadline.dispatches.any()
-                    && !advice.call.deadline.dispatches.may_have_taken_effect()
-                {
-                    ""
-                } else {
-                    TAKEN_EFFECT
-                };
+                let effect = advice.call.deadline.effect();
                 return Err(closed_call(advice.call.binding.key(), effect));
             }
         }
@@ -5264,7 +5266,7 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn a_closed_or_cancelled_provider_identifies_the_binding_and_recovery() {
-    let closed = closed_call("my.binding", TAKEN_EFFECT);
+    let closed = closed_call("my.binding", (1, TAKEN_EFFECT));
     assert_eq!(closed.code, "ERR_TRANSPORT_CLOSED");
     assert!(
         closed

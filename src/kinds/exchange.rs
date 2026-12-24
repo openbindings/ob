@@ -25,7 +25,10 @@ tokio::task_local! {
 /// The client's words for a response that the adapter itself stopped reading.
 pub(super) const OBSERVATION_STOPPED: &str = "response observation stopped";
 
-/// Requests handed to the transport for the operation, across attempts.
+/// What ob knows of what the operation's attempts sent. Nothing was sent only
+/// where that is shown: no kind was given the call, or the one that has it
+/// reports what it sends and reported nothing. A call given to any other kind
+/// counts as sent, and as one that may have taken effect.
 #[derive(Default)]
 pub struct Dispatches(Rc<DispatchState>);
 
@@ -125,6 +128,8 @@ struct DispatchState {
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
     in_flight: RefCell<Option<PendingDispatch>>,
+    /// The attempt counted last is with a kind that does not report.
+    unreported: Cell<bool>,
     /// Whether anyone takes a notice, and whether the call has given its one.
     listening: Cell<bool>,
     told: Cell<bool>,
@@ -139,6 +144,13 @@ struct PendingDispatch {
 }
 
 impl DispatchState {
+    /// Something that may have an effect was sent, or may have been.
+    fn sent(&self) {
+        self.count.set(self.count.get() + 1);
+        self.effects.set(self.effects.get() + 1);
+        self.last_may_have_taken_effect.set(true);
+    }
+
     fn unsent(&self) {
         self.count.set(self.count.get() - 1);
         if self.last_may_have_taken_effect.replace(false) {
@@ -148,8 +160,32 @@ impl DispatchState {
 }
 
 impl Dispatches {
+    /// Whether anything was sent, or may have been.
     pub fn any(&self) -> bool {
         self.0.count.get() != 0
+    }
+
+    /// An output value arrived, so something was sent whatever was reported.
+    pub fn output_arrived(&self) {
+        self.0.unreported.set(false);
+        if !self.any() {
+            self.0.sent();
+        }
+    }
+
+    /// The attempt ended with a code that asserts that it had no effect. Of one
+    /// that the kind reported, the kind says that itself.
+    pub fn ended_without_effect(&self) {
+        if self.0.unreported.replace(false) {
+            self.rejected_last();
+        }
+    }
+
+    /// The kind says after all that its attempt sent nothing.
+    pub fn never_left(&self) {
+        if self.0.unreported.replace(false) {
+            self.0.unsent();
+        }
     }
 
     pub fn may_have_taken_effect(&self) -> bool {
@@ -276,14 +312,20 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
     }
 }
 
+/// Record that a kind which does not report what it sends has the call.
+pub(super) fn unreported_attempt() {
+    let _ = DISPATCHES.try_with(|state| {
+        state.sent();
+        state.unreported.set(true);
+    });
+}
+
 /// Record that a program is about to start, which may have an effect whatever
 /// it does. The returned function takes that back when it did not start.
 pub fn program_starting() -> impl FnOnce() {
     let state = DISPATCHES.try_with(Rc::clone).ok();
     if let Some(state) = &state {
-        state.count.set(state.count.get() + 1);
-        state.effects.set(state.effects.get() + 1);
-        state.last_may_have_taken_effect.set(true);
+        state.sent();
     }
     move || {
         if let Some(state) = state {
@@ -1414,6 +1456,45 @@ mod tests {
                 assert!(dispatches.may_have_taken_effect());
             })
             .await;
+    }
+
+    /// Only what is shown is said: a kind that does not report may have sent
+    /// something, until the attempt's end rules an effect or a request out.
+    #[tokio::test]
+    async fn an_attempt_that_nobody_reports_is_never_said_to_have_sent_nothing() {
+        let dispatches = Dispatches::default();
+        let known = || {
+            let of = &dispatches;
+            (of.any(), of.may_have_taken_effect(), of.0.unreported.get())
+        };
+        let attempt = || dispatches.observe(async { unreported_attempt() });
+        assert_eq!(known(), (false, false, false));
+        attempt().await;
+        assert_eq!(known(), (true, true, true));
+        dispatches.never_left();
+        assert_eq!(known(), (false, false, false));
+        attempt().await;
+        dispatches.ended_without_effect();
+        assert_eq!(known(), (true, false, false));
+        // The next attempt is judged by itself, and the earlier one stays.
+        attempt().await;
+        assert_eq!(known(), (true, true, true));
+        dispatches.never_left();
+        assert_eq!(known(), (true, false, false));
+        // What a kind reported is not for these to take back.
+        let finish = dispatches.observe(async { program_starting() }).await;
+        drop(finish);
+        dispatches.ended_without_effect();
+        dispatches.never_left();
+        assert_eq!(known(), (true, true, false));
+
+        let dispatches = Dispatches::default();
+        dispatches.output_arrived();
+        assert!(dispatches.any() && dispatches.may_have_taken_effect());
+        // One value or several, it is one call.
+        dispatches.output_arrived();
+        dispatches.rejected_last();
+        assert!(!dispatches.may_have_taken_effect());
     }
 
     #[tokio::test]

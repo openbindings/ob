@@ -525,6 +525,7 @@ pub fn operation_lookup(
     lookup
 }
 
+/// `transport` tells of each request before it is sent ([super::dispatch_started]).
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
@@ -569,6 +570,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
             .marked_own_errors()
+            .marked_reporting()
             .with_input_credentials(keys::protect)
             .with_elected_formats(elected_request_media, "media")
             .with_used_input(Rc::new(|binding| {
