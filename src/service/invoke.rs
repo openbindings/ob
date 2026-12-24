@@ -503,9 +503,12 @@ async fn call(
         };
         let initial = call.context(stored, &mut context).await?;
         let inputs = context.inputs;
-        let result = execute(&call, &registry, &invoker, inputs, initial, control).await;
-        if result.as_ref().is_err_and(|e| e.code == "CONTEXT_REQUIRED") {
+        let mut result = execute(&call, &registry, &invoker, inputs, initial, control).await;
+        if let Err(error) = &mut result
+            && error.code == "CONTEXT_REQUIRED"
+        {
             call.warn_on_copy();
+            error.details.extend(call.registered_from());
         }
         return result;
     }
@@ -1245,7 +1248,7 @@ impl<'a> StartingContext<'a> {
     async fn supplied(&mut self, arg: &str) -> Result<&Context> {
         if self.supplied.is_none() {
             let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
-            self.supplied = Some(context::supplied(arg, "--context").await?);
+            self.supplied = Some(context::supplied(arg, "--context", self.opts.exact).await?);
         }
         Ok(self.supplied.as_ref().expect("context was read"))
     }
@@ -1478,6 +1481,7 @@ async fn select<'a, 'ctx: 'a>(
         asked: Default::default(),
         looked_elsewhere: Default::default(),
         copy_of: Default::default(),
+        origin_said: Cell::default(),
     })
 }
 
@@ -2495,6 +2499,7 @@ struct Call<'a> {
     /// another document ([Call::moved]).
     looked_elsewhere: Cell<bool>,
     copy_of: Cell<Option<String>>,
+    origin_said: Cell<bool>,
 }
 /// The most times ob asks a person for context in one call. A service that
 /// rejects every answer would otherwise be asked, and sent a request,
@@ -2871,6 +2876,9 @@ impl Call<'_> {
         );
         let moved = {
             let _asking = self.deadline.hold();
+            if let Some(from) = self.registered_from() {
+                writeln!(crate::output::stderr(), "{from}")?;
+            }
             prompt::confirm(
                 &question,
                 false,
@@ -3652,6 +3660,13 @@ impl Call<'_> {
         Ok(Some(next))
     }
 
+    /// Where the registered application that is called came from, once in a
+    /// call: with its first question, or with the end that names what is missing.
+    fn registered_from(&self) -> Option<String> {
+        let said = self.origin_said.replace(true);
+        (!said).then(|| applications::registered_from(self.opts.exact))?
+    }
+
     fn warn_on_copy(&self) {
         if self.stored.get().is_none()
             && let Some(original) = self.copy_of.take()
@@ -3789,6 +3804,9 @@ impl Call<'_> {
                 text::visible(&reason)
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs {need}")?,
+        }
+        if let Some(from) = self.registered_from() {
+            writeln!(crate::output::stderr(), "  {from}")?;
         }
         for detail in choice.iter().chain(&rejected) {
             writeln!(crate::output::stderr(), "  {detail}")?;

@@ -6,17 +6,25 @@
 //! more than the document.
 use super::{
     Registration, Store, Unreadable, argument, bundled,
-    commands::leads,
+    commands::{leads, registered},
     exactly,
     exposure::{Address, Exposure as Exposed},
-    names,
+    key_of, names,
     paths::{self, Path},
     store::Facts,
 };
-use crate::{commands, document_limits, installed_kinds, syntax::Usage, text};
+use crate::{
+    commands, document_limits, installed_kinds,
+    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider},
+    programs,
+    service::store as contexts,
+    syntax::Usage,
+    text,
+};
 use clap::Command;
 use ob_expose::{Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
+use openbindings_invocation::{BindingRequest, CancellationToken};
 use std::ffi::OsString;
 
 /// What ob's words are, once those of an application are read.
@@ -61,7 +69,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     }
     let own = root.find_subcommand("invoke").expect("invoke command");
     let (options, mut named) = given.split_at(own_options(own, &given));
-    // ob help <path> is ob <path> --help, as it is for ob's own commands.
+    // ob help <command> is ob <command> --help, as it is for ob's own.
     let known = |word: &String| root.find_subcommand(word).is_some();
     let mut help = false;
     if let [first, rest @ ..] = named
@@ -161,12 +169,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     &format!("ob {path}"),
                 ))
             } else {
-                let after = if help {
-                    &["--help".to_owned()][..]
-                } else {
-                    after
-                };
-                command(facts, exposed, own, after).map(|asked| (asked, facts))
+                command(facts, exposed, own, after, help).map(|asked| (asked, facts))
             }
         }
     };
@@ -335,35 +338,47 @@ fn conformant(registration: &Registration) -> Option<ConformantDocument> {
 
 /// The exact key of an operation of a document, and why ob cannot call it if
 /// it cannot.
-pub(super) fn operation(bytes: &[u8], wanted: &str) -> Option<(String, Option<String>)> {
+pub(super) fn operation(
+    registration: &Registration,
+    bytes: &[u8],
+    wanted: &str,
+) -> Option<(String, Option<String>)> {
     let document = document_limits::validate(bytes).ok()?.conformant()?;
     let key = document.operation_identified_by(wanted)?.key().to_owned();
-    let supported = Supported::new();
+    let supported = Supported::new(registration);
     let command = ob_expose::Command::new(
         &document,
         &key,
         &document_limits::preparation(),
-        |binding| supported.reason(binding),
+        |binding| supported.binding(binding),
     )?;
     Some((key, command.entry.unavailable))
 }
 
-/// Reads the words after an accepted path.
+/// Reads the words after an accepted path. `help` is for `ob help <path>`: no
+/// word of it, which could also be a command's name, says that it asks.
 fn command(
     facts: &Facts,
     exposed: &Exposed<Path>,
     invoke: &Command,
     words: &[String],
+    help: bool,
 ) -> Result<Asked, Usage> {
-    let name = &facts.registration.name;
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
+    // After -- a word names a command, whatever it starts with.
+    let (named, words) = match words {
+        [first, rest @ ..] if key.is_none() && first == "--" => (true, rest),
+        _ => (false, words),
+    };
     let Some(document) = conformant(&facts.registration) else {
         // ob invoke reads the same document, and says what is wrong with it.
         return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
     };
-    let supported = Supported::new();
-    let callable = |binding: &Binding| supported.reason(binding);
+    let supported = Supported::new(&facts.registration);
+    // A call asks no more than this: ob invoke has more to go by, such as a
+    // context that names the program, and says or asks what is missing.
+    let callable = |binding: &Binding| supported.kind(&binding.source().kind()).map(drop);
     let limits = document_limits::preparation();
     let refused = |message: String, hint: String| Usage {
         message: text::visible(&message).into_owned(),
@@ -382,17 +397,23 @@ fn command(
         };
         (command, path.to_string(), words)
     } else {
-        let help = format!("ob {path} --help lists the commands");
+        let lists = format!("ob {path} --help lists the commands");
         let exposure = Exposure::new(&document, limits, callable);
         match words.first().map(String::as_str) {
-            None => return Err(refused(format!("ob {path} needs a command"), help)),
-            Some("--help" | "-h") => {
+            word if (word.is_none() && help)
+                || (matches!(word, Some("--help" | "-h")) && !named) =>
+            {
+                let exposure = Exposure::new(&document, limits, |b| supported.binding(b));
                 return Ok(Asked::Page(listing(facts, path, invoke, &exposure)));
             }
-            Some(word) if word.starts_with('-') && word.len() > 1 => {
+            None => return Err(refused(format!("ob {path} needs a command"), lists)),
+            Some(word) if !named && like_an_option(word) => {
                 let message = format!("ob {path} takes no option before the command");
                 let hint = match own(word) {
                     Some(option) => first_of_all(&option),
+                    None if exposure.command(word).is_some() => {
+                        format!("{word} is also a command: ob {path} {}", typed(word))
+                    }
                     None => format!("a command's own options follow it: ob {path} <command> ..."),
                 };
                 return Err(refused(message, hint));
@@ -401,24 +422,28 @@ fn command(
                 let Some(command) = exposure.command(word) else {
                     let refusal = exposure.read(words).err();
                     let refusal = refusal.map_or(String::new(), |refusal| refusal.to_string());
-                    return Err(refused(format!("ob {path}: {refusal}"), help));
+                    return Err(refused(format!("ob {path}: {refusal}"), lists));
                 };
-                (
-                    command,
-                    format!("{path} {}", text::shell(word)),
-                    &words[1..],
-                )
+                (command, format!("{path} {}", typed(word)), &words[1..])
             }
         }
     };
     let key = command.entry.key.clone();
-    match command.read(words) {
+    let read = if help {
+        Ok(Read::Help(key.clone()))
+    } else {
+        command.read(words)
+    };
+    match read {
         Ok(Read::Help(_)) => {
             let shown = match exposed.operation {
                 Some(_) => shown,
-                None => format!("{path} {}", text::shell(&command.entry.name)),
+                None => format!("{path} {}", typed(&command.entry.name)),
             };
-            Ok(Asked::Page(page(name, &shown, &command)))
+            let command =
+                ob_expose::Command::new(&document, &key, &limits, |b| supported.binding(b))
+                    .unwrap_or(command);
+            Ok(Asked::Page(page(&facts.registration, &shown, &command)))
         }
         Ok(Read::Call(key, input)) => {
             let inputs = match input {
@@ -444,30 +469,75 @@ fn command(
     }
 }
 
-/// What ob can say of a binding without asking anything outside itself.
-struct Supported {
+/// What ob can say of a binding without starting or asking anything.
+struct Supported<'a> {
+    registration: &'a Registration,
     builtins: crate::kinds::Registry,
-    /// A registered delegate may support other kinds, and only a call asks it.
+    /// A delegate that takes calls may support any kind, and only a call asks
+    /// it.
     delegates: bool,
 }
-impl Supported {
-    fn new() -> Self {
-        let delegates = crate::install::store::Store::read()
-            .and_then(|store| store.scan(&mut Vec::new()))
-            .map_or(true, |delegates| !delegates.is_empty());
+impl<'a> Supported<'a> {
+    fn new(registration: &'a Registration) -> Self {
         Self {
+            registration,
             builtins: installed_kinds::builtins(),
-            delegates,
+            delegates: crate::install::resolve::may_invoke(),
         }
     }
-    fn reason(&self, binding: &Binding) -> Result<(), String> {
-        let source = binding.source();
-        let kind = source.kind();
-        if self.delegates || self.builtins.for_invoke(&kind).is_some() {
+    /// ob's own support for a kind. None where a delegate may have it instead.
+    fn kind(&self, kind: &str) -> Result<Option<&Provider>, String> {
+        if self.delegates {
+            return Ok(None);
+        }
+        let provider = self.builtins.for_invoke(kind);
+        let none = || format!("this ob does not support the kind {kind}");
+        provider.map(Some).ok_or_else(none)
+    }
+    /// The same, and what the kind says of the binding itself. Context can
+    /// change some of what it says, and that is no reason here.
+    fn binding(&self, binding: &Binding) -> Result<(), String> {
+        let Some(provider) = self.kind(&binding.source().kind())? else {
+            return Ok(());
+        };
+        let check = provider.check_invocation_binding(binding.document(), binding.key(), None);
+        match check {
+            InvocationBindingCheck::Checked(BindingCheck::Problem(problem)) => {
+                Err(problem.message().to_owned())
+            }
+            InvocationBindingCheck::Checked(BindingCheck::Uncallable(why))
+            | InvocationBindingCheck::Refused(why) => Err(match &why.problem {
+                Some(problem) => problem.message().to_owned(),
+                None => why.reason,
+            }),
+            InvocationBindingCheck::Checked(BindingCheck::Met | BindingCheck::NotChecked(_))
+            | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
+        }
+    }
+    /// Whether the program of a binding that runs one is there. This ob is,
+    /// and context stored for the source may name another file.
+    fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
+        let (key, source) = (key_of(&self.registration.id), binding.source());
+        if !provider.runs_programs()
+            || programs::registered(&key, &source).is_some()
+            || contexts::may_hold(&key, &source)
+        {
             return Ok(());
         }
-        Err(format!("this ob does not support the kind {kind}"))
+        let request = BindingRequest::new(binding.document().clone(), binding.key());
+        let end = CallEnd::Preflight(&request, &CancellationToken::new());
+        provider.explain(end, None).words.map_or(Ok(()), Err)
     }
+}
+
+/// Whether a word in a command's place is read as an option.
+fn like_an_option(word: &str) -> bool {
+    word.starts_with('-') && word.len() > 1
+}
+/// The name of a command as a person types it after an application's path.
+fn typed(name: &str) -> String {
+    let dashes = if like_an_option(name) { "-- " } else { "" };
+    format!("{dashes}{}", text::shell(name))
 }
 
 /// The first line of a text the document's author wrote, as one line of a
@@ -490,7 +560,8 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         format!(", which calls itself {title}")
     });
     let mut page = format!(
-        "The registered application {name}{claimed}\n\nUsage: ob [ob's options] {path} <command> [options]\n"
+        "The registered application {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} <command> [options]\n",
+        registered(&facts.registration)
     );
     let (can, cannot): (Vec<_>, Vec<_>) =
         (exposure.entries().iter()).partition(|entry| entry.unavailable.is_none());
@@ -502,7 +573,7 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         let rows = entries.into_iter().map(|entry| {
             let names: Vec<_> = std::iter::once(&entry.name)
                 .chain(entry.aliases.iter().filter(|alias| **alias != entry.name))
-                .map(|name| text::visible(name))
+                .map(|name| text::visible(&typed(name)).into_owned())
                 .collect();
             let mut said = match &entry.unavailable {
                 Some(reason) => text::visible(reason).into_owned(),
@@ -527,16 +598,17 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
     page
 }
 
-fn page(name: &str, shown: &str, command: &ob_expose::Command) -> String {
+fn page(registration: &Registration, shown: &str, command: &ob_expose::Command) -> String {
     let entry = &command.entry;
     let mut page = match line(entry.description.as_deref()) {
         described if described.is_empty() => text::visible(&entry.name).into_owned(),
         described => described,
     };
     page.push_str(&format!(
-        "\n\nUsage: ob [ob's options] {} [options]\n\nIt calls {}.\n",
+        "\n\nUsage: ob [ob's options] {} [options]\n\nIt calls {}.\n{}\n",
         text::visible(shown),
-        leads(Some(&entry.key), name)
+        leads(Some(&entry.key), &registration.name),
+        registered(registration)
     ));
     if entry.deprecated {
         page.push_str("\nIts author advises against using it.\n");

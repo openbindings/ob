@@ -1,0 +1,107 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Notes",
+  "operations": {
+    "addNote": {
+      "description": "Add a note to the notebook.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "What the note is about"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels for the note"
+          },
+          "body": {
+            "type": "string",
+            "description": "The note itself"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "string",
+        "description": "The name of the new note"
+      }
+    },
+    "findNotes": {
+      "description": "Find notes by a word of the title.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "type": "string",
+            "description": "The word"
+          }
+        },
+        "required": [
+          "word"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "sources": {
+    "cli": {
+      "kind": "local.usage-7.7.r1",
+      "data": {
+        "document": "name \"notes\"\nbin \"notes\"\ncmd \"add\" help=\"Add a note\" {\n  arg \"<title>\"\n  flag \"--tag <tag>\" var=#true help=\"A label. Repeat it for more\"\n}\ncmd \"find\" help=\"Find notes by a word of the title\" {\n  arg \"<word>\"\n  flag \"--limit <count>\" help=\"Stop after this many\"\n  flag \"--format <format>\"\n  output \"text\" default=#true\n  output \"json\" framing=\"json\"\n  select \"--format\"\n  exit_code 1 \"no title has the word\"\n  exit_code 3 \"the notebook is damaged\"\n}\n"
+      }
+    }
+  },
+  "bindings": {
+    "addNote.cli": {
+      "operation": "addNote",
+      "source": "cli",
+      "data": {
+        "command": "add",
+        "input": {
+          "args": {
+            "title": "title"
+          },
+          "flags": {
+            "tag": "tags"
+          },
+          "stdin": "body"
+        },
+        "output": "$trim($)"
+      }
+    },
+    "findNotes.cli": {
+      "operation": "findNotes",
+      "source": "cli",
+      "data": {
+        "command": "find",
+        "format": "json",
+        "input": {
+          "args": {
+            "word": "word"
+          },
+          "flags": {
+            "limit": {
+              "const": "20"
+            }
+          }
+        },
+        "failure": [
+          1
+        ]
+      }
+    }
+  }
+}

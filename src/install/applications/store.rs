@@ -12,7 +12,8 @@ use super::{
     registration::{Origin, Registration, fingerprint},
 };
 use crate::{
-    install::folder::{Folder, READ, Records, Unreadable, WRITE},
+    exit::Status,
+    install::folder::{Folder, READ, Records, Unreadable, WRITE, shown},
     obi::Problem,
     storage::RecordVersion,
 };
@@ -154,9 +155,42 @@ impl Store {
             |other: &String| other != name && matches!(self.id(other), Ok(Some(its)) if its == id);
         Ok(self.names(|_| ())?.into_iter().find(same))
     }
+    /// What ob says of a folder, a link or the like where a registration's file
+    /// belongs. ob made none of these, so it neither follows nor removes them.
+    fn misplaced(&self, name: &str) -> Option<Problem> {
+        let path = self.path(name);
+        let found = std::fs::symlink_metadata(&path).ok()?.file_type();
+        let what = if found.is_file() {
+            return None;
+        } else if found.is_symlink() {
+            "a link"
+        } else if found.is_dir() {
+            "a folder"
+        } else {
+            "something that is no file"
+        };
+        // ob lists nothing of another extension.
+        let aside = (1..)
+            .map(|count: u32| path.with_extension(format!("aside-{count}")))
+            .find(|aside| std::fs::symlink_metadata(aside).is_err())?;
+        let quoted =
+            |path: &std::path::Path| crate::text::shell(&path.to_string_lossy()).into_owned();
+        let message = format!(
+            "{what} lies at {}, where ob keeps the registration in a file",
+            shown(&path)
+        );
+        Some(
+            Problem::new(Status::Trouble, super::CODE, message).hint(format!(
+                "ob leaves it alone. mv {} {} moves it aside; then run the command again",
+                quoted(&path),
+                quoted(&aside)
+            )),
+        )
+    }
     /// The first line, without its end, and what follows it.
     fn line(&self, name: &str) -> Record<(Vec<u8>, BufReader<File>)> {
-        let file = (self.0.open(&self.path(name)).map_err(Unreadable::Exposed)?).map_err(|e| {
+        let exposed = |problem| Unreadable::Exposed(self.misplaced(name).unwrap_or(problem));
+        let file = (self.0.open(&self.path(name)).map_err(exposed)?).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 Unreadable::Missing
             } else {

@@ -417,6 +417,169 @@ fn the_application_that_comes_with_ob_answers_about_a_document() {
     }
 }
 
+/// The list of an application's commands offers what a call could do. The
+/// kind is asked, nothing starts, and a call still says it in its own way.
+#[test]
+fn a_list_of_commands_offers_what_ob_can_call() {
+    let desk = Desk::new();
+    let mut document = obi();
+    document["operations"]["archive"] = json!({});
+    document["bindings"]["archive.notes"] =
+        json!({"operation": "archive", "source": "cli", "data": {"command": "archive"}});
+    let elsewhere = USAGE.replace("bin \"notes\"", "bin \"elsewhere\"");
+    document["operations"]["find"] = json!({"input": {"type": "object", "properties": {}}});
+    document["sources"]["other"] =
+        json!({"kind": "local.usage-7.7.r1", "data": {"document": elsewhere}});
+    document["bindings"]["find.other"] =
+        json!({"operation": "find", "source": "other", "data": {"command": "wait"}});
+    desk.write("notes.obi.json", &document.to_string());
+    let registered = desk.run(&[
+        "runtime",
+        "register",
+        "mine",
+        "notes.obi.json",
+        "--at",
+        "mine",
+    ]);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let parts = || {
+        let page = desk.run(&["mine", "--help"]);
+        assert_eq!(page.code, Some(0), "{page:?}");
+        let (_, commands) = page.out.split_once("\nCommands:\n").unwrap();
+        let (can, cannot) = commands.split_once("\nCommands ob cannot call:\n").unwrap();
+        let cannot = cannot.split("\n\n").next().unwrap();
+        let names = |rows: &str| -> Vec<String> {
+            let rows = rows
+                .lines()
+                .map(|row| row.split_whitespace().next().unwrap().to_owned());
+            rows.collect()
+        };
+        (names(can), names(cannot), cannot.to_owned())
+    };
+    let (can, cannot, why) = parts();
+    assert_eq!(can, ["add-note", "wait"], "{why}");
+    assert_eq!(cannot, ["archive", "find"], "{why}");
+    assert!(
+        why.contains("archive   notes has no command archive"),
+        "{why}"
+    );
+    assert!(
+        why.contains("no program file is known for elsewhere"),
+        "{why}"
+    );
+    // A delegate for another job supports no call. One that takes calls may
+    // support any kind, and so may a registration that ob cannot read.
+    let delegates = desk.path("config/delegates");
+    fs::create_dir(&delegates).unwrap();
+    fs::set_permissions(&delegates, PermissionsExt::from_mode(0o700)).unwrap();
+    let whole = ["add-note", "archive", "find", "wait"].map(str::to_owned);
+    for (record, offered) in [
+        (r#"{"jobs":["pull"],"preferences":{}}"#, &can[..]),
+        (r#"{"jobs":["invoke"],"preferences":{}}"#, &whole[..]),
+        ("damaged", &whole[..]),
+    ] {
+        for (name, text) in [
+            ("sequence", "1"),
+            ("d_0001.obi", format!("{record}\n{EMPTY}").as_str()),
+        ] {
+            fs::write(delegates.join(name), text).unwrap();
+            let mode = PermissionsExt::from_mode(0o600);
+            fs::set_permissions(delegates.join(name), mode).unwrap();
+        }
+        let page = desk.run(&["mine", "--help"]);
+        let (_, rows) = page.out.split_once("\nCommands:\n").unwrap();
+        let rows: Vec<_> = (rows.lines().take_while(|row| !row.is_empty()))
+            .map(|row| row.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(rows, offered, "{record}: {page:?}");
+    }
+    fs::remove_dir_all(&delegates).unwrap();
+    let page = desk.run(&["mine", "find", "--help"]);
+    assert!(
+        page.out
+            .contains("\nob cannot call it: no program file is known for elsewhere\n"),
+        "{page:?}"
+    );
+    let exposed = desk.run(&["runtime", "expose", "mine", "find", "--at", "find"]);
+    assert!(
+        exposed
+            .err
+            .contains("ob cannot call \"find\": no program file is known for elsewhere"),
+        "{exposed:?}"
+    );
+
+    // The call is made all the same, with its input. Only it knows its context.
+    let file = desk.path("notes.obi.json");
+    desk.write("context", &json!({"program": file}).to_string());
+    let call = ["--context", "@context", "mine", "find", "--input", "{}"];
+    let end = desk.run(&call);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert!(end.err.contains("elsewhere did not start: "), "{end:?}");
+    assert_eq!(desk.starts(), 0);
+
+    // A file that stored context may name is not called missing.
+    let stored = desk.run(&["context", "set", "app:mine", "other", "@context"]);
+    assert_eq!(stored.code, Some(0), "{stored:?}");
+    assert_eq!(parts().0, ["add-note", "find", "wait"]);
+
+    // What comes with ob is run by this ob, which is not in the path here.
+    desk.run(&["runtime", "restore", "documents"]);
+    let page = desk.run(&["docs", "--help"]);
+    assert!(page.out.contains("\n  validate "), "{page:?}");
+    assert!(!page.out.contains("cannot call"), "{page:?}");
+    assert_eq!(desk.starts(), 0);
+}
+
+/// Whoever gives an application a key is told where that application came
+/// from, as its help tells them, and never what the address kept secret.
+#[test]
+fn a_question_for_a_key_says_where_the_application_came_from() {
+    let desk = Desk::new();
+    let api = json!({
+        "openapi": "3.1.0", "info": {"title": "Kettle", "version": "1"},
+        "servers": [{"url": "http://127.0.0.1:9"}],
+        "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}}},
+        "paths": {"/warm": {"get": {
+            "security": [{"key": []}], "responses": {"204": {"description": "Done"}}
+        }}}
+    });
+    let document = json!({
+        "openbindings": "0.2.0", "name": "Kettle", "operations": {"warm": {}},
+        "sources": {"api": {"kind": openbindings_openapi::KIND_31, "data": {"document": api}}},
+        "bindings": {"warm.http": {
+            "operation": "warm", "source": "api", "data": {"path": "/warm", "method": "get"}
+        }}
+    });
+    let url = serve(document.to_string());
+    let given = format!("{url}?token=SECRET");
+    let registered = desk.run(&["runtime", "register", "kettle", &given, "--at", "kettle"]);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let from = format!("app:kettle was registered from {url} (its query is left out)\n");
+
+    let typed = desk.terminal(
+        &["kettle", "warm"],
+        &[("not echoed):", "k-1"), ("[Y/n] ", "n")],
+    );
+    let lines = desk.run(&["kettle", "warm"]);
+    assert_eq!(lines.code, Some(3), "{lines:?}");
+    let stored = desk.terminal(
+        &["context", "set", "app:kettle", "api", "-"],
+        &[("<paste until EOF>", "{}")],
+    );
+    let list = desk.run(&["kettle", "--help"]);
+    let help = desk.run(&["kettle", "warm", "--help"]);
+    for said in [&typed.err, &lines.err, &stored.err, &list.out, &help.out] {
+        assert_eq!(said.matches(&from).count(), 1, "{said}");
+        assert!(!said.contains("SECRET"), "{said}");
+    }
+    let question = typed.err.find("not echoed):").unwrap();
+    assert!(typed.err.find(&from).unwrap() < question, "{typed:?}");
+    let report = desk.run(&["-F", "json", "kettle", "warm"]);
+    let report = report.out + &report.err;
+    assert!(report.contains(from.trim_end()), "{report}");
+    assert!(!report.contains("SECRET"), "{report}");
+}
+
 /// What a merge or a copied source says of the programs it brings.
 fn brought(what: &str, them: &str) -> String {
     format!(
@@ -526,6 +689,8 @@ fn a_copied_source_says_the_same_of_the_bindings_that_use_it() {
         let added = desk.run(&add);
         assert_eq!(added.code, Some(0), "{added:?}");
         assert!(!added.err.contains("on this computer"), "{added:?}");
+        // This kind has no pull to go on with.
+        assert!(!added.err.contains("ob source pull"), "{added:?}");
     }
 }
 
@@ -921,4 +1086,65 @@ fn validate_and_kind_know_the_kind() {
         end.out
     );
     assert_eq!(desk.starts(), 0);
+}
+
+/// docs/command-line-programs.md and the example it uses say the same thing,
+/// and the example works.
+#[test]
+fn the_documented_notebook_works() {
+    let docs = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/docs"));
+    let page = fs::read_to_string(docs.join("command-line-programs.md")).unwrap();
+    let example = |name: &str| fs::read_to_string(docs.join("examples").join(name)).unwrap();
+    let blocks = |language: &str| -> Vec<&str> {
+        let open = format!("```{language}\n");
+        let after = page.split(open.as_str()).skip(1);
+        after
+            .map(|text| text.split("```").next().unwrap())
+            .collect()
+    };
+    let document: Value = serde_json::from_str(&example("notes.obi.json")).unwrap();
+    let usage = example("notes.usage.kdl");
+    assert_eq!(document["sources"]["cli"]["data"]["document"], usage);
+    assert_eq!(blocks("kdl"), [usage]);
+    let shown: Vec<Value> = (blocks("json").iter())
+        .map(|block| serde_json::from_str(&format!("{{{block}}}")).unwrap())
+        .collect();
+    let bindings: Vec<_> = (shown.iter())
+        .flat_map(|block| block.as_object().unwrap())
+        .filter(|(key, _)| key.ends_with(".cli"))
+        .collect();
+    assert_eq!(bindings.len(), 2);
+    for (key, binding) in bindings {
+        assert_eq!(*binding, document["bindings"][key], "{key}");
+    }
+
+    let desk = Desk::new();
+    desk.write("notes.obi.json", &example("notes.obi.json"));
+    desk.write("notes", &example("notes"));
+    let checked = desk.run(&["validate", "notes.obi.json", "--kinds"]);
+    assert_eq!(checked.code, Some(0), "{checked:?}");
+    let words = |operation: &str, input: Value| {
+        let input = input.to_string();
+        let args = [
+            "invoke",
+            "notes.obi.json",
+            operation,
+            "--input",
+            &input,
+            "--preflight",
+        ];
+        let end = desk.run(&args);
+        serde_json::from_str::<Value>(&end.out).unwrap()["run"]["words"].clone()
+    };
+    assert_eq!(
+        words(
+            "addNote",
+            json!({"title": "Oil the hinge", "tags": ["home"]})
+        ),
+        json!(["add", "--tag", "home", "Oil the hinge"])
+    );
+    assert_eq!(
+        words("findNotes", json!({"word": "gate"})),
+        json!(["find", "--limit", "20", "--format", "json", "gate"])
+    );
 }

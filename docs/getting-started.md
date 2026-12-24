@@ -50,12 +50,15 @@ local.openapi-3.2.r4   check, pull, invoke    built in (preview)
 local.openapi-3.1.r3   check, pull, invoke    built in (preview)
 local.openapi-3.0.r3   check, pull, invoke    built in (preview)
 local.openapi-2.0.r3   check, pull, invoke    built in (preview)
+local.usage-7.7.r1     check, invoke          built in (preview)
 ```
 
 If `ob --version` says `unknown flag`, your shell found ob 0.1. Run the first
 `export` line again from the checkout. `ob kind` lists the kinds of source this
-build can read and call. All four are for HTTP APIs described with OpenAPI or
-Swagger, and all are previews whose names and behavior can change.
+build can read and call. The first four are for HTTP APIs described with OpenAPI
+or Swagger, which this page uses. The last is for [command-line
+programs](command-line-programs.md). All are previews whose names and behavior
+can change.
 
 ## Write a first document
 
@@ -372,6 +375,166 @@ exits 1 while anything is left to update, and `ob help pulling-sources`
 describes the rest. Replacing a changed source also removes the credentials
 stored for it, and `ob` says so. Add `--keep-context` to keep them.
 
+## Give a document its own commands
+
+`ob` can keep a document under a name, as an application, and give it commands
+of its own. This is a preview. It is still the document that you wrote: nothing
+is installed, and every call goes the same way as with `ob invoke`.
+
+### Register it
+
+```console
+$ ob runtime register tasks tasks.obi.json
+app:tasks
+registered tasks from /home/sam/ob-practice/tasks.obi.json; it calls itself "Tasks"
+$ ob invoke app:tasks listTasks
+using binding listTasks.api
+[{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"}]
+```
+
+`app:tasks` stands for the document wherever a command reads one, from any
+folder. `ob` keeps an exact copy, so a later change to `tasks.obi.json` does not
+reach it.
+
+### Expose it
+
+A registered application has no command until you give it one. `expose` puts all
+its operations below a path that you choose:
+
+```console
+$ ob runtime expose tasks --at tasks
+ob tasks
+ob tasks now leads to every operation of app:tasks
+$ ob tasks --help
+The registered application tasks, which calls itself "Tasks"
+app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+
+Usage: ob [ob's options] tasks <command> [options]
+
+Commands:
+  create-task
+  delete-task
+  get-task
+  list-tasks
+  who-am-i
+
+ob's options go first, and 'ob invoke --help' describes them:
+  --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout
+
+Run 'ob tasks <command> --help' for the options of a command.
+$ ob tasks create-task --help
+create-task
+
+Usage: ob [ob's options] tasks create-task [options]
+
+It calls "createTask" of app:tasks.
+app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+
+Options:
+      --payload <json>         (required; or the options below it)
+      --payload.title <text>   (required)
+      --input <value>          The whole input as JSON, @FILE or -, in place of the options above
+$ ob tasks create-task --payload.title "Sweep the path"
+using binding createTask.api
+sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+{"id":"t_4","title":"Sweep the path"}
+```
+
+`ob`'s own options go before the path, such as `ob --preflight tasks list-tasks`.
+`--at` with `register` does both steps in one.
+
+One operation can also have a command to itself, with or without the group:
+
+```console
+$ ob runtime expose tasks getTask --at task
+ob task
+ob task now leads to "getTask" of app:tasks
+$ ob task --id t_2
+using binding getTask.api
+{"id":"t_2","title":"Water the beds"}
+```
+
+A path that `ob` or another application already uses is refused.
+
+### Store a key for it
+
+What you store for an application belongs to that registration alone, also when
+the same document is registered twice. `ob` says where the application came
+from before you give it a key:
+
+```console
+$ ob --no-input tasks who-am-i
+using binding whoAmI.api
+error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
+  app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+hint: ob invoke app:tasks whoAmI --no-input --preflight prints what to supply; ob context set app:tasks api - stores it
+$ echo '{"security":["bearerAuth"],"credentials":{"http://127.0.0.1:4010":{"bearerAuth":"example-token"}}}' > context.json
+$ ob context set app:tasks api @context.json
+stored context for app:tasks api
+$ rm context.json
+$ ob tasks who-am-i
+using binding whoAmI.api
+{"name":"Sam"}
+```
+
+### See, change and remove it
+
+```console
+$ ob runtime show tasks
+name           tasks
+calls itself   "Tasks"
+origin         /home/sam/ob-practice/tasks.obi.json
+digest         sha256:0d76674ca426dac516c47674e1d187368b5619dc69f5d18c569a20931f76777d
+registered     2026-12-24T04:24:52Z
+id             3f025f04a5c21b894db24ae90d0c7793
+command        ob tasks (every operation)
+command        ob task ("getTask")
+$ ob runtime unexpose tasks --at task
+removed ob task; app:tasks stays registered
+$ ob runtime remove tasks
+removed application tasks and the context stored for it
+```
+
+`unexpose` takes one path away and leaves the rest. `remove` takes the
+application, its commands and what is stored for it, and leaves your file and the
+service as they are.
+
+There is no command yet that replaces the document of a registered application.
+Remove it and register the new one, then expose it and store its key again.
+
+### Bring back an application that comes with ob
+
+`ob` has one application inside it, as an example. `documents` checks a
+document. `restore` registers it with its commands, or repairs it, and needs no
+network:
+
+```console
+$ ob runtime restore documents
+app:documents
+restored documents as it comes with this ob; its commands: docs
+$ ob docs --help
+The registered application documents, which calls itself "documents" 1
+app:documents was registered from this ob, as documents
+
+Usage: ob [ob's options] docs <command> [options]
+
+Commands:
+  validate   Check the text of one document, and report what is wrong with it.
+
+ob's options go first, and 'ob invoke --help' describes them:
+  --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout
+
+Run 'ob docs <command> --help' for the options of a command.
+$ ob runtime remove documents
+removed application documents
+```
+
+Other applications, their commands and their keys stay as they are. If something
+else uses its name or one of its commands, `ob` says so and changes nothing.
+
+`ob help runtime` has the rest, and `ob show app:runtime` lists the operations
+that a program can call to manage applications.
+
 ## Use your own description
 
 The same steps work with an OpenAPI 3.0, 3.1 or 3.2 or Swagger 2.0 file, in
@@ -394,3 +557,5 @@ folder. Your own `ob` settings were not touched.
 - `ob <command> --help` has the full page for each command, with examples.
 - `ob help exit-codes` lists the exit statuses for scripts.
 - `ob help openapi` covers credentials, server choice and request bodies.
+- [Calling a command-line program with ob](command-line-programs.md) shows how to
+  write a document for a program on your computer.

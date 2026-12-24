@@ -215,6 +215,10 @@ fn an_application_is_called_as_its_file_is() {
         }
         found
     };
+    let from = format!(
+        "  app:tasks was registered from {}\n",
+        work.path("tasks.obi").display()
+    );
     let mut sent = 0;
     for (args, code) in [
         (&["open"][..], 0),
@@ -233,11 +237,16 @@ fn an_application_is_called_as_its_file_is() {
         let (file, from_file) = call("tasks.obi");
         let (application, from_application) = call("app:tasks");
         assert_eq!(application.out, file.out, "{args:?}");
+        // Where it came from is said only for an application, to whoever has to
+        // give a key.
+        let missing = file.err.contains("CONTEXT_REQUIRED");
         assert_eq!(
-            application.err.replace("app:tasks", "tasks.obi"),
-            file.err,
-            "{args:?}"
+            application.err.contains(&from),
+            missing,
+            "{args:?} {application:?}"
         );
+        let err = application.err.replace(&from, "");
+        assert_eq!(err.replace("app:tasks", "tasks.obi"), file.err, "{args:?}");
         assert_eq!(from_application, from_file, "{args:?}");
         sent += from_file.len();
     }
@@ -1225,8 +1234,12 @@ fn the_help_of_an_application_calls_nothing() {
     assert!(work.run(&["--help"], 0).out.starts_with(plain.trim_end()));
     let list = work.run(&["my", "tasks", "--help"], 0).out;
     assert_eq!(work.run(&["help", "my", "tasks"], 0).out, list);
+    let from = format!(
+        "app:tasks was registered from {}\n",
+        work.path("tasks.obi").display()
+    );
     assert!(
-        list.starts_with("The registered application tasks, which calls itself \"Tasks\"\n\nUsage: ob [ob's options] my tasks <command> [options]\n"),
+        list.starts_with(&format!("The registered application tasks, which calls itself \"Tasks\"\n{from}\nUsage: ob [ob's options] my tasks <command> [options]\n")),
         "{list}"
     );
     assert!(
@@ -1251,12 +1264,13 @@ fn the_help_of_an_application_calls_nothing() {
             &["my", "tasks", "listTasks", "--help"][..],
             "my tasks list-tasks",
         ),
+        (&["help", "my", "tasks", "all-tasks"], "my tasks list-tasks"),
         (&["list-tasks", "-h"], "list-tasks"),
         (&["help", "list-tasks"], "list-tasks"),
     ] {
         let page = work.run(args, 0).out;
         assert!(
-            page.starts_with(&format!("List the tasks.\n\nUsage: ob [ob's options] {shown} [options]\n\nIt calls \"listTasks\" of app:tasks.\n")),
+            page.starts_with(&format!("List the tasks.\n\nUsage: ob [ob's options] {shown} [options]\n\nIt calls \"listTasks\" of app:tasks.\n{from}")),
             "{page}"
         );
         assert!(
@@ -1332,6 +1346,11 @@ fn a_command_ob_cannot_read_is_refused() {
             "a command's own options follow it: ob tasks <command> ...",
         ),
         (
+            &["help", "tasks", "nope"],
+            "ob tasks: there is no command \"nope\"",
+            "ob tasks --help lists the commands",
+        ),
+        (
             &["list"],
             "ob list: missing --status. --input gives an input without this check",
             "ob list --help shows its options",
@@ -1349,6 +1368,73 @@ fn a_command_ob_cannot_read_is_refused() {
     let report: Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["message"], "ob tasks: there is no command \"nope\"");
     assert_eq!(report["mayHaveTakenEffect"], false);
+}
+
+/// Each name in the list of commands is written as a shell takes it, and what
+/// is written there calls the operation.
+#[test]
+#[cfg(unix)]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn every_listed_name_is_a_command() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let mut tasks: Value = serde_json::from_str(&document(&origin)).unwrap();
+    let names = ["-x", "--help", "-", "all rooms", "it's $HOME", "a\nb"];
+    tasks["operations"] = json!({});
+    tasks["bindings"] = json!({});
+    for (at, name) in names.into_iter().enumerate() {
+        tasks["operations"][name] = json!({});
+        tasks["bindings"][format!("b{at}")] = json!({"operation": name, "source": "api",
+            "data": {"path": "/open", "method": "get"}});
+    }
+    work.file("clash.obi", tasks.to_string());
+    let register = ["runtime", "register", "clash", "clash.obi", "--at", "clash"];
+    work.run(&register, 0);
+    let list = work.run(&["clash", "--help"], 0).out;
+    let (_, rows) = list.split_once("\nCommands:\n").unwrap();
+    let rows: Vec<_> = rows.lines().take_while(|row| !row.is_empty()).collect();
+    assert_eq!(rows.len(), names.len(), "{list}");
+    // As a person would: the line goes to a shell, which finds this ob.
+    let shell = |line: &str| {
+        let mut command = work.ob(&[]);
+        let ob = PathBuf::from(command.get_program());
+        let mut shell = Command::new("/bin/bash");
+        for (name, value) in command.current_dir(work.path("")).get_envs() {
+            match value {
+                Some(value) => shell.env(name, value),
+                None => shell.env_remove(name),
+            };
+        }
+        let path = format!("{}:/usr/bin:/bin", ob.parent().unwrap().display());
+        shell.current_dir(work.path("")).env("PATH", path);
+        shell.stdin(Stdio::null()).args(["-c", line]);
+        Run::of(&[line], shell.output().unwrap(), 0)
+    };
+    for row in rows {
+        let row = row.trim();
+        assert_eq!(shell(&format!("ob clash {row}")).out, "[1]\n", "{row}");
+        assert!(seen.try_recv().is_ok(), "{row}");
+        let page = shell(&format!("ob clash {row} --help")).out;
+        let usage = format!("\nUsage: ob [ob's options] clash {row} [options]\n");
+        assert!(page.contains(&usage), "{page}");
+    }
+    // Asking for help calls nothing, whatever the words after it could name.
+    assert_eq!(work.run(&["help", "clash", "--"], 0).out, list);
+    let page = work.run(&["clash", "--", "--help", "--help"], 0).out;
+    for more in [&[][..], &["--"], &["--help"], &["--", "--help"]] {
+        let help = [&["help", "clash", "--", "--help"][..], more].concat();
+        assert_eq!(work.run(&help, 0).out, page, "{help:?}");
+    }
+    let expose = ["runtime", "expose", "clash", "--at", "one", "--", "--help"];
+    work.run(&expose, 0);
+    let page = work.run(&["one", "--help"], 0).out;
+    assert_eq!(work.run(&["help", "one", "--"], 0).out, page);
+    assert!(seen.try_recv().is_err());
+    let run = work.run(&["clash", "-x"], 2);
+    assert_eq!(
+        run.err,
+        "error: ob clash takes no option before the command\nhint: -x is also a command: ob clash -- -x\n"
+    );
 }
 
 /// A damaged record takes only its own commands with it, and no record can
@@ -1582,6 +1668,7 @@ fn an_application_that_comes_with_ob_is_an_ordinary_one() {
     );
     let restored = work.run(&RESTORE, 0);
     assert_eq!(restored.out, "app:documents\n");
+    assert!(!restored.err.contains("sign-in"), "{restored:?}");
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
         shown["application"]["origin"],
@@ -1699,6 +1786,46 @@ fn a_record_ob_cannot_open_is_not_replaced_or_removed() {
     assert_eq!(kept(&work), before);
 }
 
+/// ob made no folder and no link where a record belongs. It says what is
+/// there and how to move it, and neither follows nor removes it.
+#[cfg(unix)]
+#[test]
+fn a_folder_or_a_link_in_the_place_of_a_record_is_left_alone() {
+    let work = Work::new();
+    work.run(&RESTORE, 0);
+    let record = work.record("documents");
+    let whole = fs::read(&record).unwrap();
+    let elsewhere = work.path("elsewhere");
+    fs::write(&elsewhere, &whole).unwrap();
+    for (count, what) in [(1, "a folder"), (2, "a link")] {
+        fs::remove_file(&record).unwrap();
+        if what == "a folder" {
+            fs::create_dir(&record).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+        }
+        let aside = work.path(&format!("config/applications/documents.aside-{count}"));
+        let (from, to) = (record.display(), aside.display());
+        let reason = format!("{what} lies at {from}, where ob keeps the registration in a file");
+        let advice = format!("mv {from} {to} moves it aside; then run the command again");
+        for (args, code) in [
+            (&RESTORE[..], 2),
+            (&["runtime", "remove", "documents"], 2),
+            (&["show", "app:documents"], 2),
+            (&["runtime", "list"], 0),
+        ] {
+            let said = work.run(args, code).err;
+            assert!(said.contains(&reason) && said.contains(&advice), "{said}");
+        }
+        let there = fs::symlink_metadata(&record).unwrap();
+        assert_eq!(there.is_symlink(), what == "a link");
+        assert_eq!(fs::read(&elsewhere).unwrap(), whole);
+        // What the hint says to do is enough.
+        fs::rename(&record, &aside).unwrap();
+        work.run(&RESTORE, 0);
+    }
+}
+
 #[test]
 fn a_restore_without_the_id_takes_no_sign_in() {
     let work = Work::new();
@@ -1715,9 +1842,19 @@ fn a_restore_without_the_id_takes_no_sign_in() {
         "{restored:?}"
     );
     assert_eq!(fs::read(&aside).unwrap(), b"damaged");
+    let again = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents\nhint: ob context set app:documents <source> - stores one\n";
+    assert!(restored.err.contains(again), "{restored:?}");
     let now = id(&work, "documents");
     assert_ne!(now, was);
     assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    // With the file deleted as well, and not where nothing is lost.
+    fs::remove_file(work.record("documents")).unwrap();
+    let restored = work.run(&RESTORE, 0);
+    assert!(restored.err.contains(again), "{restored:?}");
+    assert!(!restored.err.contains("damaged"), "{restored:?}");
+    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    let restored = work.run(&RESTORE, 0);
+    assert!(!restored.err.contains("sign-in"), "{restored:?}");
     // A second one stands beside the first.
     fs::write(work.record("documents"), &whole[..40]).unwrap();
     work.run(&RESTORE, 0);

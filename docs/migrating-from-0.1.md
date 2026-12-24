@@ -16,7 +16,8 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 | If you use 0.1 for | In 0.2 |
 | --- | --- |
 | HTTP APIs described with OpenAPI 3.x | Works, as a preview. Swagger 2.0 works too. |
-| AsyncAPI, gRPC, Connect, GraphQL, MCP, Workers RPC, usage or operation graph sources | Cannot be called. No built-in support. |
+| Command-line programs described with Usage | Works on macOS and Linux, as a preview. 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
+| AsyncAPI, gRPC, Connect, GraphQL, MCP, Workers RPC or operation graph sources | Cannot be called. No built-in support. |
 | `ob serve`, `ob mcp`, `ob codegen`, `ob conform`, `ob demo` | No such command. |
 | Delegates in `.openbindings/config.json`, `exec:` ones included | Not read. 0.2 has a different kind of delegate, described in `ob help delegation`. |
 | Headers, cookies, environment values or metadata stored with `ob context set` | No equivalent for arbitrary ones. 0.2 stores what the source's kind asks for, such as credentials and a server choice. |
@@ -316,6 +317,7 @@ Replacing a changed description removes the stored credential, unless you add
 | `ob fetch <url>` | `ob show <url> -F json > x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |
 | `ob context get <url>` | `ob context list x.json api` |
+| A script or shell alias around `ob operation exec x.json op` | New in 0.2, as a preview: `ob runtime register x x.json --at x` gives the document its own commands, such as `ob x op`. See [Give a document its own commands](getting-started.md#give-a-document-its-own-commands). |
 | `ob format` | `ob kind` |
 | `-o file` on any command | `> file` |
 | `-F yaml` | `-F json`, on commands that have a report |

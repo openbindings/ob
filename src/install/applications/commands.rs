@@ -301,14 +301,15 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
     let operation = match args.get_one::<String>("operation") {
         None => None,
         Some(wanted) => {
-            let (key, unavailable) = run::operation(&bytes, wanted).ok_or_else(|| {
-                uncoded(format!(
-                    "{} has no operation {}",
-                    argument(name),
-                    text::visible(&crate::json::quoted(wanted))
-                ))
-                .hint(format!("ob show {} lists them", argument(name)))
-            })?;
+            let (key, unavailable) = run::operation(&facts.registration, &bytes, wanted)
+                .ok_or_else(|| {
+                    uncoded(format!(
+                        "{} has no operation {}",
+                        argument(name),
+                        text::visible(&crate::json::quoted(wanted))
+                    ))
+                    .hint(format!("ob show {} lists them", argument(name)))
+                })?;
             if let Some(reason) = unavailable {
                 warnings.push(Warning::new(format!(
                     "ob cannot call {}: {}",
@@ -566,14 +567,10 @@ pub(super) fn restored(
     if damaged {
         let aside = store.set_aside(name)?;
         let mut said = format!("kept the damaged file as {}", folder::shown(&aside));
-        let mut hints = vec![];
         if lost {
             said.push_str(". Other commands it gave the application are not restored");
-            hints.push(
-                "ob context list shows what is stored, also for a registration that is gone".into(),
-            );
         }
-        warnings.push(Warning::new(said).hints(hints));
+        warnings.push(Warning::new(said));
     }
     exposures.extend(kept);
     let now = utc(SystemTime::now());
@@ -582,6 +579,20 @@ pub(super) fn restored(
         exposures,
     };
     store.save(&facts, &document.as_bytes())?;
+    // The ID said whose a stored sign-in is. Without it nobody can tell, so
+    // none is used, also where the file was deleted.
+    if !same && crate::service::store::may_hold_for(super::lost) {
+        let application = argument(name);
+        warnings.push(
+            Warning::new(format!(
+                "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of {application}"
+            ))
+            .hints(vec![
+                format!("ob context set {application} <source> - stores one"),
+                "ob context list shows what is stored, also for a registration that is gone".into(),
+            ]),
+        );
+    }
     Ok(Restored::Done(Box::new(Back {
         facts,
         same,
@@ -845,6 +856,12 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
         Some(version) => format!("{} {}", text::visible(&name), text::visible(version)),
         None => text::visible(&name).into_owned(),
     })
+}
+/// Where an application came from, for its help and for whoever is asked to
+/// trust it with something. It names no secret, since none is kept.
+pub(super) fn registered(registration: &Registration) -> String {
+    let application = argument(&registration.name);
+    format!("{application} was registered from {}", shown(registration))
 }
 fn shown(registration: &Registration) -> String {
     match &registration.origin {

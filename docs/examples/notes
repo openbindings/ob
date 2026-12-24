@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""A small notebook for docs/command-line-programs.md.
+
+It keeps its notes in notes.json, in the folder it runs in.
+"""
+import argparse
+import json
+import pathlib
+import sys
+
+NOTEBOOK = pathlib.Path("notes.json")
+
+parser = argparse.ArgumentParser(prog="notes")
+commands = parser.add_subparsers(dest="command", required=True)
+add = commands.add_parser("add")
+add.add_argument("title")
+add.add_argument("--tag", action="append", default=[])
+find = commands.add_parser("find")
+find.add_argument("word")
+find.add_argument("--limit", type=int)
+find.add_argument("--format", choices=["text", "json"], default="text")
+given = parser.parse_args()
+
+try:
+    notes = json.loads(NOTEBOOK.read_text()) if NOTEBOOK.exists() else []
+except ValueError:
+    print("notes.json is not a notebook", file=sys.stderr)
+    sys.exit(3)
+
+if given.command == "add":
+    note = {"title": given.title, "tags": given.tag, "body": sys.stdin.read()}
+    NOTEBOOK.write_text(json.dumps([*notes, note]))
+    print(f"note {len(notes) + 1}")
+else:
+    found = [note for note in notes if given.word.lower() in note["title"].lower()]
+    found = found[: given.limit]
+    if given.format == "json":
+        print(json.dumps(found))
+    else:
+        for note in found:
+            print(note["title"])
+    sys.exit(0 if found else 1)

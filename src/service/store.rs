@@ -531,6 +531,23 @@ pub(super) fn document_name(name: &str) -> Result<String> {
     unicode_document_path(path)
 }
 
+/// Whether context may be stored for `source` of `document`. Nothing is
+/// asked of a person to find out, so it may where ob cannot tell.
+pub(crate) fn may_hold(document: &str, source: &Source) -> bool {
+    let read = || {
+        let key = Key::from_source(document, source).ok()?;
+        (Store::configured().ok()?).read_without_prompt(&key.document, &key.source)
+    };
+    !matches!(read(), Some(None))
+}
+
+/// Whether context may be stored for a document of which `is` holds, found as
+/// [may_hold] finds it.
+pub(crate) fn may_hold_for(is: impl Fn(&str) -> bool) -> bool {
+    let documents = || Store::configured().ok()?.documents_without_prompt();
+    documents().is_none_or(|documents| documents.iter().any(|document| is(document)))
+}
+
 fn unicode_document_path(path: PathBuf) -> Result<String> {
     path.into_os_string().into_string().map_err(|_| {
         Error::usage("the absolute document path is not UTF-8")
@@ -1693,6 +1710,32 @@ impl Store {
         })
     }
 
+    /// The ID of every record.
+    fn ids(&self) -> Result<Vec<String>> {
+        let mut ids = vec![];
+        for file in fs::read_dir(&self.dir).map_err(failed(&self.dir, READ))? {
+            let name = file.map_err(failed(&self.dir, READ))?.file_name();
+            ids.extend(
+                name.to_str()
+                    .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(str::to_owned),
+            );
+        }
+        Ok(ids)
+    }
+    /// The documents that something is stored for. None where a record cannot
+    /// be read without asking a person.
+    fn documents_without_prompt(&self) -> Option<Vec<String>> {
+        let Some(_lock) = self.lock(false).ok()? else {
+            return Some(vec![]);
+        };
+        let mut documents = vec![];
+        for id in self.ids().ok()? {
+            let found = self.read_with(&id, Backend::read_without_prompt).ok()?;
+            documents.extend(found.map(|(record, _)| record.key().document));
+        }
+        Some(documents)
+    }
     fn scan<T>(
         &self,
         only: Option<(&str, &str)>,
@@ -1702,19 +1745,10 @@ impl Store {
         let Some(lock) = self.lock(false)? else {
             return Ok((entries, unlisted));
         };
-        let mut ids = vec![];
-        if let Some((document, source)) = only {
-            ids.push(record_id(document, source));
-        } else {
-            for file in fs::read_dir(&self.dir).map_err(failed(&self.dir, READ))? {
-                let name = file.map_err(failed(&self.dir, READ))?.file_name();
-                ids.extend(
-                    name.to_str()
-                        .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                        .map(str::to_owned),
-                );
-            }
-        }
+        let ids = match only {
+            Some((document, source)) => vec![record_id(document, source)],
+            None => self.ids()?,
+        };
         for id in ids {
             let found = || -> Read<Option<(Key, Context, Choices, bool)>> {
                 Ok(match self.read(&id)? {

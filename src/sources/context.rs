@@ -13,7 +13,7 @@ pub(super) fn supplied(m: &ArgMatches) -> Result<Option<Context>> {
     let Some(given) = arg(m, "context") else {
         return Ok(None);
     };
-    let read = crate::service::context::supplied(given, "--context");
+    let read = crate::service::context::supplied(given, "--context", one(m, "obi"));
     Ok(Some(runtime()?.block_on(read)?))
 }
 /// Where context for this entry would be kept, as the store's question names
