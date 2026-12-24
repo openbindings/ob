@@ -2657,6 +2657,18 @@ fn a_source_choice_is_set_aside_where_no_login_is_needed() {
         Reply::new(204, ""),
     );
     assert!(!call(&j, "read", &[], 0).err.contains(note));
+    // A login the description does not declare may be a credential put in the
+    // wrong place, so ob says that much and not its name.
+    let undeclared = "undeclared-login-name";
+    j.protect(&[undeclared]);
+    j.input(
+        &["context", "set", DOC, "kiln", "--all-operations", "-"],
+        Some(&json!({"security":[undeclared]}).to_string()),
+        0,
+    );
+    let note = "the security choice stored for source kiln (it names a login the API description does not declare) was not used, because this operation does not offer it";
+    let ready = call(&j, "open", &["--preflight"], 0);
+    assert_eq!(ready.err.matches(note).count(), 1, "{}", ready.err);
     j.finish();
 }
 

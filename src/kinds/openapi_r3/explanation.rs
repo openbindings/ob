@@ -248,9 +248,14 @@ pub(super) fn explain<T: Transport>(
             .and_then(CallHints::binding)
             .and_then(|b| b.source().data())
             && let Some(declared) = super::declared_schemes(source.view())
-            && choice.iter().all(|name| declared.contains(&**name))
         {
-            *label = election_names(choice.into_iter(), &mask);
+            // A name the description does not declare can be a credential
+            // stored in the wrong place, so it is not shown.
+            *label = if choice.iter().all(|name| declared.contains(&**name)) {
+                election_names(choice.into_iter(), &mask)
+            } else {
+                "it names a login the API description does not declare".into()
+            };
         }
     }
     // The host's own sentences can also contain a credential.
@@ -752,7 +757,7 @@ fn challenge_reason(
         }
     }
     if selected.is_some() && offered == 0 {
-        explanation.unoffered_choice = Some(("security", "unrecognized alternative".into()));
+        explanation.unoffered_choice = Some(("security", "its login names are not shown".into()));
         "security-not-offered"
     } else if satisfied > 0 && (offered > 1 || selected.is_none()) {
         // Credentials for a login do not choose it.
