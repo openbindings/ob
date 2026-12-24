@@ -32,7 +32,7 @@ pub(super) struct Reader;
 
 mod kept_server;
 mod reach;
-pub(super) use reach::reach;
+pub(super) use reach::{held, reach};
 mod review;
 
 impl crate::kinds::Provider {

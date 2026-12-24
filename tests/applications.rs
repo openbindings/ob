@@ -2537,9 +2537,9 @@ fn an_update_shows_what_it_would_change() {
         "error: app:acme would change, and nothing was changed (ERR_APPLICATION)",
         "new.obi, and not",
         "ob acme list-tasks now calls \"list-tasks\", and not \"listTasks\". It can use a sign-in you gave",
-        "calls \"secret\" (ob acme secret) in another way: the binding \"secret.http\" has the data {",
-        "calls an address it did not: http://127.0.0.1:8",
-        "the sign-in for the source \"api\" stays in use",
+        "calls \"secret\" (ob acme secret) in another way: the binding \"secret.http\" has the \"data\" {",
+        "calls an address it did not: \"http://127.0.0.1:8/\", for the source \"api\"\n",
+        "the sign-in for the source \"api\" stays in use; ob will ask for one for http://127.0.0.1:8\n",
         "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
         "ob mend stays and leads to nothing, since \"broken\" is gone",
         "no longer has \"broken\" (ob acme broken, ob mend)",
@@ -2748,7 +2748,7 @@ fn an_update_that_was_stopped_leaves_the_old_version() {
         let review = work.run(&["runtime", "update", "acme", "new.obi"], 3);
         let again = review
             .err
-            .matches("is used again: an earlier version had the same source");
+            .matches("as this version has it, and stays in use\n");
         assert_eq!(again.count(), moved.len(), "{review:?}");
         accept(&work, "acme", "new.obi");
         call("secret", 0);
@@ -2810,7 +2810,7 @@ fn one_of_two_updates_is_made() {
     assert_eq!(codes[1 - made], 3, "{ended:?}");
     let told = String::from_utf8_lossy(&ended[1 - made].stderr);
     assert!(
-        told.contains("was changed since this review began")
+        told.contains("is no longer what was shown")
             || told.contains("--accept is for another update"),
         "{told}"
     );
@@ -2870,6 +2870,24 @@ fn an_update_says_which_sign_in_has_to_be_given_again() {
     assert!(!told.contains("ob context set") && stored == 0, "{told}");
 }
 
+/// Updates `acme` to `new.obi` at a terminal, with this answer.
+#[cfg(unix)]
+fn answered(work: &Work, answer: &Value) -> Output {
+    let driver = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/service_terminal.py"
+    );
+    let steps = json!([["Update app:acme? [y/N] ", answer]]);
+    Command::new("python3")
+        .args([driver, env!("CARGO_BIN_EXE_ob")])
+        .args(["runtime", "update", "acme", "new.obi"])
+        .current_dir(work.path(""))
+        .env("OB_CONFIG_DIR", work.path("config"))
+        .env("OB_SERVICE_TTY_STEPS", steps.to_string())
+        .output()
+        .unwrap()
+}
+
 /// At a terminal the review is there before the question. What was read for it
 /// is what is saved: this file can be read only once.
 #[cfg(unix)]
@@ -2889,19 +2907,7 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
     );
     let writer = (new.clone(), pipe);
     thread::spawn(move || fs::write(writer.1, writer.0).unwrap());
-    let driver = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/service_terminal.py"
-    );
-    let steps = json!([["Update app:acme? [y/N] ", "y"]]);
-    let updated = Command::new("python3")
-        .args([driver, env!("CARGO_BIN_EXE_ob")])
-        .args(["runtime", "update", "acme", "new.obi"])
-        .current_dir(work.path(""))
-        .env("OB_CONFIG_DIR", work.path("config"))
-        .env("OB_SERVICE_TTY_STEPS", steps.to_string())
-        .output()
-        .unwrap();
+    let updated = answered(&work, &json!("y"));
     assert_eq!(updated.status.code(), Some(0), "{updated:?}");
     let said = String::from_utf8_lossy(&updated.stderr);
     let (review, _) = said.split_once("Update app:acme? [y/N] ").unwrap();
@@ -2928,4 +2934,193 @@ fn removing_an_application_deletes_what_a_stopped_ob_left() {
     let left = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains("k-1");
     assert!(!kept(&work).iter().any(|(_, bytes)| left(bytes)));
     assert!(work.path("config/contexts/.ob-folder").is_dir());
+}
+
+/// The document with its key sent in another header.
+fn resent() -> String {
+    let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let api = &mut new["sources"]["api"]["data"]["document"];
+    api["components"]["securitySchemes"]["key"]["name"] = json!("X-Other");
+    new.to_string()
+}
+
+/// A key that no version sends in the address reaches it in no number of
+/// updates, also when one between them needs no key.
+#[test]
+fn a_key_does_not_reach_the_address_over_two_updates() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let get = "/sources/api/data/document/paths/~1secret/get/security";
+    *new.pointer_mut(get).unwrap() = json!([]);
+    work.file("two.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "two.obi"], 3).err;
+    let part = "the sign-in for the source \"api\" is kept, and no call uses it now\n";
+    assert!(review.contains(part), "{review}");
+    accept(&work, "acme", "two.obi");
+    *new.pointer_mut(get).unwrap() = json!([{"key": []}]);
+    let schemes = "/sources/api/data/document/components/securitySchemes/key/in";
+    *new.pointer_mut(schemes).unwrap() = json!("query");
+    work.file("three.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "three.obi"], 3).err;
+    let part = "the sign-in for the source \"api\" is not used: it would be sent in an address";
+    assert!(review.contains(part), "{review}");
+    accept(&work, "acme", "three.obi");
+    // It asks for one, and calls nothing.
+    let secret = ["invoke", "app:acme", "secret", "--no-input"];
+    work.run(&secret, 3);
+}
+
+/// A yes is for what the review said, also of what is stored.
+#[test]
+fn a_digest_is_for_the_sign_ins_that_were_shown() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.file("new.obi", resent());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let update = ["runtime", "update", "acme", "new.obi"];
+    let digest = offered(&work.run(&update, 3));
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let before = kept(&work);
+    let refused = work.run(&[&update[..], &["--accept", &digest]].concat(), 3);
+    for part in [
+        "--accept is for another update of app:acme than this one",
+        "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
+    ] {
+        assert!(refused.err.contains(part), "{part}: {refused:?}");
+    }
+    assert_eq!(kept(&work), before);
+}
+
+/// The same holds while the question waits for an answer.
+#[cfg(unix)]
+#[test]
+fn a_yes_is_for_the_sign_ins_that_were_shown() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.file("new.obi", resent());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let ob = env!("CARGO_BIN_EXE_ob");
+    let set = json!([ob, "context", "set", "app:acme", "api", "@key.json"]);
+    let refused = answered(&work, &json!({"run": set, "reply": "y"}));
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("is no longer what was shown"), "{said}");
+    let record = fs::read_to_string(work.record("acme")).unwrap();
+    assert!(record.ends_with(&document(NOWHERE)));
+    // The key is still the one of the version that is there.
+    assert_eq!(work.stored()[0].1, json!(false));
+}
+
+/// A yes is for the program that the review named, and not for another of
+/// that name that is found first later.
+#[cfg(unix)]
+#[test]
+fn a_digest_is_for_the_programs_that_were_shown() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new();
+    let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    work.file("tasks.obi", new.to_string());
+    new["operations"]["add"] = json!({});
+    new["sources"]["cli"] = json!({"kind": "local.usage-7.7.r1",
+        "data": {"document": "bin \"notes\"\ncmd \"add\" effect=\"write\" { }\n"}});
+    new["bindings"]["add.notes"] =
+        json!({"operation": "add", "source": "cli", "data": {"command": "add"}});
+    work.file("new.obi", new.to_string());
+    let install = |folder: &str| {
+        fs::create_dir_all(work.path(folder)).unwrap();
+        work.file(&format!("{folder}/notes"), "#!/bin/sh\n");
+        let closed = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(work.path(&format!("{folder}/notes")), closed).unwrap();
+    };
+    let search = ["first", "second"].map(|folder| work.path(folder).display().to_string());
+    let update = |more: &[&str]| {
+        let args = [&["runtime", "update", "acme", "new.obi"], more].concat();
+        let output = work.ob(&args).env("PATH", search.join(":")).output();
+        Run::of(&args, output.unwrap(), 3)
+    };
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    install("second");
+    let review = update(&[]);
+    let shown = format!(
+        "starts a program it did not: \"notes\", which is {}/notes now",
+        search[1]
+    );
+    assert!(review.err.contains(&shown), "{review:?}");
+    let digest = offered(&review);
+    install("first");
+    let refused = update(&["--accept", &digest]);
+    assert!(
+        refused.err.contains("--accept is for another update"),
+        "{refused:?}"
+    );
+}
+
+/// What a document's author writes stays in quotes, and long or many things
+/// are cut, so what a person decides is there to read.
+#[test]
+fn a_document_cannot_bend_or_bury_its_review() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let said = " for the source \"old\" (the address it always had)";
+    let api = &mut new["sources"]["api"]["data"]["document"];
+    api["servers"] = json!([{"url": NOWHERE}, {"url": "http://127.0.0.1:8/{v}",
+        "variables": {"v": {"default": said}}}]);
+    for at in 0..3_000 {
+        new["operations"][format!("op{at:04}")] = json!({});
+    }
+    let note = format!("x-{said}");
+    new["bindings"]["open.http"][&note] = json!("n".repeat(300_000));
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let quoted = serde_json::to_string(said).unwrap();
+    let member = serde_json::to_string(&note).unwrap();
+    for part in [
+        format!("\"http://127.0.0.1:8/{{v}}\", with \"v\" as {quoted} or another value, for"),
+        format!("has the {member} \"nnn"),
+        "n\"... (300,000 characters)".into(),
+        "and 2,990 more new operations\n".into(),
+        "the sign-in for the source \"api\" stays in use; ob will ask for one".into(),
+    ] {
+        assert!(review.contains(&part), "{part}: {review}");
+    }
+    assert!(
+        review.lines().count() < 50 && review.len() < 10_000,
+        "{review}"
+    );
+}
+
+/// Other spacing alone is said to be that, whatever is stored.
+#[test]
+fn an_update_says_when_only_the_spacing_differs() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.file("tasks.obi", format!("{} ", document(NOWHERE)));
+    let update = ["runtime", "update", "acme"];
+    let review = work.run(&update, 3).err;
+    let lines =
+        "  it says the same in other bytes\n  the sign-in for the source \"api\" stays as it is\n";
+    assert!(review.contains(lines), "{review}");
+    // Where the file is gone, another one can be given.
+    fs::remove_file(work.path("tasks.obi")).unwrap();
+    let gone = work.run(&update, 2).err;
+    let hint = "hint: ob runtime update acme <obi> reads the document you give\n";
+    assert!(gone.contains(hint) && !gone.contains("ob init"), "{gone}");
 }

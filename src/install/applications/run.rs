@@ -11,7 +11,7 @@ use super::{
     exposure::{Address, Exposure as Exposed},
     key_of, names,
     paths::{self, Path},
-    review::{Command as Called, Version},
+    review::{Command as Called, Stored, Version},
     store::Facts,
 };
 use crate::{
@@ -624,6 +624,20 @@ pub(super) fn version(
             .collect(),
         reach: used.into_iter().map(reach).collect(),
     }
+}
+
+/// What is stored for a source of the document with this key in the context
+/// store. The outer None is where ob cannot tell without asking a person.
+pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Option<Stored>> {
+    let found = crate::service::store::stored(document, source)?;
+    Some(found.map(|found| {
+        let builtins = installed_kinds::builtins();
+        let provider = builtins.for_invoke(&source.kind());
+        Stored {
+            held: provider.and_then(|it| it.held(found.context.value().value().view())),
+            renews: !found.renewal_places.is_empty(),
+        }
+    }))
 }
 
 /// What ob can say of a binding without starting or asking anything.

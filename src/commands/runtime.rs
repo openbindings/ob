@@ -410,8 +410,9 @@ not use, what happens to each sign-in, commands that come and go, and
 inputs and outputs that differ. It calls nothing.
 
 At a terminal ob asks. Anywhere else it changes nothing, exits 3 and gives
-the digest of this one change, which --accept takes. If the document or the
-application changes in between, that digest no longer fits.
+the digest of this one change, which --accept takes. It no longer fits if
+the document, the application, a sign-in or a program changes in between, so
+that the review would say something else.
 
 The name and the command paths stay. What is stored for a source stays with
 it, unless its kind cannot say that a key goes nowhere else, or the key

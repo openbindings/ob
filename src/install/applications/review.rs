@@ -2,7 +2,7 @@
 //! is saved. Values alone, as in [super::registration]: the runtime says what
 //! its commands lead to and what each kind can tell of a source, and it words
 //! and saves the answer.
-use crate::kinds::{Destination, Reach, Sent};
+use crate::kinds::{Destination, Held, Reach, Sent};
 use openbindings::{ConformantDocument, JsonRef, JsonValue, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,15 +85,48 @@ pub(crate) struct Destinations {
 pub(crate) struct SignIn {
     pub source: String,
     pub fate: Fate,
-    /// Whether one is stored. None where the runtime cannot tell.
-    pub stored: Option<bool>,
+    /// What is stored. None where the runtime cannot tell whether one is.
+    pub stored: Option<Stored>,
+    /// What it is good for in the new version, where it is kept.
+    pub usable: Usable,
     /// Those of its credentials that are now sent in another way.
     pub resent: Vec<Resent>,
+}
+/// What is stored for one source, without any credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stored {
+    /// None where the kind cannot tell.
+    pub held: Option<Held>,
+    /// Whether it can renew a credential.
+    pub renews: bool,
+}
+/// Which calls of the new version a stored sign-in serves.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Usable {
+    /// Those that need one, apart from calls to these origins, which no call
+    /// went to before.
+    Used {
+        but: BTreeSet<String>,
+    },
+    /// None: calls go to other origins than it was given for.
+    Elsewhere {
+        held: BTreeSet<String>,
+        asked: BTreeSet<String>,
+    },
+    /// None: calls need a credential with another name.
+    Named {
+        held: BTreeSet<String>,
+        asked: BTreeSet<String>,
+    },
+    /// None needs a credential.
+    Unneeded,
+    Untold,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Resent {
     pub credential: String,
-    pub was: String,
+    /// None where the earlier version did not send it.
+    pub was: Option<String>,
     pub is: String,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -123,7 +156,7 @@ pub(crate) enum Fate {
     OtherKind,
     NoSource,
     /// Nothing is stored for the source as it was, and something is for what
-    /// it becomes: an earlier version had the same source.
+    /// it becomes: this was a version before, or an update to it was stopped.
     Again,
 }
 impl Fate {
@@ -134,7 +167,11 @@ impl Fate {
 
 /// The rule for a sign-in when an application is updated. It is provisional,
 /// and it is only here.
-pub(crate) fn fate(was: (&Source, &Reach), is: Option<(&Source, &Reach)>) -> Fate {
+pub(crate) fn fate(
+    was: (&Source, &Reach),
+    is: Option<(&Source, &Reach)>,
+    stored: Option<&Stored>,
+) -> Fate {
     let Some((source, reach)) = is else {
         return Fate::NoSource;
     };
@@ -150,9 +187,13 @@ pub(crate) fn fate(was: (&Source, &Reach), is: Option<(&Source, &Reach)>) -> Fat
     let (Some(before), Some(now)) = (&was.1.credentials, &reach.credentials) else {
         return Fate::InAddress;
     };
-    // One that the earlier version did not name was not stored for it.
+    // It can be one that the version before did not use, and one before that
+    // did. Where the names are not known, it can be any.
+    let held = stored.and_then(|stored| stored.held.as_ref());
     let moves = |(name, is): (&String, &Sent)| {
-        is.in_address && before.get(name).is_some_and(|was| !was.in_address)
+        is.in_address
+            && held.is_none_or(|held| held.given.contains_key(name))
+            && !before.get(name).is_some_and(|was| was.in_address)
     };
     if now.iter().any(moves) {
         return Fate::InAddress;
@@ -160,22 +201,79 @@ pub(crate) fn fate(was: (&Source, &Reach), is: Option<(&Source, &Reach)>) -> Fat
     Fate::Kept
 }
 
-/// The credentials that both versions of a source name, where the later one
-/// sends them in another way.
-fn resent(was: &Reach, is: &Reach) -> Vec<Resent> {
+/// The stored credentials that the later version sends in another way. Where
+/// the stored names are not known, those that both versions send.
+fn resent(was: &Reach, is: &Reach, stored: Option<&Stored>) -> Vec<Resent> {
     let (Some(before), Some(now)) = (&was.credentials, &is.credentials) else {
         return vec![];
     };
-    (before.iter())
-        .filter_map(|(credential, was)| {
-            let is = now.get(credential).filter(|is| *is != was)?;
-            Some(Resent {
-                credential: credential.clone(),
-                was: was.how.clone(),
-                is: is.how.clone(),
-            })
+    let held = stored.and_then(|stored| stored.held.as_ref());
+    (now.iter())
+        .filter(|(name, is)| match (held, before.get(*name)) {
+            (Some(held), _) if !held.given.contains_key(*name) => false,
+            (_, Some(was)) => was.how != is.how,
+            (held, None) => held.is_some(),
+        })
+        .map(|(credential, is)| Resent {
+            credential: credential.clone(),
+            was: before.get(credential).map(|was| was.how.clone()),
+            is: is.how.clone(),
         })
         .collect()
+}
+
+/// Which calls of the later version a stored sign-in serves.
+fn usable(was: &Reach, is: &Reach, stored: Option<&Stored>) -> Usable {
+    let held = stored.and_then(|stored| stored.held.as_ref());
+    let (Some(held), Some(now)) = (held, &is.credentials) else {
+        return Usable::Untold;
+    };
+    if now.is_empty() {
+        return Usable::Unneeded;
+    }
+    if held.given.is_empty() {
+        return Usable::Untold;
+    }
+    let shared: Vec<_> = (held.given.iter())
+        .filter_map(|(name, origins)| Some((name, origins, now.get(name)?)))
+        .collect();
+    if shared.is_empty() {
+        return Usable::Named {
+            held: held.given.keys().cloned().collect(),
+            asked: now.keys().cloned().collect(),
+        };
+    }
+    let but = BTreeSet::new();
+    if held.server {
+        return Usable::Used { but };
+    }
+    let (mut given, mut to, mut used, mut known) = (but.clone(), but.clone(), but.clone(), but);
+    for (name, origins, sent) in shared {
+        let Some(sent_to) = &sent.to else {
+            return Usable::Untold;
+        };
+        given.extend(origins.iter().cloned());
+        to.extend(sent_to.iter().cloned());
+        used.extend(origins.intersection(sent_to).cloned());
+        let before = was.credentials.as_ref().and_then(|before| before.get(name));
+        known.extend(
+            before
+                .and_then(|before| before.to.clone())
+                .into_iter()
+                .flatten(),
+        );
+    }
+    if given.is_empty() {
+        return Usable::Untold;
+    }
+    if used.is_empty() {
+        return Usable::Elsewhere {
+            held: given,
+            asked: to,
+        };
+    }
+    to.retain(|origin| !used.contains(origin) && !known.contains(origin));
+    Usable::Used { but: to }
 }
 
 /// Whether two values are the same one, however each is written.
@@ -230,32 +328,30 @@ impl Version {
     }
 }
 
-/// Compares two versions. `stored` says whether something is stored for a
-/// source of the old one, where the runtime can tell.
+/// Compares two versions. `stored` says what is stored for a source of
+/// either, as far as the runtime can tell.
 pub(crate) fn review(
     old: &Version,
     new: &Version,
-    stored: impl Fn(&Source) -> Option<bool>,
+    stored: impl Fn(&Source) -> Option<Option<Stored>>,
 ) -> Review {
-    let (nothing, mut fates, mut sign_ins) = (Reach::default(), BTreeMap::new(), vec![]);
+    let (mut fates, mut sign_ins) = (BTreeMap::new(), vec![]);
+    let reach = |version: &Version, key: &str| version.reach.get(key).cloned().unwrap_or_default();
     for source in old.document.sources().into_iter().flatten() {
         let key = source.key();
-        let reach = |version: &'_ Version| version.reach.get(key).cloned();
+        let (before, now) = (reach(old, key), reach(new, key));
         let is = new.document.source(key);
-        let (before, now) = (reach(old), reach(new));
-        let (before, now) = (before.as_ref(), now.as_ref());
-        let now = is.as_ref().map(|is| (is, now.unwrap_or(&nothing)));
-        let before = before.unwrap_or(&nothing);
-        let resent = now.map_or_else(Vec::new, |(_, now)| resent(before, now));
-        let fate = fate((&source, before), now);
+        let found = stored(&source);
+        let held = found.as_ref().and_then(Option::as_ref);
+        let fate = fate((&source, &before), is.as_ref().map(|is| (is, &now)), held);
         fates.insert(key.to_owned(), fate);
-        let stored = stored(&source);
-        if stored != Some(false) {
+        if found != Some(None) {
             sign_ins.push(SignIn {
                 source: key.to_owned(),
                 fate,
-                stored,
-                resent,
+                usable: usable(&before, &now, held),
+                resent: resent(&before, &now, held),
+                stored: found.flatten(),
             });
         }
     }
@@ -264,19 +360,25 @@ pub(crate) fn review(
         if sign_ins.iter().any(|sign_in| sign_in.source == key) {
             continue;
         }
-        let stored = stored(&source);
-        if stored != Some(false) {
+        let found = stored(&source);
+        let held = found.as_ref().and_then(Option::as_ref);
+        if found != Some(None) {
+            let (before, now) = (reach(old, key), reach(new, key));
             sign_ins.push(SignIn {
                 source: key.to_owned(),
                 fate: Fate::Again,
-                stored,
-                resent: vec![],
+                usable: usable(&before, &now, held),
+                resent: resent(&before, &now, held),
+                stored: found.flatten(),
             });
         }
     }
     let same_source = |key: &str| fates.get(key) == Some(&Fate::Same);
     let signs_in: BTreeSet<_> = (sign_ins.iter())
-        .filter(|sign_in| sign_in.fate.kept())
+        .filter(|sign_in| match sign_in.usable {
+            Usable::Used { .. } | Usable::Untold => sign_in.fate.kept(),
+            _ => sign_in.fate == Fate::Same,
+        })
         .map(|sign_in| sign_in.source.clone())
         .collect();
 
@@ -407,22 +509,23 @@ fn rebound(
     (bindings, sources.into_iter().collect())
 }
 
-/// Where calls can go that none went before.
+/// Where calls can go, or a person signs in, that was not so before.
 fn destinations(
     old: &Version,
     new: &Version,
     same_source: impl Fn(&str) -> bool,
 ) -> Vec<Destinations> {
-    let known: BTreeSet<_> = (old.reach.values())
-        .flat_map(|reach| reach.to.iter().flatten())
-        .collect();
+    let all = |reach: &Reach| {
+        let sent = reach.credentials.iter().flat_map(BTreeMap::values);
+        let sign_in = sent.flat_map(|sent| sent.signs_in_at.iter().cloned());
+        let calls = reach.to.iter().flatten().cloned();
+        (calls.chain(sign_in.map(Destination::SignIn))).collect::<BTreeSet<_>>()
+    };
+    let known: BTreeSet<_> = old.reach.values().flat_map(all).collect();
     (new.reach.iter())
         .map(|(source, reach)| Destinations {
             source: source.clone(),
-            new: (reach.to.iter().flatten())
-                .filter(|to| !known.contains(to))
-                .cloned()
-                .collect(),
+            new: all(reach).difference(&known).cloned().collect(),
             untold: reach.to.is_none() && !same_source(source),
         })
         .filter(|found| found.untold || !found.new.is_empty())
@@ -432,6 +535,7 @@ fn destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::Address;
     use serde_json::{Value, json};
 
     fn document(value: &Value) -> ConformantDocument {
@@ -450,17 +554,40 @@ mod tests {
             }
         })
     }
+    fn set(origins: &[&str]) -> BTreeSet<String> {
+        origins.iter().map(|it| (*it).to_owned()).collect()
+    }
+    fn address(to: &str) -> Destination {
+        let (exact, shown) = (to.to_owned(), to.to_owned());
+        Destination::Address(Address { exact, shown })
+    }
     fn reach(to: &[&str], credentials: &[(&str, bool)]) -> Reach {
-        let address = |to: &&str| Destination::Address((*to).to_owned());
         let named = |(name, in_address): &(&str, bool)| {
-            let how = if *in_address { "address" } else { "header" }.to_owned();
-            let in_address = *in_address;
-            ((*name).to_owned(), Sent { how, in_address })
+            let sent = Sent {
+                how: if *in_address { "address" } else { "header" }.to_owned(),
+                in_address: *in_address,
+                to: Some(set(to)),
+                signs_in_at: BTreeSet::new(),
+            };
+            ((*name).to_owned(), sent)
         };
         Reach {
-            to: Some(to.iter().map(address).collect()),
+            to: Some(to.iter().map(|to| address(to)).collect()),
             bound: true,
             credentials: Some(credentials.iter().map(named).collect()),
+        }
+    }
+    /// Credentials with these names, each given for `https://a.test`.
+    fn given(names: &[&str]) -> Stored {
+        let given = names
+            .iter()
+            .map(|name| ((*name).to_owned(), set(&["https://a.test"])));
+        Stored {
+            held: Some(Held {
+                given: given.collect(),
+                server: false,
+            }),
+            renews: false,
         }
     }
     /// As ob derives it, for a group at `ob acme` and one command, `ob tasks`,
@@ -510,7 +637,8 @@ mod tests {
         change(&mut value);
         let api = document(&first()).source("api").unwrap();
         let stored = |source: &Source| {
-            Some(source.key() == "api" && same(Some(source.value()), Some(api.value())))
+            let is = source.key() == "api" && same(Some(source.value()), Some(api.value()));
+            Some(is.then(|| given(&["key"])))
         };
         review(&version(&first()), &version(&value), stored)
     }
@@ -521,7 +649,8 @@ mod tests {
         let same = SignIn {
             source: "api".into(),
             fate: Fate::Same,
-            stored: Some(true),
+            stored: Some(given(&["key"])),
+            usable: Usable::Used { but: set(&[]) },
             resent: vec![],
         };
         assert_eq!(review.sign_ins, [same]);
@@ -671,13 +800,13 @@ mod tests {
             ..Reach::default()
         };
         new.reach.insert("tool".into(), tool);
-        let told = |new: &Version| review(&old, new, |_| Some(false)).destinations;
+        let told = |new: &Version| review(&old, new, |_| Some(None)).destinations;
         let to = |source: &str, new: Vec<Destination>, untold| Destinations {
             source: source.into(),
             new,
             untold,
         };
-        let address = Destination::Address("https://b.test".into());
+        let address = address("https://b.test");
         let expected = [
             to("api", vec![address], false),
             to("tool", vec![program], false),
@@ -706,26 +835,40 @@ mod tests {
         assert_eq!(found, [("listTasks", true), ("addTask", false)]);
     }
 
+    /// The sign-in for a first version whose `api` is `value` now, with this
+    /// reach and these stored.
+    fn sign_in(value: Value, reach: Reach, stored: &Stored) -> SignIn {
+        let mut new = first();
+        let sources = new["sources"].as_object_mut().unwrap();
+        sources.insert("api".into(), value);
+        let mut new = version(&new);
+        new.reach.insert("api".into(), reach);
+        let mut review = review(&version(&first()), &new, |_| Some(Some(stored.clone())));
+        review.sign_ins.remove(0)
+    }
+    fn other() -> Value {
+        json!({"kind": "a.http", "data": {"v": 2}})
+    }
+    fn sent(address: bool) -> Reach {
+        reach(&["https://a.test"], &[("key", address)])
+    }
+
     #[test]
     fn a_sign_in_goes_on_only_where_it_cannot_go_elsewhere() {
-        let change = |value: Value, reach: Reach| {
-            let mut new = first();
-            let sources = new["sources"].as_object_mut().unwrap();
-            sources.insert("api".into(), value);
-            let mut new = version(&new);
-            new.reach.insert("api".into(), reach);
-            let review = review(&version(&first()), &new, |_| Some(true));
-            let signed_in = !review.changed.iter().any(|it| !it.is.signed_in);
-            assert_eq!(signed_in, review.sign_ins[0].fate.kept(), "{review:?}");
-            review.sign_ins[0].fate
-        };
-        let other = || json!({"kind": "a.http", "data": {"v": 2}});
-        let sent = |address| reach(&["https://b.test"], &[("key", address)]);
+        let change = |value, reach| sign_in(value, reach, &given(&["key"])).fate;
         assert_eq!(change(other(), sent(false)), Fate::Kept);
         assert_eq!(change(other(), sent(true)), Fate::InAddress);
-        // One the earlier version did not have is no one's stored key.
-        let more = reach(&["https://a.test"], &[("key", false), ("more", true)]);
-        assert_eq!(change(other(), more), Fate::Kept);
+        // One that the version before did not send counts where it is stored,
+        // which it can be since a version before that.
+        let more = || reach(&["https://a.test"], &[("key", false), ("more", true)]);
+        assert_eq!(change(other(), more()), Fate::Kept);
+        let fate = |stored: &Stored| sign_in(other(), more(), stored).fate;
+        assert_eq!(fate(&given(&["more"])), Fate::InAddress);
+        let unnamed = Stored {
+            held: None,
+            renews: false,
+        };
+        assert_eq!(fate(&unnamed), Fate::InAddress);
         let untold = Reach {
             credentials: None,
             ..sent(false)
@@ -746,11 +889,11 @@ mod tests {
         old["sources"]["api"]["data"]["v"] = 0.into();
         let (mut old, new) = (version(&old), version(&first()));
         old.reach.insert("api".into(), sent(true));
-        let sign_in = &review(&old, &new, |_| Some(true)).sign_ins[0];
+        let sign_in = &review(&old, &new, |_| Some(Some(given(&["key"])))).sign_ins[0];
         assert_eq!(sign_in.fate, Fate::Kept);
         let resent = Resent {
             credential: "key".into(),
-            was: "address".into(),
+            was: Some("address".into()),
             is: "header".into(),
         };
         assert_eq!(sign_in.resent, [resent]);
@@ -765,22 +908,84 @@ mod tests {
         });
         assert_eq!(review.sign_ins[0].fate, Fate::NoSource);
         assert!(review.changed.iter().all(|changed| !changed.is.signed_in));
-        // One stored for what the source becomes was accepted with that.
+        // Nothing is said of a source for which nothing is stored.
+        let none = super::review(&version(&first()), &version(&first()), |_| Some(None));
+        assert!(none.sign_ins.is_empty());
+        let untold = super::review(&version(&first()), &version(&first()), |_| None);
+        assert!(untold.sign_ins[0].stored.is_none());
+    }
+
+    /// One stored for what the source becomes stays with it, and how it is
+    /// sent is told as for any other.
+    #[test]
+    fn a_sign_in_can_be_there_for_the_new_version() {
         let (old, mut later) = (version(&first()), first());
         later["sources"]["api"]["data"]["v"] = 2.into();
-        let later = version(&later);
+        let mut later = version(&later);
+        let mut now = sent(false);
+        let credentials = now.credentials.as_mut().unwrap();
+        credentials.get_mut("key").unwrap().how = "other header".into();
+        later.reach.insert("api".into(), now);
         let is = later.document.source("api").unwrap();
-        let stored = |source: &Source| Some(same(Some(source.value()), Some(is.value())));
-        let found = super::review(&old, &later, stored);
+        let stored = |source: &Source| {
+            let is = same(Some(source.value()), Some(is.value()));
+            Some(is.then(|| given(&["key"])))
+        };
+        let found = review(&old, &later, stored);
         assert_eq!(found.sign_ins[0].fate, Fate::Again);
+        assert_eq!(found.sign_ins[0].resent[0].is, "other header");
         assert!(found.changed.iter().all(|changed| changed.is.signed_in));
-        // Nothing is said of a source for which nothing is stored.
-        let none = super::review(&version(&first()), &version(&first()), |_| Some(false));
-        assert!(none.sign_ins.is_empty());
-        assert!(
-            super::review(&version(&first()), &version(&first()), |_| None).sign_ins[0]
-                .stored
-                .is_none()
-        );
+    }
+
+    #[test]
+    fn what_a_kept_sign_in_is_good_for_is_told() {
+        let usable = |to: &[&str], credentials: &[(&str, bool)], stored: &[&str]| {
+            let sign_in = sign_in(other(), reach(to, credentials), &given(stored));
+            assert_eq!(sign_in.fate, Fate::Kept);
+            sign_in.usable
+        };
+        let (a, b) = ("https://a.test", "https://b.test");
+        let key = &[("key", false)];
+        let used = |but: &[&str]| Usable::Used { but: set(but) };
+        assert_eq!(usable(&[a], key, &["key"]), used(&[]));
+        assert_eq!(usable(&[a, b], key, &["key"]), used(&[b]));
+        let elsewhere = Usable::Elsewhere {
+            held: set(&[a]),
+            asked: set(&[b]),
+        };
+        assert_eq!(usable(&[b], key, &["key"]), elsewhere);
+        let named = Usable::Named {
+            held: set(&["key"]),
+            asked: set(&["token"]),
+        };
+        assert_eq!(usable(&[a], &[("token", false)], &["key"]), named);
+        assert_eq!(usable(&[a], &[], &["key"]), Usable::Unneeded);
+        let mut unknown = sent(false);
+        unknown
+            .credentials
+            .as_mut()
+            .unwrap()
+            .get_mut("key")
+            .unwrap()
+            .to = None;
+        let untold = sign_in(other(), unknown, &given(&["key"]));
+        assert_eq!(untold.usable, Usable::Untold);
+    }
+
+    #[test]
+    fn a_new_place_to_sign_in_is_a_destination() {
+        let at = |place: &str| {
+            let mut found = version(&first());
+            let mut reach = sent(false);
+            let key = reach.credentials.as_mut().unwrap().get_mut("key").unwrap();
+            key.signs_in_at.insert(place.into());
+            found.reach.insert("api".into(), reach);
+            found
+        };
+        let (old, new) = (at("https://login.test/t"), at("https://other.test/t"));
+        let found = review(&old, &new, |_| Some(None)).destinations;
+        let place = Destination::SignIn("https://other.test/t".into());
+        assert_eq!(found[0].new, [place]);
+        assert!(review(&old, &old, |_| Some(None)).destinations.is_empty());
     }
 }

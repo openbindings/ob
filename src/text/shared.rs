@@ -47,6 +47,27 @@ pub fn quoted(value: &str) -> String {
     text
 }
 
+/// The most of one name or value that a message about a document repeats.
+const LONG: usize = 300;
+/// [quoted], or for a long text its beginning and how long it is. That is
+/// said outside the quotes, where the text's author cannot write.
+pub fn excerpt(value: &str) -> String {
+    match value.char_indices().nth(LONG) {
+        Some((end, _)) => format!("{}{}", quoted(&value[..end]), cut_from(value)),
+        None => quoted(value),
+    }
+}
+/// The same for text that has its own quotes, such as a JSON value.
+pub fn cut(text: &str) -> Cow<'_, str> {
+    match text.char_indices().nth(LONG) {
+        Some((end, _)) => Cow::Owned(format!("{}{}", visible(&text[..end]), cut_from(text))),
+        None => visible(text),
+    }
+}
+fn cut_from(text: &str) -> String {
+    format!("... ({} characters)", grouped(text.chars().count()))
+}
+
 /// `c` as a JSON string escapes it: `\u202e`, or two surrogates.
 pub fn escape(out: &mut String, c: char) {
     for unit in c.encode_utf16(&mut [0; 2]) {

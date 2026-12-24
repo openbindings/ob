@@ -23,6 +23,28 @@ pub struct Sent {
     pub how: String,
     /// Whether that is in the address, which services often keep.
     pub in_address: bool,
+    /// The origins it is sent to. None where the kind cannot tell.
+    pub to: Option<BTreeSet<String>>,
+    /// Where a person signs in to get one, and where it is renewed.
+    pub signs_in_at: BTreeSet<String>,
+}
+
+/// The credentials that stored context holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The origins that each was given for, by its name.
+    pub given: BTreeMap<String, BTreeSet<String>>,
+    /// Whether the context also says which server calls go to.
+    pub server: bool,
+}
+
+/// Two addresses are the same only where all of `exact` is, and `shown` can
+/// leave some of it out.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address {
+    pub exact: String,
+    /// In words, with what the document's author wrote in quotes.
+    pub shown: String,
 }
 
 /// Where a call goes.
@@ -30,6 +52,8 @@ pub struct Sent {
 pub enum Destination {
     /// The program with this name, and the file that is today, if there is one.
     Program { name: String, file: Option<PathBuf> },
-    /// This address, or each that this template can give.
-    Address(String),
+    /// The address, or template of addresses, of a server.
+    Address(Address),
+    /// The address of a place to sign in.
+    SignIn(String),
 }

@@ -72,6 +72,10 @@ try:
             transcript.extend(data)
         cursor = transcript.index(end.encode(), cursor) + len(end.encode())
         time.sleep(pause)
+        if isinstance(answer, dict):
+            # Something else that happens while the question waits.
+            subprocess.run(answer["run"], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            answer = answer["reply"]
         if paste and termios.tcgetattr(slave)[3] & termios.ECHO:
             raise RuntimeError("terminal echo was not disabled")
         if answer in ("<Ctrl-C>", "<SIGHUP>"):

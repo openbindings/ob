@@ -83,6 +83,8 @@ pub trait CallHints {
 }
 /// The source's data, and the data of each binding that uses it.
 type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, &[JsonRef<'_>]) -> super::Reach>;
+/// The kind's context, as stored. None where it is not the kind's.
+type HeldBy = fn(JsonRef<'_>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// What a call with these input values would run on this computer, or the end
 /// that the call would have instead.
@@ -424,6 +426,7 @@ pub struct Provider {
     explain: Option<Explain>,
     plan: Option<Plan>,
     reach: Option<ReachOf>,
+    held: Option<HeldBy>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
@@ -567,6 +570,7 @@ impl Provider {
             explain: None,
             plan: None,
             reach: None,
+            held: None,
             explain_finding: None,
             reader: None,
             target_input: None,
@@ -891,6 +895,19 @@ impl Provider {
     pub(super) fn with_reach(mut self, reach: ReachOf) -> Self {
         self.reach = Some(reach);
         self
+    }
+
+    /// Attach what the kind can tell of the credentials its context holds.
+    #[must_use]
+    pub(super) fn with_held(mut self, held: HeldBy) -> Self {
+        self.held = Some(held);
+        self
+    }
+
+    /// The credentials that context stored for this kind holds, never their
+    /// values. None where the kind cannot tell.
+    pub fn held(&self, context: JsonRef<'_>) -> Option<super::Held> {
+        self.held.filter(|_| self.origin == "built-in")?(context)
     }
 
     /// Where the calls of these bindings of a source go, as far as the kind can

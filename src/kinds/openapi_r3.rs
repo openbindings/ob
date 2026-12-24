@@ -626,6 +626,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             }))
             .with_binding_check(check.clone())
             .with_reach(Rc::new(description::reach))
+            .with_held(description::held)
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)
             .with_binding_diagnostic(explanation::binding_diagnostic)
