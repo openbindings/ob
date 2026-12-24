@@ -1426,6 +1426,91 @@ fn ob_context_set_operation_stores_one_operations_choices() {
     assert_eq!(listed["contexts"], serde_json::json!([]), "{listed}");
 }
 
+/// ob context set --all-operations puts a choice in the source's object
+/// and keeps the credentials there. An operation's own choice still wins,
+/// and the summary names it.
+#[test]
+fn ob_context_set_all_operations_keeps_credentials_and_own_choices() {
+    let d = Dir::new();
+    d.api(&[
+        ("pick", "secured:api_key|bearer"),
+        ("other", "secured:api_key|bearer"),
+        ("third", "secured:api_key|bearer"),
+    ]);
+    let set = |options: &[&str], value: &str| {
+        let args = [&["context", "set", "api", "s"][..], options, &["-"][..]].concat();
+        d.run(&args, value)
+    };
+    let all = |value: &str| set(&["--all-operations"], value);
+    // It needs nothing stored before.
+    all(r#"{"security":["bearer"]}"#).exact(0, "", "stored context for api s\n");
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::json!({"security":["bearer"]})
+    );
+    let credentials =
+        serde_json::json!({"https://api.test":{"api_key":"good-k","bearer":"good-t"}});
+    set(
+        &[],
+        &serde_json::json!({ "credentials": credentials }).to_string(),
+    );
+    set(&["--operation", "pick"], r#"{"security":["api_key"]}"#);
+    let choice = r#"{"security":["bearer"]}"#;
+    let summary = "context for api s; added 1 member: security; kept 1 member: credentials; operation pick keeps its own choice\n";
+    set(&["--all-operations", "--dry-run"], choice).exact(0, "", &format!("would store {summary}"));
+    all(choice).exact(0, "", &format!("stored {summary}"));
+    all(choice).exact(0, "", "no change; operation pick keeps its own choice\n");
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::json!({"credentials": credentials, "security": ["bearer"]})
+    );
+    for (operation, login) in [("pick", "api_key"), ("other", "bearer")] {
+        let r = d.run(&["invoke", "api", operation], "");
+        assert_eq!(r.value()["security"], serde_json::json!([login]));
+    }
+    set(&["--operation", "third"], r#"{"security":["api_key"]}"#);
+    all(r#"{"security":["api_key"]}"#).exact(
+        0,
+        "",
+        "stored context for api s; replaced 1 member: security; kept 1 member: credentials; 2 operations keep their own choices: pick, third\n",
+    );
+}
+
+/// ob context set --all-operations refuses what --operation refuses, and
+/// stores nothing.
+#[test]
+fn ob_context_set_all_operations_refuses_what_is_no_choice() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let set = |options: &[&str], value: &str| {
+        let args = [&["context", "set", "api", "s"][..], options, &["-"][..]].concat();
+        d.run(&args, value)
+    };
+    let all = |value: &str| set(&["--all-operations"], value);
+    all(r#"{"security":["api_key"],"credentials":{}}"#).exact(
+        2,
+        "",
+        "error: the object has credentials, which --all-operations does not store: it stores only security and server, and the rest of a source's context is stored for the source\n",
+    );
+    all("{}").exact(
+        2,
+        "",
+        "error: the object has no members, so it chooses nothing for the source's operations\n",
+    );
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("api")).unwrap()).unwrap();
+    document["sources"]["s"]["kind"] = serde_json::json!("fixture.delegate");
+    fs::write(d.path("api"), document.to_string()).unwrap();
+    all(r#"{"security":["api_key"]}"#).exact(
+        2,
+        "",
+        "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --all-operations stores nothing for it\nhint: omit --all-operations to set source context\n",
+    );
+    let listed = d.run(&["context", "list", "-F", "json"], "").out;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["contexts"], serde_json::json!([]), "{listed}");
+}
+
 /// Decision panel 2026-12-02, round 2, row 79: what ob context set
 /// --operation refuses, storing nothing: a member that is no choice of the
 /// kind's, such as a credential, which belongs to the source; an empty

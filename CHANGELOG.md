@@ -629,6 +629,10 @@ and is not kept.
   source's object stays. An object with any other member, such as a
   credential, is refused (exit 2), as is a name that identifies no
   operation bound to the source.
+- `ob context set --all-operations` stores a choice, such as the login a
+  built-in OpenAPI kind uses, for every operation of a source and keeps the
+  credentials stored there. A choice stored for one operation still wins
+  there, and the summary names that operation.
 - `--apply=` with an empty value is a usage error, distinct from `--apply`.
 - `ob source add --replace` keeps a source's `x-` extensions and a
   description its author wrote, across a change of kind too, and says when

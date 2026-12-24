@@ -465,6 +465,9 @@ pub(crate) struct Stored {
     /// The operation a choice was stored for, and what storing changed of
     /// what was stored for it: its members, by name.
     pub choice: Option<(String, Box<Stored>)>,
+    /// The operations whose own stored choices still win over a choice
+    /// stored for every operation of the source.
+    pub own_choices: Vec<String>,
     /// Nothing was stored before; `added` names every member.
     pub first: bool,
 }
@@ -1318,6 +1321,19 @@ impl Store {
         }
         Ok(stored)
     }
+    /// Store `value`, a choice object, for every operation of the source (ob
+    /// context set --all-operations): its members are added to the source's
+    /// context as an answer at a terminal adds them ([Store::merge]), so
+    /// credentials and the operations' own choices stay.
+    pub fn set_choice_for_all(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
+        let _lock = self.lock(!dry_run)?;
+        let none = AcquiredRenewals::new();
+        let (stored, write) = self.prepare_store(key, value, Some(&[]), None, &none, dry_run)?;
+        if let Some(write) = write {
+            write.save(self)?;
+        }
+        Ok(stored)
+    }
     /// Remove the choices stored for `operation` from the record stored for
     /// the document and source, whichever entry it was stored for; whether
     /// any were stored. A record left holding nothing goes.
@@ -1457,6 +1473,16 @@ impl Store {
         };
         if let Some(base) = &base {
             compared(&mut stored, base, value, &next, open);
+        }
+        if merge {
+            let given = context::members(value);
+            stored.own_choices = (choices.iter())
+                .filter(|(_, own)| {
+                    let own = own.value().value();
+                    given.iter().any(|(name, _)| own.get(name).is_some())
+                })
+                .map(|(operation, _)| operation.clone())
+                .collect();
         }
         if dry_run {
             stored.changed |= base.as_ref().is_none_or(|old| {

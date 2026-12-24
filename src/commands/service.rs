@@ -230,6 +230,7 @@ pub(super) fn cmd_context_set() -> Command {
     .arg(positional("source", true, false))
     .arg(positional("value", true, false))
     .arg(text("operation").value_name("name"))
+    .arg(boolean("all-operations"))
     .arg(boolean("dry-run"))
 }
 const PAGE_CONTEXT_SET: &str = r####"Store the context for a source
@@ -245,9 +246,8 @@ Otherwise, ob replaces the object and names members added, replaced, kept
 and removed, as ob invoke does. The choices stored for the source's
 operations stay: they are no member of the object, and ob context remove
 removes them with it. The summary counts a removed top-level member once.
-It uses JSON Pointers for nested removals within a member that stays.
-OpenAPI credentials are counted by origin and scheme.
---dry-run prints the summary without storing, including with --operation.
+It uses JSON Pointers for nested removals within a member that stays, and
+counts OpenAPI credentials by origin and scheme. --dry-run stores nothing.
 
 ob gives the source object to the kind when it checks or pulls the source.
 A stored operation choice takes precedence. On rejection, ob asks again at
@@ -264,14 +264,15 @@ next attempt and challenges again if something is missing.
 
 With --operation, the object holds the choices for one operation of
 <source>, named by its key or an alias: the members its kind elects per
-call, security and server for the built-in OpenAPI kinds, as an answer at
-a terminal stores them. It replaces the choices stored for that operation
-alone, and a binding of it gets them in place of the source object's; the
-source object stays available to every other operation's binding.
-Any other member, such as a credential, belongs to the source object, so
-ob refuses it (exit 2), as it refuses an empty object, a name
-that identifies no operation, an operation with no binding to <source>,
-and a kind that names no such choice.
+call, security and server for the built-in OpenAPI kinds. It replaces the
+choices stored for that operation alone, which win there over the source
+object's. With --all-operations, the same choices go into the source
+object in place of the ones there, and its other members, credentials
+included, stay. A choice stored for one operation still wins there, and
+the summary names that operation. With either, any other member, such as
+a credential, is refused (exit 2), as are an empty object, a name that
+identifies no operation, an operation with no binding to <source>, and a
+kind that names no such choice.
 
 Windows Credential Manager holds a record, the source's object and every
 operation's choices together, to 2,560 bytes: storing more is refused
@@ -279,16 +280,14 @@ operation's choices together, to 2,560 bytes: storing more is refused
 makes room, and OB_CONFIG_DIR keeps the store in files instead (ob context
 --help).
 
-The document is identified by its path, made absolute, or by its URL;
-<source> is the source's key in it. ob reads the document for that
-source's entry, its kind and its data, and stores the object against
-that exact entry; the document is never changed. When the document
-cannot be read, or has no source under <source>, ob stores nothing and
-exits 2, since there is no entry to store the object against; for a key
-it does not have, ob names the closest source, or lists the document's
+The document is identified by its path, made absolute, or by its URL. ob
+reads it for the source's entry, its kind and its data, stores the object
+against that exact entry, and never changes the document. When the document
+cannot be read, or has no source <source>, ob stores nothing and exits 2.
+For a missing key, ob names the closest source, or lists the document's
 sources and suggests the command that adds the missing source. A source
-not yet in the document takes its context from ob
-source add <obi> <key> --context @FILE, for the kind's check.
+not yet in the document takes its context from ob source add <obi> <key>
+--context @FILE, for the kind's check.
 
 Arguments:
   <obi>       The document: a path or a URL
@@ -296,8 +295,9 @@ Arguments:
   <value>     The context object: - for standard input, or @FILE
 
 Options:
-      --operation <name>    Store the object for this operation alone, by
-                            key or alias: its choices
+      --operation <name>    Store the choices for this operation alone
+      --all-operations      Store the choices for every operation of the
+                            source, keeping its credentials
       --dry-run             Print the replacement summary without storing
   -h, --help                Print help (see a summary with '-h')
 
@@ -311,12 +311,13 @@ Examples:
   # From a file a CI job provides
   ob context set tasks.obi.json httpApi @ci-context.json
 
-  # Pasted at a terminal, ending with Ctrl-D
-  ob context set tasks.obi.json httpApi -
-
   # Choose a server that listTasks lists in its OpenAPI description
   echo '{"server":{"url":"https://eu.api.example.com","variables":{}}}' \
       | ob context set tasks.obi.json httpApi --operation listTasks -
+
+  # Use bearerAuth, whose token is stored, for every operation
+  echo '{"security":["bearerAuth"]}' \
+      | ob context set tasks.obi.json httpApi --all-operations -
 
 Exit status:
   0    stored, or no change
@@ -325,9 +326,9 @@ Exit status:
   2    bad arguments, such as inline JSON as <value>, a file that does not
        exist, or input that is not a JSON object; <obi> cannot be read, or
        has no source <source>; with --operation, a name that identifies no
-       operation bound to <source>, or an object with other members than
-       its kind's choices; on Windows, a record over 2,560 bytes; nothing
-       was stored
+       operation bound to <source>; with --operation or --all-operations,
+       an object with other members than its kind's choices; on Windows, a
+       record over 2,560 bytes; nothing was stored
   3    refused: <obi> declares a version outside the 0.2 line, or
        --operation names several operations (OBI-05); nothing was stored
   See 'ob help exit-codes'."####;

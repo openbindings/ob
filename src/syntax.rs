@@ -164,6 +164,12 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("--dependency does not combine with --operation or --check-as");
             }
         }
+        ContextSet => {
+            if present(m, "operation") && on(m, "all-operations") {
+                return usage("choose --operation or --all-operations, not both");
+            }
+            context_reference("<value>", values(m, "value").first().copied())?;
+        }
         Merge => {
             if on(m, "ours") && on(m, "theirs") {
                 return usage("choose --ours or --theirs, not both");
@@ -246,7 +252,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("--preflight calls nothing, so it does not combine with --frames");
             }
         }
-        ContextSet => context_reference("<value>", values(m, "value").first().copied())?,
         _ => {}
     }
     Ok(())

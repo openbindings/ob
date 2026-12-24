@@ -374,6 +374,17 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "{\"token\":\"SECRET\"}",
         ],
         vec!["ob", "context", "set", "x", "s", "{\"token\":\"SECRET\"}"],
+        vec![
+            "ob",
+            "context",
+            "set",
+            "x",
+            "s",
+            "--operation",
+            "op",
+            "--all-operations",
+            "-",
+        ],
     ] {
         let (id, matches, command) = parsed(&args);
         let error =
