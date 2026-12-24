@@ -2424,7 +2424,7 @@
         },
         {
           "path": "repository/NOTICE",
-          "sha256": "01165edb0c5e004cf749ea9375836ffde4c181f40f8b24252db9de28219f9539",
+          "sha256": "7bd6963fcd30cc1718bd93d88147b5c83f2cc5cdc2cfe10e42172dc3644cc608",
           "retrieved_from": null
         }
       ]
@@ -2462,7 +2462,7 @@
         },
         {
           "path": "repository/NOTICE",
-          "sha256": "01165edb0c5e004cf749ea9375836ffde4c181f40f8b24252db9de28219f9539",
+          "sha256": "7bd6963fcd30cc1718bd93d88147b5c83f2cc5cdc2cfe10e42172dc3644cc608",
           "retrieved_from": null
         }
       ]
