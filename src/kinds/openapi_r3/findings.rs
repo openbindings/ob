@@ -121,6 +121,7 @@ pub(super) fn explain(
         }
         SourceFinding::Omission(loss) => match loss.reason_code().as_str().as_deref() {
             Some("openbindings.openapi.operation-description-unavailable") => {
+                let mut elsewhere = false;
                 explained.omission_at = loss.details().and_then(|d| {
                     let pointer = d.get("declaration")?.as_str()?;
                     let resource = |raw: &str| {
@@ -136,11 +137,19 @@ pub(super) fn explain(
                             resource(&doc.at(&pointer)?.as_str()?)
                         }
                     });
+                    elsewhere = file.is_some();
                     Some(match file {
                         Some(file) => format!("{pointer} (refers to {file})"),
                         None => pointer.into_owned(),
                     })
                 });
+                // The files a description lacks have one hint for the whole pull.
+                let details = loss.details();
+                let remedy = details.as_ref().and_then(|d| d.get("remedy")).filter(|r| {
+                    !elsewhere
+                        && r.get("kind").and_then(JsonRef::as_str).as_deref() == Some("description")
+                });
+                explained.hints.extend(source_remedy(remedy, hints));
             }
             Some("openbindings.openapi.webhook-excluded") => {
                 if let Some(name) = loss.details().and_then(webhook_name) {
@@ -247,6 +256,9 @@ pub(super) fn explain(
                     explained.sentence =
                         Some("some operation declarations could not be read".into());
                 }
+                let details = report.limitation().and_then(|l| l.details());
+                let remedy = details.as_ref().and_then(|d| d.get("remedy"));
+                explained.hints.extend(source_remedy(remedy, hints));
                 return explained;
             }
             let count = format!("{n} file{}", if n == 1 { "" } else { "s" });
@@ -280,6 +292,9 @@ pub(super) fn explain(
             });
         }
     }
+    if let SourceFinding::Omission(loss) = finding {
+        explained.omission_at_fault = !declared_right(loss);
+    }
     if let SourceFinding::Omission(loss) = finding
         && let Some(details) = loss.details()
     {
@@ -303,13 +318,55 @@ pub(super) fn explain(
                     .as_deref()
                     .and_then(|message| message.rsplit_once(". Correct the description at "))
                 {
-                    explained.omission_group = Some(format!("{cause}."));
+                    let cause = format!("{cause}.");
+                    // There is nothing to correct in a declaration that is right. A form
+                    // body that admits no object was read, but no call can send it.
+                    if !explained.omission_at_fault
+                        && loss.reason_code().as_str().as_deref()
+                            != Some("openbindings.openapi.form-body-non-object")
+                    {
+                        explained.hints.clear();
+                        explained.omission_cause = Some(cause.clone());
+                    }
+                    explained.omission_group = Some(cause);
                 }
             }
             _ => {}
         }
     }
     explained
+}
+
+/// Whether an excluded operation is declared as it should be, so that only calling it
+/// is out of the kind's reach. A code this does not know counts as a fault, which keeps
+/// a binding rather than losing it.
+fn declared_right(loss: &openbindings_source_pull::OmittedEntry) -> bool {
+    let details = loss.details();
+    let class = details.as_ref().and_then(|d| d.get("class")?.as_str());
+    let code = loss.reason_code().as_str();
+    let code = code
+        .as_deref()
+        .and_then(|code| code.strip_prefix("openbindings.openapi."));
+    match (code.unwrap_or_default(), class.as_deref()) {
+        (_, Some("excluded")) => true,
+        // Its own URL is broken.
+        ("server-url-unusable", _) => false,
+        (_, Some("cannotBeSent")) => true,
+        (
+            "webhook-excluded"
+            | "security-scheme-excluded"
+            | "header-parameter-unusable"
+            | "cookie-parameter-unusable"
+            | "deep-object-shape-unusable"
+            | "required-style-value-unsendable"
+            | "request-charset-unsendable"
+            | "request-representation-excluded"
+            | "form-body-non-object"
+            | "form-header-unusable",
+            _,
+        ) => true,
+        _ => false,
+    }
 }
 
 fn omitted_operation_resources(report: &PullReport, data: JsonRef<'_>) -> Vec<String> {

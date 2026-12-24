@@ -779,12 +779,12 @@ fn stage(
     reserve(remaining, result.value().value().text().len())?;
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
-    if flag(m, "prune") && !can_prune(&report, full.document()) {
-        let commands = SourceCommands {
-            keep_context: keep_context.as_ref(),
-            ..SourceCommands::new(one(m, "obi"), &row.key)
-        };
-        let error = prune_refusal(row, &report, full.document(), re_add, &commands);
+    let commands = SourceCommands {
+        keep_context: keep_context.as_ref(),
+        ..SourceCommands::new(one(m, "obi"), &row.key)
+    };
+    if flag(m, "prune") && !can_prune(row, &report, &commands) {
+        let error = prune_refusal(row, &report, re_add, &commands);
         // The hint describes the command with --prune omitted. Only a pull
         // without --add can name several sources.
         let mut without_prune = m.clone();
@@ -1711,40 +1711,40 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
     }
     found
 }
-/// An unassessed entry corresponds to something the source offers. It cannot
-/// account for an unmatched binding, even when the kind could not judge it.
-fn can_prune(report: &PullReport, doc: &Document) -> bool {
-    report.exhaustive() && unread(report, doc).is_empty()
+/// Whether the pull could read every place where the operation of an unmatched
+/// binding could be. An unassessed entry corresponds to something the source
+/// offers. It cannot account for an unmatched binding, even when the kind could
+/// not judge it.
+fn can_prune(row: &Row, report: &PullReport, commands: &SourceCommands<'_>) -> bool {
+    report.exhaustive() && unread(row, report, commands).is_empty()
 }
 /// The omissions an unmatched binding may have moved to: any the kind's
-/// implementation does not support, and an invalid one that names the
-/// binding's operation. The kind read what it excludes.
-fn unread(report: &PullReport, doc: &Document) -> Vec<OmittedEntry> {
-    let lost: BTreeSet<_> = (report.existing().into_iter().flatten())
-        .filter(|entry| entry.status() == ExistingStatus::Unmatched)
-        .filter_map(|entry| {
-            let (map, key) = proposal::target(&entry);
-            let binding = doc.value().at(&label(map, &key))?;
-            Some(format!(
-                "operations/{}",
-                binding.get("operation")?.as_str()?
-            ))
-        })
-        .collect();
+/// implementation does not support, and any whose declaration is at fault,
+/// whatever their names. An author may give an operation any name, so a name
+/// shared with another binding's operation rules nothing out. A conflict, and an
+/// exclusion of a declaration that is right, was read.
+fn unread(row: &Row, report: &PullReport, commands: &SourceCommands<'_>) -> Vec<OmittedEntry> {
+    let unmatched = (report.existing().into_iter().flatten())
+        .any(|entry| entry.status() == ExistingStatus::Unmatched);
     (report.omitted().into_iter().flatten())
         .filter(|loss| match loss.status() {
             OmittedStatus::ImplementationUnsupported => true,
-            OmittedStatus::Invalid => loss.existing().is_some_and(|e| lost.contains(&word(e))),
-            OmittedStatus::Excluded | OmittedStatus::Conflict => false,
+            OmittedStatus::Invalid => unmatched,
+            OmittedStatus::Excluded => {
+                unmatched
+                    && row
+                        .explain(SourceFinding::Omission(loss), commands)
+                        .omission_at_fault
+            }
+            OmittedStatus::Conflict => false,
         })
         .collect()
 }
 fn prune_refusal(
     row: &Row,
     report: &PullReport,
-    doc: &Document,
     can_add: bool,
-    commands: &SourceCommands,
+    commands: &SourceCommands<'_>,
 ) -> Error {
     let check = commands.pull(" --check -F json");
     let explained = row.explain(SourceFinding::Pull { report, can_add }, commands);
@@ -1782,7 +1782,7 @@ fn prune_refusal(
     }
     error.hints.extend(explained.hints);
     let mut remedies: HashSet<_> = error.hints.iter().cloned().collect();
-    let losses = unread(report, doc);
+    let losses = unread(row, report, commands);
     let (shown, more) = crate::output::shown_items(&losses);
     for (index, loss) in losses.iter().enumerate() {
         let explanation = row.explain(SourceFinding::Omission(loss), commands);
@@ -1845,13 +1845,7 @@ fn prune_keeps_other_remedies_after_the_omission_cap() {
         prefix_changed: false,
         skipped: None,
     };
-    let error = prune_refusal(
-        &row,
-        &report,
-        &Document::parse(b"{}").unwrap(),
-        true,
-        &SourceCommands::new("doc.obi", "api"),
-    );
+    let error = prune_refusal(&row, &report, true, &SourceCommands::new("doc.obi", "api"));
     assert_eq!(error.details.last().unwrap(), "and 2 more omissions");
     assert!(!error.details.iter().any(|line| line.contains("read11")));
     assert!(

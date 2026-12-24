@@ -2,6 +2,7 @@
 use super::*;
 use crate::install::applications;
 use ob_compat::dependency::Checked;
+pub(super) use ob_compat::roles::Roles;
 use openbindings::{Dependency, JsonRef, ReferenceReport, ReferenceResolution};
 use openbindings_schema_comparison as sdk;
 pub(super) use sdk::{
@@ -106,38 +107,13 @@ impl Side {
             .map(String::as_str)
     }
 }
-pub(super) struct Roles {
-    consumed: BTreeSet<String>,
-    fallback: Role,
-}
-impl Roles {
-    pub fn new(doc: &ConformantDocument, fallback: &str) -> Self {
-        Self {
-            consumed: doc
-                .dependencies()
-                .into_iter()
-                .flatten()
-                .map(|d| d.operation_key().into_owned())
-                .collect(),
-            fallback: match fallback {
-                "realized" => Role::Realized,
-                "consumed" => Role::Consumed,
-                _ => Role::Both,
-            },
-        }
-    }
-    /// Whether `op` is checked as --check-as says: it has neither bindings
-    /// nor a dependency that consumes it.
-    pub fn defaulted(&self, op: &Operation) -> bool {
-        op.bindings().is_empty() && !self.consumed.contains(op.key())
-    }
-    pub fn get(&self, op: &Operation) -> Role {
-        match (!op.bindings().is_empty(), self.consumed.contains(op.key())) {
-            (true, true) => Role::Both,
-            (true, false) => Role::Realized,
-            (false, true) => Role::Consumed,
-            _ => self.fallback,
-        }
+/// The role `--check-as` names, for an operation with neither bindings nor
+/// a dependency that consumes it.
+pub(super) fn role(named: &str) -> Role {
+    match named {
+        "realized" => Role::Realized,
+        "consumed" => Role::Consumed,
+        _ => Role::Both,
     }
 }
 pub(super) fn role_name(role: Role) -> &'static str {

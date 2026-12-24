@@ -98,7 +98,7 @@ impl Entry {
         let unbound = operation
             .as_ref()
             .is_some_and(|op| op.bindings().is_empty());
-        let defaulted = operation.as_ref().is_some_and(|op| roles.defaulted(op));
+        let defaulted = operation.as_ref().is_some_and(|op| roles.undeclared(op));
         let serves = doc
             .doc
             .document()
@@ -297,7 +297,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if let Some(d) = &dep {
         keys.insert(d.operation_key().into_owned());
     }
-    let roles = Roles::new(&provided.doc, arg(args, "check-as"));
+    let roles = Roles::new(&provided.doc, role(arg(args, "check-as")));
     // In the shared contract's document order (profile::interface). A
     // dependency's operation is ob_compat's check alone.
     let (checked, rows) = match &dep {

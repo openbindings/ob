@@ -1,15 +1,17 @@
 //! What ob decides of two documents, short of reading, wording and exit
 //! status: the limits of the schema comparisons it makes itself, what a
 //! slot's comparison decides, whether a candidate serves a dependency another
-//! document declares ([dependency]), and what differs between two documents
-//! ([changes]). It links the SDK alone, so a host with no terminal, argument
-//! parser or async runtime can take the same answers.
+//! document declares ([dependency]), in which role each operation is checked
+//! ([roles]), and what differs between two documents ([changes]). It links
+//! the SDK alone, so a host with no terminal, argument parser or async
+//! runtime can take the same answers.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 use openbindings_schema_comparison::{Comparison, ComparisonFailure, ComparisonLimits, Verdict};
 
 pub mod changes;
 pub mod dependency;
+pub mod roles;
 
 /// The work one comparison may do, a count and not a time, so documents get
 /// one answer on every machine (choice 77); the SDK sets none of its own.

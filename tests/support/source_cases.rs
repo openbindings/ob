@@ -1492,24 +1492,45 @@ fn prune_requires_an_exhaustive_pull_that_reads_what_may_have_moved() {
         );
         assert_eq!(s.text("doc"), old);
     }
-    // An invalid item can be what an unmatched binding moved to only when it names the
-    // binding's operation.
-    for (existing, code) in [("operations/op", 3), ("operations/up", 0)] {
+    // An invalid item can be what an unmatched binding moved to, whatever its name. The
+    // name of an operation that another binding realizes shows nothing either.
+    for (existing, held) in [
+        (Some("operations/op"), false),
+        (Some("operations/up"), false),
+        (None, false),
+        (None, true),
+        (Some("operations/up"), true),
+    ] {
+        let mut invalid = json!({"status":"invalid","item":"operations/moved","message":"malformed server","reasonCode":"server"});
+        if let Some(existing) = existing {
+            invalid["existing"] = json!(existing);
+        }
+        let mut entries = json!([removed]);
+        if held {
+            entries
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"binding":"kept","status":"current"}));
+        }
         s.put_result(
-            json!({"added":[],"exhaustive":true,"existing":[removed],"omitted":[
-                {"status":"invalid","item":"operations/moved","existing":existing,"message":"malformed server","reasonCode":"server"}]}),
+            json!({"added":[],"exhaustive":true,"existing":entries,"omitted":[invalid]}),
             json!({}),
         );
         let mut doc = s.doc();
         doc["operations"]["up"] = json!({});
+        if held {
+            doc["bindings"]["kept"] = json!({"operation":"up","source":"s"});
+        } else {
+            doc["bindings"].as_object_mut().unwrap().remove("kept");
+        }
         s.put("doc", &doc.to_string());
-        let r = s
-            .cmd(&["pull", "doc", "s", "--prune", "--dry-run"])
-            .code(code);
-        let refused = r
-            .stderr
-            .contains("\n  invalid operations/moved: malformed server\n");
-        assert_eq!(refused, code == 3, "{}", r.stderr);
+        let r = s.cmd(&["pull", "doc", "s", "--prune", "--dry-run"]).code(3);
+        assert!(
+            r.stderr
+                .contains("\n  invalid operations/moved: malformed server\n"),
+            "{}",
+            r.stderr
+        );
     }
     s.put_result(
         json!({"added":[{"binding":"n","operation":"new"}],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},"existing":[removed]}),
