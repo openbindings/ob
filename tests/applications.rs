@@ -4442,15 +4442,26 @@ fn no_call_is_of_two_versions() {
 }
 
 /// A name can be given to another registration at any moment of a call. The call
-/// is then of one of the two: no document meets the sign-in of the other.
+/// is then of one of the two: no document meets the sign-in of the other, nor
+/// the server that was chosen with it, which settles what ob would ask.
 #[cfg(unix)]
 #[test]
 fn a_call_by_name_is_of_one_registration() {
+    let credentials = json!({(NOWHERE): {"key": "k-1"}});
+    let mut several: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    several["sources"]["api"]["data"]["document"]["servers"] = json!([
+        {"url": "http://127.0.0.1:{p}", "variables": {"p": {"default": "8"}}},
+        {"url": "http://127.0.0.1:7"},
+    ]);
+    let chosen = json!({"server": {"variables": {"p": "9"}}, "credentials": credentials});
+    is_of_one_registration(&several.to_string(), &chosen);
+    is_of_one_registration(&document(NOWHERE), &json!({"credentials": credentials}));
+}
+#[cfg(unix)]
+fn is_of_one_registration(text: &str, key: &Value) {
     let work = Work::new();
-    let text = document(NOWHERE);
-    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.file("tasks.obi", &text);
+    work.file("tasks.obi", text);
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
     let first = fs::read(work.record("acme")).unwrap();
