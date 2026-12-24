@@ -1774,6 +1774,46 @@ fn a_record_ob_cannot_open_is_not_replaced_or_removed() {
     assert_eq!(kept(&work), before);
 }
 
+/// ob made no folder and no link where a record belongs. It says what is
+/// there and how to move it, and neither follows nor removes it.
+#[cfg(unix)]
+#[test]
+fn a_folder_or_a_link_in_the_place_of_a_record_is_left_alone() {
+    let work = Work::new();
+    work.run(&RESTORE, 0);
+    let record = work.record("documents");
+    let whole = fs::read(&record).unwrap();
+    let elsewhere = work.path("elsewhere");
+    fs::write(&elsewhere, &whole).unwrap();
+    for (count, what) in [(1, "a folder"), (2, "a link")] {
+        fs::remove_file(&record).unwrap();
+        if what == "a folder" {
+            fs::create_dir(&record).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+        }
+        let aside = work.path(&format!("config/applications/documents.aside-{count}"));
+        let (from, to) = (record.display(), aside.display());
+        let reason = format!("{what} lies at {from}, where ob keeps the registration in a file");
+        let advice = format!("mv {from} {to} moves it aside; then run the command again");
+        for (args, code) in [
+            (&RESTORE[..], 2),
+            (&["runtime", "remove", "documents"], 2),
+            (&["show", "app:documents"], 2),
+            (&["runtime", "list"], 0),
+        ] {
+            let said = work.run(args, code).err;
+            assert!(said.contains(&reason) && said.contains(&advice), "{said}");
+        }
+        let there = fs::symlink_metadata(&record).unwrap();
+        assert_eq!(there.is_symlink(), what == "a link");
+        assert_eq!(fs::read(&elsewhere).unwrap(), whole);
+        // What the hint says to do is enough.
+        fs::rename(&record, &aside).unwrap();
+        work.run(&RESTORE, 0);
+    }
+}
+
 #[test]
 fn a_restore_without_the_id_takes_no_sign_in() {
     let work = Work::new();
