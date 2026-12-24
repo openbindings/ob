@@ -14,10 +14,10 @@ the end, so does the call, and what you have already got stands.
 When ob asks
 An OBI from a file or standard input runs its program without a question, as a
 shell runs a script. If ob fetched the OBI from a URL, it shows the program, its
-words, its folder and the start of its input first, and asks. It says when it
-does not show all of them. --yes grants that approval, also with --no-input, and
-then ob shows only the size of the input. Without either, ob runs nothing and
-exits 3.
+words, its folder, which variables it gets and the start of its input first, and
+asks. It says when it does not show all of them. --yes grants that approval,
+also with --no-input, and then ob shows only the size of the input. Without
+either, ob runs nothing and exits 3.
 
 An application registered from such an OBI is asked about too, and so is a copy
 of it under another name. A file is yours, wherever its content came from: ob

@@ -234,16 +234,17 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
         "{about} runs a program on this computer:\n  {line}\n  in {}",
         text::visible(&folder)
     );
-    if let Some(environment) = start.environment {
-        let names: Vec<_> = environment.iter().map(|(name, _)| &**name).collect();
-        shown.push_str(&match names.is_empty() {
-            true => "\n  with no environment variables".to_owned(),
-            false => format!(
+    shown.push_str(&match start.environment {
+        None => "\n  with all of ob's environment variables".to_owned(),
+        Some([]) => "\n  with no environment variables".to_owned(),
+        Some(environment) => {
+            let names: Vec<_> = environment.iter().map(|(name, _)| &**name).collect();
+            format!(
                 "\n  with only these environment variables: {}",
                 text::visible(&names.join(", "))
-            ),
-        });
-    }
+            )
+        }
+    });
     let mut input_cut = false;
     match start.input {
         None => shown.push_str("\n  with no input"),

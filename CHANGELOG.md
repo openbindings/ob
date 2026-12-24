@@ -698,6 +698,8 @@ and is not kept.
 - The help of `ob invoke --preflight`, and the hint after a program was not
   allowed to run, say that each command reads a URL again. `ob runtime register`
   keeps the OBI as it is.
+- Before `ob` runs the program of an OBI from a URL, it also says when the
+  program gets all of `ob`'s environment variables.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,

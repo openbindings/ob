@@ -717,7 +717,7 @@ fn a_fetched_obi_that_a_person_saved_is_their_own() {
 
 fn shown(desk: &Desk, url: &str) -> String {
     format!(
-        "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with 8 bytes of input",
+        "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with all of ob's environment variables\n  with 8 bytes of input",
         desk.path("notes").display(),
         desk.path("").display().to_string().trim_end_matches('/'),
     )
@@ -774,7 +774,7 @@ fn what_the_question_shows_cannot_change_the_terminal() {
         end.err
     );
     assert!(end.err.contains("[5009 bytes in all]"), "{}", end.err);
-    assert_eq!(end.err.lines().count(), 8, "{}", end.err);
+    assert_eq!(end.err.lines().count(), 9, "{}", end.err);
 }
 
 /// A script in the input, or behind the start of a long word, decides what
@@ -1392,7 +1392,7 @@ fn ob_asks_once_before_a_tool_that_is_read_by_line() {
     let url = serve(desk.read("feed.obi.json"));
     let call = ["invoke", &url, "follow"];
     let shown = format!(
-        "using binding follow.feed\n{url} runs a program on this computer:\n  {} follow\n  in {}\n  with no input\n",
+        "using binding follow.feed\n{url} runs a program on this computer:\n  {} follow\n  in {}\n  with all of ob's environment variables\n  with no input\n",
         desk.path("feed").display(),
         desk.path("").display().to_string().trim_end_matches('/'),
     );
