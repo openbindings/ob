@@ -1053,9 +1053,13 @@ mod tests {
         assert_eq!(*asked.borrow(), ["op.ok", "op.ok", "op.bad"]);
     }
 
-    /// An output whose flush fails with `with` once `asked` holds an entry.
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    /// An output whose flush fails with `with` once an entry was `asked` about.
     struct StopsAfterOne {
-        asked: Rc<RefCell<Vec<String>>>,
+        asked: Arc<AtomicUsize>,
         with: io::ErrorKind,
     }
     impl io::Write for StopsAfterOne {
@@ -1063,7 +1067,7 @@ mod tests {
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
-            match self.asked.borrow().len() {
+            match self.asked.load(Ordering::Relaxed) {
                 0 => Ok(()),
                 _ => Err(self.with.into()),
             }
@@ -1087,13 +1091,13 @@ mod tests {
             (io::ErrorKind::Other, 1),
             (io::ErrorKind::BrokenPipe, bindings.len()),
         ] {
-            let asked = Rc::new(RefCell::new(Vec::new()));
+            let asked = Arc::new(AtomicUsize::new(0));
             let seen = asked.clone();
             let mut registry = Registry::default();
             registry.register(
                 Provider::new(KIND, "built-in", Supplier::new(KIND, STRICT)).with_binding_check(
-                    Rc::new(move |_, key| {
-                        seen.borrow_mut().push(key.to_owned());
+                    Rc::new(move |_, _| {
+                        seen.fetch_add(1, Ordering::Relaxed);
                         BindingCheck::Met
                     }),
                 ),
@@ -1104,7 +1108,7 @@ mod tests {
             };
             let run = Run::given(".".into(), io::empty(), stdout, io::sink());
             let checks = Checks::check("t.obi.json", &doc, &loaded, &run, None, &registry);
-            assert_eq!(asked.borrow().len(), entries, "{with:?}");
+            assert_eq!(asked.load(Ordering::Relaxed), entries, "{with:?}");
             assert_eq!(checks.is_ok(), entries > 1, "{with:?}");
         }
     }

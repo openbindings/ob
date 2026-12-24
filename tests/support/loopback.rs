@@ -1,8 +1,9 @@
-//! One Usage binding, called by `ob invoke` with its tool as a process and as
-//! this ob in memory. Every ob here is this test program again, behind a small
-//! script that stands for the program file, so both deliveries run the same
-//! code. Each run is counted where it enters ob, and each start in the script.
-use crate::{programs::Itself, run::Run};
+//! Usage bindings called by `ob invoke`, with ob as the tool: as a process, as
+//! the measurement's switch asks, and as ob does it by itself, inside. Every ob
+//! here is this test program again, behind a small script that stands for the
+//! program file, so both deliveries run the same code. Each command that is
+//! entered is counted there, and each start of a program in its script.
+use crate::run::Run;
 use serde_json::{Value, json};
 use std::{
     env,
@@ -20,30 +21,19 @@ use std::{
 const WORDS: &str = "OB_TEST_LOOPBACK_WORDS";
 /// A folder for what the runs record.
 const RECORD: &str = "OB_TEST_LOOPBACK_RECORD";
-/// The host's record: a document's place, one of its sources as it was read,
-/// this ob's file and a delivery.
-const ITSELF: &str = "OB_TEST_LOOPBACK_ITSELF";
+/// The script that stands for the program file of the process.
+const FILE: &str = "OB_TEST_LOOPBACK_FILE";
+const DELIVERY: &str = "OB_MEASURE_DELIVERY";
 
-/// What [`crate::programs::registered`] is in an ordinary ob, with a record.
-pub(crate) fn registered(document: &str, source: &openbindings::Source) -> Option<Itself> {
-    let record: Value = serde_json::from_str(&env::var(ITSELF).ok()?).unwrap();
-    let data = source.data();
-    let data = data.map(|data| serde_json::from_str::<Value>(&data.text()).unwrap());
-    let read = json!({"kind": &*source.kind(), "data": data});
-    let same = record["document"] == document && record["key"] == source.key();
-    (same && record["source"] == read).then(|| Itself {
-        file: record["file"].as_str().unwrap().into(),
-        in_memory: record["delivery"] == "memory",
-    })
-}
-
-/// Counts a run that enters ob, and holds a check for as long as
-/// the record has a file `hold`.
-pub(crate) fn entered(args: &[OsString], run: &Run) {
+/// Counts a command that a call of ob enters, and does to it what the record
+/// asks: `hold` holds it for as long as it is there, and `crash`, `overflow` and
+/// `memory` end it.
+pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
         return;
     };
-    if args.get(1).is_some_and(|word| word == "invoke") {
+    // The call itself.
+    if run.is_process() && env::var_os(ob_tool::DEPTH).is_none() {
         return;
     }
     let delivery = match run.is_process() {
@@ -56,11 +46,25 @@ pub(crate) fn entered(args: &[OsString], run: &Run) {
     };
     append(
         &record.join("runs"),
-        &format!("{delivery}\t{args:?} in {}\n", folder.display()),
+        &format!("{delivery}\t{:?} in {}\n", &words[1..], folder.display()),
     );
+    assert!(!record.join("crash").exists(), "on purpose, \u{1b}[31m");
+    if record.join("overflow").exists() {
+        std::hint::black_box(deeper(1));
+    }
+    if record.join("memory").exists() {
+        std::hint::black_box(Vec::<u8>::with_capacity(1 << 60));
+    }
     while record.join("hold").exists() {
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Never comes to an end but by the stack's.
+#[allow(unconditional_recursion)]
+fn deeper(at: u64) -> u64 {
+    let held = std::hint::black_box([at; 64]);
+    deeper(at + 1) + held[0]
 }
 
 fn append(file: &Path, text: &str) {
@@ -69,7 +73,7 @@ fn append(file: &Path, text: &str) {
     file.write_all(text.as_bytes()).unwrap();
 }
 
-/// A process of ob. The script keeps the real standard output from the test
+/// A process of ob, as `main` starts. The script keeps the real standard output from the test
 /// harness, which writes to its own.
 #[test]
 fn the_ob() {
@@ -85,9 +89,83 @@ fn the_ob() {
     }
     let args = std::iter::once("ob").chain(words.split('\u{1f}'));
     let args = args.map(Into::into).collect();
-    let run = move || crate::enter(args, Run::default());
+    crate::inside::remember(env::var_os(FILE).map(Into::into));
+    append(&PathBuf::from(env::var_os(RECORD).unwrap()).join("up"), ".");
+    crate::escape_crashes();
+    let mut args: Vec<OsString> = args;
+    let run = move || match args.get(1).is_some_and(|word| word == PAIR) {
+        true => pair(args.split_off(2)),
+        false => crate::enter(args, Run::default()),
+    };
     let run = thread::Builder::new().stack_size(8 << 20).spawn(run);
-    std::process::exit(run.unwrap().join().unwrap().into());
+    // A crash of the main thread ends a process with 101.
+    std::process::exit(run.unwrap().join().unwrap_or(101).into());
+}
+
+const PAIR: &str = "pair";
+/// Two runs that one thread asks for at once, as a host of a graph would: ob's
+/// command `meet` of one registration and `stop`, `feed` or `meet` of another.
+fn pair(words: Vec<OsString>) -> u8 {
+    let [other, act] = &words[..] else {
+        panic!("{words:?}")
+    };
+    let record = PathBuf::from(env::var_os(RECORD).unwrap());
+    let call = async |name: &str, command: &str| {
+        let run = ob_tool::Run {
+            tool: ob_tool::Tool {
+                name: "ob".into(),
+                program: None,
+            },
+            words: vec![name.into(), command.into()],
+            input: None,
+            folder: None,
+            environment: None,
+        };
+        let limits = ob_tool::Limits::default();
+        let mut out = Vec::new();
+        let ended = ob_tool::Stream::stream(&crate::programs::Local, run, &limits, async |piece| {
+            out.extend_from_slice(piece);
+            fs::write(record.join(format!("from-{name}")), &out).unwrap();
+            std::ops::ControlFlow::Continue(())
+        });
+        let status = crate::service::in_a_call(ended).await.unwrap().status;
+        (status, String::from_utf8(out).unwrap())
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let other = other.to_str().unwrap();
+    runtime.block_on(async {
+        if act == "meet" {
+            let ended = tokio::join!(call("one", "meet"), call(other, "meet"));
+            println!("{ended:?}");
+            return;
+        }
+        let mut meet = Box::pin(call("one", "meet"));
+        {
+            let stopped = std::pin::pin!(call(other, "feed"));
+            let both_are_there = async {
+                while !record.join(format!("from-{other}")).exists()
+                    || !record.join("met-ACCOUNT-one").exists()
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::select! {
+                ended = &mut meet => panic!("ended alone: {ended:?}"),
+                ended = stopped => panic!("ended by itself: {ended:?}"),
+                () = both_are_there => {}
+            }
+        }
+        let fed = || fs::read(record.join("fed")).unwrap().len();
+        let before = fed();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fed(), before, "it went on after the stop");
+        fs::write(record.join("met-ACCOUNT-two"), "").unwrap();
+        println!("{:?}", meet.await);
+    });
+    0
 }
 
 const USAGE: &str = r#"
@@ -95,6 +173,9 @@ name "ob"
 bin "ob"
 cmd "validate" {
   flag "-F --format <format>"
+  flag "-q --quiet"
+  flag "--examples"
+  flag "--operation <key>"
   arg "[obi]..." var=#true
   output "text" default=#true
   output "json" framing="json"
@@ -118,7 +199,7 @@ fn obi() -> Value {
     let binding = |operation: &str, data: Value| json!({"operation": operation, "source": "runtime", "data": data});
     json!({
         "openbindings": "0.2.0",
-        "operations": {"check": {}, "strict": {}, "public": {}, "files": {}, "show": {}, "lines": {}},
+        "operations": {"check": {}, "strict": {}, "public": {}, "files": {}, "show": {}, "lines": {}, "with": {}},
         "sources": {"runtime": {"kind": "local.usage-7.7.r1", "data": {"document": USAGE}}},
         "bindings": {
             "check.run": binding("check", json!({
@@ -144,6 +225,12 @@ fn obi() -> Value {
                 "input": {"args": {"obi": "files"}, "stdin": "document"},
                 "failure": [1, 3, 4],
             })),
+            "with.run": binding("with", json!({
+                "command": "validate",
+                "format": "json",
+                "input": "{\"flags\": flags, \"args\": {\"obi\": [\"-\"]}, \"stdin\": document}",
+                "failure": [1, 3, 4],
+            })),
             "show.run": binding("show", json!({
                 "command": "show", "input": {"args": {"obi": "file"}},
             })),
@@ -159,10 +246,10 @@ fn obi() -> Value {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum By {
+    /// Measured with a process for every tool.
     Process,
-    Memory,
-    /// The host registered nothing, as in an ordinary ob.
-    Nothing,
+    /// As ob does it.
+    Itself,
 }
 
 /// What a call leaves: for its caller, and in the record.
@@ -171,9 +258,9 @@ struct Left {
     code: Option<i32>,
     out: String,
     err: String,
-    /// Each run that entered ob: its delivery, then its words and folder.
+    /// Each command that was entered: its delivery, then its words and folder.
     runs: Vec<(String, String)>,
-    /// The file that each process was started from.
+    /// The file that each program was started from, ob's and others.
     starts: Vec<String>,
 }
 
@@ -224,42 +311,37 @@ impl Desk {
     /// A program file of this ob.
     fn program(&self, name: &str) {
         let lines = format!(
-            "IFS=$(printf '\\037')\nexport {WORDS}=\"$*\" {RECORD}='{}'\nexec '{}' --exact loopback::the_ob --nocapture 3>&1 >/dev/null",
+            "IFS=$(printf '\\037')\nexport {WORDS}=\"$*\" {RECORD}='{}' {FILE}='{}'\nexec '{}' --exact loopback::the_ob --nocapture 3>&1 >/dev/null",
             self.at("record").display(),
+            self.at(name).display(),
             env::current_exe().unwrap().display(),
         );
         self.script(name, &lines);
     }
-    fn command(&self, by: By, obi: &str, rest: &[&str]) -> Command {
+    fn ob(&self, by: By, words: &[&str]) -> Command {
         let mut command = Command::new(self.at("own/ob"));
         command
-            .args(["invoke", obi])
-            .args(rest)
+            .args(words)
             .env("PATH", &self.path)
             .env("OB_CONFIG_DIR", self.at("config"))
-            .env_remove(ITSELF)
+            .env_remove(DELIVERY)
             .current_dir(self.at(""))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let delivery = match by {
-            By::Process => "process",
-            By::Memory => "memory",
-            By::Nothing => return command,
-        };
-        command.env(ITSELF, self.record(obi, delivery));
+        if by == By::Process {
+            command.env(DELIVERY, "process");
+        }
         command
     }
-    /// A record of the source `runtime` of a document of [`obi`] at `name`.
-    fn record(&self, name: &str, delivery: &str) -> String {
-        let place = match name.starts_with("http://") {
-            true => name.into(),
-            false => self.at(name).display().to_string(),
-        };
-        let source = &obi()["sources"]["runtime"];
-        let own = self.at("own/ob");
-        json!({"document": place, "key": "runtime", "source": source, "file": own, "delivery": delivery})
-            .to_string()
+    fn command(&self, by: By, obi: &str, rest: &[&str]) -> Command {
+        self.ob(by, &[&["invoke", obi], rest].concat())
+    }
+    /// Does what prepares a test, which calls nothing.
+    #[track_caller]
+    fn does(&self, words: &[&str]) {
+        let done = self.left(self.ob(By::Itself, words).spawn().unwrap());
+        assert_eq!((done.code, done.runs.len()), (Some(0), 0), "{done:?}");
     }
     fn call(&self, by: By, obi: &str, rest: &[&str]) -> Left {
         self.left(self.command(by, obi, rest).spawn().unwrap())
@@ -270,7 +352,7 @@ impl Desk {
             status,
             stdout,
             stderr,
-        } = call.wait_with_output().unwrap();
+        } = ends(call);
         let record = |name: &str| {
             let file = self.at("record").join(name);
             let text = fs::read_to_string(&file).unwrap_or_default();
@@ -279,6 +361,7 @@ impl Desk {
         };
         let runs = record("runs");
         let runs = runs.lines().map(|line| line.split_once('\t').unwrap());
+        record("up");
         let mut starts: Vec<_> = record("starts").lines().map(str::to_owned).collect();
         // The call's own process.
         assert_eq!(starts.remove(0), "own/ob");
@@ -290,28 +373,50 @@ impl Desk {
             starts,
         }
     }
-    /// Makes a call with each delivery and wants no difference but the
-    /// delivery itself: `runs` runs, with a process for each or with none.
+    /// Makes a call with each delivery and wants no difference but the delivery
+    /// itself: `runs` commands of ob, with a process for each or with none.
     #[track_caller]
     fn same(&self, obi: &str, rest: &[&str], runs: usize) -> Left {
         let process = self.call(By::Process, obi, rest);
-        let memory = self.call(By::Memory, obi, rest);
+        let itself = self.call(By::Itself, obi, rest);
         assert_eq!(process.by(), vec!["process"; runs], "{process:?}");
-        assert_eq!(process.starts, vec!["own/ob"; runs]);
-        assert_eq!(memory.by(), vec!["memory"; runs], "{memory:?}");
-        assert_eq!(memory.starts, [""; 0]);
-        let mut seen = memory.clone();
-        seen.starts.clone_from(&process.starts);
-        for run in &mut seen.runs {
-            run.0 = "process".into();
-        }
-        assert_eq!(seen, process);
-        memory
+        assert_eq!(process.starts_of_ob(), runs, "{process:?}");
+        assert_eq!(itself.by(), vec!["memory"; runs], "{itself:?}");
+        assert_eq!(itself.starts_of_ob(), 0, "{itself:?}");
+        assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+        itself
     }
 }
 impl Left {
     fn by(&self) -> Vec<&str> {
         self.runs.iter().map(|(by, _)| &**by).collect()
+    }
+    fn starts_of_ob(&self) -> usize {
+        self.starts.iter().filter(|file| *file == "own/ob").count()
+    }
+    fn apart_from_delivery(&self) -> Self {
+        // The two members that say it, tested in `a_call_says_how_its_tool_runs_and_why`.
+        let text = |text: &str| {
+            let mut parts = text.split(r#""delivery":""#);
+            let mut left = parts.next().unwrap().to_owned();
+            for part in parts {
+                let (_, rest) = part.split_once('"').unwrap();
+                let reason = rest.strip_prefix(r#","deliveryReason":""#);
+                left += reason.map_or(rest, |reason| reason.split_once('"').unwrap().1);
+            }
+            left
+        };
+        let mut runs = self.runs.clone();
+        runs.iter_mut().for_each(|run| run.0.clear());
+        let mut starts = self.starts.clone();
+        starts.retain(|file| file != "own/ob");
+        Self {
+            code: self.code,
+            out: text(&self.out),
+            err: text(&self.err),
+            runs,
+            starts,
+        }
     }
 }
 
@@ -322,7 +427,7 @@ fn document(text: &str) -> String {
 }
 
 #[test]
-fn a_binding_gives_the_same_by_a_process_and_in_memory() {
+fn a_runtime_operation_gives_the_same_either_way() {
     let desk = Desk::new();
     let (good, bad) = (document(GOOD), document(BAD));
     let check = |input| ["check", "--input", input];
@@ -340,8 +445,25 @@ fn a_binding_gives_the_same_by_a_process_and_in_memory() {
     let ended = desk.same(RUNTIME, &check(&other_line), 1);
     assert_eq!(ended.code, Some(0), "{ended:?}");
     assert!(ended.out.contains(r#""conclusion":"not-checked""#));
+    // One that every command would refuse to read as its words.
+    let long = document(&format!("{GOOD}{}", " ".repeat(2 << 20)));
+    desk.write("long.json", &long);
+    assert_eq!(desk.same(RUNTIME, &check("@long.json"), 1).code, Some(0));
     for more in [&["-F", "json"][..], &["--frames"], &["--timeout", "60s"]] {
         desk.same(RUNTIME, &[&check(&good)[..], more].concat(), 1);
+    }
+
+    let held = r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"},"examples":{"e":{"input":1}}}}}"#;
+    for flags in [
+        json!({"examples": true}),
+        json!({"examples": true, "operation": "a"}),
+        json!({"examples": true, "operation": "b"}),
+        json!({"quiet": true}),
+    ] {
+        for document in [GOOD, BAD, held] {
+            let input = json!({"document": document, "flags": flags}).to_string();
+            desk.same(RUNTIME, &["with", "--input", &input], 1);
+        }
     }
 
     // A status that is no answer, a folder of its own, and no input at all.
@@ -386,7 +508,7 @@ fn a_call_that_is_refused_runs_nothing_either_way() {
 }
 
 #[test]
-fn ob_asks_about_a_run_in_memory_as_about_a_process() {
+fn ob_asks_about_a_run_inside_itself_as_about_a_process() {
     let desk = Desk::new();
     let url = serve(obi().to_string());
     let good = document(GOOD);
@@ -401,72 +523,6 @@ fn ob_asks_about_a_run_in_memory_as_about_a_process() {
     let allowed = desk.same(&url, &[&check[..], &["--yes"]].concat(), 1);
     assert_eq!(allowed.code, Some(0), "{allowed:?}");
     assert!(allowed.err.contains(&shows), "{allowed:?}");
-}
-
-/// A tool whose output is read line by line always is a process. It is the
-/// registered ob all the same, for the run, the question and the preflight.
-#[test]
-fn a_tool_that_is_read_by_line_is_this_ob_too() {
-    let mut desk = Desk::new();
-    desk.script("newer/ob", r#"echo '{"newer":true}'"#);
-    desk.path = format!("{}:/bin:/usr/bin", desk.at("newer").display()).into();
-    let lines = ["lines", "--input", r#"{"file":"good.json"}"#];
-    let ended = desk.call(By::Nothing, RUNTIME, &lines);
-    assert_eq!((ended.code, &*ended.out), (Some(0), "{\"newer\":true}\n"));
-
-    let own = desk.at("own/ob").display().to_string();
-    let url = serve(obi().to_string());
-    let shows = format!("{url} runs a program on this computer:\n  {own} show");
-    for by in [By::Process, By::Memory] {
-        let ended = desk.call(by, RUNTIME, &lines);
-        assert_eq!((ended.code, &*ended.out), (Some(0), &*format!("{GOOD}\n")));
-        assert_eq!(ended.by(), ["process"], "{ended:?}");
-        assert_eq!(ended.starts, ["own/ob"]);
-
-        let ended = desk.call(by, RUNTIME, &[&lines[..], &["--preflight"]].concat());
-        let shown: Value = serde_json::from_str(&ended.out).unwrap();
-        assert_eq!(shown["run"]["file"], json!(own));
-        assert_eq!(ended.starts, [""; 0]);
-
-        let refused = desk.call(by, &url, &lines);
-        assert_eq!(refused.code, Some(3), "{refused:?}");
-        assert_eq!(refused.err.matches(&shows).count(), 1, "{refused:?}");
-        assert_eq!(refused.starts, [""; 0]);
-        let allowed = [&lines[..], &["--yes"]].concat();
-        let allowed = desk.call(by, &url, &allowed);
-        assert_eq!(allowed.code, Some(0), "{allowed:?}");
-        assert_eq!(allowed.err.matches(&shows).count(), 1, "{allowed:?}");
-        assert_eq!(allowed.starts, ["own/ob"]);
-    }
-}
-
-/// An earlier attempt of the call may have run in memory. What ob says of a
-/// stop is about this one, which has a program to stop.
-#[tokio::test]
-async fn a_tool_that_is_read_by_line_does_not_run_inside_ob() {
-    use ob_tool::{NotStarted, Stream};
-    let run = ob_tool::Run {
-        tool: ob_tool::Tool {
-            name: "ob".into(),
-            program: Some("/usr/bin/true".into()),
-        },
-        words: vec![],
-        input: None,
-        folder: None,
-        environment: None,
-    };
-    let limits = ob_tool::Limits::default();
-    let mut ended = None;
-    let inside = crate::service::still_inside_after(async {
-        let stream = crate::programs::Local.stream(run, &limits, async |_| panic!("it ran"));
-        ended = Some(stream.await);
-    });
-    assert!(!inside.await);
-    // Nobody was there to allow it.
-    assert!(
-        matches!(ended, Some(Err(NotStarted::Refused(_)))),
-        "{ended:?}"
-    );
 }
 
 /// Nothing of the call but what the binding says reaches the tool.
@@ -484,118 +540,781 @@ fn context_that_the_tool_has_no_use_for_reaches_nobody() {
     assert!(!format!("{ended:?}").contains("SECRET-1"));
 }
 
-/// The four ways to look like this ob, and the caller's own word.
+/// What starts is what counts: the file, and the command its words lead to. Not
+/// the document that names them, nor a name.
 #[test]
-fn nothing_but_the_hosts_record_makes_a_tool_this_ob() {
+fn only_the_file_that_ob_runs_from_is_this_ob() {
     let mut desk = Desk::new();
     let good = document(GOOD);
     let check = ["check", "--input", &good];
-    let by_a_process = |ended: Left, file: &str| {
+    let by = |ended: Left, by: &str, start: &[&str]| {
         assert_eq!(ended.code, Some(0), "{ended:?}");
         assert_eq!(
-            (ended.by(), &*ended.starts),
-            (vec!["process"], &[file.to_owned()][..])
+            (ended.by(), ended.starts == start),
+            (vec![by], true),
+            "{by}"
         );
     };
-
-    // A document that names ob, where the first ob on the path is this one.
-    by_a_process(desk.call(By::Nothing, RUNTIME, &check), "own/ob");
-    // Another document with the same text and source, beside a registered one.
-    desk.write("other.obi.json", &obi().to_string());
-    let record = desk.record(RUNTIME, "memory");
-    let other = |document: &str| {
-        let mut call = desk.command(By::Nothing, document, &check);
-        desk.left(call.env(ITSELF, &record).spawn().unwrap())
-    };
-    by_a_process(other("other.obi.json"), "own/ob");
-    // A link to the registered one, a document of its name in another folder, and
-    // a path that a link could lead elsewhere.
-    symlink(desk.at(RUNTIME), desk.at("link.obi.json")).unwrap();
-    by_a_process(other("link.obi.json"), "own/ob");
-    desk.write("sub/runtime.obi.json", &obi().to_string());
-    by_a_process(other("sub/runtime.obi.json"), "own/ob");
-    by_a_process(other("sub/../runtime.obi.json"), "own/ob");
-    for spelling in [
-        RUNTIME,
-        "./runtime.obi.json",
-        &desk.at(RUNTIME).display().to_string(),
-    ] {
-        assert_eq!(other(spelling).by(), ["memory"]);
+    // Any document, by any path, and one that came from an address.
+    desk.write("sub/other.obi.json", &obi().to_string());
+    let url = serve(obi().to_string());
+    for document in [RUNTIME, "sub/other.obi.json", "sub/../runtime.obi.json"] {
+        by(desk.call(By::Itself, document, &check), "memory", &[]);
     }
-    // The registered document, after its source changed: here in one comment.
-    let mut changed = obi();
-    changed["sources"]["runtime"]["data"]["document"] = json!(format!("{USAGE}// new\n"));
-    desk.write(RUNTIME, &changed.to_string());
-    by_a_process(other(RUNTIME), "own/ob");
-    desk.write(RUNTIME, &obi().to_string());
-    assert_eq!(other(RUNTIME).by(), ["memory"]);
-    // Another source of the registered document.
-    let mut two = obi();
-    two["sources"]["second"] = two["sources"]["runtime"].clone();
-    two["bindings"]["check.run"]["source"] = json!("second");
-    desk.write("two.obi.json", &two.to_string());
-    by_a_process(desk.call(By::Memory, "two.obi.json", &check), "own/ob");
+    let allowed = [&check[..], &["--yes"]].concat();
+    by(desk.call(By::Itself, &url, &allowed), "memory", &[]);
 
-    // A renamed copy, and a link: named by the caller, for a registered source.
+    // A copy under another name and under ob's own, and links to ob's file: named
+    // by the caller, and then found on the path.
     fs::copy(desk.at("own/ob"), desk.at("copy")).unwrap();
     symlink(desk.at("own/ob"), desk.at("link")).unwrap();
-    for file in ["copy", "link", "own/ob"] {
-        let program = desk.context(&json!({"program": desk.at(file)}));
+    let program = |file: &str| desk.context(&json!({"program": desk.at(file)}));
+    // The copy is the same script, which records its first name.
+    for (file, how, starts) in [
+        ("own/ob", "memory", &[][..]),
+        ("link", "memory", &[]),
+        ("copy", "process", &["own/ob"]),
+    ] {
+        let program = program(file);
         let call = [&check[..], &["--context", &program]].concat();
-        // Both are the same script, which records its first name.
-        by_a_process(desk.call(By::Memory, RUNTIME, &call), "own/ob");
+        by(desk.call(By::Itself, RUNTIME, &call), how, starts);
     }
-    // The same two by their name on the path, for an ordinary document.
-    for linked in [false, true] {
-        let folder = desk.at(if linked { "linked" } else { "copied" });
-        fs::create_dir(&folder).unwrap();
-        match linked {
-            true => symlink(desk.at("own/ob"), folder.join("ob")).unwrap(),
-            false => drop(fs::copy(desk.at("own/ob"), folder.join("ob")).unwrap()),
+    for (folder, how, starts) in [
+        ("linked", "memory", &[][..]),
+        ("copied", "process", &["own/ob"]),
+    ] {
+        fs::create_dir(desk.at(folder)).unwrap();
+        let file = desk.at(folder).join("ob");
+        match folder {
+            "linked" => symlink(desk.at("own/ob"), file).unwrap(),
+            _ => drop(fs::copy(desk.at("own/ob"), file).unwrap()),
         }
-        desk.path = folder.into();
-        by_a_process(desk.call(By::Nothing, RUNTIME, &check), "own/ob");
+        desk.path = desk.at(folder).into();
+        by(desk.call(By::Itself, RUNTIME, &check), how, starts);
     }
 
-    // Another version first on the path. It can run, and it does when nothing
-    // is registered. For a registered source it does not, by either delivery.
+    // Another version first on the path is the tool, and this ob only where the
+    // caller says so. The runtime's own OBI means this ob, whatever the path.
     desk.script("newer/ob", r#"cat > /dev/null; echo '{"newer":true}'"#);
     desk.path = format!("{}:/bin:/usr/bin", desk.at("newer").display()).into();
-    let ended = desk.call(By::Nothing, RUNTIME, &check);
+    let ended = desk.call(By::Itself, RUNTIME, &check);
     assert_eq!((ended.code, &*ended.out), (Some(0), "{\"newer\":true}\n"));
     assert_eq!(
         (ended.runs.len(), &*ended.starts),
         (0, &["newer/ob".to_owned()][..])
     );
-    assert_eq!(desk.same(RUNTIME, &check, 1).code, Some(0));
+    let own = desk.context(&json!({"program": desk.at("own/ob")}));
+    let call = [&check[..], &["--context", &own]].concat();
+    by(desk.call(By::Itself, RUNTIME, &call), "memory", &[]);
+    desk.same("app:runtime", &["validateDocument", "--input", &good], 1);
 }
 
-/// Chosen before the start, with one run each.
+/// A file that was replaced or removed since ob started is not what ob runs from.
 #[test]
-fn what_memory_would_change_goes_to_the_same_program() {
+fn a_new_file_in_the_place_of_ob_is_another_program() {
+    for (change, code, out, start) in [
+        ("rename", 0, "{\"newer\":true}\n", &["newer/ob"][..]),
+        ("rewrite", 0, "{\"newer\":true}\n", &["newer/ob"]),
+        ("remove", 3, "", &[]),
+    ] {
+        let desk = Desk::new();
+        desk.script("newer/ob", r#"cat > /dev/null; echo '{"newer":true}'"#);
+        let own = desk.context(&json!({"program": desk.at("own/ob")}));
+        let mut call = desk.command(
+            By::Itself,
+            RUNTIME,
+            &["check", "--input", "-", "--context", &own],
+        );
+        call.env("PATH", "/bin:/usr/bin");
+        let mut call = call.stdin(Stdio::piped()).spawn().unwrap();
+        wait(|| desk.at("record/up").exists());
+        match change {
+            "rename" => fs::rename(desk.at("newer/ob"), desk.at("own/ob")).unwrap(),
+            "rewrite" => drop(fs::copy(desk.at("newer/ob"), desk.at("own/ob")).unwrap()),
+            _ => fs::remove_file(desk.at("own/ob")).unwrap(),
+        }
+        let input = call.stdin.take();
+        input.unwrap().write_all(document(GOOD).as_bytes()).unwrap();
+        let ended = desk.left(call);
+        assert_eq!(
+            (ended.code, &*ended.out),
+            (Some(code), out),
+            "{change}: {ended:?}"
+        );
+        assert_eq!(
+            (ended.runs.len(), &*ended.starts),
+            (
+                0,
+                &start.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()[..]
+            )
+        );
+    }
+}
+
+/// Chosen before the start, with one run each, and said in a preflight and in the
+/// report of a failure.
+#[test]
+fn a_call_says_how_its_tool_runs_and_why() {
     let desk = Desk::new();
     let good = document(GOOD);
+    let bad = document(BAD);
     let environment = desk.context(&json!({"environment": {"OB_CONFIG_DIR": desk.at("config")}}));
-    for rest in [
-        &["check", "--input", &good, "--context", &environment][..],
-        &["show", "--input", r#"{"file":"good.json"}"#],
-        &["public", "--input", &good],
-        &["files", "--input", r#"{"files":["good.json"]}"#],
-        &[
-            "files",
-            "--input",
-            r#"{"files":["-","good.json"],"document":"{}"}"#,
-        ],
+    let why = |words: &str| format!("ob {words} with these words does not run inside ob");
+    let own = "it has environment variables of its own".to_owned();
+    let folder = desk.at("folder.json");
+    fs::write(&folder, json!({"folder": desk.at("sub")}).to_string()).unwrap();
+    let folder = format!("@{}", folder.display());
+    for (rest, by, reason) in [
+        (&["check", "--input", &good][..], "memory", None),
+        (&["public", "--input", &good], "memory", None),
+        (
+            &["check", "--input", &good, "--context", &environment],
+            "process",
+            Some(own),
+        ),
+        (
+            &["show", "--input", r#"{"file":"good.json"}"#],
+            "process",
+            Some(why("show")),
+        ),
+        (
+            &["lines", "--input", r#"{"file":"good.json"}"#],
+            "process",
+            Some(why("show")),
+        ),
+        (
+            &["files", "--input", r#"{"files":["good.json"]}"#],
+            "process",
+            Some(why("validate")),
+        ),
+        (
+            &[
+                "files",
+                "--input",
+                r#"{"files":["-","good.json"],"document":"{}"}"#,
+            ],
+            "process",
+            Some(why("validate")),
+        ),
+        (
+            &["public", "--input", &good, "--context", &folder],
+            "process",
+            Some("it runs in another folder than this ob".to_owned()),
+        ),
     ] {
+        let said = |report: &Value| {
+            assert_eq!(report["delivery"], by, "{rest:?}");
+            assert_eq!(
+                report["deliveryReason"].as_str(),
+                reason.as_deref(),
+                "{rest:?}"
+            );
+        };
+        let shown = desk.call(By::Itself, RUNTIME, &[rest, &["--preflight"]].concat());
+        assert_eq!((shown.code, shown.runs.len()), (Some(0), 0), "{shown:?}");
+        said(&serde_json::from_str::<Value>(&shown.out).unwrap()["run"]);
         let process = desk.call(By::Process, RUNTIME, rest);
-        let memory = desk.call(By::Memory, RUNTIME, rest);
+        let itself = desk.call(By::Itself, RUNTIME, rest);
         assert_eq!(
-            (memory.code, memory.by()),
-            (Some(0), vec!["process"]),
-            "{memory:?}"
+            (itself.code, itself.by()),
+            (Some(0), vec![by]),
+            "{itself:?}"
         );
-        assert_eq!(memory.starts, ["own/ob"]);
-        assert_eq!(memory, process);
+        assert_eq!(itself.starts_of_ob(), usize::from(by == "process"));
+        assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+    }
+    for (more, by) in [
+        (&[][..], "memory"),
+        (&["--context", &environment], "process"),
+    ] {
+        let rest = [&["strict", "--input", &bad, "-F", "json"][..], more].concat();
+        let failed = desk.call(By::Itself, RUNTIME, &rest);
+        assert_eq!(
+            (failed.code, failed.by()),
+            (Some(1), vec![by]),
+            "{failed:?}"
+        );
+        let report = failed
+            .err
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .unwrap();
+        let report: Value = serde_json::from_str(report).unwrap();
+        assert_eq!(report["diagnostic"]["delivery"], by, "{report}");
+    }
+}
+
+/// ob's own operations that only read, as the runtime's own OBI has them. One
+/// that changes something keeps its process.
+#[test]
+fn the_runtime_s_own_operations_give_the_same_either_way() {
+    let desk = Desk::new();
+    desk.does(&["runtime", "register", "one", RUNTIME]);
+    for (rest, runs) in [
+        (&["listApplications"][..], 1),
+        (&["listBundledApplications"], 1),
+        (
+            &[
+                "getBundledApplication",
+                "--input",
+                r#"{"name":"documents"}"#,
+            ],
+            1,
+        ),
+        (
+            &["getBundledApplication", "--input", r#"{"name":"none"}"#],
+            1,
+        ),
+        (&["getBundledApplication", "--input", r#"{"name":1}"#], 1),
+    ] {
+        let ended = desk.same("app:runtime", rest, runs);
+        assert_ne!(ended.code, Some(2), "{ended:?}");
+    }
+    let remove = ["removeApplication", "--input", r#"{"name":"one"}"#];
+    let ended = desk.call(By::Itself, "app:runtime", &remove);
+    assert_eq!(
+        (ended.code, ended.by(), ended.starts_of_ob()),
+        (Some(0), vec!["process"], 1)
+    );
+}
+
+/// An interface whose tool is a program of its own, and one that calls the
+/// commands that two registrations of it have.
+fn acme() -> Value {
+    let binding = |operation: &str, data: Value| json!({"operation": operation, "source": "tool", "data": data});
+    json!({
+        "openbindings": "0.2.0",
+        "operations": {"list": {}, "echo": {}, "feed": {}, "fails": {}, "meet": {}},
+        "sources": {"tool": {"kind": "local.usage-7.7.r1", "data": {"document": r#"
+name "acme"
+bin "acme"
+cmd "list" { output "json" framing="json"; }
+cmd "echo" { output "json" framing="json"; }
+cmd "feed" { output "json" framing="jsonl"; }
+cmd "fails" { output "json" framing="json"; }
+cmd "meet" { output "json" framing="json"; }
+"#}}},
+        "bindings": {
+            "list.tool": binding("list", json!({"command": "list"})),
+            "echo.tool": binding("echo", json!({"command": "echo", "stdinFraming": "json", "input": "{\"stdin\": $}"})),
+            "feed.tool": binding("feed", json!({"command": "feed"})),
+            "fails.tool": binding("fails", json!({"command": "fails"})),
+            "meet.tool": binding("meet", json!({"command": "meet"})),
+        }
+    })
+}
+fn caller() -> Value {
+    let mut bindings = json!({});
+    let mut operations = json!({});
+    // ob's own options go before the path.
+    let options = [
+        "-F --format <format>",
+        "--binding <key>",
+        "--timeout <duration>",
+        "--frames",
+        "--preflight",
+        "--yes",
+        "--no-input",
+    ];
+    let options = options
+        .map(|option| format!("flag \"{option}\"\n"))
+        .concat();
+    let mut usage = format!("name \"ob\"\nbin \"ob\"\n{options}");
+    for at in ["one", "two", "circle", "round"] {
+        usage.push_str(&format!("cmd \"{at}\" {{\n"));
+        for name in ["list", "echo", "feed", "fails", "again"] {
+            let framing = if name == "feed" { "jsonl" } else { "json" };
+            usage.push_str(&format!(
+                "  cmd \"{name}\" {{\n    flag \"--input <json>\"\n    output \"json\" framing=\"{framing}\"\n  }}\n"
+            ));
+            let operation = format!("{at}.{name}");
+            let mut data = json!({"command": format!("{at} {name}")});
+            if name == "echo" {
+                data["input"] = json!("{\"flags\": {\"input\": $string($)}}");
+            }
+            if name == "echo" {
+                // The same command, whose input comes on its standard input.
+                let piped = format!("{at}.piped");
+                let data = json!({
+                    "command": format!("{at} echo"),
+                    "stdinFraming": "json",
+                    "input": "{\"flags\": {\"input\": \"-\"}, \"stdin\": $}",
+                });
+                operations[&piped] = json!({});
+                bindings[format!("{piped}.ob")] =
+                    json!({"operation": piped, "source": "ob", "data": data});
+            }
+            if name == "feed" {
+                // The same command with options of its own.
+                let with = format!("{at}.with");
+                let data = json!({"command": format!("{at} feed"), "input": "{\"flags\": $}"});
+                operations[&with] = json!({});
+                bindings[format!("{with}.ob")] =
+                    json!({"operation": with, "source": "ob", "data": data});
+                // Its lines taken as one output, which has a limit.
+                let whole = format!("{at}.whole");
+                let data = json!({"command": format!("{at} feed")});
+                operations[&whole] = json!({});
+                bindings[format!("{whole}.ob")] =
+                    json!({"operation": whole, "source": "whole", "data": data});
+            }
+            operations[&operation] = json!({});
+            bindings[format!("{operation}.ob")] =
+                json!({"operation": operation, "source": "ob", "data": data});
+        }
+        usage.push_str("}\n");
+    }
+    json!({
+        "openbindings": "0.2.0",
+        "operations": operations,
+        "sources": {
+            "whole": {
+                "kind": "local.usage-7.7.r1",
+                "data": {"document": usage.replace("jsonl", "json")},
+            },
+            "ob": {"kind": "local.usage-7.7.r1", "data": {"document": usage}},
+        },
+        "bindings": bindings,
+    })
+}
+const CALLER: &str = "caller.obi.json";
+
+impl Desk {
+    /// Two registrations of the same bytes, each with a sign-in of its own.
+    fn two() -> Self {
+        let desk = Self::new();
+        desk.write(CALLER, &caller().to_string());
+        desk.write("acme.obi.json", &acme().to_string());
+        desk.script(
+            "own/acme",
+            &format!(
+                r#"case $1 in
+list) echo "{{\"account\":\"$ACCOUNT\"}}" ;;
+echo) read line; echo "$line" ;;
+meet) cd '{}'; : > "met-$ACCOUNT"; at=0
+  while [ ! -e "met-$OTHER" ]; do at=$((at+1)); [ $at -gt 500 ] && exit 9; /bin/sleep 0.02; done
+  echo "{{\"met\":\"$OTHER\"}}" ;;
+fails) echo "no such $ACCOUNT" >&2; exit 5 ;;
+feed) at=0; while [ $at -lt "${{LINES_TO_GIVE:-3}}" ]; do echo "{{\"at\":$at,\"pad\":\"$PAD\"}}"; echo $at >> '{}'; at=$((at+1)); done ;;
+esac"#,
+                desk.at("record").display(),
+                desk.at("record/fed").display()
+            ),
+        );
+        for name in ["one", "two"] {
+            desk.does(&["runtime", "register", name, "acme.obi.json", "--at", name]);
+            desk.signs_in(name, &json!({"ACCOUNT": format!("ACCOUNT-{name}")}));
+        }
+        desk
+    }
+    fn signs_in(&self, name: &str, environment: &Value) {
+        let context = self.context(&json!({"environment": environment}));
+        self.does(&["context", "set", &format!("app:{name}"), "tool", &context]);
+    }
+}
+
+/// A command of one registered interface, called by an operation of another
+/// document: it runs once, as the registration that its words lead to.
+#[test]
+fn a_registered_command_gives_the_same_either_way() {
+    let desk = Desk::two();
+    let mut ids = Vec::new();
+    for name in ["one", "two"] {
+        let ended = desk.same(CALLER, &[&format!("{name}.list")], 1);
+        assert_eq!(
+            (ended.code, &*ended.starts),
+            (Some(0), &["own/acme".to_owned()][..])
+        );
+        assert_eq!(ended.out, format!("{{\"account\":\"ACCOUNT-{name}\"}}\n"));
+        // The caller learns no more of the sign-in than the answer says.
+        assert!(!ended.err.contains("ACCOUNT"), "{ended:?}");
+        ids.push(ended.runs[0].1.clone());
+    }
+    assert_ne!(ids[0], ids[1]);
+    let input = r#"{"a":[1,"two words",null]}"#;
+    for operation in ["one.echo", "one.piped"] {
+        let ended = desk.same(CALLER, &[operation, "--input", input], 1);
+        let expected = (Some(0), format!("{input}\n"));
+        assert_eq!(
+            (ended.code, ended.out),
+            expected,
+            "{operation}: {}",
+            ended.err
+        );
+    }
+    // Input that is none, and the options that such a command can have.
+    let ended = desk.same(CALLER, &["one.echo", "--input", "{"], 0);
+    assert_eq!(ended.code, Some(2), "{ended:?}");
+    let ended = desk.same(CALLER, &["two.feed"], 1);
+    assert_eq!(
+        (ended.code, ended.out.lines().count()),
+        (Some(0), 3),
+        "{ended:?}"
+    );
+    for options in [
+        json!({"format": "json"}),
+        json!({"frames": true}),
+        json!({"preflight": true}),
+        json!({"timeout": "60s"}),
+        json!({"yes": true, "no-input": true}),
+        json!({"binding": "feed.tool"}),
+        json!({"binding": "missing"}),
+        json!({"binding": "missing", "format": "json"}),
+    ] {
+        let ended = desk.same(CALLER, &["one.with", "--input", &options.to_string()], 1);
+        let code = i32::from(options["binding"] == "missing");
+        assert_eq!(ended.code, Some(code), "{options}: {ended:?}");
+        let starts = code == 0 && options["preflight"] != true;
+        assert_eq!(
+            ended.starts.len(),
+            usize::from(starts),
+            "{options}: {ended:?}"
+        );
+    }
+    for more in [&[][..], &["-F", "json"], &["--frames"]] {
+        let ended = desk.same(CALLER, &[&["one.fails"][..], more].concat(), 1);
+        assert_eq!(ended.starts, ["own/acme"], "{ended:?}");
+        assert_eq!(ended.code, Some(1), "{ended:?}");
+        assert!(!ended.err.contains("ACCOUNT-two"), "{ended:?}");
+    }
+    // What the caller has stored or gives stays the caller's.
+    let own = desk.context(&json!({"token": "SECRET-1"}));
+    let ended = desk.same(CALLER, &["one.list", "--context", &own], 1);
+    assert_eq!(ended.out, "{\"account\":\"ACCOUNT-one\"}\n");
+    assert!(!format!("{ended:?}").contains("SECRET-1"));
+    // A command that the interface does not have, and its registration gone.
+    let ended = desk.call(By::Itself, CALLER, &["one.again"]);
+    assert_eq!(
+        (ended.runs.len(), &*ended.starts),
+        (0, &["own/ob".to_owned()][..])
+    );
+    assert_ne!(ended.code, Some(0));
+    desk.does(&["runtime", "remove", "one"]);
+    let process = desk.call(By::Process, CALLER, &["one.list"]);
+    let itself = desk.call(By::Itself, CALLER, &["one.list"]);
+    assert_ne!(itself.code, Some(0));
+    assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+}
+
+/// A program of an interface that a person has not agreed to does not start, by
+/// whatever way the call came, and the call that asked cannot agree for them.
+#[test]
+fn a_registered_command_asks_for_itself() {
+    let desk = Desk::two();
+    let url = serve(acme().to_string());
+    desk.does(&["runtime", "remove", "one"]);
+    desk.does(&["runtime", "register", "one", &url, "--at", "one"]);
+    for more in [&[][..], &["--yes"]] {
+        let ended = desk.same(CALLER, &[&["one.list"][..], more].concat(), 1);
+        assert_eq!((ended.code, &*ended.out), (Some(1), ""), "{ended:?}");
+        assert_eq!(ended.starts, [""; 0], "{ended:?}");
+        assert!(ended.err.contains("was not allowed to run"), "{ended:?}");
+    }
+}
+
+/// Two commands that ob would not have accepted together lead nowhere.
+#[test]
+fn words_that_lead_to_two_commands_lead_to_none() {
+    let desk = Desk::two();
+    let list = ["one.list"];
+    desk.same(CALLER, &list, 1);
+    // A record made beside the others, as a copied folder would hold it.
+    let other = desk.at("other");
+    let mut register = desk.ob(
+        By::Itself,
+        &[
+            "runtime",
+            "register",
+            "zwei",
+            "acme.obi.json",
+            "--at",
+            "one",
+        ],
+    );
+    let done = desk.left(register.env("OB_CONFIG_DIR", &other).spawn().unwrap());
+    assert_eq!(done.code, Some(0), "{done:?}");
+    fs::copy(
+        other.join("applications/zwei.obi"),
+        desk.at("config/applications/zwei.obi"),
+    )
+    .unwrap();
+    let process = desk.call(By::Process, CALLER, &list);
+    let itself = desk.call(By::Itself, CALLER, &list);
+    for ended in [&process, &itself] {
+        assert_eq!(
+            (ended.runs.len(), &*ended.starts),
+            (0, &["own/ob".to_owned()][..])
+        );
+        assert!(ended.err.contains("so ob runs neither"), "{ended:?}");
+    }
+    assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+}
+
+/// A command that writes more than its caller takes is stopped there.
+#[test]
+fn a_value_over_the_limit_ends_a_call_either_way() {
+    // As long as one output can be. ob adds the end of the line.
+    let most = ob_tool::Limits::default().output;
+    let value = format!("\"{}\"", "x".repeat(most - 2));
+    ends_for_too_much("one.list", &value, "cat too-much", false);
+}
+
+#[test]
+fn lines_over_the_limit_end_a_call_either_way() {
+    ends_for_too_much("one.whole", &too_many_lines(), "cat too-much", false);
+}
+
+/// The program that the command runs at that moment is stopped with it.
+#[test]
+fn a_program_that_goes_on_ends_with_too_much_output_either_way() {
+    let script = "at=0; while [ $at -lt 1000 ]; do echo . >> ticks; at=$((at+1)); sleep 0.02; done & cat too-much; wait";
+    ends_for_too_much("one.whole", &too_many_lines(), script, true);
+}
+
+fn too_many_lines() -> String {
+    let line = format!("\"{}\"\n", "x".repeat(100_000));
+    line.repeat(ob_tool::Limits::default().output / 100_000 + 50)
+}
+
+/// Runs a script in a folder that has the file `too-much`. It may leave its mark
+/// in `ticks` for as long as it runs.
+fn ends_for_too_much(operation: &str, too_much: &str, script: &str, ticks: bool) {
+    let desk = Desk::two();
+    desk.write("too-much", too_much);
+    let folder = desk.at("too-much").parent().unwrap().to_owned();
+    let script = format!(
+        "PATH=/bin:/usr/bin\ncd '{}' || exit 9\n{script}",
+        folder.display()
+    );
+    desk.script("own/acme", &script);
+    let marks = desk.at("ticks");
+    let count = || fs::read_to_string(&marks).map_or(0, |all| all.lines().count());
+    for more in [&[][..], &["-F", "json"]] {
+        let mut ends = Vec::new();
+        for (by, way) in [(By::Process, "process"), (By::Itself, "memory")] {
+            let _ = fs::remove_file(&marks);
+            let ended = desk.call(by, CALLER, &[&[operation][..], more].concat());
+            assert_eq!(
+                (ended.code, &*ended.out),
+                (Some(1), ""),
+                "{by:?}: {ended:?}"
+            );
+            let why = "was stopped because it wrote too much output";
+            assert!(ended.err.contains(why), "{by:?}: {ended:?}");
+            let started = ended.starts.iter().filter(|file| *file == "own/acme");
+            assert_eq!(started.count(), 1, "{by:?}: {ended:?}");
+            let ticked = count();
+            assert_eq!(ticked > 0, ticks, "{by:?}");
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(count(), ticked, "{by:?}: its program went on");
+            assert_eq!(ended.by(), [way]);
+            ends.push(ended.apart_from_delivery());
+        }
+        assert_eq!(ends[0], ends[1]);
+    }
+}
+
+/// Two runs at once each go on while the other does, and either is stopped with
+/// the other in the middle, though one thread asks for both.
+#[test]
+fn two_runs_at_once_go_on_side_by_side_either_way() {
+    let desk = Desk::two();
+    let other = |name: &str| if name == "one" { "two" } else { "one" };
+    for name in ["one", "two"] {
+        let environment = json!({
+            "ACCOUNT": format!("ACCOUNT-{name}"),
+            "OTHER": format!("ACCOUNT-{}", other(name)),
+            "LINES_TO_GIVE": "100000",
+            "PAD": "x".repeat(1000),
+        });
+        desk.signs_in(name, &environment);
+    }
+    for by in [By::Process, By::Itself] {
+        for (act, expected) in [
+            (
+                "meet",
+                r#"((Exit(0), "{\"met\":\"ACCOUNT-two\"}\n"), (Exit(0), "{\"met\":\"ACCOUNT-one\"}\n"))"#,
+            ),
+            ("stop", r#"(Exit(0), "{\"met\":\"ACCOUNT-two\"}\n")"#),
+        ] {
+            for file in [
+                "met-ACCOUNT-one",
+                "met-ACCOUNT-two",
+                "from-one",
+                "from-two",
+                "fed",
+            ] {
+                let _ = fs::remove_file(desk.at("record").join(file));
+            }
+            let begun = Instant::now();
+            let ended = desk.left(desk.ob(by, &[PAIR, "two", act]).spawn().unwrap());
+            assert_eq!(ended.code, Some(0), "{by:?} {act}: {ended:?}");
+            assert_eq!(ended.out.trim_end(), expected, "{by:?} {act}: {ended:?}");
+            let (way, starts) = match by {
+                By::Process => ("process", 2),
+                By::Itself => ("memory", 0),
+            };
+            assert_eq!((ended.by(), ended.starts_of_ob()), (vec![way; 2], starts));
+            assert!(begun.elapsed() < Duration::from_secs(8), "{by:?} {act}");
+        }
+    }
+}
+
+/// A call that comes back to itself ends at the same depth, whichever way each
+/// step went.
+#[test]
+fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
+    let desk = Desk::two();
+    let own = |name: &str, next: &str| {
+        let mut document = caller();
+        document["operations"] = json!({"again": {}});
+        document["bindings"] = json!({"again.ob": {
+            "operation": "again", "source": "ob", "data": {"command": format!("{next} again")}
+        }});
+        desk.write("circle.obi.json", &document.to_string());
+        desk.does(&["runtime", "register", name, "circle.obi.json", "--at", name]);
+    };
+    own("circle", "round");
+    own("round", "circle");
+    let deepest = |ended: &Left, by: &[&str]| {
+        assert_eq!(ended.by(), by, "{ended:?}");
+        assert!(ended.err.contains("already inside 8 others"), "{ended:?}");
+        assert_eq!(ended.code, Some(1), "{ended:?}");
+    };
+    let process = desk.call(By::Process, CALLER, &["circle.again"]);
+    deepest(&process, &["process"; 8]);
+    assert_eq!(process.starts_of_ob(), 8);
+    let itself = desk.call(By::Itself, CALLER, &["circle.again"]);
+    deepest(&itself, &["memory"; 8]);
+    assert_eq!(itself.starts_of_ob(), 0);
+    // With variables of its own, every other step needs a process.
+    let environment = json!({"PATH": desk.path.to_str(), "OB_CONFIG_DIR": desk.at("config")});
+    let context = desk.context(&json!({"environment": environment}));
+    desk.does(&["context", "set", "app:circle", "ob", &context]);
+    let mixed = desk.call(By::Itself, CALLER, &["circle.again"]);
+    deepest(&mixed, &["memory", "process"].repeat(4));
+    assert_eq!(mixed.starts_of_ob(), 4);
+}
+
+/// What a crash says is the tool's own, and nothing it says reaches the screen
+/// as it is.
+#[test]
+fn a_crash_ends_the_command_alone_either_way() {
+    let desk = Desk::two();
+    desk.write("record/crash", "");
+    let good = document(GOOD);
+    for (obi, rest) in [
+        (RUNTIME, &["check", "--input", &good][..]),
+        (CALLER, &["one.list"]),
+    ] {
+        for more in [&[][..], &["-F", "json"]] {
+            let ended = desk.same(obi, &[rest, more].concat(), 1);
+            assert_eq!((ended.code, &*ended.out), (Some(1), ""), "{ended:?}");
+            assert!(ended.err.contains("on purpose"), "{ended:?}");
+            assert!(
+                ended.err.contains("ob said") || !more.is_empty(),
+                "{ended:?}"
+            );
+            assert!(!ended.err.contains('\u{1b}'), "{ended:?}");
+        }
+    }
+}
+
+/// The one difference between the deliveries, which ob accepts for itself: a
+/// command that overflows its stack or runs out of memory in ob ends that ob.
+/// It is not tried again either way.
+#[test]
+fn a_hard_crash_ends_all_of_ob_only_in_memory() {
+    use std::os::unix::process::ExitStatusExt;
+    for (what, says) in [
+        ("overflow", "has overflowed its stack"),
+        (
+            "memory",
+            "memory allocation of 1152921504606846976 bytes failed",
+        ),
+    ] {
+        for (by, way) in [(By::Process, "process"), (By::Itself, "memory")] {
+            let desk = Desk::two();
+            desk.write(&format!("record/{what}"), "");
+            let call = desk.command(by, CALLER, &["one.list"]).spawn().unwrap();
+            let Output {
+                status,
+                stdout,
+                stderr,
+            } = ends(call);
+            let err = String::from_utf8(stderr).unwrap();
+            let expected = match by {
+                By::Process => (Some(1), None),
+                By::Itself => (None, Some(libc::SIGABRT)),
+            };
+            assert_eq!((status.code(), status.signal()), expected, "{what}: {err}");
+            assert!(stdout.is_empty());
+            assert!(err.contains(says), "{what} {by:?}: {err}");
+            assert_eq!(err.contains("ob said"), by == By::Process, "{err}");
+            let runs = fs::read_to_string(desk.at("record/runs")).unwrap();
+            assert_eq!(runs.lines().count(), 1, "{runs}");
+            assert!(runs.starts_with(way), "{runs}");
+            let starts = fs::read_to_string(desk.at("record/starts")).unwrap_or_default();
+            assert!(!starts.contains("own/acme"), "{starts}");
+        }
+    }
+}
+
+/// A reader that is slow holds the command back, and what it called too. A stop
+/// in the middle ends them all.
+#[test]
+fn values_come_one_at_a_time_either_way() {
+    let desk = Desk::two();
+    let pad = "x".repeat(1000);
+    desk.signs_in("one", &json!({"LINES_TO_GIVE": "5000", "PAD": pad}));
+    let fed = || fs::read_to_string(desk.at("record/fed")).map_or(0, |fed| fed.lines().count());
+    for by in [By::Process, By::Itself] {
+        let _ = fs::remove_file(desk.at("record/fed"));
+        let mut call = desk.command(by, CALLER, &["one.feed"]).spawn().unwrap();
+        let mut out = call.stdout.take().unwrap();
+        // The first value is there while the program has most of them to give.
+        let mut first = [0; 10];
+        out.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"{\"at\":0,\"p");
+        let mut last = usize::MAX;
+        wait(|| {
+            thread::sleep(Duration::from_millis(300));
+            let now = fed();
+            std::mem::replace(&mut last, now) == now
+        });
+        // Four pipes of 64 KiB lie between the program and this test at most.
+        assert!((1..1000).contains(&last), "{by:?}: {last} were given");
+        interrupt(&call);
+        let mut rest = Vec::new();
+        out.read_to_end(&mut rest).unwrap();
+        let left = desk.left(call);
+        assert_eq!(left.code, Some(130), "{by:?}: {left:?}");
+        assert_eq!(
+            left.starts
+                .iter()
+                .filter(|file| *file == "own/acme")
+                .count(),
+            1
+        );
+        thread::sleep(Duration::from_millis(300));
+        assert!(fed() < 5000, "{by:?}: it went on");
+
+        let mut call = desk.command(by, CALLER, &["one.feed"]).spawn().unwrap();
+        let mut out = call.stdout.take().unwrap();
+        let mut all = String::new();
+        out.read_to_string(&mut all).unwrap();
+        let left = desk.left(call);
+        assert_eq!(
+            (left.code, all.lines().count()),
+            (Some(0), 5000),
+            "{by:?}: {left:?}"
+        );
+        let lines = all.lines().enumerate();
+        assert!(
+            lines
+                .into_iter()
+                .all(|(at, line)| line.starts_with(&format!("{{\"at\":{at},")))
+        );
     }
 }
 
@@ -610,7 +1329,7 @@ fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
     let files = |files: &str| json!({"files": [files], "document": GOOD}).to_string();
     let limited = |input: &str| {
         let rest = ["files", "--input", input, "--timeout", "3s"];
-        let mut call = desk.command(By::Memory, RUNTIME, &rest);
+        let mut call = desk.command(By::Itself, RUNTIME, &rest);
         // This ob's own input stays open and says nothing.
         let mut call = call.stdin(Stdio::piped()).spawn().unwrap();
         let open = call.stdin.take();
@@ -647,12 +1366,32 @@ fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
 
 /// Until `ready` holds, for as long as a slow computer needs.
 #[track_caller]
-fn wait(ready: impl Fn() -> bool) {
+fn wait(mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(60);
     while !ready() {
         assert!(Instant::now() < end, "it did not come");
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Waits for the end of a call. One that hangs is killed, so that its test
+/// fails and does not wait for ever.
+fn ends(call: Child) -> Output {
+    let id = call.id().cast_signed();
+    let (ended, waits) = std::sync::mpsc::channel::<()>();
+    let watch = thread::spawn(move || {
+        if waits.recv_timeout(Duration::from_secs(60))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            // SAFETY: the child is waited for only after its streams have closed,
+            // which this brings about.
+            unsafe { libc::kill(id, libc::SIGKILL) };
+        }
+    });
+    let output = call.wait_with_output().unwrap();
+    drop(ended);
+    watch.join().unwrap();
+    output
 }
 
 fn interrupt(call: &Child) {
@@ -663,52 +1402,119 @@ fn interrupt(call: &Child) {
     );
 }
 
-/// ob stops a program, and waits for a command inside itself. All else is the
-/// same: one run, and an end that does not say that nothing happened.
+/// ob stops a program and a command inside itself alike. It waits for one that
+/// may have something to put right, and for no other.
 #[test]
 fn a_call_stopped_while_it_runs_may_have_taken_effect() {
-    let desk = Desk::new();
+    let desk = Desk::two();
     let good = document(GOOD);
-    for (timeout, code) in [(false, 130), (true, 1)] {
-        let mut ends = Vec::new();
-        for by in [By::Process, By::Memory] {
-            desk.write("record/hold", "");
-            let mut rest = vec!["check", "--input", &good];
-            if timeout {
-                rest.extend(["--timeout", "3s"]);
+    let stopped = "ob stopped the program and its process group. Something the program started separately may still run";
+    for (obi, rest, waits, inside) in [
+        (
+            RUNTIME,
+            &["check", "--input", &good][..],
+            false,
+            "The command ran inside this ob and changes nothing",
+        ),
+        (
+            CALLER,
+            &["one.list"],
+            true,
+            "ob stopped the command, which ran inside this ob. Something the command started separately may still run",
+        ),
+    ] {
+        for (timeout, code) in [(false, 130), (true, 1)] {
+            let mut ends = Vec::new();
+            for by in [By::Process, By::Itself] {
+                desk.write("record/hold", "");
+                let mut rest = rest.to_vec();
+                if timeout {
+                    rest.extend(["--timeout", "3s"]);
+                }
+                let begun = Instant::now();
+                let mut call = desk.command(by, obi, &rest).spawn().unwrap();
+                wait(|| desk.at("record/runs").exists());
+                if timeout {
+                    thread::sleep(Duration::from_millis(3500).saturating_sub(begun.elapsed()));
+                } else {
+                    interrupt(&call);
+                }
+                if by == By::Itself && waits {
+                    thread::sleep(Duration::from_millis(300));
+                    assert!(call.try_wait().unwrap().is_none(), "it did not wait");
+                    fs::remove_file(desk.at("record/hold")).unwrap();
+                }
+                let left = desk.left(call);
+                let _ = fs::remove_file(desk.at("record/hold"));
+                assert_eq!((left.code, &*left.out), (Some(code), ""), "{left:?}");
+                assert_eq!(left.runs.len(), 1);
+                assert!(!left.starts.contains(&"own/acme".to_owned()), "{left:?}");
+                assert!(left.err.contains("may have taken effect"), "{left:?}");
+                ends.push(left.err);
             }
-            let begun = Instant::now();
-            let mut call = desk.command(by, RUNTIME, &rest).spawn().unwrap();
-            wait(|| desk.at("record/runs").exists());
-            if timeout {
-                thread::sleep(Duration::from_millis(3500).saturating_sub(begun.elapsed()));
-            } else {
-                interrupt(&call);
-            }
-            if by == By::Memory {
-                thread::sleep(Duration::from_millis(300));
-                assert!(call.try_wait().unwrap().is_none(), "it did not wait");
-                fs::remove_file(desk.at("record/hold")).unwrap();
-            }
-            let left = desk.left(call);
-            let _ = fs::remove_file(desk.at("record/hold"));
-            assert_eq!((left.code, &*left.out), (Some(code), ""), "{left:?}");
-            assert_eq!(left.runs.len(), 1);
-            assert!(left.err.contains("may have taken effect"), "{left:?}");
-            ends.push(left.err);
+            assert!(ends[0].contains(stopped), "{ends:?}");
+            assert_eq!(ends[0].replace(stopped, inside), ends[1]);
         }
-        let stopped = "ob stopped the program and its process group. Something the program started separately may still run";
-        let waited = "The command ran inside this ob, which waited until it had ended";
-        assert!(ends[0].contains(stopped), "{ends:?}");
-        assert_eq!(ends[0].replace(stopped, waited), ends[1]);
     }
+}
+
+/// A command that waits for something else hears of the stop: here for a program
+/// of its own that says nothing, and for the context store that another holds.
+#[test]
+fn a_registered_command_stops_what_it_waits_for() {
+    let desk = Desk::two();
+    let ticks = desk.at("record/ticks");
+    desk.script(
+        "own/acme",
+        &format!(
+            "while :; do echo . >> '{}'; /bin/sleep 0.05; done",
+            ticks.display()
+        ),
+    );
+    let count = || fs::read_to_string(&ticks).map_or(0, |all| all.lines().count());
+    let call = desk
+        .command(By::Itself, CALLER, &["one.list"])
+        .spawn()
+        .unwrap();
+    wait(|| count() > 3);
+    let begun = Instant::now();
+    interrupt(&call);
+    let left = desk.left(call);
+    assert_eq!(
+        (left.code, left.by()),
+        (Some(130), vec!["memory"]),
+        "{left:?}"
+    );
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    let before = count();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(count(), before);
+
+    let lock = fs::File::open(desk.at("config/contexts/.lock")).unwrap();
+    // Both read the store, so the command is held until the call has done that.
+    desk.write("record/hold", "");
+    let mut call = desk
+        .command(By::Itself, CALLER, &["one.list"])
+        .spawn()
+        .unwrap();
+    wait(|| desk.at("record/runs").exists());
+    lock.lock().unwrap();
+    fs::remove_file(desk.at("record/hold")).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    assert!(call.try_wait().unwrap().is_none(), "it did not wait");
+    let begun = Instant::now();
+    interrupt(&call);
+    let left = desk.left(call);
+    assert_eq!((left.code, left.starts.len()), (Some(130), 0), "{left:?}");
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    drop(lock);
 }
 
 #[test]
 fn a_call_stopped_before_it_runs_says_that_nothing_ran() {
     let desk = Desk::new();
     let mut ends = Vec::new();
-    for by in [By::Process, By::Memory] {
+    for by in [By::Process, By::Itself] {
         // The value does not come whole. More than a pipe holds has been
         // written once ob reads it, and by then ob handles signals.
         let mut call = desk.command(by, RUNTIME, &["check", "--input", "-"]);

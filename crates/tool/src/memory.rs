@@ -1,27 +1,42 @@
 use crate::{
-    Deliver, Limits, NotStarted, NotWhole, Outcome, Process, Run, Start, Status, Tail,
-    process::{INSIDE, depth, failed},
+    Deliver, Limits, NotStarted, NotWhole, Outcome, Process, Run, Start, Status, Stream, Tail,
+    process::{INSIDE, Settled, failed},
 };
+use ob_runner::Program;
 use std::{
     io::{self, Write},
+    ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    thread::{self, JoinHandle},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
+    time::Duration,
 };
+use tokio::sync::{Notify, oneshot, watch};
 
-/// Delivers a run to code in this process that is the program `program` finds.
-/// That it is, only the host can know: nothing here checks it. Everything up to
-/// the start is the other delivery's own: the file, the folder and the question.
+/// Delivers a run to code in this process where the program about to start is
+/// this one, and else starts it as `program` does.
 ///
-/// The code runs on a thread of its own. It is stopped by failing its next
-/// write to the output, so one that writes nothing goes on to its end, and
-/// dropping the call waits for that.
+/// Everything up to the start is that delivery's own: the file, the folder and
+/// the question. Only then is `local` asked, once, and its answer is final.
 #[derive(Clone, Debug)]
-pub struct Memory<A, E> {
+pub struct Memory<A, L> {
     pub program: Process<A>,
-    /// The code. It gives the number that it would exit with.
-    pub enter: E,
+    /// The code that the start would lead to, if it is in this process. That it
+    /// is, only the host can know: nothing here checks it. A run that
+    /// [needs a process](Start::needs_a_process) gets one, and this is not asked.
+    pub local: L,
+}
+
+/// Code of this process that does what a program would do for one run.
+pub struct Code {
+    /// Runs on a thread of its own, with the stack of a main thread. It gives
+    /// the number that it would exit with.
+    pub enter: Box<dyn FnOnce(Entered) -> i32 + Send>,
+    /// Whether the run changes nothing. Dropping the call then does not wait for
+    /// its end, and nobody sees what it still does. Other code must end soon once
+    /// it is stopped: the wait for it is short, and it is left behind after that.
+    pub only_reads: bool,
 }
 
 /// What the code gets, in place of a process's own.
@@ -31,132 +46,298 @@ pub struct Entered {
     pub folder: PathBuf,
     pub output: Output,
     pub messages: Messages,
+    /// Whether the run was stopped. A write to the output fails for that reason
+    /// alone, so code that sees one fail finds the stop here.
+    pub stop: Stop,
 }
 
-impl<A, E> Memory<A, E> {
-    /// Whether this delivery can carry `run` without a difference. The
-    /// variables of a process are the same for all of its threads, and a folder
-    /// that nothing can be started in is for a start to report.
-    #[must_use]
-    pub fn takes(&self, run: &Run) -> bool {
-        let folder = |folder: &PathBuf| folder.is_absolute() && folder.join(".").is_dir();
-        run.environment.is_none() && run.folder.as_ref().is_none_or(folder)
+/// The stop of a run, for code that waits for something else than its output.
+#[derive(Clone, Debug)]
+pub struct Stop(watch::Receiver<Option<Why>>);
+impl Stop {
+    pub fn is_here(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+    pub async fn comes(&mut self) {
+        // The other end is there for as long as the run has an output.
+        let _ = self.0.wait_for(Option::is_some).await;
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Why {
+    TooMuchOutput,
+    NotWanted,
+}
+
+impl<A, L> Deliver for Memory<A, L>
+where
+    A: AsyncFn(&Start<'_>) -> Result<(), String>,
+    L: Fn(&Start<'_>) -> Option<Code>,
+{
+    async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+        let settled = self.program.settle(&run).await?;
+        let Some(code) = self.code(&run, &settled) else {
+            let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
+                ob_runner::run(program, limits).await
+            };
+            return settled.start(&run, limits, start).await;
+        };
+        let mut running = Running::start(run, settled, code, *limits, Mode::Kept)?;
+        let status = tokio::select! {
+            ended = &mut running.ended => ended.ok(),
+            // There was too much.
+            () = running.shared.changed.notified() => {
+                running.stop();
+                None
+            }
+        };
+        Ok(running.outcome(status))
     }
 }
 
-impl<A, E> Deliver for Memory<A, E>
+impl<A, L> Stream for Memory<A, L>
 where
     A: AsyncFn(&Start<'_>) -> Result<(), String>,
-    E: FnOnce(Entered) -> i32 + Clone + Send + 'static,
+    L: Fn(&Start<'_>) -> Option<Code>,
 {
-    async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
-        let name = &run.tool.name;
-        if !self.takes(&run) {
-            return Err(failed(name, "it needs a process with these surroundings"));
+    async fn stream(
+        &self,
+        run: Run,
+        limits: &Limits,
+        mut take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Outcome, NotStarted> {
+        let settled = self.program.settle(&run).await?;
+        let Some(code) = self.code(&run, &settled) else {
+            let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
+                ob_runner::stream(program, limits, take).await
+            };
+            return settled.start(&run, limits, start).await;
+        };
+        let mut running = Running::start(run, settled, code, *limits, Mode::HandedOn)?;
+        let mut status = None;
+        loop {
+            // What came before the end is there when the end is.
+            let piece = std::mem::take(&mut running.shared.lock().output);
+            if !piece.is_empty() {
+                if take(&piece).await.is_break() {
+                    running.stop();
+                    return Ok(running.outcome(None));
+                }
+                running.shared.used();
+            } else if status.is_some() {
+                return Ok(running.outcome(status.flatten()));
+            } else {
+                tokio::select! {
+                    ended = &mut running.ended => status = Some(ended.ok()),
+                    () = running.shared.changed.notified() => {}
+                }
+            }
         }
-        depth(name)?;
+    }
+}
+
+impl<A, L: Fn(&Start<'_>) -> Option<Code>> Memory<A, L> {
+    fn code(&self, run: &Run, at: &Settled) -> Option<Code> {
+        let start = Start::of(run, &at.file, &at.folder);
+        match start.needs_a_process() {
+            Some(_) => None,
+            None => (self.local)(&start),
+        }
+    }
+}
+
+/// How long a stop waits for code that does not end. A thread cannot be killed as
+/// a program is, so after this it is left behind. This is longer than such code
+/// needs to stop a program of its own, which takes two seconds at most.
+const STOP: Duration = Duration::from_secs(3);
+
+/// One run, which is [stopped](Running::stop) when this is dropped.
+struct Running {
+    shared: Arc<Shared>,
+    /// The number the code gave. Without one, its thread is gone.
+    ended: oneshot::Receiver<i32>,
+    /// Closes once the thread is done, if somebody waits for that.
+    thread: Option<mpsc::Receiver<()>>,
+}
+impl Running {
+    fn start(
+        run: Run,
+        at: Settled,
+        Code { enter, only_reads }: Code,
+        limits: Limits,
+        mode: Mode,
+    ) -> Result<Self, NotStarted> {
         let inside = INSIDE.get() + 1;
-        let (_, folder) = self.program.settle(&run).await?;
-        let Run {
-            tool, words, input, ..
-        } = run;
+        let (stopped, stop) = watch::channel(None);
         let shared = Arc::new(Shared {
-            limits: *limits,
+            limits,
+            mode,
             state: Mutex::default(),
+            stopped,
+            changed: Notify::new(),
+            used: Condvar::new(),
         });
-        let (done, ended) = tokio::sync::oneshot::channel();
+        let (done, ended) = oneshot::channel();
         let entered = Entered {
-            words,
-            input,
-            folder,
+            words: run.words,
+            input: run.input,
+            folder: at.folder,
             output: Output(shared.clone()),
             messages: Messages(shared.clone()),
+            stop: Stop(stop),
         };
-        let enter = self.enter.clone();
+        let (running, thread) = mpsc::channel();
         // The stack of a main thread. One that overflows ends the whole process.
-        let thread = thread::Builder::new().stack_size(8 << 20).spawn(move || {
+        let started = thread::Builder::new().stack_size(8 << 20).spawn(move || {
+            let _running = running;
             INSIDE.set(inside);
             // A program that panics exits with 101.
             let status = catch_unwind(AssertUnwindSafe(|| enter(entered)));
             let _ = done.send(status.unwrap_or(101));
         });
-        let running = Running {
+        started.map_err(|why| failed(&run.tool.name, &why.to_string()))?;
+        Ok(Self {
             shared,
-            thread: Some(thread.map_err(|why| failed(&tool.name, &why.to_string()))?),
-        };
-        let status = ended.await;
-        let mut state = running.shared.lock();
-        let unknown = |why: &str| Status::Unknown(why.into());
-        Ok(Outcome {
-            status: match status {
-                _ if state.too_long => unknown("was stopped because it wrote too much output"),
-                // A program that starts another sees no more than this of it.
-                Ok(status) if cfg!(windows) => Status::Exit(status.cast_unsigned()),
-                Ok(status) => Status::Exit(u32::from(status as u8)),
-                Err(_) => unknown("ended in a way that is not known"),
-            },
-            output: match state.too_long {
-                true => Err(NotWhole::TooLong),
-                false => Ok(std::mem::take(&mut state.output)),
-            },
-            messages: std::mem::take(&mut state.messages),
+            ended,
+            thread: (!only_reads).then_some(thread),
         })
     }
-}
 
-/// The thread of one run. Dropped before the run's end, it stops the run and
-/// waits for it.
-struct Running {
-    shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    /// Stops the run as far as possible, and waits for its thread if it has one
+    /// to wait for, but no longer than [`STOP`].
+    fn stop(&mut self) {
+        self.shared.stop(&self.shared.lock(), Why::NotWanted);
+        let _ = self.thread.take().map(|gone| gone.recv_timeout(STOP));
+    }
+
+    /// What came of the run, given the number that its code gave, or of one that
+    /// was stopped because its output was not wanted.
+    fn outcome(&self, status: Option<i32>) -> Outcome {
+        let mut state = self.shared.lock();
+        let unknown = |why: &str| Status::Unknown(why.into());
+        let (status, output) = match self.shared.stopped() {
+            Some(Why::TooMuchOutput) => (
+                unknown("was stopped because it wrote too much output"),
+                Err(NotWhole::TooLong),
+            ),
+            Some(Why::NotWanted) => (
+                unknown("was stopped because no more of its output was wanted"),
+                Err(NotWhole::Open),
+            ),
+            None => {
+                let status = match status {
+                    // A program that starts another sees no more than this of it.
+                    Some(status) if cfg!(windows) => Status::Exit(status.cast_unsigned()),
+                    Some(status) => Status::Exit(u32::from(status as u8)),
+                    None => unknown("ended in a way that is not known"),
+                };
+                (status, Ok(std::mem::take(&mut state.output)))
+            }
+        };
+        Outcome {
+            status,
+            output,
+            messages: std::mem::take(&mut state.messages),
+        }
+    }
 }
 impl Drop for Running {
     fn drop(&mut self) {
-        self.shared.lock().stopped = true;
-        let _ = self.thread.take().map(JoinHandle::join);
+        self.stop();
     }
 }
+
+/// What becomes of the output.
+#[derive(PartialEq)]
+enum Mode {
+    /// It is kept whole, up to the limit.
+    Kept,
+    /// It is given to the caller piece by piece. The code waits with the next
+    /// piece until the caller has used the last one.
+    HandedOn,
+}
+/// The most bytes of one piece that is handed on, as much as a pipe holds.
+const PIECE: usize = 64 << 10;
 
 /// What the caller and the code share while it runs.
 struct Shared {
     limits: Limits,
+    mode: Mode,
     state: Mutex<State>,
+    /// Why the run was stopped. This alone makes its writes fail, and it is what
+    /// the code's [`Stop`] sees, so neither can be without the other. It changes
+    /// only while `state` is held, for those who wait with it.
+    stopped: watch::Sender<Option<Why>>,
+    /// There is a piece to hand on, or too much output.
+    changed: Notify,
+    /// The last piece was used, or the run was stopped.
+    used: Condvar,
 }
 #[derive(Default)]
 struct State {
-    stopped: bool,
-    too_long: bool,
+    /// All of it, or the piece to hand on next.
     output: Vec<u8>,
+    /// The caller has not used the last piece yet.
+    busy: bool,
     messages: Tail,
 }
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+    fn stopped(&self) -> Option<Why> {
+        *self.stopped.borrow()
+    }
+    /// Stops the run, for the first reason that there is.
+    fn stop(&self, _held: &MutexGuard<'_, State>, why: Why) {
+        self.stopped.send_if_modified(|stopped| {
+            let first = stopped.is_none();
+            stopped.get_or_insert(why);
+            first
+        });
+        self.used.notify_all();
+        self.changed.notify_one();
+    }
+    /// Not a broken pipe: code may take that for a reader that left, and go on
+    /// to its answer.
+    fn open(&self) -> io::Result<()> {
+        match self.stopped() {
+            Some(_) => Err(io::Error::other("the run was stopped")),
+            None => Ok(()),
+        }
+    }
+    fn used(&self) {
+        self.lock().busy = false;
+        self.used.notify_all();
+    }
 }
 
 /// The standard output of code that runs in memory.
 pub struct Output(Arc<Shared>);
-impl Output {
-    /// Not a broken pipe: code may take that for a reader that left, and go on
-    /// to its answer.
-    fn open(state: &State) -> io::Result<()> {
-        match state.stopped || state.too_long {
-            true => Err(io::Error::other("the run was stopped")),
-            false => Ok(()),
-        }
-    }
-}
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut state = self.0.lock();
-        state.too_long |= bytes.len() > self.0.limits.output - state.output.len();
-        Self::open(&state)?;
-        state.output.extend_from_slice(bytes);
-        Ok(bytes.len())
+        let shared = &self.0;
+        let mut state = shared.lock();
+        if shared.mode == Mode::Kept {
+            if bytes.len() > shared.limits.output - state.output.len() {
+                shared.stop(&state, Why::TooMuchOutput);
+            }
+            shared.open()?;
+            state.output.extend_from_slice(bytes);
+            return Ok(bytes.len());
+        }
+        let full = |state: &mut State| state.busy && shared.stopped().is_none();
+        let waited = shared.used.wait_while(state, full);
+        state = waited.unwrap_or_else(PoisonError::into_inner);
+        shared.open()?;
+        let piece = &bytes[..bytes.len().min(PIECE)];
+        state.output.extend_from_slice(piece);
+        state.busy = !piece.is_empty();
+        shared.changed.notify_one();
+        Ok(piece.len())
     }
     fn flush(&mut self) -> io::Result<()> {
-        Self::open(&self.0.lock())
+        self.0.open()
     }
 }
 
@@ -166,7 +347,7 @@ pub struct Messages(Arc<Shared>);
 impl Write for Messages {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut state = self.0.lock();
-        if Output::open(&state).is_ok() {
+        if self.0.open().is_ok() {
             let tail = &mut state.messages;
             tail.bytes.extend_from_slice(bytes);
             let over = tail.bytes.len().saturating_sub(self.0.limits.messages);

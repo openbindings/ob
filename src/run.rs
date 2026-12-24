@@ -2,30 +2,38 @@
 //! standard streams and folder, or in their place what a caller in this
 //! process gives.
 //!
-//! Only `ob validate` and `ob runtime validate-document` ask for them here.
-//! The other commands use the process's own ([`crate::output`]), so
-//! [`crate::enter`] takes no other command for a caller. The environment is
-//! always the process's.
+//! A run has a thread, and [`Run::here`] is the run of the thread that asks.
+//! [`crate::output`] writes to it, so a thread that ob starts for a run gets
+//! the run too ([`Run::within`]). The environment is always the process's, and
+//! so is the folder, but for what [`Run::path`] finds: a caller gives another
+//! folder only to a command that names no other file.
 use crate::{
     obi,
     output::{self, Stderr, Stdout},
 };
+use ob_tool::Stop;
 use std::{
     borrow::Cow,
-    cell::{RefCell, RefMut},
+    cell::RefCell,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 /// By default the process's own.
-#[derive(Default)]
-pub(crate) struct Run(Option<Given>);
+#[derive(Clone, Default)]
+pub(crate) struct Run(Option<Arc<Given>>);
 
 struct Given {
     folder: PathBuf,
-    stdin: RefCell<Box<dyn Read>>,
-    stdout: RefCell<Box<dyn Write>>,
-    stderr: RefCell<Box<dyn Write>>,
+    stdin: Mutex<Box<dyn Read + Send>>,
+    stdout: Mutex<Box<dyn Write + Send>>,
+    stderr: Mutex<Box<dyn Write + Send>>,
+    stop: OnceLock<Stop>,
+}
+
+thread_local! {
+    static HERE: RefCell<Run> = const { RefCell::new(Run(None)) };
 }
 
 impl Run {
@@ -40,36 +48,82 @@ impl Run {
     /// too ([`Run::going_on`]), and a failed write to `stderr` changes nothing.
     pub(crate) fn given(
         folder: PathBuf,
-        stdin: impl Read + 'static,
-        stdout: impl Write + 'static,
-        stderr: impl Write + 'static,
+        stdin: impl Read + Send + 'static,
+        stdout: impl Write + Send + 'static,
+        stderr: impl Write + Send + 'static,
     ) -> Self {
-        Self(Some(Given {
+        Self(Some(Arc::new(Given {
             folder,
-            stdin: RefCell::new(Box::new(stdin)),
-            stdout: RefCell::new(Box::new(stdout)),
-            stderr: RefCell::new(Box::new(stderr)),
-        }))
+            stdin: Mutex::new(Box::new(stdin)),
+            stdout: Mutex::new(Box::new(stdout)),
+            stderr: Mutex::new(Box::new(stderr)),
+            stop: OnceLock::new(),
+        })))
+    }
+    /// A run that reads and writes nothing.
+    pub(crate) fn silent() -> Self {
+        Self::given(PathBuf::new(), io::empty(), io::sink(), io::sink())
+    }
+    /// The run as it is, whose caller also says when it stops it. That is for
+    /// what waits for something else than its own output.
+    pub(crate) fn stopped_by(self, stop: Stop) -> Self {
+        if let Some(given) = &self.0 {
+            let _ = given.stop.set(stop);
+        }
+        self
+    }
+    fn stop(&self) -> Option<&Stop> {
+        self.0.as_ref()?.stop.get()
+    }
+    /// Whether the caller of a given run says that it stopped it. Whoever waits
+    /// for [`Run::stopped`] hears of it then.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop().is_some_and(Stop::is_here)
+    }
+    /// Waits for the caller of a given run to say that it stopped it. Nothing
+    /// else ends this.
+    pub(crate) async fn stopped(&self) {
+        match self.stop().cloned() {
+            Some(mut stop) => stop.comes().await,
+            None => std::future::pending().await,
+        }
+    }
+    /// The run of this thread.
+    pub(crate) fn here() -> Self {
+        // A thread that ends has none any more.
+        let here = HERE.try_with(|here| here.borrow().clone());
+        here.unwrap_or_default()
+    }
+    /// Does `work` as this run.
+    pub(crate) fn within<T>(self, work: impl FnOnce() -> T) -> T {
+        struct Before(Run);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                HERE.set(std::mem::take(&mut self.0));
+            }
+        }
+        let _before = Before(HERE.replace(self));
+        work()
     }
     pub(crate) fn is_process(&self) -> bool {
         self.0.is_none()
     }
-    pub(crate) fn stdin(&self) -> Box<dyn Read + '_> {
+    pub(crate) fn stdin(&self) -> Box<dyn Read> {
         match &self.0 {
             None => Box::new(io::stdin().lock()),
-            Some(given) => Box::new(Lent(given.stdin.borrow_mut())),
+            Some(given) => Box::new(Lent(given.clone(), |given| &given.stdin)),
         }
     }
-    pub(crate) fn stdout(&self) -> Stdout<'_> {
+    pub(crate) fn stdout(&self) -> Stdout {
         match &self.0 {
-            None => output::stdout(),
-            Some(given) => Stdout::given(Lent(given.stdout.borrow_mut())),
+            None => Stdout::process(),
+            Some(given) => Stdout::given(Lent(given.clone(), |given| &given.stdout)),
         }
     }
-    pub(crate) fn stderr(&self) -> Stderr<'_> {
+    pub(crate) fn stderr(&self) -> Stderr {
         match &self.0 {
-            None => output::stderr(),
-            Some(given) => Stderr::given(Lent(given.stderr.borrow_mut())),
+            None => Stderr::process(),
+            Some(given) => Stderr::given(Lent(given.clone(), |given| &given.stderr)),
         }
     }
     pub(crate) fn stdout_is_terminal(&self) -> bool {
@@ -102,26 +156,33 @@ impl Run {
     }
 }
 
-/// A given stream, for as long as one use of it takes. Its errors are final:
+/// A given stream, held for each read or write alone. Its errors are final:
 /// what reads and writes through it would try again after
 /// [`io::ErrorKind::Interrupted`], for ever if that is how the caller stops.
-struct Lent<'a, T: ?Sized>(RefMut<'a, Box<T>>);
+struct Lent<T: ?Sized>(Arc<Given>, fn(&Given) -> &Mutex<Box<T>>);
+impl<T: ?Sized> Lent<T> {
+    fn with<R>(&self, work: impl FnOnce(&mut T) -> io::Result<R>) -> io::Result<R> {
+        let stream = (self.1)(&self.0).lock();
+        let done = work(&mut **stream.unwrap_or_else(PoisonError::into_inner));
+        last(done)
+    }
+}
 fn last<T>(done: io::Result<T>) -> io::Result<T> {
     done.map_err(|error| match error.kind() {
         io::ErrorKind::Interrupted => io::Error::other(obi::reason(&error)),
         _ => error,
     })
 }
-impl Read for Lent<'_, dyn Read> {
+impl Read for Lent<dyn Read + Send> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        last(self.0.read(into))
+        self.with(|stream| stream.read(into))
     }
 }
-impl Write for Lent<'_, dyn Write> {
+impl Write for Lent<dyn Write + Send> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        last(self.0.write(bytes))
+        self.with(|stream| stream.write(bytes))
     }
     fn flush(&mut self) -> io::Result<()> {
-        last(self.0.flush())
+        self.with(|stream| stream.flush())
     }
 }

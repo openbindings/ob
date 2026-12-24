@@ -8,6 +8,7 @@ mod findings;
 #[cfg(test)]
 #[path = "../tests/support/in_memory.rs"]
 mod in_memory;
+mod inside;
 mod install;
 #[cfg(test)]
 #[path = "../tests/support/install_kind.rs"]
@@ -334,6 +335,7 @@ const REMOVED: &[(&str, &str)] = &[
 fn main() -> ExitCode {
     service::no_core_dumps();
     escape_crashes();
+    inside::remember(std::env::current_exe().ok());
     ExitCode::from(enter(std::env::args_os().collect(), Run::default()))
 }
 
@@ -353,22 +355,14 @@ fn escape_crashes() {
 }
 
 /// One run of ob, given its words, its own name first, and what it reads and
-/// writes: its exit status. The process's own run enters here, and so may a
-/// caller in this process, for the check of `ob validate` alone, on a thread of
-/// its own that is outside any async runtime and has the stack of a main thread.
+/// writes: its exit status.
 fn enter(args: Vec<OsString>, run: Run) -> u8 {
-    let checks = |words: &[OsString]| {
-        words.first().is_some_and(|word| word == "validate")
-            || words == ["runtime", "validate-document"]
-    };
-    assert!(
-        run.is_process() || args.get(1..).is_some_and(checks),
-        "only ob validate and its check of one document can be entered in memory"
-    );
-    #[cfg(all(unix, test))]
-    loopback::entered(&args, &run);
-    let run = Rc::new(run);
-    let failure = match command(args, &run) {
+    run.clone().within(|| ended(command(args, &run), &run))
+}
+
+/// The exit status of a run that came to `result`.
+fn ended(result: io::Result<u8>, run: &Run) -> u8 {
+    let failure = match result {
         Ok(code) => match run.finish() {
             Err(error) if !output::gone(&error) => error,
             _ => return code,
@@ -383,24 +377,76 @@ fn enter(args: Vec<OsString>, run: Run) -> u8 {
     Status::Trouble.code()
 }
 
-fn command(args: Vec<OsString>, run: &Rc<Run>) -> io::Result<u8> {
+fn command(args: Vec<OsString>, run: &Run) -> io::Result<u8> {
+    match asked(args, run) {
+        Ok(asked) => asked.dispatch(run),
+        Err(answered) => answered,
+    }
+}
+
+/// A command that ob's words name, with what they say to it.
+struct Asked {
+    id: CommandId,
+    path: String,
+    leaf: clap::ArgMatches,
+    #[cfg(all(unix, test))]
+    words: Vec<OsString>,
+}
+impl Asked {
+    /// The command that `words`, without ob's own name, lead to. None where they
+    /// would only get a page or a refusal, which is not written here.
+    fn by(words: &[String]) -> Option<Self> {
+        let args = std::iter::once("ob").chain(words.iter().map(String::as_str));
+        let run = Run::silent();
+        run.clone()
+            .within(|| asked(args.map(Into::into).collect(), &run).ok())
+    }
+    /// Does what was asked, on a thread that is outside any async runtime and has
+    /// the stack of a main thread: the exit status.
+    fn enter(self, run: Run) -> u8 {
+        run.clone().within(|| ended(self.dispatch(&run), &run))
+    }
+    fn dispatch(self, run: &Run) -> io::Result<u8> {
+        #[cfg(all(unix, test))]
+        loopback::entered(&self.words, run);
+        let quiet = self.leaf.try_get_one::<bool>("quiet").ok().flatten();
+        let warnings = output::Warnings::new(
+            quiet == Some(&true),
+            run.stdout_is_terminal(),
+            Rc::new(run.clone()),
+        );
+        let status = dispatch(self.id, &self.path, &self.leaf, &warnings);
+        // A run that stopped before it printed a warning it took, such as at a
+        // closed standard output, prints it here.
+        let _ = warnings.print(&mut run.stderr());
+        status
+    }
+}
+
+/// Reads ob's words. What names no command is answered here, and the answer's
+/// status is the error.
+fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     let mut command = commands::root();
     if args
         .get(1)
         .is_some_and(|word| word == install::completion::ASK)
     {
-        return install::completion::answer(&command, &args[2..], &mut run.stdout());
+        return Err(install::completion::answer(
+            &command,
+            &args[2..],
+            &mut run.stdout(),
+        ));
     }
     let args = match install::applications::run::words(&command, args) {
         Words::Ob(args) => syntax::end_of_help_options(args),
-        Words::Page(page) => return print(page, run),
+        Words::Page(page) => return Err(print(page, run)),
         Words::Refused { usage, invoke } => {
             let (json, frames) = syntax::invoke_usage_options(&command, &invoke);
-            return if json || frames {
+            return Err(if json || frames {
                 service::invoke_usage(usage, frames, json)
             } else {
                 usage_error(usage, run)
-            };
+            });
         }
     };
     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
@@ -421,59 +467,58 @@ fn command(args: Vec<OsString>, run: &Rc<Run>) -> io::Result<u8> {
         }
     };
     if let Some((path, hint)) = fixed_hint(&words) {
-        return usage_error(
+        return Err(usage_error(
             syntax::Usage {
                 message: format!("ob has no {path} command"),
                 hint: Some(hint.into_owned()),
             },
             None,
-        );
+        ));
     }
     if let Some(usage) = syntax::misread_dash(&command, &words) {
-        return usage_error(usage, None);
+        return Err(usage_error(usage, None));
     }
     let short = short_help(&command, &words);
-    let matches = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
+    let mut leaf = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
         Ok(matches) => matches,
         Err(error) => {
             if error.kind() == ErrorKind::DisplayHelp
                 && let Some(text) = short
             {
-                return print(text, run);
+                return Err(print(text, run));
             }
             if error.use_stderr() {
-                return usage_error(syntax::parser_error(&command, &words, &error), None);
+                let usage = syntax::parser_error(&command, &words, &error);
+                return Err(usage_error(usage, None));
             }
             if error.kind() == ErrorKind::DisplayVersion
                 && let Some(usage) = syntax::version_with(&words)
             {
-                return usage_error(usage, None);
+                return Err(usage_error(usage, None));
             }
-            return print(error, run);
+            return Err(print(error, run));
         }
     };
-    if let Some(("completion", sub)) = matches.subcommand()
+    if let Some(("completion", sub)) = leaf.subcommand()
         && let Some(shell) = sub.get_one::<String>("shell")
     {
         let mut out = output::stdout();
-        install::completion::write(shell, &mut command, &mut out)?;
-        out.flush()?;
-        return Ok(0);
+        let written = install::completion::write(shell, &mut command, &mut out);
+        return Err(written.and_then(|()| out.flush()).map(|()| 0));
     }
 
     let mut path = String::from("ob");
-    let mut leaf = &matches;
     let mut definition = &mut command;
-    while let Some((name, nested)) = leaf.subcommand() {
+    while let Some((name, nested)) = leaf.remove_subcommand() {
         path.push(' ');
-        path.push_str(name);
+        path.push_str(&name);
         leaf = nested;
         definition = definition
-            .find_subcommand_mut(name)
+            .find_subcommand_mut(&name)
             .expect("parsed command exists");
     }
     if path == "ob help" {
-        return print(command.render_long_help(), run);
+        return Err(print(command.render_long_help(), run));
     }
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand is a command left unfinished,
@@ -485,35 +530,26 @@ fn command(args: Vec<OsString>, run: &Rc<Run>) -> io::Result<u8> {
                 .filter(|sub| !sub.is_hide_set())
                 .map(|sub| sub.get_name().to_owned())
                 .collect();
-            return usage_error(
-                syntax::Usage::named(
-                    format!("{path} needs a command: {}", text::series(&names, "or")),
-                    &path,
-                ),
-                None,
-            );
+            let message = format!("{path} needs a command: {}", text::series(&names, "or"));
+            return Err(usage_error(syntax::Usage::named(message, &path), None));
         }
-        return print(definition.render_long_help(), run);
+        return Err(print(definition.render_long_help(), run));
     };
-    if let Err(message) = syntax::validate(id, leaf, definition) {
-        return usage_error(syntax::refusal(&path, message), Some(leaf));
+    if let Err(message) = syntax::validate(id, &leaf, definition) {
+        return Err(usage_error(syntax::refusal(&path, message), Some(&leaf)));
     }
     let on_disk = |path: &str| std::path::Path::new(path).exists();
     let a_file = |path: &str| std::path::Path::new(path).is_file();
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
-        return usage_error(usage, Some(leaf));
+        return Err(usage_error(usage, Some(&leaf)));
     }
-    let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
-    let warnings = output::Warnings::new(
-        quiet == Some(&true),
-        run.stdout_is_terminal(),
-        Rc::clone(run),
-    );
-    let status = dispatch(id, &path, leaf, &warnings);
-    // A run that stopped before it printed a warning it took, such as at a
-    // closed standard output, prints it here.
-    let _ = warnings.print(&mut run.stderr());
-    status
+    Ok(Asked {
+        id,
+        path,
+        leaf,
+        #[cfg(all(unix, test))]
+        words: args,
+    })
 }
 
 /// This is the only domain dispatch boundary. Handlers receive validated
