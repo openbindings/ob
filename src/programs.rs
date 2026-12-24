@@ -3,7 +3,7 @@
 use crate::{
     json::quoted,
     kinds,
-    output::{Tense, Warning},
+    output::{self, Tense, Warning},
     run, service, text,
 };
 use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
@@ -278,6 +278,8 @@ const WORD: usize = 300;
 const WORDS: usize = 1200;
 const INPUT: usize = 600;
 const INPUT_LINES: usize = 10;
+/// What a row of the input starts with.
+const INPUT_MARK: &str = "  | ";
 
 /// What a person sees before the OBI that `about` names starts a program: which one,
 /// with which words, where, and with which input. Each of them can decide what
@@ -314,6 +316,9 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
             }
         }
     }
+    if let Some(width) = output::error_columns() {
+        shown = fitted(&shown, width);
+    }
     let cut = match (words_cut, input_cut) {
         (false, false) => return shown,
         (true, false) => "The words are",
@@ -324,6 +329,44 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
         "\n{cut} not shown in full. --preflight shows everything and runs nothing."
     ));
     shown
+}
+
+/// The lines of `shown` in rows of at most `width` columns. A terminal starts
+/// the rest of a longer line at its left edge, where only ob's own words may
+/// stand, so each further row begins as the text of a document or input does.
+fn fitted(shown: &str, width: usize) -> String {
+    // As wide as any terminal shows it.
+    let columns = |c| match c {
+        '\t' => 8,
+        c if char::is_ascii(&c) => 1,
+        _ => 2,
+    };
+    let mut out = String::with_capacity(shown.len());
+    for line in shown.lines() {
+        let mark = if line.starts_with(INPUT_MARK) {
+            INPUT_MARK
+        } else {
+            "    "
+        };
+        let (mut row, mut used) = (String::new(), 0);
+        for c in line.chars() {
+            if used + columns(c) > width.max(mark.len() + 8) {
+                // Between two words if the row has a place in its second half.
+                let at = row.rfind(' ').filter(|at| *at > row.len() / 2);
+                let rest = row.split_off(at.map_or(row.len(), |at| at + 1));
+                out.push_str(&row);
+                out.push('\n');
+                row = format!("{mark}{rest}");
+                used = row.chars().map(columns).sum();
+            }
+            row.push(c);
+            used += columns(c);
+        }
+        out.push_str(&row);
+        out.push('\n');
+    }
+    out.pop();
+    out
 }
 
 /// The program's file and its words, and whether some of it is left out.
@@ -354,7 +397,8 @@ fn first_lines(input: &str) -> (String, bool) {
     let mut lines = first.lines();
     let mut shown = String::new();
     for line in lines.by_ref().take(INPUT_LINES) {
-        shown.push_str("\n  | ");
+        shown.push('\n');
+        shown.push_str(INPUT_MARK);
         shown.push_str(&text::displayed(line).0);
     }
     (shown, lines.next().is_some() || first.len() < input.len())

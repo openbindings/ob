@@ -214,6 +214,20 @@ impl Server {
             registration,
         })
     }
+
+    /// Who signs the person in and who gives the token. A description can name
+    /// a well-known sign-in page and its own token server.
+    fn shown(&self) -> String {
+        let elsewhere = match self.authorization.host() == self.token.host() {
+            true => "",
+            false => " (another host, which receives the code for your token)",
+        };
+        format!(
+            "Authorization server: {}\nToken server: {}{elsewhere}",
+            self.authorization.origin().ascii_serialization(),
+            self.token.origin().ascii_serialization()
+        )
+    }
 }
 /// One exchange with the OAuth server, bounded as every read of ob's is,
 /// and never sent past a proxy variable ob cannot use.
@@ -578,9 +592,8 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<Tokens>> {
     let redirect = format!("http://{address}/callback");
     writeln!(
         crate::output::stderr(),
-        "Authorization server: {}\nToken server: {}\nLoopback redirect: {redirect}",
-        server.authorization.origin().ascii_serialization(),
-        server.token.origin().ascii_serialization()
+        "{}\nLoopback redirect: {redirect}",
+        server.shown()
     )?;
     let remembered = server
         .registration
@@ -845,6 +858,27 @@ async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_token_server_on_another_host_is_pointed_out() {
+        let shown = |authorization: &str, token: &str| {
+            let server = Server {
+                authorization: authorization.parse().unwrap(),
+                token: token.parse().unwrap(),
+                scope: String::new(),
+                registration: None,
+            };
+            server.shown()
+        };
+        assert_eq!(
+            shown("https://a.test/sign-in", "https://a.test/token"),
+            "Authorization server: https://a.test\nToken server: https://a.test"
+        );
+        assert_eq!(
+            shown("https://a.test/sign-in", "https://b.test/token"),
+            "Authorization server: https://a.test\nToken server: https://b.test (another host, which receives the code for your token)"
+        );
+    }
+
     #[tokio::test]
     async fn oauth_response_refuses_json_past_the_depth_limit() {
         let depth = openbindings::JsonLimits::default().max_depth + 1;

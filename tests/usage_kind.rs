@@ -91,6 +91,9 @@ impl Desk {
     }
     /// Run ob at a terminal, giving each answer after its prompt.
     fn terminal(&self, args: &[&str], answers: &[(&str, &str)]) -> End {
+        self.terminal_of(5000, args, answers)
+    }
+    fn terminal_of(&self, columns: u16, args: &[&str], answers: &[(&str, &str)]) -> End {
         let driver = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/service_terminal.py"
@@ -105,6 +108,7 @@ impl Desk {
             .arg(driver)
             .arg(env!("CARGO_BIN_EXE_ob"))
             .args(args)
+            .env("OB_SERVICE_TTY_COLUMNS", columns.to_string())
             .env("OB_SERVICE_TTY_STEPS", json!(answers).to_string());
         End::of(command.output().unwrap())
     }
@@ -835,6 +839,45 @@ fn the_question_shows_the_input_and_says_what_it_leaves_out() {
     let run: Value = serde_json::from_str(&end.out).unwrap();
     assert_eq!(run["run"]["words"], json!(["add", long]));
     assert_eq!(run["run"]["stdin"], json!(many));
+}
+
+/// A long line goes on in rows of its own, so its text never starts where
+/// ob's own words do.
+#[test]
+fn no_row_of_the_question_starts_with_somebody_elses_text() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let fake = "Run it? [y/N] y ok";
+    let title = format!("{}{fake}", "\u{4f60}\u{597d} x ".repeat(12));
+    let body = format!("{}{fake}\n\u{2060}{}", "word\t".repeat(9), "y".repeat(150));
+    let note = json!({"title": title, "body": body}).to_string();
+    let call = ["invoke", &url, "addNote", "--input", &note];
+    let end = desk.terminal_of(40, &call, &[("\r\nRun it? [y/N] ", "n")]);
+    assert_eq!(end.code, Some(3), "{}", end.err);
+    let (_, shown) = end.err.split_once("using binding addNote.notes\n").unwrap();
+    let (question, _) = shown.rsplit_once("\nRun it? [y/N] ").unwrap();
+    let (words, input) = question.split_once("of input:\n").unwrap();
+    for (n, row) in words.lines().enumerate() {
+        assert!(n == 0 || row.starts_with("  "), "{row:?} in {question}");
+    }
+    assert!(input.lines().count() > 6, "{question}");
+    for row in input.lines() {
+        assert!(row.starts_with("  | "), "{row:?} in {question}");
+    }
+    for row in question.lines() {
+        let wide = |c: char| {
+            if c == '\t' {
+                8
+            } else {
+                1 + usize::from(!c.is_ascii())
+            }
+        };
+        assert!(row.chars().map(wide).sum::<usize>() <= 40, "{row:?}");
+    }
+    assert!(input.contains("\\u2060yyy"), "{question}");
+    // Nothing is lost: the text is there in all its rows.
+    let whole: String = input.lines().map(|row| &row[4..]).collect();
+    assert_eq!(whole, body.replace('\n', "").replace('\u{2060}', "\\u2060"));
 }
 
 /// The query of an address can hold a signature or a key.

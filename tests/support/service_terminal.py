@@ -1,15 +1,20 @@
 """Drive the CLI on a pseudo-terminal and keep a transcript of the prompts."""
+import fcntl
 import json
 import os
 import pty
 import select
 import signal
+import struct
 import subprocess
 import sys
 import termios
 import time
 
 master, slave = pty.openpty()
+if "OB_SERVICE_TTY_COLUMNS" in os.environ:
+    size = struct.pack("HHHH", 24, int(os.environ["OB_SERVICE_TTY_COLUMNS"]), 0, 0)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
 args = sys.argv[1:] if len(sys.argv) > 2 else [
     sys.argv[1], "--exact", "service_cases::service_driver", "--nocapture", "--quiet"
 ]

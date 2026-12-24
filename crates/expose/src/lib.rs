@@ -49,6 +49,7 @@ mod usage;
 mod value;
 
 pub use command::Command;
+pub use names::unseen;
 pub use refusal::Refusal;
 pub use usage::Usage;
 pub use value::Takes;

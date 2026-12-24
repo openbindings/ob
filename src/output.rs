@@ -4,7 +4,7 @@ use crate::{json::Json, obi, run::Run, text};
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -485,25 +485,30 @@ pub(crate) fn constrained_columns() -> Option<usize> {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .or_else(terminal_columns)
+        .or_else(|| terminal_columns(io::stdout()))
+}
+
+/// The width of the terminal that standard error is, or None if it is none.
+pub(crate) fn error_columns() -> Option<usize> {
+    let terminal = io::stderr().is_terminal();
+    terminal.then(|| terminal_columns(io::stderr()).unwrap_or(80))
 }
 
 #[cfg(unix)]
-fn terminal_columns() -> Option<usize> {
-    let size = rustix::termios::tcgetwinsize(io::stdout()).ok()?;
+fn terminal_columns(stream: impl std::os::fd::AsFd) -> Option<usize> {
+    let size = rustix::termios::tcgetwinsize(stream).ok()?;
     (size.ws_col != 0).then_some(usize::from(size.ws_col))
 }
 
 #[cfg(windows)]
-fn terminal_columns() -> Option<usize> {
-    use std::os::windows::io::AsRawHandle;
+fn terminal_columns(stream: impl std::os::windows::io::AsRawHandle) -> Option<usize> {
     use windows_sys::Win32::System::Console::{
         CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
     };
 
     let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
-    // stdout owns the handle for this call and info receives the console state.
-    if unsafe { GetConsoleScreenBufferInfo(io::stdout().as_raw_handle(), &mut info) } == 0 {
+    // The stream owns the handle for this call and info receives the console state.
+    if unsafe { GetConsoleScreenBufferInfo(stream.as_raw_handle(), &mut info) } == 0 {
         return None;
     }
     (i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1)
@@ -512,7 +517,7 @@ fn terminal_columns() -> Option<usize> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn terminal_columns() -> Option<usize> {
+fn terminal_columns<T>(_: T) -> Option<usize> {
     None
 }
 

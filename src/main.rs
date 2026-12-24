@@ -333,7 +333,23 @@ const REMOVED: &[(&str, &str)] = &[
 
 fn main() -> ExitCode {
     service::no_core_dumps();
+    escape_crashes();
     ExitCode::from(enter(std::env::args_os().collect(), Run::default()))
+}
+
+/// A crash can quote a document or an input, also that of a run in memory.
+fn escape_crashes() {
+    std::panic::set_hook(Box::new(|crash| {
+        // Where it happened, and what it says on the next line.
+        let said = crash.to_string().replacen('\n', " ", 1);
+        let mut err = output::stderr();
+        let _ = writeln!(err, "{}", text::visible(&said));
+        // Only if RUST_BACKTRACE asks for it.
+        let trace = std::backtrace::Backtrace::capture();
+        if trace.status() == std::backtrace::BacktraceStatus::Captured {
+            let _ = writeln!(err, "{trace}");
+        }
+    }));
 }
 
 /// One run of ob, given its words, its own name first, and what it reads and
