@@ -419,7 +419,7 @@ async fn call(
     // looking up its context. Reselect using the document read with the
     // kept record before opening the call.
     let mut announced: Option<String> = None;
-    let mut context = StartingContext::new(opts, deadline, control);
+    let mut context = StartingContext::new(opts, deadline);
     loop {
         let op = identify(opts, &proof, control)?;
         let bindings = ordered_bindings(&op);
@@ -1223,7 +1223,6 @@ impl From<Error> for SelectionError {
 /// Read context during selection only for a binding the kind says it could repair.
 /// The call uses the same record or supplied value that selection checked.
 struct StartingContext<'a> {
-    control: &'a CancellationToken,
     opts: &'a Options<'a>,
     deadline: &'a Deadline,
     supplied: Option<Context>,
@@ -1233,9 +1232,8 @@ struct StartingContext<'a> {
 }
 
 impl<'a> StartingContext<'a> {
-    fn new(opts: &'a Options<'a>, deadline: &'a Deadline, control: &'a CancellationToken) -> Self {
+    fn new(opts: &'a Options<'a>, deadline: &'a Deadline) -> Self {
         Self {
-            control,
             opts,
             deadline,
             supplied: None,
@@ -1310,14 +1308,8 @@ impl<'a> StartingContext<'a> {
         provider: &Provider,
         alternatives: bool,
     ) -> SelectionResult<Option<Unavailable>> {
-        let check = |context| {
-            provider.check_invocation_binding(
-                binding.document(),
-                binding.key(),
-                context,
-                self.control,
-            )
-        };
+        let check =
+            |context| provider.check_invocation_binding(binding.document(), binding.key(), context);
         let check = match check(None) {
             InvocationBindingCheck::Checked(check) => check,
             InvocationBindingCheck::Refused(why) if alternatives => {

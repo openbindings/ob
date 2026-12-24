@@ -747,10 +747,6 @@ fn a_value_that_cannot_be_sent_runs_nothing() {
             "args.title must be text, and it is a number",
         ),
         (
-            &[r#"{"title":"a","due":"today"}"#],
-            "the input has a member that input has no place for: due",
-        ),
-        (
             &[NOTE, NOTE],
             "a call takes one input value, and a second one was given",
         ),
@@ -761,6 +757,24 @@ fn a_value_that_cannot_be_sent_runs_nothing() {
             .is(3, "", &format!("{start}{why} (ERR_REFUSED)\n"));
     }
     assert_eq!(desk.starts(), 0);
+}
+
+/// The operation takes `due`, and the map does not name it. The author hears of
+/// it, and a call goes on without it.
+#[test]
+fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
+    let desk = Desk::new();
+    let mut document = obi();
+    document["operations"]["addNote"]["input"]["properties"]["due"] = json!({});
+    desk.write("notes.obi.json", &document.to_string());
+    let end = desk.run(&["validate", "--kinds", "notes.obi.json"]);
+    assert_eq!(end.code, Some(0), "{}{}", end.out, end.err);
+    let note = "the operation declares input member \"due\", and this binding does not use it";
+    assert!(end.err.contains(note), "{}", end.err);
+    let input = r#"{"title":"a","due":"today","other":null}"#;
+    let end = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", input]);
+    end.is(0, "\"added\"\n", "using binding addNote.notes\n");
+    assert_eq!(desk.read("words"), "add\na\n");
 }
 
 #[test]
@@ -893,11 +907,6 @@ fn validate_and_kind_know_the_kind() {
         |d| d["bindings"]["addNote.notes"]["data"]["command"] = json!("ad"),
         1,
         "notes has no command ad",
-    );
-    check(
-        |d| d["operations"]["addNote"]["input"]["properties"]["due"] = json!({}),
-        1,
-        "the operation takes due, and input has no place for it",
     );
     check(
         |d| d["sources"]["cli"]["data"]["document"] = json!("bin \"notes\"\nmulticall #true"),

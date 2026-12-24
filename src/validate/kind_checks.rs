@@ -249,10 +249,10 @@ impl Checks {
             let mut issues = Vec::new();
             let mut warnings = Vec::new();
             let mut reason = None;
-            if source_data.is_some()
+            if let Entry::Binding(binding) = &item
                 && let (Some(provider), Some(data)) = (provider, entry.get("data"))
             {
-                for (node, message) in provider.binding_notes(data) {
+                for (node, message) in provider.binding_notes(binding, data) {
                     let place = loaded.place(&node.location());
                     let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                     checks.warnings.push(Warning::new(format!(

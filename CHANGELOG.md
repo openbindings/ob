@@ -70,8 +70,9 @@ and is not kept.
   their values as text.
 - API-key parameters take their value from input or saved context. In `invoke`,
   ob masks the keys in messages, request reports and failed responses. A result is printed as the service sent it.
-- Validate, pull checks, explicit keeps and invocation flag OpenAPI bindings
-  whose input map has no place for a declared input member.
+- `ob validate --kinds` warns of declared input members that an OpenAPI
+  binding's member map does not use. A binding may use a part of the input, so
+  the warning fails nothing, and pull and invocation take such a binding.
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid

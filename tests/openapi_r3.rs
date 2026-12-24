@@ -2168,8 +2168,10 @@ fn applying_a_binding_reports_its_new_choices_and_retires_its_old_media_refusal(
     );
 }
 
+/// A member map may use a part of the input. The one check of kind data says
+/// so, for the author, and nothing fails or passes the binding over for it.
 #[test]
-fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
+fn a_declared_input_member_a_binding_does_not_use_is_only_pointed_out() {
     let work = Work::new();
     let mut doc = document(
         KIND_31,
@@ -2185,34 +2187,42 @@ fn an_unplaced_input_in_a_referenced_branch_is_a_binding_problem() {
     let name = "call.obi.json";
     work.file(name, &before);
 
-    // Conformance never depends on a kind, so the plain check only warns.
-    assert!(notes(&work.run(&["validate", name], 0)).contains("1 binding"));
-    for (args, status) in [
-        (vec!["validate", name, "--kinds"], 1),
-        (vec!["source", "pull", name, "api", "--check"], 1),
-        (vec!["source", "pull", name, "api", "--dry-run"], 0),
-        (vec!["invoke", name, "read", "--no-input"], 2),
-    ] {
-        let result = work.run(&args, status);
+    let note = r#"the operation declares input members "filter", "limit", "page" and 2 more, and this binding does not use them. That can be intended"#;
+    let checked = work.run(&["validate", name, "--kinds"], 0);
+    assert!(notes(&checked).contains(note), "{}", notes(&checked));
+    assert!(notes(&checked).contains("(at /bindings/read.http/data/input)"));
+    let report = work.run(&["validate", name, "--kinds", "-F", "json"], 0);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let data = report["documents"][0]["kinds"].as_array().unwrap();
+    let binding = data.iter().find(|row| row["part"] == "binding").unwrap();
+    assert_eq!(binding["outcome"], "satisfies", "{report}");
+    assert_eq!(binding["warnings"][0]["message"], note, "{report}");
+
+    let quiet = |args: &[&str]| {
+        let result = work.ob(args).output().unwrap();
         let words = format!(
             "{}{}",
             String::from_utf8_lossy(&result.stdout),
             notes(&result)
         );
-        for expected in [
-            r#""filter", "limit", "page" and 2 more"#,
-            "OA31-044",
-            "input map",
-            "operation's input schema",
-        ] {
-            assert!(words.contains(expected), "{args:?}: {words}");
-        }
+        assert!(
+            !words.contains("does not use") && !words.contains("unusable"),
+            "{args:?}: {words}"
+        );
+        (result.status.code(), words)
+    };
+    assert_eq!(quiet(&["validate", name]).0, Some(0));
+    for mode in ["--check", "--dry-run"] {
+        let (_, words) = quiet(&["source", "pull", name, "api", mode, "-F", "json"]);
+        assert!(!words.contains("bindingProblem"), "{mode}: {words}");
     }
+    let (_, words) = quiet(&["invoke", name, "read", "--no-input", "--preflight"]);
+    assert!(!words.contains("ERR_BINDING_NOT_FOUND"), "{words}");
     assert_eq!(work.read(name), before);
 }
 
 #[test]
-fn an_input_schema_too_large_to_compare_is_reported_as_unchecked() {
+fn an_input_schema_too_large_or_unreadable_to_compare_says_nothing() {
     let work = Work::new();
     let mut doc = document(
         KIND_31,
@@ -2220,16 +2230,19 @@ fn an_input_schema_too_large_to_compare_is_reported_as_unchecked() {
         json!({"path":"/read", "method":"get", "input":{}}),
     );
     let names: Vec<_> = (0..1_000_001).map(|index| format!("m{index}")).collect();
-    doc["operations"]["read"]["input"] = json!({"allOf":[{"required":names}]});
-    work.file("call.obi.json", doc.to_string());
-    let result = work.run(&["validate", "call.obi.json", "--kinds"], 0);
-    let words = notes(&result);
-    assert!(
-        words.contains(
-            "was not checked: source api is bound to an operation whose input schema is too large"
-        ),
-        "{words}"
-    );
+    for input in [
+        json!({"allOf":[{"required":names}]}),
+        json!({"$ref":"https://schemas.example/absent"}),
+    ] {
+        doc["operations"]["read"]["input"] = input;
+        work.file("call.obi.json", doc.to_string());
+        let checked = work.run(&["validate", "call.obi.json", "--kinds"], 0);
+        let words = notes(&checked);
+        assert!(
+            !words.contains("input map") && !words.contains("does not use"),
+            "{words}"
+        );
+    }
 }
 
 #[test]

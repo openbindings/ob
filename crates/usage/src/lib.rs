@@ -120,13 +120,6 @@ impl<'a> Binding<'a> {
         self.data.placed()
     }
 
-    /// The refusal for a member that the operation takes and the map does not
-    /// place (4.1).
-    pub fn unplaced(member: &str) -> Refusal {
-        let message = format!("the operation takes {member}, and input has no place for it");
-        Refusal::new(Class::Unusable, message)
-    }
-
     /// The run for one input value and binding context.
     pub fn run(
         &self,

@@ -868,19 +868,11 @@ fn binding_problems(
             let ("bindings", key) = proposal::target(&entry) else {
                 return None;
             };
-            let check_only_coverage = entry.status() == ExistingStatus::Current;
-            let label = format!("bindings/{key}");
-            if check_only_coverage {
-                let problem = provider.current_input_problem(document, &key)?;
-                return Some((
-                    label.clone(),
-                    BindingProblem::new(
-                        problem.code,
-                        problem.message,
-                        BindingCause::UnusableBinding,
-                    ),
-                ));
+            // Pull has already judged this entry current.
+            if entry.status() == ExistingStatus::Current {
+                return None;
             }
+            let label = format!("bindings/{key}");
             let notice = entry.notices().into_iter().flatten().find_map(|notice| {
                 let message = row
                     .explain(SourceFinding::BindingNotice(&notice), &hints)

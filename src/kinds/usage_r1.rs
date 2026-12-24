@@ -56,7 +56,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         programs,
         read: RefCell::default(),
     });
-    let (check, coverage) = (usage.clone(), usage.clone());
+    let (check, unused) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
     let declared = Declared::default();
     let provider = Provider::new(KIND, "built-in", usage.clone())
@@ -68,22 +68,14 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
                 Err(refusal) => problem("", refusal),
             }
         }))
-        .with_input_coverage(Rc::new(move |binding, control| {
-            let names = match declared.names(binding, control) {
-                Ok(names) => names,
-                Err(unchecked) => return Some(BindingCheck::NotChecked(unchecked)),
+        .with_unused_input(Rc::new(move |binding| {
+            let note = |usage: &ob_usage::Binding<'_>| {
+                Ok(usage
+                    .placed()
+                    .and_then(|used| declared.unused(binding, &used)))
             };
-            let unplaced = |usage: &ob_usage::Binding<'_>| {
-                let placed = usage.placed();
-                let missing = placed.and_then(|placed| {
-                    let mut names = names.iter();
-                    names.find(|name| !placed.contains(name.as_str())).cloned()
-                });
-                Ok(missing)
-            };
-            let missing = coverage.with_binding(binding.document(), binding.key(), unplaced);
-            let refusal = ob_usage::Binding::unplaced(&missing.ok()??);
-            Some(problem("/input", refusal))
+            let said = unused.with_binding(binding.document(), binding.key(), note);
+            said.ok().flatten()
         }))
         .with_plan(Rc::new(move |request, input| {
             let planned = plan.plan(request, input);

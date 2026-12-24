@@ -61,7 +61,6 @@ pub(super) fn explain(
                 explained.target_absent = true;
                 explained.hints.push(hints.check());
             }
-            "openbindings.openapi.input-member-unplaced" => explained.hints.push(hints.check()),
             "openbindings.openapi.document-retrieval-unimplemented" => {
                 if let Some(url) = url {
                     let public = text::public_url(url);

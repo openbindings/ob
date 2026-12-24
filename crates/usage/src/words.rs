@@ -37,14 +37,7 @@ impl Binding<'_> {
                     let message = "the input value must be an object, because input is a map";
                     return Err(Refusal::cannot(message));
                 }
-                let placed = self.data.placed().unwrap_or_default();
-                let given = input.and_then(|value| value.view().members());
-                for name in given.into_iter().flatten().map(|member| name(member.name)) {
-                    if !placed.contains(&*name) {
-                        let message = "the input has a member that input has no place for";
-                        return Err(Refusal::cannot(format!("{message}: {name}")));
-                    }
-                }
+                // Members that the map does not name are the caller's own affair (4.1).
                 let mut native = Native::default();
                 for place in places {
                     let value = match &place.slot {
