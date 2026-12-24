@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler
 
@@ -165,9 +166,11 @@ def exercise(binary, stack, scenario):
     protected = [*renewals, invalid_access.encode(), b"access-one", b"access-two",
                  b"access-three", b"still-expired"]
 
-    def ob(*args, steps=None, code=0, limit_file_size=False, stdin=b"", interrupt=None):
+    def ob(*args, steps=None, code=0, limit_file_size=False, stdin=b"", interrupt=None, record=None):
         command = [binary, "--exact", "oauth_renewal::cli", "--nocapture", "--quiet"]
         options = dict(env, OB_TEST_RENEWAL_ARGS=json.dumps(["ob", *args]))
+        if record:
+            options["OB_TEST_LOOPBACK_RECORD"] = str(record.resolve())
         if limit_file_size:
             command = [sys.executable, __file__, "limit-file-size", *command]
         if steps is not None:
@@ -192,8 +195,8 @@ def exercise(binary, stack, scenario):
                 assert all(s not in data for s in protected), "token outside store"
         return out.decode().removeprefix("\nrunning 1 test\n"), err.decode()
 
-    def listed(kept, name=doc):
-        args = ["context", "list", name]
+    def listed(kept, name=None):
+        args = ["context", "list", name or doc]
         assert ("a renewal token is kept" in " ".join(ob(*args)[0].split())) == kept
         rows = json.loads(ob(*args, "-Fjson")[0])["contexts"]
         assert any(row.get("renewalTokenKept") is True for row in rows) == kept
@@ -321,6 +324,9 @@ def exercise(binary, stack, scenario):
         spec["components"]["securitySchemes"]["gone"] = {"$ref": "https://docs.example/schemes.json#/gone"}
         spec["security"] = [{"gone": []}, {"login": []}]
         source("--replace")
+    if scenario == "calls_of_a_registration":
+        ob("runtime", "register", "svc", doc)
+        doc, invoke = "app:svc", ["invoke", "app:svc", "me"]
     if scenario != "browser_sign_in_and_renewal":
         sign_in()
         state.accepted = "access-two"
@@ -336,6 +342,101 @@ def exercise(binary, stack, scenario):
         ob(*invoke, steps=[("Use it? [y/N]", "y"), ("3) do not store", "3")])
         state.saw("Bearer access-one", "refresh", "Bearer access-two")
         listed(True)
+        return
+    if scenario == "calls_of_a_registration":
+        folder = Path("record")
+        folder.mkdir()
+
+        @contextmanager
+        def begun(code=0):
+            """A call that has read its registration and what is stored for it."""
+            (folder / "hold-call").touch()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                waiting = pool.submit(ob, *invoke, "--no-input", code=code, record=folder)
+                while not (folder / "held").exists():
+                    assert not waiting.done(), waiting.result()
+                    time.sleep(.005)
+                try:
+                    yield
+                finally:
+                    (folder / "held").unlink()
+                waiting.result()
+
+        def nothing_stored():
+            assert not list((config / "contexts").glob("?" * 64)), "it came back"
+
+        def renews(access, previous):
+            state.accepted, state.expected = access, state.first if previous == "access-one" else state.rotated
+            state.response = (200, {"access_token": access, "refresh_token": state.rotated})
+            ob(*invoke, "--no-input")
+            state.saw("Bearer " + previous, "refresh", "Bearer " + access)
+
+        # The renewal of another call counts, also where only the access token is new.
+        with begun():
+            renews("access-two", "access-one")
+        state.saw("Bearer access-two")
+        with begun():
+            state.accepted, state.expected = "access-three", state.rotated
+            state.response = (200, {"access_token": "access-three"})
+            ob(*invoke, "--no-input")
+            state.saw("Bearer access-two", "refresh", "Bearer access-three")
+        state.saw("Bearer access-three")
+
+        # An update too: the call has what it began with, which is no longer good.
+        # It spends no refresh token, and the new version keeps the sign-in.
+        with begun(code=3):
+            state.accepted = "access-two"
+            state.response = (200, {"access_token": "access-two"})
+            ob(*invoke, "--no-input")
+            state.saw("Bearer access-three", "refresh", "Bearer access-two")
+            newer = json.loads(Path("service.obi.json").read_text())
+            newer["sources"]["api"]["data"]["document"]["info"]["version"] = "2"
+            Path("newer.obi.json").write_text(json.dumps(newer))
+            offered = ob("runtime", "update", "svc", "newer.obi.json", code=3)[1]
+            digest = offered.split("--accept ")[1].split()[0]
+            ob("runtime", "update", "svc", "newer.obi.json", "--accept", digest)
+        state.saw("Bearer access-three")
+        ob(*invoke, "--no-input")
+        state.saw("Bearer access-two")
+
+        # What a person removes is neither used nor written again: before the
+        # call sends anything, while its request is out, and while ob asks.
+        with begun(code=3):
+            ob("context", "remove", doc, "api")
+        state.saw()
+        nothing_stored()
+        sign_in()
+        state.accepted, state.expected = "access-two", state.first
+        with delayed_rejection():
+            ob("context", "remove", doc, "api")
+        state.saw()
+        nothing_stored()
+        run = ["env", "OB_TEST_RENEWAL_ARGS=" + json.dumps(["ob", "context", "remove", doc, "api"]),
+               binary, "--exact", "oauth_renewal::cli", "--nocapture", "--quiet"]
+        for asked in ("login", "keep"):
+            sign_in()
+            state.accepted, state.expected = "access-two", state.first
+            state.response, state.initial_access = (400, {}), "access-two"
+            steps = [("for login? [y/N] ", "y"),
+                     ("): ", {"run": run, "reply": "public-client"} if asked == "login" else "public-client"),
+                     ("once used? [Y/n] ", {"run": run, "reply": "y"})]
+            sent = ["Bearer access-one", "refresh", "authorize", "code"]
+            if asked == "login":
+                _, err = ob(*invoke, steps=steps[:2], code=3)
+                assert "was removed while ob asked, so nothing more was sent" in err
+            else:
+                _, err = ob(*invoke, steps=steps)
+                assert "was not stored because" in err
+                sent.append("Bearer access-two")
+            state.saw(*sent)
+            nothing_stored()
+            state.initial_access = "access-one"
+        sign_in()
+        state.accepted, state.expected = "access-two", state.first
+        with delayed_rejection():
+            ob("runtime", "remove", "svc")
+        state.saw()
+        nothing_stored()
         return
     if scenario == "rejected_concurrent_retry":
         with delayed_rejection():

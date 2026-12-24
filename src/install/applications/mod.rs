@@ -18,11 +18,16 @@ use crate::{
     exit::Status,
     obi::{self, Loaded, Problem},
     run::Run,
+    service::store::{self as contexts, Began, Key, Lookup},
     text,
 };
+use openbindings::{DocumentValidation, VersionRefusal};
 pub(crate) use registration::Origin;
 use registration::Registration;
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use store::{Facts, Store};
 
 type Result<T> = std::result::Result<T, Problem>;
@@ -57,6 +62,21 @@ pub(crate) struct Taken {
     /// it was given where ob could not read it.
     argument: String,
     read: Result<(Registration, Arc<[u8]>)>,
+    /// What was stored for the sources of the operation at that moment, by their
+    /// keys. A source of which ob could not tell quietly is left out.
+    stored: BTreeMap<String, Began>,
+    /// The document as it was judged for that, for the one that reads it next:
+    /// a large one takes long to read twice.
+    validated: Mutex<Option<Validated>>,
+}
+type Validated = std::result::Result<DocumentValidation, VersionRefusal>;
+/// What became of a registration since a call read it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Since {
+    Same,
+    /// It has another version now, or ob cannot read it.
+    Changed,
+    Removed,
 }
 impl Taken {
     /// None for an argument that names no registration.
@@ -69,7 +89,53 @@ impl Taken {
             Ok((registration, _)) => exactly(registration),
             Err(_) => argument.to_owned(),
         };
-        Some(Self { argument, read })
+        Some(Self {
+            argument,
+            read,
+            stored: BTreeMap::new(),
+            validated: Mutex::default(),
+        })
+    }
+    /// Reads what is stored for this operation, so that it and the document are
+    /// of one moment. False where the registration has another version by now:
+    /// the call has done nothing yet, and begins again.
+    pub(crate) fn begins(&mut self, operation: &str) -> bool {
+        let validated = self.document().map(crate::document_limits::validate);
+        let document = (validated.as_ref()).and_then(|it| it.as_ref().ok()?.conformant());
+        self.validated = Mutex::new(validated);
+        let operation = (document.as_ref()).and_then(|it| it.operation_identified_by(operation));
+        let (Some(document), Some(operation)) = (&document, operation) else {
+            return true;
+        };
+        let sources: Vec<_> = (operation.bindings().iter())
+            .map(|binding| binding.source())
+            .collect();
+        #[cfg(all(unix, test))]
+        crate::loopback::begins();
+        // A call whose document has native references uses nothing stored. It
+        // asks only whether there is something.
+        let opens = !document.uses_native_references();
+        let stored = contexts::at_the_start(&self.argument, &sources, opens, || self.since());
+        stored.map(|stored| self.stored = stored).is_some()
+    }
+    pub(crate) fn since(&self) -> Since {
+        let Ok((then, _)) = &self.read else {
+            return Since::Same;
+        };
+        // One read tells, also where its name goes to and fro between two.
+        let name = format!("{PREFIX}{}", then.name);
+        match found(&name, Store::facts, |facts| facts) {
+            Ok((_, now)) if now.registration.id != then.id => Since::Removed,
+            Ok((_, now)) if now.registration.digest == then.digest => Since::Same,
+            Err(_) if gone(&format!("{PREFIX}{ID}{}", then.id)) => Since::Removed,
+            _ => Since::Changed,
+        }
+    }
+    pub(crate) fn stored(&self, source: &str) -> Option<&Lookup> {
+        self.stored.get(source).map(|(_, found)| found)
+    }
+    pub(crate) fn key(&self, source: &str) -> Option<&Key> {
+        self.stored.get(source)?.0.as_ref()
     }
     pub(crate) fn argument(&self) -> &str {
         &self.argument
@@ -83,6 +149,13 @@ fn taken(argument: &str) -> Option<Result<(Registration, Arc<[u8]>)>> {
     let run = Run::here();
     let taken = run.taken().filter(|taken| taken.argument == argument)?;
     Some(taken.read.clone())
+}
+/// The document that [document] gives for `argument`, where the call of this
+/// thread has judged it as it began and nobody has taken that yet.
+pub(crate) fn validated(argument: &str) -> Option<Validated> {
+    let run = Run::here();
+    let taken = run.taken().filter(|taken| taken.argument == argument)?;
+    taken.validated.lock().ok()?.take()
 }
 fn read(argument: &str) -> Result<(Registration, Vec<u8>)> {
     let (store, (facts, bytes)) = found(argument, Store::document, |(facts, _)| facts)?;
@@ -217,6 +290,17 @@ pub(crate) fn typed(key: &str) -> String {
 /// every registration could be read: one that could not may be the one.
 pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
+}
+
+/// Whether `version`, a [mark], is the one registered under a context store key.
+/// None where ob cannot tell.
+pub(crate) fn is_version(key: &str, version: &str) -> Option<bool> {
+    let held = held(key).ok()?;
+    Some(held.is_some_and(|(_, facts)| mark(&facts.registration.digest) == version))
+}
+/// What tells one version of a document from another, of a fingerprint.
+pub(crate) fn mark(digest: &str) -> &str {
+    &digest[digest.len().saturating_sub(8)..]
 }
 
 /// Whether a context store key is that of an application ob does not find, as

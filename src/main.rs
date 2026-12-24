@@ -431,6 +431,7 @@ impl Asked {
 /// status is the error.
 fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     let mut command = commands::root();
+    let typed = args.clone();
     if args
         .get(1)
         .is_some_and(|word| word == install::completion::ASK)
@@ -443,7 +444,7 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     }
     let (args, taken) = match install::applications::run::words(&command, args) {
         Words::Ob(args) => (syntax::end_of_help_options(args), None),
-        Words::Call(args, taken) => (syntax::end_of_help_options(args), taken),
+        Words::Call(args, taken) => (syntax::end_of_help_options(args), taken.map(|taken| *taken)),
         Words::Page(page) => return Err(print(page, run)),
         Words::Refused { usage, invoke } => {
             let (json, frames) = syntax::invoke_usage_options(&command, &invoke);
@@ -548,10 +549,17 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return Err(usage_error(usage, Some(&leaf)));
     }
-    let taken = taken.or_else(|| match id {
+    let mut taken = taken.or_else(|| match id {
         CommandId::Invoke => Taken::by(leaf.get_one::<String>("obi")?),
         _ => None,
     });
+    if let Some(taken) = &mut taken
+        && !leaf.contains_id("context")
+        && let Some(operation) = leaf.get_one::<String>("operation")
+        && !taken.begins(operation)
+    {
+        return asked(typed, run);
+    }
     Ok(Asked {
         id,
         path,

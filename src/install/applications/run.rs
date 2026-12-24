@@ -39,7 +39,7 @@ pub(crate) enum Words {
     Ob(Vec<OsString>),
     /// Words of `ob invoke` for a registered interface's own command, and the
     /// document that they were read with, or why ob could not read it.
-    Call(Vec<OsString>, Option<Taken>),
+    Call(Vec<OsString>, Option<Box<Taken>>),
     /// Help to print.
     Page(String),
     /// No command. `invoke` holds the words of `ob invoke` as far as they
@@ -207,7 +207,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                 program
                     .chain(invoke.into_iter().map(OsString::from))
                     .collect(),
-                taken,
+                taken.map(Box::new),
             )
         }
     }

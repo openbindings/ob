@@ -922,7 +922,10 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
         .given(|about, asks| crate::programs::shown(about, start, asks))
         .await;
     let error = match given {
-        Ok(true) => return Ok(()),
+        Ok(true) => match deadline.still_stored("nothing was run") {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        },
         Ok(false) => {
             Error::new(3, "ERR_REFUSED", format!("{}; nothing was run", refused())).hint(hint)
         }
@@ -1066,6 +1069,8 @@ struct Deadline {
     runs: Cell<bool>,
     /// The program file of this ob, if it is the tool of the binding's source.
     itself: RefCell<Option<std::path::PathBuf>>,
+    /// The key of what the call uses of the store.
+    uses: RefCell<Option<store::Key>>,
     /// What [`delivered`] was told of the attempt's run, once there is one.
     delivery: RefCell<Option<std::result::Result<bool, String>>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
@@ -1080,6 +1085,20 @@ struct Deadline {
     dispatches: kinds::Dispatches,
 }
 impl Deadline {
+    /// After a question: a person who removed what the call uses of the store
+    /// while it waited means that nothing uses it any more.
+    fn still_stored(&self, so: &str) -> Result<()> {
+        match &*self.uses.borrow() {
+            Some(key) if store::removed(key) => {
+                let source = text::visible(&key.source);
+                let message = format!(
+                    "what was stored for source {source} was removed while ob asked, so {so}"
+                );
+                Err(Error::new(3, "ERR_REFUSED", message).hint("run the command again"))
+            }
+            _ => Ok(()),
+        }
+    }
     /// The call's result. A response the deadline left in hand that could only
     /// lead to another request, such as a redirect, missed the deadline.
     fn answer(&self, opts: &Options<'_>, result: Result<u8>) -> Result<u8> {
@@ -1209,6 +1228,7 @@ impl Deadline {
             kind: RefCell::default(),
             runs: Cell::default(),
             itself: RefCell::default(),
+            uses: RefCell::default(),
             delivery: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
@@ -1344,9 +1364,14 @@ impl<'a> StartingContext<'a> {
                             --context @FILE for this call. Use an empty object to accept \
                             the binding's defaults";
         let source = binding.source_key();
+        let run = Run::here();
+        let unsure = |taken: &applications::Taken| {
+            taken.stored(&source).is_none() && taken.since() != applications::Since::Same
+        };
         if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting_for_lock)
             .await
             .map_err(|error| error.hint(HINT))?
+            || run.taken().is_some_and(unsure)
         {
             let message = format!(
                 "native references prevent ob from using saved context for source {}. \
@@ -2652,6 +2677,7 @@ impl SaveContext {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
         if let Some(stored) = self.store.merge(
             &self.key,
+            call.stored.get().is_some(),
             &self.rest,
             &self.open,
             choice,
@@ -2664,7 +2690,7 @@ impl SaveContext {
             let source = text::shell(&self.key.source);
             let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
             call.warnings.warn(Warning::new(format!(
-                "the answer for source {} was not stored because ob could no longer confirm the source entry",
+                "the answer for source {} was not stored because ob could no longer confirm the source entry, or what was stored for it was removed",
                 text::visible(&self.key.source)
             )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
         }
@@ -2896,7 +2922,11 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        store::Key::from_source(&self.opts.exact, &self.binding.source()).map(Some)
+        let (run, source) = (Run::here(), self.binding.source());
+        match run.taken().and_then(|taken| taken.key(source.key())) {
+            Some(key) => Ok(Some(key.clone())),
+            None => store::Key::from_source(&self.opts.exact, &source).map(Some),
+        }
     }
     async fn context(
         &self,
@@ -2929,6 +2959,7 @@ impl Call<'_> {
     fn using(&self, found: store::Found) -> Result<Context> {
         let context = found.for_operation(&self.operation)?;
         self.renewal_places.replace(found.renewal_places);
+        self.deadline.uses.replace(self.lookup_key.clone());
         let _ = self.stored.set(found.context);
         let _ = self.choices.set(found.choices);
         Ok(context)
@@ -3981,6 +4012,7 @@ impl Call<'_> {
             answer => answer?,
         };
         drop(_asking);
+        self.deadline.still_stored("nothing more was sent")?;
         if answer.acquired
             && let Some(key) = self.key()?
         {

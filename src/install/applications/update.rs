@@ -359,7 +359,8 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
         })
         .cloned()
         .collect();
-    service::follow(&key_of(&registration.id), &passed, &empty, || {
+    let key = key_of(&registration.id);
+    service::follow(&key, &registration.digest, &passed, &empty, || {
         store.save(&facts, &new.document.as_bytes())
     })?;
     Ok(answer(&facts, json)

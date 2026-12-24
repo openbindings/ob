@@ -329,7 +329,7 @@
           },
           "sameRegistration": {
             "type": "boolean",
-            "description": "Whether this is still the registration that was there before, with its id. A sign-in stored for it then still applies, unless the shipped document has another source. Otherwise the id is new, and no sign-in from before is used."
+            "description": "Whether this is known to be the registration that was there before, with its id. A sign-in stored for it then still applies, unless the shipped document has another source. Otherwise the id is new, or the saved one was damaged and may be another, so a sign-in may have to be given again."
           },
           "warnings": {
             "type": "array",

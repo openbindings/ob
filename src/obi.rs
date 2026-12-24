@@ -266,9 +266,16 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
 /// application's document keeps where it came from.
 fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
     let (bytes, origin) = local_bytes(argument, run)?;
-    Ok(Versioned {
-        origin,
-        ..Versioned::from_bytes(bytes)
+    Ok(match applications::validated(argument) {
+        Some(validation) => Versioned {
+            text: bytes.into(),
+            validation,
+            origin,
+        },
+        None => Versioned {
+            origin,
+            ..Versioned::from_bytes(bytes)
+        },
     })
 }
 

@@ -63,7 +63,7 @@ pub(crate) enum Fate {
     OtherKind,
     NoSource,
     /// Nothing is stored for the source as it was, and something is for what
-    /// it becomes: this was a version before, or an update to it was stopped.
+    /// it becomes: this was a version before.
     Again,
 }
 impl Fate {
@@ -166,9 +166,6 @@ pub(crate) struct Keep {
     /// The operations whose own choices go on, each with its key now.
     pub choices: BTreeMap<String, String>,
     pub renewals: bool,
-    /// The operations of the version before whose own choices do not go on under
-    /// the same key ([Found::lost]).
-    pub lost: Vec<String>,
 }
 
 impl Keep {
@@ -183,7 +180,6 @@ impl Keep {
                 .filter(|at| self.renews(at))
                 .cloned()
                 .collect(),
-            lost: vec![],
         })
     }
     /// Whether what renews the credential at this place goes on.
@@ -388,13 +384,10 @@ impl Passage {
                 .chain(held.choices.iter().cloned())
                 .collect(),
         };
-        let stays = |was: &&String| choices.get(*was) != Some(*was);
-        let lost = stored.chosen.keys().filter(stays).cloned().collect();
         let keep = Keep {
             places,
             choices,
             renewals: self.renews,
-            lost,
         };
         (self.fate == Fate::Same || !keep.places.is_empty() || !keep.choices.is_empty())
             .then_some(keep)

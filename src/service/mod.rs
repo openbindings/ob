@@ -472,10 +472,12 @@ pub(crate) type Passed = (openbindings::Source, openbindings::Source, carry::Pas
 /// Saves another version of the document that `document` is the store's key
 /// for. Of what is stored for the first source of each in `passed`, what passes
 /// the check is for the second from then on. For each key in `empty`, nothing is
-/// stored any more, whichever earlier version of that source it was for. All of
-/// it is done before `save`, and undone where that fails.
+/// stored any more, whichever earlier version of that source it was for. Where
+/// `save` fails, all stays as it was. `version` is the fingerprint of what it
+/// saves.
 pub(crate) fn follow(
     document: &str,
+    version: &str,
     passed: &[Passed],
     empty: &[openbindings::Source],
     save: impl FnOnce() -> std::result::Result<(), Problem>,
@@ -503,25 +505,14 @@ pub(crate) fn follow(
     let changes = changes().map_err(told)?;
     let store = store::Store::configured().map_err(told)?;
     let mut unsaved = None;
-    let published = store.publish(&changes, || {
+    let passed = store.pass_on(version, &changes, || {
         save().map_err(|problem| {
             let message = problem.message.clone();
             unsaved = Some(problem);
             crate::error::Error::Command(Status::Trouble, message)
         })
     });
-    let Err(error) = published else {
-        return Ok(());
-    };
-    Err(match unsaved {
-        Some(problem) if problem.message == error.message => problem,
-        // It could not be undone either.
-        Some(mut problem) => {
-            problem.details.push(error.message);
-            problem
-        }
-        None => told(error),
-    })
+    passed.map_err(|error| unsaved.unwrap_or_else(|| told(error)))
 }
 
 /// Read on a worker outside the Tokio blocking pool. Dropping a pending

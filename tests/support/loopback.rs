@@ -25,6 +25,34 @@ const RECORD: &str = "OB_TEST_LOOPBACK_RECORD";
 const FILE: &str = "OB_TEST_LOOPBACK_FILE";
 const DELIVERY: &str = "OB_MEASURE_DELIVERY";
 
+/// Holds this ob where the record asks for it, for as long as `held` is there.
+fn hold(record: &Path, at: &str) {
+    let held = record.join("held");
+    if fs::rename(record.join(at), &held).is_ok() {
+        while held.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+/// Holds a call that has read its document and not yet what is stored for it.
+pub(crate) fn begins() {
+    if let Some(record) = env::var_os(RECORD) {
+        hold(Path::new(&record), "hold-begin");
+    }
+}
+/// Stops an ob, as a kill does, before the write that `stop-at` counts down to.
+pub(crate) fn writes() {
+    let Some(file) = env::var_os(RECORD).map(|record| Path::new(&record).join("stop-at")) else {
+        return;
+    };
+    if let Ok(left) = fs::read_to_string(&file) {
+        match left.parse::<usize>().unwrap() {
+            1 => std::process::abort(),
+            left => fs::write(file, (left - 1).to_string()).unwrap(),
+        }
+    }
+}
+
 /// Counts a command that a call of ob enters, and does to it what the record
 /// asks: `hold` holds it for as long as it is there, and `crash`, `overflow` and
 /// `memory` end it. The next call itself takes `hold-call`, once it has read its
@@ -35,12 +63,7 @@ pub(crate) fn entered(words: &[OsString], run: &Run) {
     };
     // The call itself.
     if run.is_process() && env::var_os(ob_tool::DEPTH).is_none() {
-        let held = record.join("held");
-        if fs::rename(record.join("hold-call"), &held).is_ok() {
-            while held.exists() {
-                thread::sleep(Duration::from_millis(5));
-            }
-        }
+        hold(&record, "hold-call");
         return;
     }
     let delivery = match run.is_process() {
@@ -1092,7 +1115,10 @@ impl Desk {
     /// A call that is held once it has read its registration, until `changes`
     /// are made.
     fn held(&self, words: &[&str], changes: impl Fn()) -> Left {
-        self.write("record/hold-call", "");
+        self.held_at("hold-call", words, changes)
+    }
+    fn held_at(&self, at: &str, words: &[&str], changes: impl Fn()) -> Left {
+        self.write(&format!("record/{at}"), "");
         let call = self.ob(By::Itself, words).spawn().unwrap();
         wait(|| self.at("record/held").exists());
         changes();
@@ -1145,11 +1171,9 @@ fn an_open_call_keeps_its_program() {
 }
 
 /// An update keeps the sign-in for the new version of its source. A call that
-/// began with the old version finds it too, and goes by the old one. But where
-/// what was chosen for its operation stays behind, the call ends: with the rest
-/// alone it would go to a server that nobody chose.
+/// began with the old version goes on with what was stored for that one.
 #[test]
-fn an_open_call_finds_its_sign_in_after_an_update() {
+fn an_open_call_keeps_its_sign_in() {
     let desk = Desk::two();
     let mut newer = acme();
     let usage = newer["sources"]["tool"]["data"]["document"]
@@ -1163,46 +1187,55 @@ fn an_open_call_finds_its_sign_in_after_an_update() {
     assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n", "{left:?}");
     let next = desk.left(desk.ob(By::Itself, &["one", "list"]).spawn().unwrap());
     assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
+}
 
-    // Two versions with the same servers and login, and another path.
-    let server = |port: u16| json!({"url": format!("http://127.0.0.1:{port}")});
-    let shop = |path: &str, operations: &[&str]| {
-        let mut obi = json!({"openbindings": "0.2.0", "operations": {}, "bindings": {}});
-        let mut paths = json!({});
-        for name in operations {
-            obi["operations"][name] = json!({});
-            obi["bindings"][format!("{name}.http")] = json!({
-                "operation": name, "source": "api",
-                "data": {"path": format!("{path}/{name}"), "method": "get"},
+/// A service with a server that its description leads to and one that a person
+/// chose for each operation, and what each of them got.
+struct Shop {
+    desk: Desk,
+    ports: [u16; 2],
+    got: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+const SHOP: &str = "shop.obi.json";
+const ORDERS: [&str; 5] = ["invoke", "app:shop", "orders", "--no-input", "--"];
+impl Shop {
+    fn new(login: bool) -> Self {
+        let got = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let ports = ["default", "chosen"].map(|name| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let got = got.clone();
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let (mut head, mut byte) = (vec![], [0]);
+                    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8(head).unwrap();
+                    let path = head.split(' ').nth(1).unwrap();
+                    let key = match head.to_lowercase().contains("x-key: k-1\r\n") {
+                        true => " k-1",
+                        false => "",
+                    };
+                    got.lock().unwrap().push(format!("{name} {path}{key}"));
+                    let answer = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                    stream.write_all(answer.as_bytes()).unwrap();
+                }
             });
-            paths[format!("{path}/{name}")] =
-                json!({"get": {"responses": {"204": {"description": "done"}}}});
-        }
-        let scheme = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
-        let api = json!({
-            "openapi": "3.1.1", "info": {"title": "Shop", "version": "1"},
-            "servers": [server(8), server(9)], "paths": paths, "security": [{"key": []}],
-            "components": {"securitySchemes": {"key": scheme}},
+            port
         });
-        obi["sources"] =
-            json!({"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}});
-        obi.to_string()
-    };
-    let key = |port: u16| json!({"key": format!("k-{port}")});
-    let keys = json!({"credentials": {"http://127.0.0.1:8": key(8), "http://127.0.0.1:9": key(9)}});
-    let chosen = json!({"server": server(9)});
-    // With an update that leaves the choice for an operation behind, a call of
-    // that operation ends, and one of another goes on.
-    for (after, operation, goes_on) in [
-        (&["orders", "stock"][..], "orders", true),
-        (&["stock"], "stock", true),
-        (&["stock"], "orders", false),
-    ] {
         let desk = Desk::new();
-        desk.write("shop.obi.json", &shop("", &["orders", "stock"]));
-        desk.write("newer.obi.json", &shop("/v2", after));
-        desk.does(&["runtime", "register", "shop", "shop.obi.json"]);
-        desk.does(&["context", "set", "app:shop", "api", &desk.context(&keys)]);
+        let shop = Self { desk, ports, got };
+        shop.version(SHOP, login, |_| ());
+        let desk = &shop.desk;
+        desk.does(&["runtime", "register", "shop", SHOP]);
+        if login {
+            let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+            let keys = desk.context(&json!({"credentials": {at: {"key": "k-1"}}}));
+            desk.does(&["context", "set", "app:shop", "api", &keys]);
+        }
+        let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
         for operation in ["orders", "stock"] {
             let set = [
                 "context",
@@ -1212,15 +1245,287 @@ fn an_open_call_finds_its_sign_in_after_an_update() {
                 "--operation",
                 operation,
             ];
-            desk.does(&[&set[..], &[&desk.context(&chosen)]].concat());
+            desk.does(&[&set[..], &[&desk.context(&port)]].concat());
         }
-        let call = |operation| ["invoke", "app:shop", operation, "--preflight", "--no-input"];
-        let left = desk.held(&call(operation), || desk.updates("shop", "newer.obi.json"));
-        assert_eq!(left.code, Some(if goes_on { 0 } else { 3 }), "{left:?}");
-        let says = "what was chosen for the operation is stored no longer";
-        assert_eq!(left.err.contains(says), !goes_on, "{left:?}");
-        let next = desk.left(desk.ob(By::Itself, &call("stock")).spawn().unwrap());
-        assert_eq!(next.code, Some(0), "{next:?}");
+        shop
+    }
+    fn version(&self, file: &str, login: bool, changes: impl Fn(&mut Value)) {
+        let mut api = json!({
+            "openapi": "3.1.1", "info": {"title": "Shop", "version": "1"},
+            "servers": [{
+                "url": "http://127.0.0.1:{port}",
+                "variables": {"port": {"default": self.ports[0].to_string()}},
+            }],
+        });
+        for path in ["/orders", "/stock", "/v2/orders", "/v2/stock"] {
+            api["paths"][path] = json!({"get": {"responses": {"204": {"description": "done"}}}});
+        }
+        if login {
+            let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+            api["components"] = json!({"securitySchemes": {"key": key}});
+            api["security"] = json!([{"key": []}]);
+        }
+        let mut obi = json!({
+            "openbindings": "0.2.0", "operations": {}, "bindings": {},
+            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+        });
+        for name in ["orders", "stock"] {
+            obi["operations"][name] = json!({});
+            obi["bindings"][name] = json!({
+                "operation": name, "source": "api",
+                "data": {"path": format!("/{name}"), "method": "get"},
+            });
+        }
+        changes(&mut obi);
+        self.desk.write(file, &obi.to_string());
+    }
+    /// What the servers got since the last look.
+    fn got(&self) -> Vec<String> {
+        std::mem::take(&mut *self.got.lock().unwrap())
+    }
+    fn orders(&self) -> (Option<i32>, Vec<String>) {
+        let left = self
+            .desk
+            .left(self.desk.ob(By::Itself, &ORDERS).spawn().unwrap());
+        (left.code, self.got())
+    }
+}
+fn without_orders(obi: &mut Value) {
+    for part in ["operations", "bindings"] {
+        obi[part].as_object_mut().unwrap().remove("orders");
+    }
+}
+fn at_other_paths(obi: &mut Value) {
+    for name in ["orders", "stock"] {
+        obi["bindings"][name]["data"]["path"] = json!(format!("/v2/{name}"));
+    }
+}
+fn described_at_other_paths(obi: &mut Value) {
+    at_other_paths(obi);
+    described_otherwise(obi);
+}
+fn from_another_source(obi: &mut Value) {
+    at_other_paths(obi);
+    let sources = obi["sources"].as_object_mut().unwrap();
+    let api = sources.remove("api").unwrap();
+    sources.insert("api2".into(), api);
+    for name in ["orders", "stock"] {
+        obi["bindings"][name]["source"] = json!("api2");
+    }
+}
+fn of_another_kind(obi: &mut Value) {
+    obi["sources"]["api"]["kind"] = json!("a.tool");
+}
+fn described_otherwise(obi: &mut Value) {
+    obi["sources"]["api"]["data"]["document"]["info"]["version"] = json!("2");
+}
+
+/// Whatever an update takes away, a call that began before it goes where the
+/// person chose, with their sign-in. Without them it could go where nobody chose.
+#[test]
+fn an_open_call_goes_where_a_person_chose() {
+    type Changes = fn(&mut Value);
+    let updates: [&[Changes]; 6] = [
+        &[described_otherwise],
+        &[at_other_paths],
+        &[without_orders],
+        &[from_another_source],
+        &[of_another_kind],
+        // Two during one call.
+        &[without_orders, described_otherwise],
+    ];
+    for login in [false, true] {
+        for changes in updates {
+            let shop = Shop::new(login);
+            let left = shop.desk.held(&ORDERS, || {
+                for change in changes {
+                    shop.version("newer.obi.json", login, change);
+                    shop.desk.updates("shop", "newer.obi.json");
+                }
+            });
+            let sent = if login {
+                "chosen /orders k-1"
+            } else {
+                "chosen /orders"
+            };
+            assert_eq!(
+                (left.code, shop.got()),
+                (Some(0), vec![sent.to_owned()]),
+                "{left:?}"
+            );
+        }
+        // A person who removes it, or a sign-in, means that nothing uses it.
+        let shop = Shop::new(login);
+        let remove = ["runtime", "remove", "shop"];
+        let left = shop
+            .desk
+            .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
+        assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
+        let gone = "no application is registered as app:shop";
+        assert!(left.err.contains(gone), "{left:?}");
+    }
+    let shop = Shop::new(true);
+    let remove = ["context", "remove", "app:shop", "api"];
+    let left = shop
+        .desk
+        .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
+    assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
+}
+
+/// An update between the two things that a call reads as it begins, and the call
+/// begins again: wholly the new one.
+#[test]
+fn a_call_begins_with_a_version_and_what_is_stored_for_it() {
+    for (changes, code, sent) in [
+        (
+            at_other_paths as fn(&mut Value),
+            0,
+            &["chosen /v2/orders k-1"][..],
+        ),
+        (without_orders, 2, &[]),
+    ] {
+        let shop = Shop::new(true);
+        shop.version("newer.obi.json", true, changes);
+        let update = || shop.desk.updates("shop", "newer.obi.json");
+        let left = shop.desk.held_at("hold-begin", &ORDERS, update);
+        assert_eq!(
+            (left.code, &*shop.got()),
+            (
+                Some(code),
+                &*sent.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>()
+            ),
+            "{left:?}"
+        );
+    }
+}
+
+/// An operation that an update removes and a later one brings back is a new one:
+/// it is called, and finds no choice from before.
+#[test]
+fn an_operation_that_comes_back_has_no_choice() {
+    let shop = Shop::new(false);
+    shop.version("newer.obi.json", false, without_orders);
+    shop.desk.updates("shop", "newer.obi.json");
+    shop.desk.updates("shop", SHOP);
+    for _ in 0..2 {
+        assert_eq!(shop.orders(), (Some(0), vec!["default /orders".to_owned()]));
+    }
+}
+
+/// An ob that is killed before any of its writes leaves the old version with all
+/// it had, or the new one with all that it keeps. Nothing of the old one comes
+/// back with a later update.
+#[test]
+fn a_change_that_is_killed_has_happened_or_has_not() {
+    let sent = |what: &str| (Some(0), vec![what.to_owned()]);
+    let old = sent("chosen /orders");
+    let absent = (Some(2), vec![]);
+    for (changes, new) in [
+        (Some(without_orders as fn(&mut Value)), absent.clone()),
+        (Some(described_at_other_paths), sent("chosen /v2/orders")),
+        (Some(from_another_source), sent("default /v2/orders")),
+        (None, absent),
+    ] {
+        let (mut before, mut after) = (0, 0);
+        for at in 1.. {
+            let shop = Shop::new(false);
+            let desk = &shop.desk;
+            let digest = changes.map(|changes| {
+                shop.version("newer.obi.json", false, changes);
+                let offered = desk.beside(&["runtime", "update", "shop", "newer.obi.json"], 3);
+                let digest = offered.split_once("--accept ").unwrap().1;
+                digest.split_whitespace().next().unwrap().to_owned()
+            });
+            let words = match &digest {
+                Some(digest) => vec![
+                    "runtime",
+                    "update",
+                    "shop",
+                    "newer.obi.json",
+                    "--accept",
+                    digest,
+                ],
+                None => vec!["runtime", "remove", "shop"],
+            };
+            desk.write("record/stop-at", &at.to_string());
+            let left = desk.left(desk.ob(By::Itself, &words).spawn().unwrap());
+            fs::remove_file(desk.at("record/stop-at")).unwrap();
+            let now = shop.orders();
+            assert_eq!(shop.orders(), now);
+            if left.code == Some(0) {
+                assert_eq!(now, new);
+                break;
+            }
+            assert_eq!(left.code, None, "{left:?}");
+            if now == old {
+                before += 1;
+            } else {
+                assert_eq!(now, new, "killed before write {at}");
+                after += 1;
+            }
+            if now == new && new.0 == Some(2) && changes.is_some() {
+                desk.updates("shop", SHOP);
+                assert_eq!(shop.orders(), sent("default /orders"));
+            }
+        }
+        assert!(
+            before > 0 && (after > 0 || changes.is_none()),
+            "{before} {after}"
+        );
+    }
+}
+
+/// A sign-in that a person removes while ob asks whether a program may run is
+/// not used by the yes.
+#[test]
+fn a_yes_uses_no_sign_in_that_is_gone() {
+    for removes in [false, true] {
+        let desk = Desk::two();
+        let url = serve(acme().to_string());
+        desk.does(&["runtime", "remove", "one"]);
+        desk.does(&["runtime", "register", "one", &url, "--at", "one"]);
+        desk.signs_in("one", &json!({"ACCOUNT": "ACCOUNT-one"}));
+        let remove = [
+            desk.at("own/ob").display().to_string(),
+            "context".into(),
+            if removes { "remove" } else { "list" }.into(),
+            "app:one".into(),
+            if removes { "tool" } else { "-Fjson" }.into(),
+        ];
+        let steps = json!([["Run it? [y/N] ", {"run": remove, "reply": "y"}]]);
+        let done = Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/service_terminal.py"
+            ))
+            .arg(desk.at("own/ob"))
+            .args(["one", "list"])
+            .env(
+                "PATH",
+                env::join_paths([desk.at("own"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", desk.at("config"))
+            .env("OB_SERVICE_TTY_STEPS", steps.to_string())
+            .output()
+            .unwrap();
+        let ran = fs::read_to_string(desk.at("record/starts"))
+            .unwrap()
+            .contains("own/acme");
+        let err = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(
+            (done.status.code(), ran),
+            if removes {
+                (Some(3), false)
+            } else {
+                (Some(0), true)
+            },
+            "{err}"
+        );
+        assert_eq!(
+            err.contains("was removed while ob asked, so nothing was run"),
+            removes,
+            "{err}"
+        );
     }
 }
 

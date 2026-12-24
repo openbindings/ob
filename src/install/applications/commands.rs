@@ -536,7 +536,8 @@ pub(super) fn restored(
         }
         Err(unread) => return Err(Stopped::unusable(&store, name, unread)),
     };
-    let same = id.is_some();
+    // What ob reads in a damaged line may not be what was saved there.
+    let same = id.is_some() && !lost;
     let id = id.map_or_else(random_id, Ok)?;
     let mut exposures = Vec::new();
     for new in initial.iter().filter(|new| !kept.contains(new)) {
@@ -807,23 +808,20 @@ pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
         Some(key) => crate::service::forget(key, &sources),
         None => Ok(0),
     };
-    // The record goes last, so a failure leaves an application that can be
-    // removed again.
-    let mut forgotten = forget()?;
+    // The record goes first: without what is stored for it, a call could go
+    // where nobody chose. From here on nothing uses or stores any of it.
     store.remove(name)?;
     let mut warnings = Vec::new();
-    // A call that ended meanwhile may have stored what it was given. From
-    // here on none does, since the application is gone.
-    match forget() {
-        Ok(more) => forgotten += more,
-        Err(problem) => warnings.push(
+    let forgotten = forget().unwrap_or_else(|problem| {
+        warnings.push(
             Warning::new(format!(
-                "context stored for {name} meanwhile was not removed: {}",
+                "context stored for {name} was not removed: {}",
                 problem.message
             ))
             .hints(vec!["ob context list shows what is stored".into()]),
-        ),
-    }
+        );
+        0
+    });
     if key.is_none() {
         let why = match twin {
             Some(twin) => format!("application {twin} has the same ID"),

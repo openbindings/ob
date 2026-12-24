@@ -2963,70 +2963,6 @@ fn two_sources(origin: &str, version: u32) -> Value {
     document
 }
 
-/// An ob that is stopped while it saves has moved no sign-in, some or all of
-/// them, and then the document last. Up to that the old version is in place and
-/// has its sign-ins, moved or not, and takes the same update again.
-#[test]
-#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_update_that_was_stopped_leaves_the_old_version() {
-    let work = Work::new();
-    let (origin, seen) = service();
-    work.file("tasks.obi", two_sources(&origin, 1).to_string());
-    work.file("new.obi", two_sources(&origin, 2).to_string());
-    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
-    let key = json!({"credentials": {(origin.clone()): {"key": "k-1"}}});
-    work.file("key.json", key.to_string());
-    for source in ["api", "more"] {
-        work.run(&["context", "set", "app:acme", source, "@key.json"], 0);
-    }
-    let before = kept(&work);
-    accept(&work, "acme", "new.obi");
-    let after = kept(&work);
-    let names = |files: &[(PathBuf, Vec<u8>)]| -> Vec<_> {
-        files.iter().map(|(path, _)| path.clone()).collect()
-    };
-    assert_eq!(names(&before), names(&after));
-    let record = work.record("acme");
-    let (contexts, others): (Vec<_>, Vec<_>) = (before.iter().zip(&after))
-        .filter(|(was, is)| was != is)
-        .map(|(_, is)| is.clone())
-        .partition(|(path, _)| *path != record);
-    assert_eq!((contexts.len(), others.len()), (2, 1));
-    let call = |operation: &str, code| {
-        work.run(&["invoke", "app:acme", operation, "--no-input"], code);
-    };
-    for moved in [
-        vec![],
-        vec![&contexts[0]],
-        vec![&contexts[1]],
-        vec![&contexts[0], &contexts[1]],
-    ] {
-        for (path, bytes) in before.iter().chain(moved.iter().copied()) {
-            fs::write(path, bytes).unwrap();
-        }
-        let of_the_new = work
-            .stored()
-            .iter()
-            .filter(|row| row.1 == json!(true))
-            .count();
-        assert_eq!(of_the_new, moved.len());
-        arrived(&seen);
-        call("secret", 0);
-        call("more", 0);
-        let sent = arrived(&seen);
-        assert_eq!(sent.len(), 2);
-        assert!(sent.iter().all(|request| request.0.contains("k-1")));
-        let review = work.run(&["runtime", "update", "acme", "new.obi"], 3);
-        let again = review
-            .err
-            .matches("as this version has it, and stays in use\n");
-        assert_eq!(again.count(), moved.len(), "{review:?}");
-        accept(&work, "acme", "new.obi");
-        call("secret", 0);
-        call("more", 0);
-    }
-}
-
 /// A document that cannot be saved leaves everything as it was, also what was
 /// moved for it.
 #[cfg(unix)]
@@ -4534,8 +4470,13 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
             let of = |binding: &str| said.contains(&format!(r#""binding":"{binding}""#));
             match run.status.code() {
                 Some(0) => assert!(of("secret.http") && !of("another.http"), "{said}"),
-                Some(3) => assert!(of("another.http") && !of("secret.http"), "{said}"),
+                Some(3) if of("another.http") => assert!(!of("secret.http"), "{said}"),
                 // The one it began with is gone.
+                Some(3) => {
+                    let gone = "was removed while this call began";
+                    assert!(of("secret.http") && said.contains(gone), "{said}");
+                    continue;
+                }
                 _ => {
                     let gone = "no application is registered as app:acme";
                     assert!(said.contains(gone), "{said}");
