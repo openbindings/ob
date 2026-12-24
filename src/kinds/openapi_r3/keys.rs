@@ -40,6 +40,32 @@ pub(crate) fn parameters(binding: &Binding) -> Option<Vec<Parameter>> {
 /// chosen login does, so the kind offers no login without one of these schemes. A
 /// value that `data`, the binding's own, always gives is none to ask for.
 pub(crate) fn awaited(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<Vec<String>> {
+    (awaiting(operation, data).into_iter())
+        .map(|one| one.api_keys)
+        .collect()
+}
+
+/// Whether the value that a refusal asks for at `target`, as the adapter points to
+/// it, is one of those parameters.
+pub(crate) fn is_awaited(operation: &Operation, data: Option<JsonRef<'_>>, target: &str) -> bool {
+    let map = data.and_then(|data| data.get("input"));
+    let token = super::explanation::pointer_key;
+    awaiting(operation, data).iter().any(|one| {
+        let Some((location, name)) = fields(std::slice::from_ref(one)).next() else {
+            return false;
+        };
+        let slot = member(map, location, name).and_then(|slot| slot.value.as_str());
+        let parent = match (map, slot) {
+            (_, Some(input)) => return *target == format!("/{}", token(&input)),
+            // The map has no place for it, so the binding is what lacks one.
+            (Some(_), None) => format!("/input/{location}/"),
+            (None, None) => format!("/{location}/"),
+        };
+        (target.strip_prefix(&parent)).is_some_and(|at| same_name(location, &token(name), at))
+    })
+}
+
+fn awaiting(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<Parameter> {
     let map = data.and_then(|data| data.get("input"));
     let is_given = |one: &Parameter| {
         (fields(std::slice::from_ref(one)).next())
@@ -47,7 +73,6 @@ pub(crate) fn awaited(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<V
     };
     (operation.parameters().into_iter().flatten())
         .filter(|one| one.required() && !is_given(one))
-        .map(|one| one.api_keys)
         .collect()
 }
 

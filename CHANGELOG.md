@@ -802,6 +802,9 @@ and is not kept.
   one login that could fill it the missing one. The review of an update no longer
   says that such a call goes on without a login. Where a call is refused although
   the context chooses a login, and the operation has no such login, `ob` names it.
+- `ob invoke` that stops for want of context names its `--preflight` command only
+  where that gives the same challenge, and with the `--context` that the call had.
+  A preflight does not know the input, so it could find nothing missing.
 - When the document of a login's scheme is missing, a call asks which login to
   use, for every OpenAPI 3 edition, also where only one can be used. It was
   refused.

@@ -1829,18 +1829,6 @@ async fn execute(
     }
 }
 
-/// Why ob does not answer a challenge from what it holds when that changes
-/// the value the caller gave at `place`.
-fn changes(place: &str, why: &kinds::Explanation) -> String {
-    let label = (why.unoffered_choice.as_ref())
-        .filter(|(member, _)| *member == place)
-        .map(|(_, label)| format!(": {}", text::visible(label)));
-    format!(
-        "the context gives a {} the binding does not accept, and ob does not choose another in its place{}",
-        text::visible(place),
-        label.unwrap_or_default()
-    )
-}
 /// The refusal of --input arguments that hold no JSON value. An empty file or
 /// pipe, as an earlier step that failed leaves, must not become a call with no
 /// input.
@@ -2628,6 +2616,8 @@ const ASKS: usize = 3;
 /// call through a delegate holds nothing: ob gives a delegate no context
 /// but each answer, once.
 struct Held {
+    /// What the call began with, before any answer.
+    began: Option<Context>,
     values: Option<Context>,
     /// The choice made for this operation: the one stored for it, then
     /// what a person answers in this call.
@@ -2915,6 +2905,7 @@ impl Call<'_> {
     fn held(&self, context: Option<&Context>) -> Held {
         let keeps = self.provider.origin() == "built-in";
         Held {
+            began: context.cloned(),
             values: context.filter(|_| keeps).cloned(),
             choice: self.stored_choice().cloned(),
             source_choice: self.source_choice(),
@@ -3042,6 +3033,7 @@ impl Call<'_> {
             obi::label(self.opts.doc)
         )?;
         let context = self.using(found)?;
+        held.began = Some(context.clone());
         held.values = Some(context.clone());
         held.choice = self.stored_choice().cloned();
         held.source_choice = self.source_choice();
@@ -3270,7 +3262,7 @@ impl Call<'_> {
                         Unasked::LeavesOut(chosen) => return Err(self.idle(&chosen, held)),
                         Unasked::Changes(place) => {
                             let why = self.explain_challenge(ch, context.as_ref());
-                            unchosen = Some(changes(&place, &why));
+                            unchosen = Some(self.changes(&place, &why));
                             None
                         }
                         _ if self.opts.may_ask() => {
@@ -3543,6 +3535,27 @@ impl Call<'_> {
         )
     }
 
+    /// Why ob does not answer a challenge from what it holds when that changes
+    /// the value the caller gave at `place`.
+    fn changes(&self, place: &str, why: &kinds::Explanation) -> String {
+        let label = (why.unoffered_choice.as_ref())
+            .filter(|(member, _)| *member == place)
+            .map(|(_, label)| format!(": {}", text::visible(label)));
+        let cannot = match self.provider.login_choice() {
+            Some(login) if login == place => {
+                "this call cannot take the login choice in the context".into()
+            }
+            _ => format!(
+                "the context gives a {} the binding does not accept",
+                text::visible(place)
+            ),
+        };
+        format!(
+            "{cannot}, and ob does not choose another in its place{}",
+            label.unwrap_or_default()
+        )
+    }
+
     /// The object --context gave this call, when it gave one.
     fn one_call(&self) -> Option<String> {
         self.opts.context.map(|arg| match arg.strip_prefix('@') {
@@ -3627,7 +3640,6 @@ impl Call<'_> {
         let hint = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
-                let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
                 // After the service rejected the context, what the stored
                 // object lacks of the challenge is not why the call failed,
                 // so the hint does not say it; what replacing the object
@@ -3655,26 +3667,10 @@ impl Call<'_> {
                     None if !refused && self.choice_only(ch) => self.choice_hint(),
                     None => self.set_stores(replaced, rejection),
                 };
-                let supply = if eof && self.opts.context.is_none() && self.opts.doc != "-" {
+                if eof && self.opts.context.is_none() && self.opts.doc != "-" {
                     format!("{supply}. For one call, supply --context @FILE")
                 } else {
                     supply
-                };
-                // Preflight answers from the context the call would get, so
-                // after the service rejected it, preflight finds nothing
-                // missing: the detail line says what to replace instead.
-                if rejection || rejected.is_some() {
-                    supply
-                } else {
-                    let no_input = if self.opts.no_input || eof {
-                        " --no-input"
-                    } else {
-                        ""
-                    };
-                    format!(
-                        "{}{no_input} --preflight prints what to supply; {supply}",
-                        self.opts.command(b_arg)
-                    )
                 }
             }
         };
@@ -3693,6 +3689,41 @@ impl Call<'_> {
         err = err.hint(hint);
         err.frame.data = Some(ch.value().value().clone());
         err
+    }
+    /// Before what `err` says to do, the --preflight command that prints what the
+    /// binding asks for, where that answers with `ch`.
+    async fn name_preflight(
+        &self,
+        err: &mut Error,
+        ch: &ContextChallenge,
+        began: Option<&Context>,
+    ) {
+        if self.provider.origin() != "built-in" || !self.preflight_shows(ch, began).await {
+            return;
+        }
+        let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
+        let mut command = self.opts.command(b_arg);
+        if let Some(given) = self.opts.context {
+            command.push_str(&format!(" --context {}", text::shell(given)));
+        }
+        if self.opts.no_input || err.report.terminal_eof {
+            command.push_str(" --no-input");
+        }
+        if let Some(supply) = err.hints.first_mut() {
+            *supply = format!("{command} --preflight prints what to supply; {supply}");
+        }
+    }
+    /// It does not know the input, so it can find nothing missing, or ask for more. A
+    /// kind whose preflight could send something is not asked.
+    async fn preflight_shows(&self, ch: &ContextChallenge, began: Option<&Context>) -> bool {
+        if !self.provider.preflight_sends_nothing() {
+            return true;
+        }
+        let mut held = self.held(began);
+        let answer = predicted(self.provider, &self.binding, began.cloned(), &mut held).await;
+        answer
+            .flatten()
+            .is_some_and(|it| it.schema().value().semantic_eq(ch.schema().value()) == Some(true))
     }
     fn stored_choice(&self) -> Option<&Context> {
         self.choices.get()?.get(&self.operation)
@@ -3891,10 +3922,17 @@ impl Call<'_> {
         if let Some(moved) = self.moved(held).await? {
             return Ok(moved);
         }
-        let missing = |rejected: Option<String>, refused, unanswered| {
+        let began = held.began.clone();
+        let missing = async |rejected: Option<String>, refused, unanswered| {
             // With only a choice to make, replacing it is the hint already.
             let more = rejected.is_some() || !self.choice_only(ch);
+            // A preflight knows nothing of a refusal by the service: what the detail
+            // line says to replace is not missing there.
+            let foreseen = !rejection && rejected.is_none();
             let mut err = self.missing(ch, context, rejected, rejection, refused, unanswered);
+            if foreseen {
+                self.name_preflight(&mut err, ch, began.as_ref()).await;
+            }
             if more && protected.is_some() && self.has_stored_choice(ch) {
                 err.hints.push(self.choice_replaces());
             }
@@ -3922,7 +3960,7 @@ impl Call<'_> {
         }
         let (given, choice) = match unasked {
             Unasked::Changes(place) if withdrawn && login == Some(&*place) => {
-                (false, Some(changes(&place, explanation)))
+                (false, Some(self.changes(&place, explanation)))
             }
             Unasked::Next(answer) => {
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
@@ -3930,24 +3968,24 @@ impl Call<'_> {
             }
             Unasked::Changes(place) => {
                 if explanation.anonymous_rejected {
-                    return Err(missing(rejected, false, None));
+                    return Err(missing(rejected, false, None).await);
                 }
-                let mut err = missing(rejected, true, None);
-                err.details.insert(0, changes(&place, explanation));
+                let mut err = missing(rejected, true, None).await;
+                err.details.insert(0, self.changes(&place, explanation));
                 return Err(err);
             }
             Unasked::LeavesOut(chosen) => return Err(self.idle(&chosen, held)),
             Unasked::Given => (true, None),
             Unasked::Choose(_) if explanation.anonymous_rejected => (false, None),
-            Unasked::Choose(place) => (false, Some(changes(place, explanation))),
+            Unasked::Choose(place) => (false, Some(self.changes(place, explanation))),
             Unasked::Lacking => (false, None),
         };
         let refused = refused || given || choice.is_some();
         let Some(question) = question.filter(|_| self.opts.may_ask()) else {
-            return Err(missing(rejected, refused, None));
+            return Err(missing(rejected, refused, None).await);
         };
         if self.asked.get() >= ASKS {
-            let mut err = missing(rejected, refused, None);
+            let mut err = missing(rejected, refused, None).await;
             err.details.push(format!(
                 "ob asked {ASKS} times in this call and asks no more"
             ));
@@ -4029,7 +4067,7 @@ impl Call<'_> {
             Err(unanswered)
                 if unanswered.report.terminal_eof || unanswered.code == prompt::UNANSWERED =>
             {
-                return Err(missing(rejected, refused, Some(unanswered)));
+                return Err(missing(rejected, refused, Some(unanswered)).await);
             }
             answer => answer?,
         };
@@ -4229,15 +4267,13 @@ pub(crate) async fn refresh_preflight(
     binding: &Binding,
     record: Option<&store::Found>,
 ) -> Option<ContextNeed> {
-    use openbindings_invocation::BindingInvoker;
-    let invoker = provider.invoker()?;
-    let mut context = record
+    let context = record
         .map(|r| r.for_operation(&binding.operation_key()))
         .transpose()
         .ok()?;
     let own = record.and_then(|r| r.choices.get(&*binding.operation_key()));
-    let login = provider.login_choice();
     let mut held = Held {
+        began: None,
         values: context.clone(),
         choice: own.cloned(),
         source_choice: record
@@ -4251,6 +4287,34 @@ pub(crate) async fn refresh_preflight(
         withheld: Vec::new(),
         withdrawn: false,
     };
+    let Some(challenge) = predicted(provider, binding, context, &mut held).await? else {
+        return Some(ContextNeed::NoChallenge);
+    };
+    let choice = prompt::choice_only(
+        &challenge,
+        record.map(|r| &r.context),
+        binding.document(),
+        provider.choices(),
+    );
+    Some(ContextNeed::Required {
+        operation_choice: choice,
+        schema: challenge.schema(),
+    })
+}
+
+/// The challenge that a preflight of `binding` ends with, if any, where `context` is
+/// what it begins with and `held` holds the same. None where it gives no answer.
+/// Used only when the invoker declares that preflight sends nothing.
+async fn predicted(
+    provider: &Provider,
+    binding: &Binding,
+    mut context: Option<Context>,
+    held: &mut Held,
+) -> Option<Option<ContextChallenge>> {
+    use openbindings_invocation::BindingInvoker;
+    let invoker = provider.invoker()?;
+    let login = provider.login_choice();
+    let own = held.choice.clone();
     let control = CancellationToken::new();
     loop {
         held.carry(context.as_ref());
@@ -4264,7 +4328,7 @@ pub(crate) async fn refresh_preflight(
             .await
             .ok()?
         else {
-            return Some(ContextNeed::NoChallenge);
+            return Some(None);
         };
         // As in a call, only a choice stored for the whole source is set aside.
         if let Some(stored) = held.by_source_choice(login)
@@ -4280,24 +4344,14 @@ pub(crate) async fn refresh_preflight(
         }
         // The call refuses one stored for the operation.
         let refused = login.is_some_and(|login| {
-            own.is_some_and(|own| prompt::not_offered(&challenge, own, login))
+            own.as_ref()
+                .is_some_and(|own| prompt::not_offered(&challenge, own, login))
         });
         match held.unasked(&challenge, binding, provider) {
             Unasked::Next(answer) if !refused => {
                 context = Some(held.answered(&challenge, answer, login).ok()?);
             }
-            _ => {
-                let choice = prompt::choice_only(
-                    &challenge,
-                    record.map(|r| &r.context),
-                    binding.document(),
-                    provider.choices(),
-                );
-                return Some(ContextNeed::Required {
-                    operation_choice: choice,
-                    schema: challenge.schema(),
-                });
-            }
+            _ => return Some(Some(challenge)),
         }
     }
 }

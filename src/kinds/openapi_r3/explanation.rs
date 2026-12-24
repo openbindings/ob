@@ -7,6 +7,7 @@ use crate::kinds::{
     CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, RedirectConsent, Rejected,
     Response,
 };
+use dynamic_openapi_client::Operation;
 use openbindings::{Document, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_openapi::{
@@ -559,39 +560,58 @@ fn said_choice(hints: Option<&dyn CallHints>, mask: &MessageMask) -> Option<Stri
         false => "it names a login the API description does not declare".into(),
     })
 }
-/// The login that the context chooses, where the operation has no such one.
-fn unknown_choice(hints: Option<&dyn CallHints>, mask: &MessageMask) -> Option<String> {
+/// That the operation has no such login as the context chooses, where that is so.
+fn unknown_choice(
+    operation: &Operation,
+    hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
+) -> Option<String> {
     let choice = elected(hints?.context()?)?;
-    let operation = super::description::bound_operation(hints?.binding()?)?;
-    let known = super::description::logins_of(&operation)?;
+    let known = super::description::logins_of(operation)?;
     let is_choice = |login: &BTreeSet<String>| {
         login.len() == choice.len() && login.iter().all(|name| choice.contains(name.as_str()))
     };
-    (!known.iter().any(is_choice)).then(|| said_choice(hints, mask))?
+    if known.iter().any(is_choice) {
+        return None;
+    }
+    if choice.is_empty() {
+        return Some("the context chooses no login, and this operation needs one".into());
+    }
+    let said = said_choice(hints, mask)?;
+    Some(format!(
+        "the context chooses a login that this operation does not have: {said}"
+    ))
 }
 
-/// In words, the logins that each could fill a required parameter which the binding
-/// gives no value, where there are several and a call uses one of them.
-fn filling_logins(hints: Option<&dyn CallHints>, mask: &MessageMask) -> Option<String> {
-    let binding = hints?.binding()?;
-    let operation = super::description::bound_operation(binding)?;
-    let data = binding.data();
-    let awaited = super::keys::awaited(&operation, data.as_ref().map(|data| data.view()));
-    let mut logins = super::description::logins_of(&operation)?;
+/// The logins that each could fill a required parameter which the binding, whose
+/// data is `data`, gives no value, where there are several and a call uses one.
+fn filling_logins(
+    operation: &Operation,
+    data: Option<JsonRef<'_>>,
+    mask: &MessageMask,
+) -> Option<String> {
+    let awaited = super::keys::awaited(operation, data);
+    let mut logins = super::description::logins_of(operation)?;
     logins.retain(|login| awaited.iter().flatten().any(|name| login.contains(name)));
     let said = |login: &BTreeSet<String>| {
         let names: Vec<_> = (login.iter())
             .map(|name| super::public_scheme(name, mask))
             .collect();
-        names.join(" with ")
-    };
-    match logins.len() {
-        0 | 1 => None,
-        2..=10 => {
-            let all: Vec<_> = logins.iter().map(said).collect();
-            Some(format!("the logins {}", crate::text::series(&all, "and")))
+        match &names[..] {
+            [first, more @ ..] if !more.is_empty() => {
+                format!("{first} together with {}", crate::text::series(more, "and"))
+            }
+            _ => names.concat(),
         }
-        _ => Some("several logins".into()),
+    };
+    let offers = "the API description offers several logins, and a call uses only one of them";
+    let all: Vec<_> = logins.iter().map(said).collect();
+    match &all[..] {
+        [] | [_] => None,
+        [rest @ .., last] if all.len() <= 10 => {
+            Some(format!("{offers}: {}, or {last}", rest.join(", ")))
+        }
+        _ => Some(offers.into()),
     }
 }
 
@@ -1589,21 +1609,22 @@ fn describe(
                 })
             })
     };
-    if code == "parameter-required-absent"
-        && let Some(logins) = filling_logins(hints, mask)
-    {
-        (explanation.details).push(format!(
-            "the API description offers {logins} as alternatives, and a call uses only one of them"
-        ));
-    }
-    // The kind refuses for the logins that are left, and does not say that the
-    // chosen one is none of them.
     if matches!(code, "security-unusable" | "parameter-required-absent")
-        && let Some(choice) = unknown_choice(hints, mask)
+        && let Some(binding) = hints.and_then(CallHints::binding)
+        && let Some(operation) = super::description::bound_operation(binding)
     {
-        (explanation.details).push(format!(
-            "the context gives a security the binding does not accept: {choice}"
-        ));
+        let data = binding.data();
+        let data = data.as_ref().map(|data| data.view());
+        // Any other parameter lacks its value whatever the login is.
+        let by_login = super::keys::is_awaited(&operation, data, remedy.target());
+        if by_login {
+            (explanation.details).extend(filling_logins(&operation, data, mask));
+        }
+        // The kind refuses for the logins that are left, and does not say that the
+        // chosen one is none of them.
+        if by_login || code == "security-unusable" {
+            (explanation.details).extend(unknown_choice(&operation, hints, mask));
+        }
     }
     let body_media_named = code == "body-unsendable"
         && remedy.kind() == "bindingData"

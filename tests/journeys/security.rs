@@ -2446,8 +2446,42 @@ fn replacement_names_the_operations_that_lose_a_kept_login() {
     let said = "the kept login is \"user\", but the new description offers \"admin\": \"seal\"";
     assert_eq!(warnings[0]["message"], said);
     let hint = warnings[0]["hint"].as_str().unwrap();
-    let ends = " kiln --operation seal - stores another choice for this operation";
+    let ends = " kiln --operation seal - stores another choice for operation \"seal\"";
     assert!(hint.ends_with(ends), "{hint}");
+
+    // Where several operations lose it, the command stands for the one it names.
+    for (more, ends) in [
+        (&["glaze"][..], ". \"seal\" needs one too"),
+        (&["glaze", "fire"], ". The other 2 need one too"),
+    ] {
+        for name in more {
+            let mut other = spec["paths"]["/seal"]["get"].clone();
+            other["operationId"] = json!(name);
+            spec["paths"][format!("/{name}")] = json!({"get":other});
+        }
+        let mut doc = j.obi();
+        for name in more {
+            let mut binding = doc["bindings"]["seal.kiln"].clone();
+            binding["operation"] = json!(name);
+            binding["data"]["path"] = json!(format!("/{name}"));
+            doc["operations"][name] = json!({});
+            let paths = &mut doc["sources"]["kiln"]["data"]["document"]["paths"];
+            paths[format!("/{name}")] = paths["/seal"].clone();
+            doc["bindings"][format!("{name}.kiln")] = binding;
+        }
+        j.file(DOC, doc.to_string());
+        j.input(&set, Some(&json!({"security":["user"]}).to_string()), 0);
+        j.file("next.json", spec.to_string());
+        let report = j.run(&replace, 0).json();
+        let warnings = report["keptContextWarnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let hint = warnings[0]["hint"].as_str().unwrap();
+        assert!(hint.ends_with(ends), "{hint}");
+        let first = more.last().unwrap();
+        let named =
+            format!("--operation {first} - stores another choice for operation \"{first}\"");
+        assert!(hint.contains(&named), "{hint}");
+    }
     j.finish();
 }
 
@@ -3103,7 +3137,7 @@ fn a_refusal_names_a_chosen_login_that_the_operation_does_not_have() {
         "shared":key("query", "api_key"),"other":key("header", "X-Other"),
         "cert":{"type":"mutualTLS"}}});
     add(&j, &spec);
-    let unknown = "the context gives a security the binding does not accept";
+    let unknown = "the context chooses a login that this operation does not have";
     let context = |login: &str| {
         let context = json!({"security":[login],"credentials":{(&host.url):{(login):secret}}});
         j.file("given.json", context.to_string());
@@ -3123,8 +3157,161 @@ fn a_refusal_names_a_chosen_login_that_the_operation_does_not_have() {
     let known = context("user");
     known.says(&["parameter-required-absent", "api_key"]);
     assert!(!known.err.contains(unknown), "{}", known.err);
+    // The refusal points to the value in another way where the binding takes the
+    // native request, and where its input map has no place for the value.
+    for map in [None, Some(json!({}))] {
+        let mut doc = j.obi();
+        let data = &mut doc["bindings"]["read.kiln"]["data"];
+        match map {
+            Some(map) => data["input"] = map,
+            None => drop(data.as_object_mut().unwrap().remove("input")),
+        }
+        j.file(DOC, doc.to_string());
+        context("other").says(&[
+            "parameter-required-absent",
+            &format!("{unknown}: [\"other\"]"),
+        ]);
+    }
     assert!(!host.has_received());
     j.finish();
+}
+
+/// Where the missing value has nothing to do with a login, a refusal says nothing of
+/// one: the stored login is right for the rest of the API, and this operation is open.
+#[test]
+#[ignore = "requires loopback to see the call that goes out"]
+fn a_missing_value_that_no_login_fills_says_nothing_of_logins() {
+    let secret = "key-for-the-rest-of-the-api";
+    let mut j = Journey::new("leave out a value of an open operation", 1);
+    j.protect(&[secret]);
+    let host = &j.servers[0];
+    let mut item = empty("item");
+    item["security"] = json!([]);
+    item["parameters"] =
+        json!([{"in":"path","name":"id","required":true,"schema":{"type":"string"}}]);
+    let paths = json!({"/items/{id}":{"get":item},"/read":{"get":empty("read")}});
+    let mut spec = api("3.0.4", &host.url, paths);
+    spec["security"] = json!([{"user":[]}]);
+    spec["components"] =
+        json!({"securitySchemes":{"user":{"type":"apiKey","in":"header","name":"X-User"}}});
+    add(&j, &spec);
+    let stored = json!({"security":["user"],"credentials":{(&host.url):{"user":secret}}});
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&stored.to_string()), 0);
+    for format in [&[][..], &["-Fjson"]] {
+        let stopped = call(&j, "item", format, 3);
+        stopped.says(&["parameter-required-absent", "correct /id in the call input"]);
+        for word in ["login", "security"] {
+            assert!(!stopped.err.contains(word), "{word}: {}", stopped.err);
+        }
+    }
+    // The same context goes with the value, and carries nothing.
+    host.expect(Wire::new("GET", "/items/7", "*/*"), Reply::new(204, ""));
+    call(&j, "item", &["--input", r#"{"id":"7"}"#], 0);
+    j.finish();
+}
+
+/// A preflight does not know the input. A call that stops names it only where it
+/// answers with the challenge that stopped the call: this runs what is named, and
+/// what is not. It can find nothing missing, and it can ask for more.
+#[test]
+#[ignore = "requires loopback to see that nothing is sent"]
+fn a_call_names_a_preflight_only_where_it_answers_the_same() {
+    let (key, token) = ("stored-key", "stored-token");
+    for edition in ["2.0", "3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("follow the named preflight under {edition}"), 1);
+        j.protect(&[key, token]);
+        let host = &j.servers[0];
+        let scheme = |place: &str, name: &str| json!({"type":"apiKey","in":place,"name":name});
+        let schemes = json!({"api_key":scheme("query", "key"),
+            "api_token":scheme("query", "token"),"other":scheme("header", "X-Other")});
+        let parameter = |name: &str| {
+            let mut one = json!({"in":"query","name":name,"required":true});
+            match edition {
+                "2.0" => one["type"] = json!("string"),
+                _ => one["schema"] = json!({"type":"string"}),
+            }
+            one
+        };
+        let operation = |id: &str, security: Value, names: &[&str]| {
+            let mut one = empty(id);
+            one["security"] = security;
+            one["parameters"] = names.iter().map(|name| parameter(name)).collect();
+            json!({"get":one})
+        };
+        let either = json!([{"api_key":[]},{"api_token":[]}]);
+        let paths = json!({
+            "/board":operation("board", either, &["key", "token"]),
+            "/open":operation("open", json!([{},{"api_token":[]}]), &["token"]),
+            "/plain":operation("plain", json!([{"api_key":[]}]), &[]),
+            "/elsewhere":operation("elsewhere", json!([{"other":[]}]), &[])});
+        let spec = if edition == "2.0" {
+            json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+                "host":host.url.strip_prefix("http://").unwrap(),"schemes":["http"],
+                "securityDefinitions":schemes,"paths":paths})
+        } else {
+            let mut spec = api(edition, &host.url, paths);
+            spec["components"] = json!({"securitySchemes":schemes});
+            spec
+        };
+        add(&j, &spec);
+        let both = json!({"credentials":{(&host.url):{"api_key":key,"api_token":token}}});
+        let other = json!({"security":["other"]});
+        let own = Some(r#"{"token":"own-value"}"#);
+        for (name, context, input, is_same) in [
+            // Without the input no one login makes the call, so nothing is asked for.
+            ("board", json!({}), own, false),
+            ("board", both, own, false),
+            // The input makes the call possible without a login.
+            ("open", other.clone(), own, false),
+            ("open", other.clone(), None, true),
+            ("plain", json!({}), None, true),
+            ("plain", other, None, true),
+        ] {
+            j.file("given.json", context.to_string());
+            for is_stored in [true, false] {
+                let case = format!("{edition} {name} {context} {input:?} {is_stored}");
+                let set = ["context", "set", DOC, "kiln", "-"];
+                let given = ["--context", "@given.json"];
+                let mut args = vec!["-Fjson"];
+                // What is stored would answer otherwise than what is given.
+                if is_stored {
+                    j.input(&set, Some(&context.to_string()), 0);
+                } else {
+                    let stored = json!({"security":[]});
+                    j.input(&set, Some(&stored.to_string()), 0);
+                    args.extend(given);
+                }
+                args.extend(input.iter().flat_map(|input| ["--input", input]));
+                let stopped = call(&j, name, &args, 3);
+                let stopped: Value =
+                    serde_json::from_str(stopped.err.lines().last().unwrap()).unwrap();
+                assert_eq!(stopped["code"], "CONTEXT_REQUIRED", "{case}");
+                let hint = stopped["hints"][0].as_str().unwrap();
+                let named = hint.split_once(" prints what to supply; ").map(|it| it.0);
+                assert_eq!(named.is_some(), is_same, "{case}: {hint}");
+                assert_eq!(hint.contains("--preflight"), is_same, "{case}: {hint}");
+                let supplies = ["ob context set", "correct the object in given.json"];
+                let supplies = supplies[usize::from(!is_stored)];
+                assert!(hint.contains(supplies), "{case}: {hint}");
+
+                let mut unnamed = vec!["invoke", DOC, name, "--no-input", "--preflight"];
+                unnamed.extend(given.iter().filter(|_| !is_stored));
+                let command = match named {
+                    Some(named) => named.split(' ').skip(1).collect(),
+                    None => unnamed,
+                };
+                let has_nothing = name == "board";
+                let answer = j.run(&command, if has_nothing { 0 } else { 3 });
+                let answer = &answer.json()["challenge"];
+                let schema = &stopped["challenge"]["schema"];
+                assert_eq!(answer.is_null(), has_nothing, "{case}: {answer}");
+                assert_eq!(answer.get("schema") == Some(schema), is_same, "{case}");
+            }
+        }
+        assert!(!host.has_received(), "{edition}");
+        j.finish();
+    }
 }
 
 /// Whatever else a description lists beside it, a call never goes to a server

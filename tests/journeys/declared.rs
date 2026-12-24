@@ -184,8 +184,8 @@ fn trello_input_and_saved_login_send_the_same_call() {
     let lacking = |missing: &str| {
         call(&j, &operation, &["--input", board], 3).says(&[
             "parameter-required-absent",
-            "the API description offers the logins api_key and api_token as alternatives, \
-             and a call uses only one of them",
+            "the API description offers several logins, and a call uses only one of them: \
+             api_key, or api_token",
             &format!("correct {missing} in the call input"),
         ]);
     };
@@ -196,6 +196,16 @@ fn trello_input_and_saved_login_send_the_same_call() {
     lacking("/token");
     store(Some("api_token"));
     lacking("/key");
+    // Another value that is missing has nothing to do with them.
+    let without_board = json!({"key":KEY,"token":TOKEN}).to_string();
+    for format in ["-Ftext", "-Fjson"] {
+        let stopped = call(&j, &operation, &["--input", &without_board, format], 3);
+        stopped.says(&[
+            "parameter-required-absent",
+            "correct /idBoard in the call input",
+        ]);
+        assert!(!stopped.err.contains("login"), "{}", stopped.err);
+    }
     let with_key = json!({"idBoard":"board7","key":KEY}).to_string();
     service.expect(
         Wire::new("GET", &target, JSON),

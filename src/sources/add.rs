@@ -1347,10 +1347,16 @@ fn kept_context_warnings(
         if more > 0 {
             names.push(format!("{} more", text::grouped(more)));
         }
+        let first = text::excerpt(operations[0]);
+        let others = match operations.len() - 1 {
+            0 => String::new(),
+            1 => format!(". {} needs one too", text::excerpt(operations[1])),
+            more => format!(". The other {} need one too", text::grouped(more)),
+        };
         warn(
             vec![format!("{said}: {}", text::series(&names, "and"))],
             &format!(" --operation {}", text::shell(operations[0])),
-            "stores another choice for this operation".into(),
+            format!("stores another choice for operation {first}{others}"),
         );
     }
     for (op, bindings) in &targets {
