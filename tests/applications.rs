@@ -1331,6 +1331,11 @@ fn a_command_ob_cannot_read_is_refused() {
             "ob tasks list-tasks --help shows its options",
         ),
         (
+            &["tasks", "list-tasks", "open"],
+            "ob tasks list-tasks: word 1 after the command is not an option. If it is the value of --status, use --status=value",
+            "ob tasks list-tasks --help shows its options",
+        ),
+        (
             &["list", "--status", "open", "--yes"],
             "ob list: this command has no option \"--yes\"",
             "ob's own options go first: ob --yes ... list",

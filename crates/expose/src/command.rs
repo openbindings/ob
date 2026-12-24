@@ -175,6 +175,7 @@ impl Command {
         let mut known: BTreeMap<&str, (Place, Opt)> = BTreeMap::new();
         let mut names = Names::default();
         let mut given = vec![];
+        let mut after_switch = false;
         let mut at = 0;
         while let Some(word) = words.get(at) {
             at += 1;
@@ -182,8 +183,14 @@ impl Command {
                 return Ok(None);
             }
             let Some(rest) = word.strip_prefix("--").filter(|rest| !rest.is_empty()) else {
-                return Err(Refusal::Stray(at));
+                let fits = (!after_switch).then(|| self.fitting(word, words));
+                return Err(Refusal::Stray {
+                    at,
+                    after_switch,
+                    fits: fits.flatten(),
+                });
             };
+            after_switch = false;
             let (name, attached) = match rest.split_once('=') {
                 Some((name, value)) => (name, Some(value)),
                 None => (rest, None),
@@ -206,7 +213,10 @@ impl Command {
                 }
                 let (place, option) = &known[name];
                 let word = match option.takes {
-                    Takes::Boolean if !option.many => attached.unwrap_or("true"),
+                    Takes::Boolean if !option.many => {
+                        after_switch = attached.is_none();
+                        attached.unwrap_or("true")
+                    }
                     _ => value()?,
                 };
                 names.add(option)?;
@@ -238,6 +248,31 @@ impl Command {
         Given::Object(given).write(&mut text);
         let value = JsonValue::parse(text).map_err(|_| Refusal::Limit)?;
         Ok(Some(Input::Value(value)))
+    }
+    /// The one option that takes this word, of those that no other word names: a required one,
+    /// or any where none of those is left.
+    fn fitting(&self, word: &str, words: &[String]) -> Option<String> {
+        let named = |option: &&Opt| {
+            words.iter().any(|word| {
+                let given = word.strip_prefix("--").unwrap_or_default();
+                let given = given.split(['=', '.']).next();
+                given == Some(&option.name) || given == Some(&option.exact)
+            })
+        };
+        let members = self.members(None);
+        if members.cut || words.iter().any(|word| word.starts_with("--input")) {
+            return None;
+        }
+        let left: Vec<_> = members.options.iter().filter(|o| !named(o)).collect();
+        let required = left.iter().any(|option| option.required);
+        let listed = |option: &Opt| {
+            option.choices.is_empty() || option.choices.iter().any(|choice| choice == word)
+        };
+        let mut fits = (left.iter()).filter(|option| {
+            option.required == required && listed(option) && option.value(word).is_ok()
+        });
+        let one = fits.next()?;
+        fits.next().is_none().then(|| one.name.clone())
     }
     fn no_option(&self, name: &str) -> Refusal {
         if let Some(reason) = &self.unread {
