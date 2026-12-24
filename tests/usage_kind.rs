@@ -1290,7 +1290,8 @@ fn a_tool_that_is_not_there_is_asked_for() {
         &json!({"program": desk.path("notes.obi.json")}).to_string(),
     );
     let end = desk.run(&[&call[..], &["--context", "@context"]].concat());
-    end.is(3, "", "using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: Permission denied (ERR_REFUSED)\n");
+    let file = desk.path("notes.obi.json");
+    end.is(3, "", &format!("using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: {} is not executable (ERR_REFUSED)\n", file.display()));
     assert_eq!(desk.starts(), 1);
 }
 

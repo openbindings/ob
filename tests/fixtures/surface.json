@@ -1431,7 +1431,7 @@
           "id": "runtime-show",
           "usage": "ob runtime show [options] <name>",
           "summary": "Show what ob knows of an application",
-          "description": "Show the facts of one registration: what the document calls itself, where\nit came from, the SHA-256 digest of its exact bytes, when it was\nregistered, the registration's ID, and its commands. ob checks the copy it\nkeeps against the digest.\n\nTo see the document itself, run ob show app:<name>. To check whether ob\ncan use its sources and bindings, run ob validate app:<name> --kinds.",
+          "description": "Show the facts of one registration: what the document calls itself, where\nit came from, the SHA-256 digest of its exact bytes, when it was\nregistered and last updated, the registration's ID, and its commands. ob\nchecks the copy it keeps against the digest.\n\nTo see the document itself, run ob show app:<name>. To check whether ob\ncan use its sources and bindings, run ob validate app:<name> --kinds.",
           "examples": "  # What was registered, and from where\n  ob runtime show tasks",
           "exitStatus": "  0    shown\n  2    bad arguments, no such application, or a registration ob cannot\n       read\n  See 'ob help exit-codes'.",
           "arguments": [

@@ -472,6 +472,8 @@ pub(super) fn restored(
     };
     let damaged = whole.is_none() && !matches!(saved, Err(Unreadable::Missing));
     let lost = saved.is_err();
+    let now = utc(SystemTime::now());
+    let mut times = (now.clone(), None);
     // The ID is what finds a stored sign-in, so it stays where ob can read it.
     let (id, kept) = match saved {
         Ok(facts) if facts.registration.origin != bundled.origin() => {
@@ -492,7 +494,9 @@ pub(super) fn restored(
         }
         Ok(facts) => {
             let saved = &facts.registration;
+            times = (saved.registered.clone(), saved.updated.clone());
             if saved.digest != digest {
+                times.1 = Some(now);
                 if let Some(whole) = whole.filter(|_| !agreed(&saved.digest)) {
                     let differences = differences(&whole, &document.as_bytes());
                     return Ok(Restored::Differs(saved.digest.clone(), differences));
@@ -574,9 +578,11 @@ pub(super) fn restored(
         warnings.push(Warning::new(said));
     }
     exposures.extend(kept);
-    let now = utc(SystemTime::now());
+    let (origin, (registered, updated)) = (bundled.origin(), times);
+    let mut registration = Registration::new(id, name.to_owned(), &document, origin, registered);
+    registration.updated = updated;
     let facts = Facts {
-        registration: Registration::new(id, name.to_owned(), &document, bundled.origin(), now),
+        registration,
         exposures,
     };
     store.save(&facts, &document.as_bytes())?;
@@ -746,6 +752,9 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> 
         ("registered", registration.registered.clone()),
         ("id", registration.id.clone()),
     ];
+    if let Some(updated) = &registration.updated {
+        rows.insert(rows.len() - 1, ("updated", updated.clone()));
+    }
     for exposure in &facts.exposures {
         let operation = match &exposure.operation {
             Some(key) => text::visible(&crate::json::quoted(key)).into_owned(),
@@ -945,7 +954,7 @@ pub(super) fn report(facts: &Facts) -> Json {
         Origin::Piped => vec![("type", Json::string("piped"))],
         Origin::Supplied => vec![("type", Json::string("supplied"))],
     };
-    Json::Object(vec![
+    let mut members = vec![
         ("name", Json::string(&registration.name)),
         ("id", Json::string(&registration.id)),
         (
@@ -975,7 +984,10 @@ pub(super) fn report(facts: &Facts) -> Json {
                     .collect(),
             ),
         ),
-    ])
+    ];
+    let updated = registration.updated.as_ref();
+    members.extend(updated.map(|updated| ("updated", Json::string(updated))));
+    Json::Object(members)
 }
 
 fn random_id() -> Result<String> {

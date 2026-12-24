@@ -139,6 +139,17 @@ async fn what_cannot_start_is_said_in_the_words_of_the_system() {
         at("tool").display()
     );
     assert_eq!(result.map(|ended| ended.status), refused(why));
+
+    // The file is executable, and not for this user.
+    fs::set_permissions(at("tool"), fs::Permissions::from_mode(0o011)).unwrap();
+    let result = delivery
+        .deliver(plain("tool", &[]), &Limits::default())
+        .await;
+    let why = format!(
+        "tool did not start: the system did not allow the start of {}: Permission denied",
+        at("tool").display()
+    );
+    assert_eq!(result.map(|ended| ended.status), refused(why));
 }
 
 #[tokio::test(flavor = "current_thread")]

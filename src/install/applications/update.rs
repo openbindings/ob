@@ -420,8 +420,9 @@ fn again(registration: &Registration) -> Result<String> {
 fn compared(saved: Facts, old: ConformantDocument, new: &New) -> Update {
     let was = &saved.registration;
     let (now, from) = (utc(SystemTime::now()), new.from.clone());
-    let registration =
-        Registration::new(was.id.clone(), was.name.clone(), &new.document, from, now);
+    let (id, name, registered) = (was.id.clone(), was.name.clone(), was.registered.clone());
+    let mut registration = Registration::new(id, name, &new.document, from, registered);
+    registration.updated = Some(now);
     let before = run::version(was, &saved.exposures, &old);
     let after = run::version(&registration, &saved.exposures, &new.document);
     let key = key_of(&was.id);

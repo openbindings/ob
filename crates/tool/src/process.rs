@@ -212,7 +212,10 @@ impl<A> Process<A> {
             None => ob_runner::find(name, &self.path).map_err(|why| match why {
                 NotFound::Name | NotFound::Missing => NotStarted::NoTool,
                 NotFound::NotExecutable(file) => {
-                    failed(name, &format!("{} is not executable", file.display()))
+                    failed(name, &not_executable(&file))
+                }
+                NotFound::NotAllowed(file, why) => {
+                    failed(name, &not_allowed(&file, &io::Error::from_raw_os_error(why)))
                 }
                 NotFound::ShellScript(file) => failed(
                     name,
@@ -236,6 +239,17 @@ pub(crate) fn failed(name: &str, reason: &str) -> NotStarted {
     NotStarted::Refused(format!("{name} did not start: {reason}"))
 }
 
+fn not_executable(file: &Path) -> String {
+    format!("{} is not executable", file.display())
+}
+fn not_allowed(file: &Path, why: &io::Error) -> String {
+    let file = file.display();
+    format!(
+        "the system did not allow the start of {file}: {}",
+        said(why)
+    )
+}
+
 fn reason(file: &Path, folder: &Path, why: &ob_runner::NotStarted) -> String {
     use ob_runner::NotStarted::*;
     match why {
@@ -244,6 +258,12 @@ fn reason(file: &Path, folder: &Path, why: &ob_runner::NotStarted) -> String {
             "what starts {} is missing, such as the interpreter that its first line names",
             file.display()
         ),
+        File(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            match file.is_file() && !ob_runner::is_executable(file) {
+                true => not_executable(file),
+                false => not_allowed(file, error),
+            }
+        }
         File(error) | Setup(error) => said(error),
         NotAProgram => format!(
             "{} is not a program that this computer can start. If it is a script, its first line must name its interpreter, such as #!/bin/sh",
@@ -292,4 +312,32 @@ fn ended_by(status: ExitStatus) -> String {
 #[cfg(not(unix))]
 fn ended_by(_: ExitStatus) -> String {
     "ended in a way that is not known".into()
+}
+
+/// A sandbox forbids a start with another error than a missing permission.
+#[cfg(all(test, unix))]
+#[test]
+fn a_start_that_the_system_forbids_is_not_put_on_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("tool");
+    std::fs::write(&file, "").unwrap();
+    for (mode, number, says) in [
+        (
+            0o755,
+            1,
+            "the system did not allow the start of FILE: Operation not permitted",
+        ),
+        (
+            0o011,
+            13,
+            "the system did not allow the start of FILE: Permission denied",
+        ),
+        (0o644, 13, "FILE is not executable"),
+    ] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        let why = ob_runner::NotStarted::File(io::Error::from_raw_os_error(number));
+        let says = says.replace("FILE", file.to_str().unwrap());
+        assert_eq!(reason(&file, folder.path(), &why), says);
+    }
 }

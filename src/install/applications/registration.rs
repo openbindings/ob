@@ -17,8 +17,11 @@ pub(crate) struct Registration {
     pub origin: Origin,
     /// The fingerprint of the document's exact bytes ([fingerprint]).
     pub digest: String,
-    /// When it was registered, in UTC (RFC 3339).
+    /// When it was registered, in UTC (RFC 3339). An update keeps it.
     pub registered: String,
+    /// When this document took the place of an earlier one, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
 }
 impl Registration {
     pub fn new(
@@ -35,6 +38,7 @@ impl Registration {
             origin,
             digest: fingerprint(&document.as_bytes()),
             registered,
+            updated: None,
         }
     }
     /// Whether `bytes` are the document that was registered.

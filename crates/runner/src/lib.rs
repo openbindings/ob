@@ -19,7 +19,7 @@
 use std::{io, ops::ControlFlow, path::Path, process::ExitStatus, time::Duration};
 
 mod find;
-pub use find::{NotFound, find};
+pub use find::{NotFound, find, is_executable};
 #[cfg(unix)]
 mod unix;
 

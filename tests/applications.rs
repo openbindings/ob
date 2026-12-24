@@ -2731,6 +2731,50 @@ fn an_update_keeps_the_application_and_its_sign_in() {
     assert!(again.err.starts_with("nothing differs"), "{again:?}");
 }
 
+/// An update keeps the time of the registration and says its own beside it.
+/// A record from before that has no such time.
+#[test]
+fn an_update_keeps_when_it_was_registered() {
+    let work = Work::new();
+    let document = |version: &str| {
+        json!({"openbindings": "0.2.0", "version": version, "operations": {}}).to_string()
+    };
+    work.file("a.obi", document("1"));
+    work.run(&["runtime", "register", "acme", "a.obi"], 0);
+    let show = || work.json(&["runtime", "show", "acme"])["application"].clone();
+    let (now, first) = (show(), "2020-01-02T03:04:05Z");
+    assert_eq!(now["updated"], Value::Null);
+    let record = fs::read_to_string(work.record("acme")).unwrap();
+    let earlier = record.replacen(now["registered"].as_str().unwrap(), first, 1);
+    fs::write(work.record("acme"), earlier).unwrap();
+    assert_eq!(show()["registered"], first);
+
+    work.file("a.obi", document("2"));
+    let review = work.run(&["runtime", "update", "acme", "a.obi"], 3).err;
+    let digest = review.split_once("--accept ").unwrap().1;
+    let digest = digest.split_whitespace().next().unwrap();
+    work.run(
+        &["runtime", "update", "acme", "a.obi", "--accept", digest],
+        0,
+    );
+    let updated = show();
+    assert_eq!(
+        (&updated["id"], &updated["registered"]),
+        (&now["id"], &json!(first))
+    );
+    let time = updated["updated"].as_str().unwrap();
+    assert!(time > first, "{time}");
+    let shown = work.run(&["runtime", "show", "acme"], 0).out;
+    for (what, time) in [("registered", first), ("updated", time)] {
+        let line = shown.lines().find(|line| line.starts_with(what)).unwrap();
+        assert!(line.ends_with(time), "{shown}");
+    }
+    let listed = answer(&work, "listApplications", json!({}));
+    let listed = &listed["applications"][0];
+    assert_eq!(listed["registered"], first);
+    assert_eq!(listed["updated"], Value::Null);
+}
+
 /// Two registrations of the same bytes are two interfaces, each with the
 /// sign-in it was given. Another version of one, with a path less, keeps its own
 /// sign-in also where a call does something else, which the review says first.

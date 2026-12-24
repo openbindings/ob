@@ -541,7 +541,7 @@
         "registered": {
           "type": "string",
           "format": "date-time",
-          "description": "When this document was accepted."
+          "description": "When it was registered. An update keeps it."
         },
         "origin": {
           "type": "object",
