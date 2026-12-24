@@ -341,6 +341,28 @@ pub(super) fn render(
             hint_document(one(m, "obi"))
         ));
     }
+    let mut stopped = false;
+    for (limit, on) in [
+        (proposal::WorkLimit::Pull, "all the comparing one pull does"),
+        (proposal::WorkLimit::Comparison, "one comparison"),
+    ] {
+        let unassessed: Vec<_> = proposals(rows)
+            .filter(|p| p.unassessed.values().any(|by| *by == limit))
+            .map(|p| text::visible(&p.label).into_owned())
+            .collect();
+        if !unassessed.is_empty() {
+            stopped = true;
+            notes.warn(format!(
+                "ob reached its fixed limit on {on}, so it did not assess what every change would do to its operations: see {}",
+                few(&unassessed)
+            ));
+        }
+    }
+    if stopped {
+        notes.hint(
+            "review each change marked not assessed, and name it with --apply=<entry>".to_owned(),
+        );
+    }
     steps.write(&mut notes, m, replacement_preview);
     // With nothing to check, a check says no more than that.
     let mut summary = if rows.is_empty() && mode == Mode::Check {
@@ -855,12 +877,16 @@ fn details(p: &Pulled, mode: Mode) -> edit::Fields {
             review.push(Json::Object(row));
         }
         for j in &item.compatibility {
-            compatibility.push(Json::Object(vec![
+            let mut row = vec![
                 ("entry", Json::string(&item.label)),
                 ("operation", Json::string(&j.operation)),
                 ("checkedAs", strings(&j.checked_as)),
                 ("verdict", Json::string(verdict_name(j.verdict))),
-            ]));
+            ];
+            if let Some(limit) = j.stopped {
+                row.push(("reason", Json::string(limit.reason())));
+            }
+            compatibility.push(Json::Object(row));
         }
     }
     let dropped = p
@@ -1497,6 +1523,17 @@ fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String
                 judged.push_str("; resulting output compatibility could not be assessed")
             }
             None => {}
+        }
+        if !proposal.unassessed.is_empty() {
+            let operations: Vec<_> = proposal
+                .unassessed
+                .keys()
+                .map(|op| text::visible(op).into_owned())
+                .collect();
+            judged.push_str(&format!(
+                "; compatibility not assessed for {}",
+                series(&operations)
+            ));
         }
         let uncertain: Vec<_> = proposal
             .unverified_outputs()

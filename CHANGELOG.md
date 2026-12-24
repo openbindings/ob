@@ -291,6 +291,18 @@ and is not kept.
 ### Changed
 
 - Stored context and delegate registrations carry a version. A record written by a newer `ob` is left as it is: a command that needs it refuses, a listing names it in a warning, and neither tells you to remove it. The other records keep working. `ob context remove` and `ob delegate remove` still remove one you name.
+- One `ob source pull` has a fixed limit on all the comparing it does, however
+  many changes its sources offer, and the same on every machine. Only very
+  large documents with many changes come near it. One comparison keeps its own
+  limit. A pull that reaches either says which, names each operation whose
+  compatibility it did not assess (`reason` in JSON is `pull-work-limit` or
+  `comparison-work-limit`), leaves those output changes to `--apply=<entry>`,
+  and exits 4 unless something else failed. `ob source add --pull` ends with
+  the exit status its pull gives. It gave 0.
+- Comparing a schema that names another several times, at many levels, takes
+  time in step with the schemas and not with the paths through them. A small
+  document of 40 such levels gets its verdict, where it reached the limit
+  before.
 - `ob source pull --check` reports every discrepancy on each run. Old `kept`
   and `keptSchemas` fields in a source's `x-ob-pull` stay in the document as
   author data. ob reads only the entry names in them, never a digest, and

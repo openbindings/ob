@@ -973,6 +973,7 @@ fn write_checked(
         summary,
         warnings: noted,
         hints,
+        status,
     } = pull::after_add(
         loaded,
         plan,
@@ -1002,7 +1003,7 @@ fn write_checked(
     )?;
     io.append_edit(rendered, edit, m);
     hints.write(io)?;
-    Ok(Status::Done)
+    Ok(status)
 }
 fn description_warning(mut note: crate::kinds::SourceNote) -> Warning {
     if !note.details.windows(2).any(|pair| pair[0] == pair[1]) {

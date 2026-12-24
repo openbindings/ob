@@ -2167,31 +2167,45 @@ fn the_check_as_hint_keeps_the_operations_selected() {
     f.run(&[&argv[..], &["--check-as", "realized", "-q"]].concat(), 0);
     f.run(&["compat", "a", "b", "--check-as", "realized", "-q"], 1);
 }
-/// A comparison that reaches ob's fixed work limit gives no verdict, never a
-/// no, and leaves what was found before it: the operation's verdict is error
-/// in STYLE's words, and a merge refuses for it (choice 77). The doubled
-/// `anyOf` is small and doubles the comparison at each level; the long const
-/// makes each step cost more, so the limit is reached at 14 levels of it, and
-/// 16 levels of a plain type still compare.
+/// A small document that names a schema twice at each of 40 levels compares
+/// like any other: the two are met along many paths and compared once.
 #[test]
-fn a_comparison_past_obs_work_limit_gives_no_verdict() {
+fn a_schema_named_twice_at_each_level_still_compares() {
     let f = Files::new();
-    let doubled = |levels: usize, leaf: Value| {
-        let mut schemas = serde_json::Map::from_iter([("S0".to_owned(), leaf)]);
-        for level in 1..=levels {
+    let twice = |leaf: Value| {
+        let mut schemas = serde_json::Map::from_iter([("S0".to_owned(), json!({"type": leaf}))]);
+        for level in 1..=40 {
             let below = json!({"$ref": format!("#/schemas/S{}", level - 1)});
             schemas.insert(format!("S{level}"), json!({"anyOf": [below, below]}));
         }
-        let mut d = doc(json!({
-            "a": {"output": {"type": "string"}},
-            "big": {"output": {"$ref": format!("#/schemas/S{levels}")}}}));
+        let mut d = doc(json!({"big": {"output": {"$ref": "#/schemas/S40"}}}));
         d["schemas"] = Value::Object(schemas);
         d
     };
-    f.json("plain", doubled(16, json!({"type": "string"})));
-    f.run(&["compat", "plain", "plain", "-q"], 0);
-    let past = doubled(14, json!({"const": "x".repeat(200_000)}));
-    f.two(past.clone(), past.clone());
+    f.two(twice(json!("string")), twice(json!(["null", "string"])));
+    f.run(&["compat", "a", "b", "--check-as", "realized", "-q"], 0);
+}
+/// A comparison that reaches ob's fixed work limit gives no verdict, never a
+/// no, and leaves what was found before it: the operation's verdict is error
+/// in STYLE's words, and a merge refuses for it (choice 77). The variants
+/// differ only at their ends and stand in opposite orders, so finding each
+/// one's match reads most of the others.
+#[test]
+fn a_comparison_past_obs_work_limit_gives_no_verdict() {
+    let f = Files::new();
+    let past = |backward: bool| {
+        let shared = "x".repeat(1_000);
+        let mut variants: Vec<_> = (0..2_000)
+            .map(|n| json!({"const": format!("{shared}{n}")}))
+            .collect();
+        if backward {
+            variants.reverse();
+        }
+        doc(json!({
+            "a": {"output": {"type": "string"}},
+            "big": {"output": {"anyOf": variants}}}))
+    };
+    f.two(past(false), past(true));
     let cmd = ["compat", "a", "b"];
     let out = f.run(&cmd, 4);
     assert_eq!(
@@ -2216,7 +2230,7 @@ verdict: indeterminate (1 compatible, 1 error; 2 have no binding)
     assert_eq!(r["operations"][1]["verdict"], "error");
     assert_eq!(r["operations"][1]["issues"][0]["issue"], "comparison-error");
     // An incompatible row found before it stays, and decides.
-    let mut other = past;
+    let mut other = past(true);
     other["operations"]["a"]["output"] = json!({"type": "number"});
     f.json("b", other);
     let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 1);

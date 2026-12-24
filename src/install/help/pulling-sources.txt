@@ -13,53 +13,51 @@ What pull writes, and what it leaves to you:
 
   - Additions: new operations, schemas and bindings, under keys new to the
     document, so nothing is overwritten. An offered operation whose key or an
-    alias identifies an operation the document has, by its key or an alias,
-    is bound to that operation when their input and output schemas are equal
+    alias identifies an operation the document has, by its key or an alias, is
+    bound to that operation when their input and output schemas are equal
     (reused); otherwise it is left out as a conflict: its row names the entry
     and schemas it meets. Apply the proposal and run a second pull for
     additions, make the schemas equal in your editor, or rename your own
-    operation. Plain --apply applies proposals and additions in one run.
-    --add applies only the addition it names, by binding key, with or without
-    bindings/ (createTask.httpApi), with the operation and schemas it needs, and
-    lists the rest as what a pull would add; it takes one <key>. With
-    --apply=<entry> or --prune without plain --apply, additions wait
-    unless --add names them or an applied proposal needs them. Once --apply
-    settles a conflict, a second run can name its binding with --add. A
-    schema the source offers only for a proposal comes with it, and an
-    addition that no added binding or proposal needs is not written, with a
-    warning.
+    operation. Plain --apply applies proposals and additions in one run. --add
+    applies only the addition it names, by binding key, with or without
+    bindings/ (createTask.httpApi), with the operation and schemas it needs,
+    and lists the rest as what a pull would add; it takes one <key>. With
+    --apply=<entry> or --prune without plain --apply, additions wait unless
+    --add names them or an applied proposal needs them. Once --apply settles a
+    conflict, a second run can name its binding with --add. A schema the source
+    offers only for a proposal comes with it, and an addition that no added
+    binding or proposal needs is not written, with a warning.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
-    source entry. A proposal carries only what the kind owns (binding data,
-    an operation's input or output, a schema, source data), never your
+    source entry. A proposal carries only what the kind owns (binding data, an
+    operation's input or output, a schema, source data), never your
     description, preference or idempotent claim, and the kind's judgment:
-    breaking (a caller that satisfied the old input or relied on the old
-    output may fail), dangerous (a caller may fail depending on how it was
-    written, or the kind cannot classify the change) or non-breaking.
-    Plain --apply skips source data. Use --apply=<entry>
-    for a breaking output change, removal or incompatible output. If ob
-    cannot verify output compatibility, review the change and name it too.
-    Shared operations also require this for breaking or dangerous proposals,
-    input removals and other changes ob compat finds incompatible. A binding
-    from elsewhere, another binding, a dependency, an alias or no binding
-    through this source can make an operation shared (affected in JSON).
-    You can combine --apply=<entry> with --apply. An applied schema
-    keeps your annotations wherever they fit and warns of losses and
-    unreferenced schemas. It drops format when the old and new explicit types
-    share no non-null type, counting integer as a number. A proposal another
-    source of the same run disputes is contested and not applied; a pull of one
-    source with --apply=<entry> chooses, leaving the other stale. For OpenAPI
-    sources, pull follows a renamed schema when the document's references
-    identify it. It follows renamed path parameters and moves identified by
-    operationId. An <entry> that is current is no change.
-  - A rename hint suggests a match or lists tied alternatives. Confirm
-    the move before editing the binding's target to keep your work.
-    Run --check after editing. Preview removals with
-    --dry-run --prune. Even with --add, --prune removes every unmatched
-    binding of the selected sources. ob keeps operations and reports those
-    left unbound (unboundOperations in JSON). Entries the kind could not
-    judge stay unassessed, without a proposal or duplicate.
+    breaking (a caller that satisfied the old input or relied on the old output
+    may fail), dangerous (a caller may fail depending on how it was written, or
+    the kind cannot classify the change) or non-breaking. Plain --apply skips
+    source data. Use --apply=<entry> for a breaking output change, removal or
+    incompatible output. If ob cannot verify output compatibility, review the
+    change and name it too. Shared operations also require this for breaking or
+    dangerous proposals, input removals and other changes ob compat finds
+    incompatible. A binding from elsewhere, another binding, a dependency, an
+    alias or no binding through this source can make an operation shared
+    (affected in JSON). You can combine --apply=<entry> with --apply. An
+    applied schema keeps your annotations wherever they fit and warns of losses
+    and unreferenced schemas. It drops format when the old and new explicit
+    types share no non-null type, counting integer as a number. A proposal
+    another source of the same run disputes is contested and not applied; a
+    pull of one source with --apply=<entry> chooses, leaving the other stale.
+    For OpenAPI sources, pull follows a renamed schema when the document's
+    references identify it. It follows renamed path parameters and moves
+    identified by operationId. An <entry> that is current is no change.
+  - A rename hint suggests a match or lists tied alternatives. Confirm the move
+    before editing the binding's target to keep your work. Run --check after
+    editing. Preview removals with --dry-run --prune. Even with --add, --prune
+    removes every unmatched binding of the selected sources. ob keeps
+    operations and reports those left unbound (unboundOperations in JSON).
+    Entries the kind could not judge stay unassessed, without a proposal or
+    duplicate.
 
 Pruning requires an exhaustive pull that can read every operation an
 unmatched binding may have moved to: none is implementation-unsupported, and
@@ -96,15 +94,15 @@ Leave authored entries untouched by declining a proposal. Use --apply=<entry>
 for each change you accept and --add for selected new bindings.
 
 The retired --keep option is a usage error. Checks report discrepancies on
-every run. Old kept and keptSchemas fields in x-ob-pull stay as opaque data.
-ob reads only their entry names, never a digest. Plain --apply writes nothing
-and names each proposal that changes a named entry or what it relies on. That
-covers a kept binding's operation and references, what its data refers to as
-a pull of its source reports it (nothing for an unpulled source), and a kept
+every run. Old kept and keptSchemas fields in x-ob-pull stay as opaque data. ob
+reads only their entry names, never a digest. Plain --apply writes nothing and
+names each proposal that changes a named entry or what it relies on. That
+covers a kept binding's operation and references, what its data refers to as a
+pull of its source reports it (nothing for an unpulled source), and a kept
 schema's references. A field that is not an object of names refuses every
-proposal of its source. Name each accepted proposal with --apply=<entry>,
-with or without plain --apply. If no proposal is affected, plain --apply works
-as usual. The prefix setting still controls the naming of additions.
+proposal of its source. Name each accepted proposal with --apply=<entry>, with
+or without plain --apply. If no proposal is affected, plain --apply works as
+usual. The prefix setting still controls the naming of additions.
 
 --check writes nothing. Use -q for the exit status alone. Exit 1 means a
 stale entry in scope, a confirmed missing target in an exhaustive pull,
@@ -115,10 +113,12 @@ Additions and stale schemas outside the bindings' reach pass.
 
 A binding passes with a note if every assessed part is current
 (judgedPartsCurrent). OpenAPI can judge around an unread schema. Other
-unassessed entries and unmatched entries in a partial pull
-give exit 4. For example, OpenAPI can report an unmatched target-absent row
-for POST /notes while another Path Item is unread. For that row --check
-gives exit 4. Any failure takes precedence (exit 1).
+unassessed entries and unmatched entries in a partial pull give exit 4. For
+example, OpenAPI can report an unmatched target-absent row for POST /notes while
+another Path Item is unread. For that row --check gives exit 4. Any failure
+takes precedence (exit 1). A pull that a limit on comparing stops gives exit 4
+too and names each operation it did not assess (pull-work-limit or
+comparison-work-limit in JSON). Plain --apply leaves those outputs.
 
 --check compares operations, schemas and binding data using the stored
 source data. To preview a newer description, run the re-add command the

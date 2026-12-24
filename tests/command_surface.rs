@@ -871,7 +871,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     assert_eq!(status, Some(0));
     let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        prose.contains("4 no verdict: a check could not decide, or ob source pull skipped a source and may have written changes"),
+        prose.contains("4 no verdict: a check could not decide, or a pull skipped a source or stopped comparing and may have written changes"),
         "{topic}"
     );
 }

@@ -510,6 +510,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     // A later source may have added another realizer of an earlier proposal's
     // operation, or another operation that reaches what a proposal writes.
     let mut reach = None;
+    let allowance = proposal::Allowance::new();
     for row in &mut rows {
         let Some(pull) = row.pulled.as_mut() else {
             continue;
@@ -551,7 +552,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
                 &row.key,
                 &mut remaining,
             )?;
-            p.judge(&plan.doc, &pulled);
+            p.judge(&plan.doc, &pulled, &allowance);
         }
     }
     if let Some(graph) = reach.as_ref() {
@@ -563,11 +564,15 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
             graph,
             many(m, "apply"),
             &mut remaining,
+            &allowance,
         )?;
         // Legacy records are opaque author data. Never let retiring their
         // old suppression rule turn a plain --apply into an overwrite. Its
         // bulk plan is hypothetical, so it charges nothing a later step needs.
         legacy::guard(&mut rows, &doc, &plan.doc, &original, graph, m, remaining)?;
+    }
+    if proposals(&rows).any(|p| !p.unassessed.is_empty()) {
+        status = status.and(Status::NoVerdict);
     }
     apply(&mut rows, &mut plan, &original, m, result)?;
     repull(&mut rows, &mut plan, command, &mut remaining)?;
@@ -582,6 +587,11 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         status,
         remaining,
     })
+}
+fn proposals<'a>(rows: &'a [Row<'_>]) -> impl Iterator<Item = &'a ProposalEdit> {
+    rows.iter()
+        .filter_map(|row| row.pulled.as_ref())
+        .flat_map(|pull| &pull.proposals)
 }
 /// The plain pull ob source add --pull runs once source `key` is checked
 /// (Decision 8): of that one source, against `plan`'s document, the one the
@@ -602,6 +612,8 @@ pub(super) struct AfterAdd {
     pub warnings: Vec<Warning>,
     /// The pull's hints, after everything the add prints.
     pub hints: Hints,
+    /// What the pull ends with, and so the add.
+    pub status: Status,
 }
 /// The next steps a pull leaves.
 pub(super) struct Hints(report::Notes);
@@ -639,7 +651,12 @@ pub(super) fn after_add(
         origin: None,
     };
     let doc = plan.doc.clone();
-    let Pulling { mut rows, plan, .. } = pulling(
+    let Pulling {
+        mut rows,
+        plan,
+        status,
+        ..
+    } = pulling(
         Pull {
             loaded: &added,
             keys: vec![key],
@@ -684,6 +701,7 @@ pub(super) fn after_add(
         summary,
         warnings: std::mem::take(&mut notes.warnings),
         hints: Hints(notes),
+        status,
     })
 }
 /// The refusal of --pull on ob source add for a kind this ob cannot pull,

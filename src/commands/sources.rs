@@ -90,8 +90,7 @@ Usage: ob source add [options] <obi> <key>
 
 Add a source under <key>. The kind checks the entry before ob writes it.
 Use --from FILE#/sources/KEY to copy another OBI's source.
-Its stored context stays with that OBI.
-ob source pull then brings in what the source offers.
+Its stored context stays there. ob source pull brings in what a source offers.
 
 Use --from when a built-in kind can read the description. For example,
 the built-in kinds recognise OpenAPI {editions} descriptions in JSON
@@ -181,6 +180,7 @@ Exit status:
   3    refused, nothing written: the source already exists, the kind
        cannot be used, context or confirmation is needed, or the edit
        cannot be applied to the document
+  4    with --pull: added, but the pull reached a limit on comparing
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_source_pull() -> Command {
@@ -284,8 +284,9 @@ Exit status:
   2    bad arguments, an unknown source or entry, or unreadable input
   3    refused, nothing written: the document cannot be changed, a named
        source cannot be pulled, or pruning requires a more complete pull
-  4    no failure, but a source was skipped or --check found an unassessed
-       entry without a passing note or an unmatched entry in a partial pull
+  4    no failure, but a source was skipped, the pull reached a limit on
+       comparing, or --check found an unassessed entry without a passing
+       note or an unmatched entry in a partial pull
 
   For example, OpenAPI can report an unmatched target-absent row for
   POST /notes while another Path Item is unread. For that row --check
