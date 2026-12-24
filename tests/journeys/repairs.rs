@@ -391,20 +391,17 @@ fn an_unoffered_operation_choice_stops_before_sending_a_stored_key() {
             Reply::new(204, ""),
         )
     };
+    // The choice for the source counts as well: the only login is not taken.
     for args in [&["--preflight", "-Fjson"][..], &["-Fjson"][..]] {
-        if args.len() == 1 {
-            accept();
-        }
-        let report = diagnostic(&call(&j, "read", args, 0));
+        let report = diagnostic(&call(&j, "read", args, 3));
         let changes = report["diagnostic"]["credentialChanges"]
             .as_array()
             .unwrap();
         assert_eq!(changes.len(), 1);
         assert!(
-            changes[0]
-                .as_str()
-                .unwrap()
-                .contains("auth replaces the anonymous alternative")
+            changes[0].as_str().unwrap().contains(
+                "(no credentials) was not used, because this operation does not offer it"
+            )
         );
     }
     let store = |choice: Value| {

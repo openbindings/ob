@@ -988,7 +988,7 @@ fn answer_stored_choice(wrong_origin: bool) {
         &["invoke", DOC, "listTeams"],
         &[
             ("legacyKey (not echoed):", LEGACY),
-            ("once used? [Y/n] ", "y"),
+            ("3) do not store", "2"),
         ],
         0,
     );
@@ -1005,10 +1005,14 @@ fn answer_stored_choice(wrong_origin: bool) {
         )]);
     }
 
-    // Teams offers one login, so answering made no choice of it: the
-    // source-wide choice is as it was, and Teams uses its one login.
+    // Answering chose the other login, here for Teams alone: the source-wide
+    // choice is as it was, and Teams uses the one that was given for it.
     let held = j.run(&["context", "list", DOC, "api", "-Fjson"], 0).json();
-    assert!(held["contexts"][0].get("choices").is_none(), "{held}");
+    assert_eq!(
+        held["contexts"][0]["choices"]["listTeams"]["security"],
+        json!(["legacyKey"]),
+        "{held}"
+    );
     assert_eq!(
         held["contexts"][0]["context"]["security"],
         json!(["staffKey"])
@@ -2935,18 +2939,24 @@ fn a_chosen_server_that_is_not_offered_stops_the_call() {
 }
 
 /// Where a refresh brings a login whose document is missing, ob says that the
-/// binding now needs a choice, whatever is stored for the whole source.
+/// binding now needs a choice. A choice for the whole source that the
+/// operation does not offer stopped the call before too, so nothing is new.
 #[test]
-fn a_refresh_counts_no_source_choice_that_the_operation_does_not_offer() {
-    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+fn a_refresh_counts_a_source_choice_that_the_operation_does_not_offer() {
+    for (edition, chosen) in ["3.0.4", "3.1.1", "3.2.0"]
+        .into_iter()
+        .flat_map(|edition| [(edition, false), (edition, true)])
+    {
         let j = Journey::new(format!("refresh beside a source choice under {edition}"), 0);
         let origin = "https://kiln.example";
         let spec = beside_a_missing_login(edition, &[origin], &json!({"one":[]}));
         let mut before = spec.clone();
         before["paths"]["/read"]["get"]["security"] = json!([{"one":[]}]);
         add(&j, &before);
-        let held = json!({"security":["elsewhere"],
-            "credentials":{(origin):{"one":"held","elsewhere":"held"}}});
+        let mut held = json!({"credentials":{(origin):{"one":"held","elsewhere":"held"}}});
+        if chosen {
+            held["security"] = json!(["elsewhere"]);
+        }
         j.input(
             &["context", "set", DOC, "kiln", "-"],
             Some(&held.to_string()),
@@ -2955,8 +2965,9 @@ fn a_refresh_counts_no_source_choice_that_the_operation_does_not_offer() {
         j.file("service.json", spec.to_string());
         let replace = ["source", "add", DOC, "kiln", "--from", "service.json"];
         let more = ["--replace", "--keep-context"];
-        j.run(&[&replace[..], &more].concat(), 0)
-            .says(&["read through read.kiln newly needs context according to preflight"]);
+        let replaced = j.run(&[&replace[..], &more].concat(), 0);
+        let newly = "read through read.kiln newly needs context according to preflight";
+        assert_eq!(replaced.err.contains(newly), !chosen, "{}", replaced.err);
         j.finish();
     }
 }

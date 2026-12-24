@@ -577,7 +577,8 @@ pub(crate) async fn acquire(
         value: context::parse(asked.text.as_bytes())?,
         open: asked.open,
         acquired: asked.acquired,
-        chose_login: false,
+        // What a person gives for another login than the chosen one chooses it.
+        chose_login: choices.withdrawn,
         acquired_renewals: asked.acquired_renewals,
     })
 }
@@ -593,7 +594,8 @@ pub(crate) struct Answer {
     /// Whether a person gave any of it, by typing it, choosing it from a
     /// menu or signing in for it, so there is something new to store.
     pub acquired: bool,
-    /// Whether a person chose the only login the challenge offers.
+    /// Whether a person chose the only login the challenge offers, by saying so
+    /// or by giving its credential where another one was chosen before.
     pub chose_login: bool,
     pub(super) acquired_renewals: store::AcquiredRenewals,
 }

@@ -3729,16 +3729,21 @@ impl Call<'_> {
         } else {
             self.unasked(ch, held)
         };
+        // Another login than the chosen one is a person's to take, and one is
+        // here: ob asks for it, whatever it holds.
         let login = self.provider.login_choice();
+        let gone = login.filter(|login| {
+            let values = held.values.as_ref();
+            self.opts.may_ask() && values.is_some_and(|it| prompt::not_offered(ch, it, login))
+        });
+        let withdrawn = gone.is_some();
+        if let (Some(login), Some(values)) = (gone, &held.values) {
+            let place = format!("/{}", challenge::token(login));
+            let rest = context::without(values, &[place])?;
+            held.set_aside(&rest, Some(login));
+        }
         let (given, choice) = match unasked {
-            // Another login than the one chosen for the source is a person's
-            // to take, and one is here.
-            Unasked::Changes(place)
-                if self.opts.may_ask()
-                    && login == Some(&*place)
-                    && held.by_source_choice(login).is_some() =>
-            {
-                held.withdrawn = true;
+            Unasked::Changes(place) if withdrawn && login == Some(&*place) => {
                 (false, Some(changes(&place)))
             }
             Unasked::Next(answer) => {

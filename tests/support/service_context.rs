@@ -400,6 +400,11 @@ fn a_terminal_asks_only_for_what_ob_does_not_hold() {
     assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
     let r = d.run(&["invoke", "api", "key"], "");
     assert_eq!((r.code, r.err.as_str()), (0, "using binding key\n"));
+    // So it is where the other one was chosen for this operation.
+    let own = ["context", "set", "api", "s", "--operation", "key", "-"];
+    assert_eq!(d.run(&own, r#"{"security":["bearer"]}"#).code, 0);
+    let r = terminal(&d, &["invoke", "api", "key"], &[(question, "")]);
+    assert_eq!((r.code, r.out.as_str()), (3, ""), "{}", r.err);
     d.run(
         &["context", "set", "api", "s", "-"],
         r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
@@ -475,32 +480,31 @@ fn an_answer_ob_already_gave_is_not_given_again_unasked() {
 fn an_attempt_after_a_challenge_carries_only_the_answer() {
     let d = Dir::new();
     d.api(&[("key", "secured:api_key"), ("token", "secured:bearer")]);
-    let stored = r#"{"note":"x","credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#;
+    let stored = r#"{"note":"x","security":["basic"],"credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#;
     d.run(&["context", "set", "api", "s", "-"], stored)
         .exact(0, "", "stored context for api s\n");
-    let only = |scheme: &str| {
-        sent(
-            "https://api.test",
-            &[scheme],
-            &["credentials", "security"],
-            serde_json::json!({ "https://api.test": [scheme] }),
-        )
-    };
-    assert_eq!(
-        d.run(&["invoke", "api", "key"], "").value(),
-        only("api_key")
-    );
     #[cfg(unix)]
     {
+        let only = |scheme: &str| {
+            sent(
+                "https://api.test",
+                &[scheme],
+                &["credentials", "security"],
+                serde_json::json!({ "https://api.test": [scheme] }),
+            )
+        };
+        let steps = [("Use it? [y/N]", "y"), ("3) do not store", "3")];
+        let r = terminal(&d, &["invoke", "api", "key"], &steps);
+        assert_eq!(r.value(), only("api_key"), "{}", r.err);
         let r = terminal(
             &d,
             &["invoke", "api", "token"],
-            &[("bearer (not echoed):", "good-t"), ("[Y/n] ", "y")],
+            &[("bearer (not echoed):", "good-t"), ("3) do not store", "2")],
         );
         assert_eq!(r.value(), only("bearer"), "{}", r.err);
         assert!(
             r.err.ends_with(
-                "stored context for api s; updated 1 member: credentials; kept 1 member: note\n"
+                "stored context for api s; updated 1 member: credentials; kept 2 members: note, security; for operation token: security\n"
             ),
             "{}",
             r.err
