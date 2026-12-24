@@ -8,6 +8,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitStatus,
+    time::Duration,
 };
 
 /// Delivers a run by starting a program on this computer. A tool without a
@@ -84,6 +85,14 @@ pub(crate) fn depth(name: &str) -> Result<usize, NotStarted> {
     Ok(depth + 1)
 }
 
+/// How long a program at this depth has to end once asked to. A host inside a
+/// run is killed when its own time is over, and then it can no longer kill what
+/// it started, which no signal to the host reaches. So each has half the time of
+/// the one around it, and is done with its program before that.
+fn time_to_end(outermost: Duration, depth: usize) -> Duration {
+    outermost / (1 << (depth - 1))
+}
+
 impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
         let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
@@ -148,19 +157,21 @@ impl Settled {
         start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
     ) -> Result<Outcome, NotStarted> {
         let (file, folder) = (&self.file, &self.folder);
-        let depth = self.depth.to_string();
+        let mark = self.depth.to_string();
         let program = Program {
             file,
             words: &run.words,
             stdin: run.input.as_deref(),
             folder,
             environment: run.environment.as_deref(),
-            mark: Some((DEPTH, &depth)),
+            mark: Some((DEPTH, &mark)),
         };
+        let usual = ob_runner::Limits::default();
         let limits = ob_runner::Limits {
             stdout: limits.output,
             stderr: limits.messages,
-            ..Default::default()
+            stop: time_to_end(usual.stop, self.depth),
+            ..usual
         };
         match start_program(&program, &limits).await {
             Ok(ended) => Ok(Outcome {

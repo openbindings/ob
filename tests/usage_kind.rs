@@ -1349,6 +1349,47 @@ fn a_deadline_or_a_signal_stops_the_program_before_ob_ends() {
     }
 }
 
+/// An ob inside another has to kill its program before it is killed itself. Here
+/// it hears of the stop late, as on a busy computer.
+#[test]
+fn a_program_of_an_ob_inside_another_is_stopped_too() {
+    let desk = Desk::new();
+    let mut inner = obi();
+    let usage = inner["sources"].to_string().replace("notes", "stubborn");
+    inner["sources"] = usage.parse().unwrap();
+    desk.write("inner.obi.json", &inner.to_string());
+    let here = desk.path("");
+    let nested = format!(
+        "#!/bin/sh\ncd '{}'\necho $$ > inner\nexec '{}' invoke inner.obi.json wait\n",
+        here.display(),
+        env!("CARGO_BIN_EXE_ob"),
+    );
+    desk.script("notes", &nested);
+    desk.script(
+        "stubborn",
+        "#!/bin/sh\ntrap '' TERM\necho $$ > id\nmv id stubborn.id\nwhile :; do sleep 0.05; done\n",
+    );
+    let send = |signal: &str, id: &str| {
+        let mut kill = Command::new("kill");
+        let sent = kill.args(["-s", signal, id.trim()]).stderr(Stdio::null());
+        sent.status().unwrap().success()
+    };
+    let mut ob = desk.ob(&["invoke", "notes.obi.json", "wait"]);
+    let ob = ob.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let ob = ob.spawn().unwrap();
+    until("the program starts", || desk.path("stubborn.id").exists());
+    let inner = desk.read("inner");
+    assert!(send("STOP", &inner) && send("INT", &ob.id().to_string()));
+    thread::sleep(Duration::from_millis(200));
+    assert!(send("CONT", &inner));
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!((end.code, &*end.out), (Some(130), ""), "{}", end.err);
+    // One that was killed may take a moment to go.
+    thread::sleep(Duration::from_millis(200));
+    let left = send("KILL", &desk.read("stubborn.id"));
+    assert!(!left, "the program went on after both had ended");
+}
+
 #[test]
 fn validate_and_kind_know_the_kind() {
     let desk = Desk::new();
