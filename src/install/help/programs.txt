@@ -33,6 +33,10 @@ The line has run: the program's file, all its words, its folder, environment,
 the names of its variables or null for ob's own, and stdin, all its input or
 null. Give the --input of the call, since the words depend on it.
 
+Each command reads a URL again, so a later call can get another OBI than
+--preflight showed. To call the one you looked at, keep it as it is with
+ob runtime register, look at app:<name> and call that.
+
 Which program
 ob takes the first program of the tool's name in the folders of PATH. Where
 there is none, or to use another, supply program in context: the absolute path

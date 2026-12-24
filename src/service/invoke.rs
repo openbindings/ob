@@ -830,6 +830,8 @@ struct Approval {
     /// it. The person has not seen it. One from a file or a pipe is theirs to
     /// run, as a shell script is, so ob asks nothing.
     about: Option<String>,
+    /// Whether the next command reads the OBI from its address again.
+    from_url: bool,
     yes: bool,
     may_ask: bool,
 }
@@ -837,6 +839,7 @@ impl Approval {
     fn new(opts: &Options<'_>) -> Self {
         Self {
             about: opts.asked_about.borrow().clone(),
+            from_url: obi::is_url(opts.doc),
             yes: opts.yes,
             may_ask: opts.may_ask(),
         }
@@ -864,13 +867,20 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     let refused = || format!("{} was not allowed to run", text::visible(start.name));
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
     let approval = deadline.approval.take().ok_or_else(refused)?;
+    let hint = match approval.from_url {
+        true => {
+            "--yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is"
+        }
+        false => "--yes allows it, and --preflight shows what would run",
+    };
     let given = approval
         .given(|about, asks| crate::programs::shown(about, start, asks))
         .await;
     let error = match given {
         Ok(true) => return Ok(()),
-        Ok(false) => Error::new(3, "ERR_REFUSED", format!("{}; nothing was run", refused()))
-            .hint("--yes allows it, and --preflight shows what would run"),
+        Ok(false) => {
+            Error::new(3, "ERR_REFUSED", format!("{}; nothing was run", refused())).hint(hint)
+        }
         Err(error) => error,
     };
     deadline.denied.set(Some(error));

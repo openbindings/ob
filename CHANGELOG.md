@@ -695,6 +695,9 @@ and is not kept.
   still adds no credential itself once a call has left that origin.
 - A browser sign-in keeps its renewal token when the call asks another question
   before it uses the answer. `ob` stored the access token without it.
+- The help of `ob invoke --preflight`, and the hint after a program was not
+  allowed to run, say that each command reads a URL again. `ob runtime register`
+  keeps the OBI as it is.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,

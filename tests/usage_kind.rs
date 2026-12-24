@@ -732,10 +732,12 @@ fn an_obi_from_an_address_shows_the_program_and_asks() {
     // The input is for the person who is asked, not for a log.
     let question = format!("{shown}:\n  | 2 litres\n");
     let shown = format!("{shown}\n");
-    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
 
     // Nobody can be asked.
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
+    let help = desk.run(&["invoke", "--help"]).out;
+    assert!(help.contains("reads a URL again"), "{help}");
     let quiet = [&call[..], &["--no-input"]].concat();
     desk.terminal(&quiet, &[])
         .is(3, "", &format!("{shown}{refused}"));
@@ -1394,7 +1396,7 @@ fn ob_asks_once_before_a_tool_that_is_read_by_line() {
         desk.path("feed").display(),
         desk.path("").display().to_string().trim_end_matches('/'),
     );
-    let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
     let no = desk.terminal(&call, &[("Run it? [y/N] ", "n")]);
     no.is(3, "", &format!("{shown}Run it? [y/N] n\n{refused}"));
