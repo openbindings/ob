@@ -389,6 +389,7 @@ struct Asked {
     id: CommandId,
     path: String,
     leaf: clap::ArgMatches,
+    taken: Option<install::applications::Taken>,
     #[cfg(all(unix, test))]
     words: Vec<OsString>,
 }
@@ -409,13 +410,15 @@ impl Asked {
     fn dispatch(self, run: &Run) -> io::Result<u8> {
         #[cfg(all(unix, test))]
         loopback::entered(&self.words, run);
+        let run = &run.clone().with(self.taken);
         let quiet = self.leaf.try_get_one::<bool>("quiet").ok().flatten();
         let warnings = output::Warnings::new(
             quiet == Some(&true),
             run.stdout_is_terminal(),
             Rc::new(run.clone()),
         );
-        let status = dispatch(self.id, &self.path, &self.leaf, &warnings);
+        let work = || dispatch(self.id, &self.path, &self.leaf, &warnings);
+        let status = run.clone().within(work);
         // A run that stopped before it printed a warning it took, such as at a
         // closed standard output, prints it here.
         let _ = warnings.print(&mut run.stderr());
@@ -437,8 +440,9 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
             &mut run.stdout(),
         ));
     }
-    let args = match install::applications::run::words(&command, args) {
-        Words::Ob(args) => syntax::end_of_help_options(args),
+    let (args, taken) = match install::applications::run::words(&command, args) {
+        Words::Ob(args) => (syntax::end_of_help_options(args), None),
+        Words::Call(args, taken) => (syntax::end_of_help_options(args), taken),
         Words::Page(page) => return Err(print(page, run)),
         Words::Refused { usage, invoke } => {
             let (json, frames) = syntax::invoke_usage_options(&command, &invoke);
@@ -547,6 +551,7 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
         id,
         path,
         leaf,
+        taken,
         #[cfg(all(unix, test))]
         words: args,
     })

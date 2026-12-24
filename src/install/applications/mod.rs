@@ -17,14 +17,12 @@ use super::folder::Unreadable;
 use crate::{
     exit::Status,
     obi::{self, Loaded, Problem},
+    run::Run,
     text,
 };
 pub(crate) use registration::Origin;
 use registration::Registration;
-use std::{
-    borrow::Cow,
-    sync::{Mutex, PoisonError},
-};
+use std::{borrow::Cow, sync::Arc};
 use store::{Facts, Store};
 
 type Result<T> = std::result::Result<T, Problem>;
@@ -50,25 +48,33 @@ fn trouble(message: String) -> Problem {
     Problem::new(Status::Trouble, CODE, message)
 }
 
-/// The document that the words of a command were just read with, by its
-/// [exactly] argument, for the call that they become. That call takes it, so it
-/// does what was asked also where an update is accepted in between.
-static ASKED: Mutex<Option<(String, Vec<u8>, Origin)>> = Mutex::new(None);
-fn asked(argument: String, read: Loaded) {
-    if let Some(origin) = read.origin {
-        let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
-        *asked = Some((argument, read.text.to_vec(), origin));
+/// The document that the words of a command were read with, by its [exactly]
+/// argument. The [run](Run) that they become has it, in this process or as one
+/// of its own, so it does what was asked also where an update is accepted in
+/// between.
+pub(crate) struct Taken {
+    argument: String,
+    bytes: Arc<[u8]>,
+    origin: Origin,
+}
+impl Taken {
+    fn of(argument: String, read: Loaded) -> Option<Self> {
+        let (bytes, origin) = (read.text, read.origin?);
+        Some(Self {
+            argument,
+            bytes,
+            origin,
+        })
     }
 }
 
 /// The document an `app:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
-    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, bytes, origin)) = asked.take_if(|(of, ..)| of == argument) {
-        return Ok((bytes, origin));
+    let run = Run::here();
+    if let Some(taken) = run.taken().filter(|taken| taken.argument == argument) {
+        return Ok((taken.bytes.to_vec(), taken.origin.clone()));
     }
-    drop(asked);
     if argument == RUNTIME {
         let runtime = &bundled::RUNTIME;
         return Ok((runtime.document.into(), runtime.origin()));

@@ -996,6 +996,71 @@ fn a_registered_command_gives_the_same_either_way() {
     assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
 }
 
+/// While the command of a registered interface is held, its words read and
+/// nothing done yet, its registration changes. The call is then of the one that
+/// it began with, or of none: no version runs with another's words, and no
+/// document with another registration's sign-in.
+#[test]
+fn a_registered_command_is_of_the_registration_it_began_with() {
+    for by in [By::Process, By::Itself] {
+        let desk = Desk::two();
+        // Not the held call's record.
+        let run = |words: &[&str], code: i32| {
+            let done = ends(desk.ob(By::Itself, words).spawn().unwrap());
+            let err = String::from_utf8(done.stderr).unwrap();
+            assert_eq!(done.status.code(), Some(code), "{words:?}: {err}");
+            err
+        };
+        let held = |changes: &dyn Fn()| {
+            desk.write("record/hold", "");
+            let call = desk.command(by, CALLER, &["one.list"]).spawn().unwrap();
+            wait(|| desk.at("record/runs").exists());
+            changes();
+            fs::remove_file(desk.at("record/hold")).unwrap();
+            let left = desk.left(call);
+            let delivery = match by {
+                By::Process => "process",
+                By::Itself => "memory",
+            };
+            assert_eq!(left.by(), [delivery], "{left:?}");
+            left
+        };
+        let ran = |left: &Left| left.starts.iter().any(|file| file == "own/acme");
+
+        // An update: the same tool and sign-in, and another command of it.
+        let mut newer = acme();
+        newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
+        desk.write("newer.obi.json", &newer.to_string());
+        let left = held(&|| {
+            let update = ["runtime", "update", "one", "newer.obi.json"];
+            let offered = run(&update, 3);
+            let digest = offered.split_once("--accept ").unwrap().1;
+            let digest = digest.split_whitespace().next().unwrap();
+            run(&[&update[..], &["--accept", digest]].concat(), 0);
+        });
+        assert_eq!(left.code, Some(0), "{left:?}");
+        assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n");
+        let next = desk.call(by, CALLER, &["one.list"]);
+        assert_eq!((next.code, ran(&next)), (Some(1), true), "{next:?}");
+        assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
+
+        // Another registration of the same name and bytes, with a sign-in.
+        let left = held(&|| {
+            run(&["runtime", "remove", "one"], 0);
+            let register = ["runtime", "register", "one", "newer.obi.json"];
+            run(&[&register[..], &["--at", "one"]].concat(), 0);
+            let context = desk.context(&json!({"environment": {"ACCOUNT": "ACCOUNT-late"}}));
+            run(&["context", "set", "app:one", "tool", &context], 0);
+        });
+        assert!(left.code != Some(0) && !ran(&left), "{left:?}");
+        let gone = "no application is registered as app:one";
+        assert!(left.err.contains(gone), "{left:?}");
+        assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
+        let next = desk.call(by, CALLER, &["one.list"]);
+        assert!(next.err.contains("no such ACCOUNT-late"), "{next:?}");
+    }
+}
+
 /// A program of an interface that a person has not agreed to does not start, by
 /// whatever way the call came, and the call that asked cannot agree for them.
 #[test]

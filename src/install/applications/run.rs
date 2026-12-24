@@ -5,7 +5,7 @@
 //! statuses is that command's. Help and refusals are given here, and need no
 //! more than the document.
 use super::{
-    Registration, Store, Unreadable, argument, bundled,
+    Registration, Store, Taken, Unreadable, argument, bundled,
     commands::{leads, registered},
     exactly,
     exposure::{Address, Exposure as Exposed},
@@ -39,6 +39,9 @@ use std::{
 pub(crate) enum Words {
     /// Words for ob's own commands.
     Ob(Vec<OsString>),
+    /// Words of `ob invoke` for a registered interface's own command, and the
+    /// document that they were read with, if ob could read it.
+    Call(Vec<OsString>, Option<Taken>),
     /// Help to print.
     Page(String),
     /// No command. `invoke` holds the words of `ob invoke` as far as they
@@ -201,14 +204,12 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
             // What follows is a name, whatever it starts with.
             invoke.extend(["--".to_owned(), registration.clone()]);
             invoke.extend(operation);
-            if let Some(read) = read {
-                super::asked(registration, read);
-            }
             let program = args.into_iter().take(1);
-            Words::Ob(
+            Words::Call(
                 program
                     .chain(invoke.into_iter().map(OsString::from))
                     .collect(),
+                read.and_then(|read| Taken::of(registration, read)),
             )
         }
     }
