@@ -3678,6 +3678,9 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
     let mut deeper = first.clone();
     deeper["url"] = json!("http://127.0.0.1:{p}/v2");
     let (two, both) = (json!([first, {"url": default}]), json!([first, deeper]));
+    // No call uses one of another protocol, so it is no other place to go to.
+    let mut socket = first.clone();
+    socket["url"] = json!("ws://127.0.0.1:{p}");
     let unused = json!([{"url": default, "variables": {"p": {"default": other}}}]);
     for of_operation in [false, true] {
         for (servers, says) in [
@@ -3696,6 +3699,19 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
             ),
             // The choice still leads to one server, the same as before.
             (two.clone(), None),
+            (json!([socket, first]), None),
+            (
+                json!([unused[0], socket]),
+                Some(format!(
+                    "{kept}but the server of the new description does not use all of that{stops}"
+                )),
+            ),
+            (
+                json!([socket]),
+                Some(format!(
+                    "{kept}but the new description has no server that a call can use with that{stops}"
+                )),
+            ),
             (
                 both.clone(),
                 Some(format!(

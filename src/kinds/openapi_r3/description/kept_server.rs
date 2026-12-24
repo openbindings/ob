@@ -220,8 +220,8 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
         let matches = |url: &str, vars: Option<&Value>| {
             if field == "url" {
                 Some(
-                    without_slash(url) == without_slash(&held)
-                        && admits_variables(vars, server.get("variables")),
+                    // As a call compares them: with a slash more, it is another one.
+                    *url == *held && admits_variables(vars, server.get("variables")),
                 )
             } else {
                 matches_base(url, vars, base.as_ref(), &held)
@@ -258,36 +258,135 @@ enum Filled {
     Goes,
     /// Several servers take them, so a person chooses one.
     Asks,
-    /// No server takes them.
+    /// No server that a call can use takes them.
     Refused,
     /// The only server takes them, and its URL has no place for one. A kind would
     /// go there all the same, and ob stops, as the choice has no effect.
     Unused,
 }
-fn filled(servers: &[ServerDescription], chosen: &[(String, String)]) -> Filled {
-    let takes = |server: &&ServerDescription| {
-        (chosen.iter()).all(|(name, value)| takes(server, name, value) == Some(true))
-    };
-    let Some(first) = servers.iter().find(takes) else {
-        return Filled::Refused;
-    };
+fn filled(servers: &Listed<'_>, chosen: &[(String, String)]) -> Filled {
     // Where only one of several takes them, the choice leads to that one.
-    let is_used = |(name, _): &(String, String)| first.url.contains(&format!("{{{name}}}"));
-    match (servers.iter().filter(takes)).any(|server| server.url != first.url) {
-        true => Filled::Asks,
-        false if chosen.iter().all(is_used) => Filled::Goes,
-        false => Filled::Unused,
+    match servers.taking(chosen)[..] {
+        [] => Filled::Refused,
+        [one] if chosen.iter().all(|(name, _)| is_used(one, name)) => Filled::Goes,
+        [_] => Filled::Unused,
+        _ => Filled::Asks,
     }
 }
+/// The servers of an operation, and the address that a relative one is read from.
+struct Listed<'a>(Vec<ServerDescription>, Option<&'a reqwest::Url>);
+impl Listed<'_> {
+    /// Those that a call can use with these variables, each address once.
+    fn taking(&self, chosen: &[(String, String)]) -> Vec<&ServerDescription> {
+        let mut found: Vec<&ServerDescription> = vec![];
+        for server in &self.0 {
+            if (chosen.iter()).all(|(name, value)| takes(server, name, value) == Some(true))
+                && self.is_usable(server, chosen)
+                && !found.iter().any(|it| it.url == server.url)
+            {
+                found.push(server);
+            }
+        }
+        found
+    }
+    /// Whether a call can go there at all: an http or https address, whose
+    /// variables are declared, and which is not listed twice in different ways.
+    fn is_usable(&self, server: &ServerDescription, chosen: &[(String, String)]) -> bool {
+        let variables = server.variables.as_ref();
+        let mut with_chosen = server.url.clone();
+        for (name, value) in chosen {
+            with_chosen = with_chosen.replace(&format!("{{{name}}}"), value);
+        }
+        let by_default = default_server_url(server.url.clone(), variables);
+        let reaches = |address: &str| {
+            let address = match reqwest::Url::parse(address) {
+                Err(url::ParseError::RelativeUrlWithoutBase) => self.1?.join(address).ok()?,
+                address => address.ok()?,
+            };
+            let is_plain = address.query().is_none()
+                && address.fragment().is_none()
+                && address.username().is_empty()
+                && address.password().is_none();
+            (is_plain && matches!(address.scheme(), "http" | "https")).then_some(())
+        };
+        let is_same = |other: Option<&Value>| match (other, variables) {
+            (Some(one), Some(other)) => {
+                let read = |it: &Value| openbindings::JsonValue::parse(it.raw()).ok();
+                read(one)
+                    .zip(read(other))
+                    .is_some_and(|(a, b)| a.semantic_eq(&b) == Some(true))
+            }
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        (self.0.iter())
+            .filter(|other| other.url == server.url)
+            .all(|other| is_same(other.variables.as_ref()))
+            && !by_default.contains(['{', '}'])
+            && [by_default, default_server_url(with_chosen, variables)]
+                .iter()
+                .any(|address| reaches(address).is_some())
+    }
+}
+fn is_used(server: &ServerDescription, name: &str) -> bool {
+    server.url.contains(&format!("{{{name}}}"))
+}
 /// The server variables in `context` that a person chose and that change nothing
-/// of where this binding's call goes. Calls and reviews both ask [filled].
+/// of where this binding's call goes.
+///
+/// A call goes to the only server without a question, so there this does not ask
+/// whether that server can be used. Among several, [left_out] has the last word.
 pub(in crate::kinds::openapi_r3) fn unused_choice(
     binding: &openbindings::Binding,
     context: &openbindings::JsonValue,
 ) -> Option<String> {
     let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
-    let servers = super::bound_operation(binding)?.servers().ok()?;
-    (filled(&servers, &chosen) == Filled::Unused).then(|| said_variables(&chosen))
+    let data = binding.source();
+    let base =
+        (data.data()).and_then(|data| reqwest::Url::parse(&data.get("location")?.as_str()?).ok());
+    let servers = Listed(
+        super::bound_operation(binding)?.servers().ok()?,
+        base.as_ref(),
+    );
+    let first = servers.0.first()?;
+    let to = match servers.0.iter().all(|other| other.url == first.url) {
+        true => first,
+        false => match servers.taking(&chosen)[..] {
+            [one] => one,
+            _ => return None,
+        },
+    };
+    // A variable that it does not declare is refused, and by its name.
+    let is_idle =
+        |(name, value): &(String, String)| takes(to, name, value).is_some() && !is_used(to, name);
+    let idle: Vec<_> = chosen.into_iter().filter(is_idle).collect();
+    (!idle.is_empty()).then(|| said_variables(&idle))
+}
+/// What a person chose of a server that `answer`, which ob makes by itself, does
+/// not have, though it names a server. The call would go where nobody said.
+pub(in crate::kinds::openapi_r3) fn left_out(
+    context: &openbindings::JsonValue,
+    answer: &openbindings::JsonValue,
+) -> Option<String> {
+    let (chosen, given) = (context.get("server")?, answer.get("server")?);
+    let is_same = |one: Option<JsonRef<'_>>, other: &str| {
+        one.and_then(|one| one.as_str()).as_deref() == Some(other)
+    };
+    // Who names an address says where the call goes, and variables only fill it in.
+    for field in ["baseUrl", "url"] {
+        if let Some(address) = chosen.get(field) {
+            let address = address.as_str()?;
+            return (!is_same(given.get(field), &address))
+                .then(|| format!("server.{field} {}", text::public_url(&address)));
+        }
+    }
+    let variables = given.get("variables");
+    let is_gone =
+        |(name, value): &(String, String)| !is_same(variables.and_then(|all| all.get(name)), value);
+    let gone: Vec<_> = kept_variables(chosen)?
+        .into_iter()
+        .filter(is_gone)
+        .collect();
+    (!gone.is_empty()).then(|| said_variables(&gone))
 }
 /// Whether the server takes this value. None where it has no such variable.
 fn takes(server: &ServerDescription, name: &str, value: &str) -> Option<bool> {
@@ -302,8 +401,8 @@ fn takes(server: &ServerDescription, name: &str, value: &str) -> Option<bool> {
 /// else with them than to fill them in.
 fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
     let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
-    let servers = |((description, _), targets): Side<'_>| {
-        let of = |operation: Operation| operation.servers().ok();
+    let servers = |((description, base), targets): Side<'_>| {
+        let of = |operation: Operation| Some(Listed(operation.servers().ok()?, base.as_ref()));
         operations(description, targets)?
             .into_iter()
             .map(of)
@@ -317,7 +416,7 @@ fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<N
     let found = *all.first()?;
     let before = is_new(was.1)
         || servers(was).is_some_and(|was| !was.iter().any(|it| filled(it, &chosen) == found));
-    let now: Vec<_> = now.iter().flatten().collect();
+    let now: Vec<_> = now.iter().flat_map(|it| &it.0).collect();
     let ends = match found {
         Filled::Goes => return None,
         Filled::Asks => "and several servers of the new description take that".to_owned(),
@@ -327,7 +426,9 @@ fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<N
                 !(now.iter()).any(|server| takes(server, name, value) == Some(true))
             };
             match chosen.iter().find(taken) {
-                None => "but no server of the new description takes these together".into(),
+                None => {
+                    "but the new description has no server that a call can use with that".into()
+                }
                 Some((name, _)) => {
                     let offered: BTreeSet<_> = (now.iter())
                         .filter_map(|server| server.variables.as_ref()?.get(name)?.get("enum"))
@@ -652,10 +753,10 @@ fn kept_server_warns_only_for_a_choice_the_replacement_removed() {
     let url = |value| json!({"url":value});
     let api = url("https://api.example/v1");
     let held = json!({"baseUrl":"https://api.example/v1"});
-    assert_eq!(
-        note(api.clone(), url("https://api.example/v1/"), held.clone()),
-        None
-    );
+    let slash = url("https://api.example/v1/");
+    assert_eq!(note(api.clone(), slash.clone(), held.clone()), None);
+    // A call takes the address of a server only as it is written.
+    assert!(note(api.clone(), slash, api.clone()).is_some());
     assert_eq!(
         note(
             api.clone(),

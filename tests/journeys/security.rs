@@ -2859,6 +2859,79 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
     }
 }
 
+/// Whatever else a description lists beside it, a call never goes to a server
+/// that has no use for the chosen variable: ob does not answer for a person that
+/// it may. This looks at the calls alone, and at no words.
+#[test]
+#[ignore = "requires loopback to see that nothing is sent"]
+fn no_call_goes_to_a_server_that_leaves_out_what_was_chosen() {
+    let credential = "key-of-the-other-server";
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("choose a server variable under {edition}"), 1);
+        j.protect(&[credential]);
+        let host = &j.servers[0];
+        let mut spec = api(edition, &host.url, json!({"/read":{"get":empty("read")}}));
+        spec["components"] =
+            json!({"securitySchemes":{"one":{"type":"apiKey","in":"header","name":"X-One"}}});
+        spec["security"] = json!([{"one":[]}]);
+        add(&j, &spec);
+        let first = j.obi();
+        let (_, port) = host.url.rsplit_once(':').unwrap();
+        let with = |url: &str| json!({"url":url,"variables":{"p":{"default":"a"}}});
+        let other = json!({"url":"http://127.0.0.1:{q}",
+            "variables":{"p":{"default":"a"},"q":{"default":port}}});
+        let beside = [
+            None,
+            Some(with("ws://{p}.example")),
+            Some(with("/{p}")),
+            Some(with("https://{p}.example/{undeclared}")),
+            Some(with("https://{p}.example/?query")),
+        ];
+        for (at, unused) in [with(&host.url), other].iter().enumerate() {
+            for more in &beside {
+                for turned in [false, true] {
+                    let mut servers: Vec<_> = [Some(unused.clone()), more.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if turned {
+                        servers.reverse();
+                    }
+                    let mut doc = first.clone();
+                    let data = &mut doc["sources"]["kiln"]["data"];
+                    data["document"]["servers"] = servers.into();
+                    data.as_object_mut().unwrap().remove("location");
+                    j.file(DOC, doc.to_string());
+                    let context = json!({"security":["one"],"server":{"variables":{"p":"b"}},
+                        "credentials":{(&host.url):{"one":credential}}});
+                    j.file("given.json", context.to_string());
+                    let set = ["context", "set", DOC, "kiln", "-"];
+                    j.input(&set, Some(&context.to_string()), 0);
+                    for options in [&["--preflight"][..], &[], &["--context", "@given.json"]] {
+                        call(&j, "read", options, 3);
+                        assert!(!host.has_received(), "{edition} {at} {more:?} {options:?}");
+                    }
+                    #[cfg(unix)]
+                    j.terminal(&["invoke", DOC, "read"], &[], 3);
+                    assert!(!host.has_received(), "{edition} {at} {more:?}");
+                }
+            }
+        }
+        // Of two variables, the one without effect is named.
+        let mut doc = first.clone();
+        let of = json!({"default":"a"});
+        doc["sources"]["kiln"]["data"]["document"]["servers"] = json!([
+            {"url":format!("{}/{{r}}", host.url),"variables":{"p":of,"r":of}}]);
+        j.file(DOC, doc.to_string());
+        let context = json!({"server":{"variables":{"p":"b","r":"c"}}});
+        j.file("given.json", context.to_string());
+        call(&j, "read", &["--context", "@given.json"], 3)
+            .says(&["because the server variable \"p\" as \"b\" was chosen"]);
+        assert!(!host.has_received(), "{edition}");
+        j.finish();
+    }
+}
+
 /// The text, and not only the JSON, names each login that a call can take.
 fn says_what_it_can_take(stopped: &Report, offered: &Value) {
     let line = (stopped.err.lines()).find(|line| line.contains("this call can take "));

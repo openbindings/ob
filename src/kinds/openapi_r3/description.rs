@@ -32,7 +32,7 @@ pub(super) struct Reader;
 
 mod kept_server;
 mod reach;
-pub(super) use kept_server::{logins_of, unused_choice, without_login};
+pub(super) use kept_server::{left_out, logins_of, unused_choice, without_login};
 pub(super) use reach::{held, reach};
 mod review;
 

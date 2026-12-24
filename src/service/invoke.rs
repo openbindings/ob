@@ -2692,6 +2692,14 @@ impl Held {
         if let Some(place) = place {
             return Unasked::Changes(place);
         }
+        // However the kind and ob read the description, no answer that ob makes
+        // takes the call away from what a person chose.
+        let answered = answer.value.value().value();
+        if let Some(chosen) =
+            held.and_then(|held| provider.left_out(held.value().value(), answered))
+        {
+            return Unasked::LeavesOut(chosen);
+        }
         Unasked::Next(answer)
     }
     /// What the call holds, where its choice of a login is the one stored for
@@ -3177,6 +3185,7 @@ impl Call<'_> {
                         Unasked::Next(answer) => {
                             Some(held.answered(ch, answer, self.provider.login_choice())?)
                         }
+                        Unasked::LeavesOut(chosen) => return Err(self.idle(&chosen, held)),
                         Unasked::Changes(place) => {
                             let why = self.explain_challenge(ch, context.as_ref());
                             unchosen = Some(changes(&place, &why));
@@ -3311,23 +3320,26 @@ impl Call<'_> {
             self.provider
                 .unused_choice(&self.binding, it.value().value())
         };
-        let Some(chosen) = context.and_then(unused) else {
-            return Ok(());
-        };
+        match context.and_then(unused) {
+            Some(chosen) => Err(self.idle(&chosen, held)),
+            None => Ok(()),
+        }
+    }
+    fn idle(&self, chosen: &str, held: &Held) -> Error {
         let mut error = Error::new(
             3,
             "ERR_REFUSED",
             format!(
-                "{} was not called, because {chosen} was chosen and no server address of this operation uses that. Nothing was sent",
+                "{} was not called, because {chosen} was chosen and has no effect on where the call would go. Nothing was sent",
                 text::visible(self.binding.key())
             ),
         );
         error.report.may_have_taken_effect = Some(false);
-        Err(error.hint(match self.one_call() {
+        error.hint(match self.one_call() {
             Some(given) => format!("correct {given}"),
             None if held.choice.is_some() => self.choice_replaces(),
             None => self.choice_hint(),
-        }))
+        })
     }
 
     /// A choice made for this operation stands even where the operation no
@@ -3832,6 +3844,7 @@ impl Call<'_> {
                 err.details.insert(0, changes(&place, explanation));
                 return Err(err);
             }
+            Unasked::LeavesOut(chosen) => return Err(self.idle(&chosen, held)),
             Unasked::Given => (true, None),
             Unasked::Choose(_) if explanation.anonymous_rejected => (false, None),
             Unasked::Choose(place) => (false, Some(changes(place, explanation))),
@@ -4334,6 +4347,8 @@ enum Unasked {
     /// One answer, which changes the value the caller gave at this member,
     /// by its dotted name, and which the kind cannot describe.
     Changes(String),
+    /// One answer, without what a person chose, in words ([Provider::left_out]).
+    LeavesOut(String),
 }
 /// The first member, by its dotted name, where `answer` gives another
 /// value than `held` does; a member only one of them holds is not compared.

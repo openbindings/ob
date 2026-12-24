@@ -118,6 +118,7 @@ type ProtectChoice =
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
 type UnusedChoice = fn(&Binding, &JsonValue) -> Option<String>;
+type LeftOut = fn(&JsonValue, &JsonValue) -> Option<String>;
 type ProtectInput = fn(&Binding, Option<&JsonValue>);
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
@@ -436,6 +437,7 @@ pub struct Provider {
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
     unused_choice: Option<UnusedChoice>,
+    left_out: Option<LeftOut>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
@@ -580,6 +582,7 @@ impl Provider {
             stored_entries: None,
             context_warnings: None,
             unused_choice: None,
+            left_out: None,
             context_summary_group: None,
             protect_input: None,
             elected_formats: None,
@@ -1231,8 +1234,8 @@ impl Provider {
             .map_or_else(Vec::new, |warnings| warnings(source, value))
     }
 
-    pub(super) fn with_unused_choice(mut self, unused: UnusedChoice) -> Self {
-        self.unused_choice = Some(unused);
+    pub(super) fn with_unused_choice(mut self, unused: UnusedChoice, left: LeftOut) -> Self {
+        (self.unused_choice, self.left_out) = (Some(unused), Some(left));
         self
     }
 
@@ -1240,6 +1243,11 @@ impl Provider {
     /// binding's call, though a person made it.
     pub fn unused_choice(&self, binding: &Binding, context: &JsonValue) -> Option<String> {
         self.unused_choice?(binding, context)
+    }
+    /// The choice in this context, in words, that `answer` leaves out, though it
+    /// settles the same: ob makes no such answer for a person.
+    pub fn left_out(&self, context: &JsonValue, answer: &JsonValue) -> Option<String> {
+        self.left_out?(context, answer)
     }
 
     pub fn input_credentials(&self) -> Option<ProtectInput> {
