@@ -3730,11 +3730,13 @@ impl Call<'_> {
             self.unasked(ch, held)
         };
         // Another login than the chosen one is a person's to take, and one is
-        // here: ob asks for it, whatever it holds.
+        // here: ob asks for it, whatever it holds. After a refusal by the
+        // service, `protected` has its own question.
         let login = self.provider.login_choice();
         let gone = login.filter(|login| {
             let values = held.values.as_ref();
-            self.opts.may_ask() && values.is_some_and(|it| prompt::not_offered(ch, it, login))
+            (self.opts.may_ask() && protected.is_none())
+                && values.is_some_and(|it| prompt::not_offered(ch, it, login))
         });
         let withdrawn = gone.is_some();
         if let (Some(login), Some(values)) = (gone, &held.values) {

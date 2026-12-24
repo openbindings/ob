@@ -33,6 +33,7 @@ impl Dir {
 /// What a `secured:` fixture call outputs: where its request went, under
 /// which alternative, and the context it was given, by member and by the
 /// schemes held for each origin.
+#[cfg(unix)]
 fn sent(
     origin: &str,
     security: &[&str],
