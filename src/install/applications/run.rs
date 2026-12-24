@@ -515,16 +515,12 @@ fn page(name: &str, shown: &str, command: &ob_expose::Command) -> String {
     }
     let mut rows = Vec::new();
     let mut without = Vec::new();
-    let members = command.members(None);
-    let mut cut = members.cut;
+    let (members, below) = command.two_levels(None);
+    let cut = members.cut || below.iter().any(|below| below.cut);
     without.extend(members.others);
-    for option in members.options {
-        rows.push(row(&option));
-        if option.members {
-            let below = command.members(Some(&option.name));
-            cut |= below.cut;
-            rows.extend(below.options.iter().map(row));
-        }
+    for (option, below) in members.options.iter().zip(&below) {
+        rows.push(row(option));
+        rows.extend(below.options.iter().map(row));
     }
     rows.push(vec![
         "      --input <value>".into(),
