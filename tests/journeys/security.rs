@@ -1,7 +1,7 @@
 use super::{
     http::{Reply, Wire},
     openapi::*,
-    runner::{DOC, Journey},
+    runner::{DOC, Journey, Report},
 };
 use serde_json::{Value, json};
 
@@ -2845,7 +2845,7 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
             host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
             let menu = [("> ", "1"), ("> ", "2")];
             j.terminal(&["invoke", DOC, "open"], &menu, 0)
-                .says(&["no login", "only for open"]);
+                .says(&["No credentials", "only for open"]);
             // It is stored for this operation, and for no other one.
             host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
             assert!(!call(&j, "open", &[], 0).err.contains(note));

@@ -1551,6 +1551,7 @@ async fn execute(
             .set(Some((call.binding.clone(), registry.clone())));
     }
     loop {
+        call.has_effect(context.as_ref(), &held)?;
         held.carry(context.as_ref());
         let request = call.request(context.clone());
         let invocation = invoker
@@ -3086,6 +3087,7 @@ impl Call<'_> {
         inputs: &mut [input::Input],
     ) -> Result<Option<u8>> {
         loop {
+            self.has_effect(context.as_ref(), held)?;
             held.carry(context.as_ref());
             let request = self.request(context.clone());
             let answer = crate::install::answer::Answer::binding(
@@ -3300,6 +3302,32 @@ impl Call<'_> {
         self.opts.terminal_sent.set(true);
         crate::output::unless_gone(written).map_err(Error::output)?;
         Ok(())
+    }
+
+    /// Stops where the context holds a choice that changes nothing of the call:
+    /// it would else go to a server that nobody chose.
+    fn has_effect(&self, context: Option<&Context>, held: &Held) -> Result<()> {
+        let unused = |it: &Context| {
+            self.provider
+                .unused_choice(&self.binding, it.value().value())
+        };
+        let Some(chosen) = context.and_then(unused) else {
+            return Ok(());
+        };
+        let mut error = Error::new(
+            3,
+            "ERR_REFUSED",
+            format!(
+                "{} was not called, because {chosen} was chosen and no server address of this operation uses that. Nothing was sent",
+                text::visible(self.binding.key())
+            ),
+        );
+        error.report.may_have_taken_effect = Some(false);
+        Err(error.hint(match self.one_call() {
+            Some(given) => format!("correct {given}"),
+            None if held.choice.is_some() => self.choice_replaces(),
+            None => self.choice_hint(),
+        }))
     }
 
     /// A choice made for this operation stands even where the operation no

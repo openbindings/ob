@@ -3669,7 +3669,10 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
     let words = format!("the server variable \"p\" as \"{p}\"");
     let kept = format!("the kept choice is {words}, ");
     let choice = json!({"server": {"variables": {"p": p}}});
-    let secret = json!({"credentials": {(chosen.clone()): {"user": "k-1"}}, "security": ["user"]});
+    let secret = json!({
+        "credentials": {(chosen.clone()): {"user": "k-1"}, (default.clone()): {"user": "k-2"}},
+        "security": ["user"]
+    });
     let stops = "; a call stops until you choose again: ";
     let first = &template(&[&p, &other])[0];
     let mut deeper = first.clone();
@@ -3702,7 +3705,7 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
             (
                 unused.clone(),
                 Some(format!(
-                    "{kept}but the server of the new description does not use all of that; a call goes on without it: "
+                    "{kept}but the server of the new description does not use all of that{stops}"
                 )),
             ),
         ] {
@@ -3748,7 +3751,7 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
                 None => assert!(code == 0 && sent[0].0.contains("k-1"), "{sent:?}"),
                 Some(_) => assert_eq!(code, 3, "{done:?}"),
             }
-            // The key is for the other server, whatever the call does.
+            // Nobody chose the other server, and its key is stored too.
             assert!(by_default.is_empty(), "{by_default:?}");
         }
     }

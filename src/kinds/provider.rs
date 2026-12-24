@@ -117,6 +117,7 @@ type ProtectChoice =
     fn(&ContextChallenge, &JsonValue, Option<&Rejected>) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
+type UnusedChoice = fn(&Binding, &JsonValue) -> Option<String>;
 type ProtectInput = fn(&Binding, Option<&JsonValue>);
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
@@ -434,6 +435,7 @@ pub struct Provider {
     protect_choice: Option<ProtectChoice>,
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
+    unused_choice: Option<UnusedChoice>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
@@ -577,6 +579,7 @@ impl Provider {
             login_choice: None,
             stored_entries: None,
             context_warnings: None,
+            unused_choice: None,
             context_summary_group: None,
             protect_input: None,
             elected_formats: None,
@@ -1226,6 +1229,17 @@ impl Provider {
     ) -> Vec<SourceNote> {
         self.context_warnings
             .map_or_else(Vec::new, |warnings| warnings(source, value))
+    }
+
+    pub(super) fn with_unused_choice(mut self, unused: UnusedChoice) -> Self {
+        self.unused_choice = Some(unused);
+        self
+    }
+
+    /// The choice in this context, in words, that changes nothing of the
+    /// binding's call, though a person made it.
+    pub fn unused_choice(&self, binding: &Binding, context: &JsonValue) -> Option<String> {
+        self.unused_choice?(binding, context)
     }
 
     pub fn input_credentials(&self) -> Option<ProtectInput> {

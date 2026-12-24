@@ -260,7 +260,8 @@ enum Filled {
     Asks,
     /// No server takes them.
     Refused,
-    /// The only server takes them, and the URL has no place for one.
+    /// The only server takes them, and its URL has no place for one. A kind would
+    /// go there all the same, and ob stops, as the choice has no effect.
     Unused,
 }
 fn filled(servers: &[ServerDescription], chosen: &[(String, String)]) -> Filled {
@@ -277,6 +278,16 @@ fn filled(servers: &[ServerDescription], chosen: &[(String, String)]) -> Filled 
         false if chosen.iter().all(is_used) => Filled::Goes,
         false => Filled::Unused,
     }
+}
+/// The server variables in `context` that a person chose and that change nothing
+/// of where this binding's call goes. Calls and reviews both ask [filled].
+pub(in crate::kinds::openapi_r3) fn unused_choice(
+    binding: &openbindings::Binding,
+    context: &openbindings::JsonValue,
+) -> Option<String> {
+    let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
+    let servers = super::bound_operation(binding)?.servers().ok()?;
+    (filled(&servers, &chosen) == Filled::Unused).then(|| said_variables(&chosen))
 }
 /// Whether the server takes this value. None where it has no such variable.
 fn takes(server: &ServerDescription, name: &str, value: &str) -> Option<bool> {
@@ -342,10 +353,7 @@ fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<N
     Some(NotOffered {
         said: format!("the kept choice is {}, {ends}", said_variables(&chosen)),
         before,
-        then: match found {
-            Filled::Unused => Then::Unused,
-            _ => Then::Stops,
-        },
+        then: Then::Stops,
     })
 }
 /// Some of these names, and how many more there are.

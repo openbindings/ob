@@ -892,7 +892,6 @@ fn unoffered(one: &Unoffered) -> String {
         Then::NoLogin => format!(
             "{said}; as long as nothing is stored for another login, a call goes on without one: {calls}"
         ),
-        Then::Unused => format!("{said}; a call goes on without it: {calls}"),
         Then::Stays => format!("{said}; a call still goes to the one you gave: {calls}"),
     }
 }
@@ -1279,7 +1278,6 @@ mod tests {
                 "as long as nothing is stored for another login, a call goes on without one",
             ),
             (Then::Stays, "a call still goes to the one you gave"),
-            (Then::Unused, "a call goes on without it"),
         ] {
             found.unoffered = vec![one(then, true)];
             assert_eq!(sign_in(&found)[1], format!("{said}; {end}: {calls}"));

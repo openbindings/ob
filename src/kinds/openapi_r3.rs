@@ -588,6 +588,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             )
             .with_protected_choice(explanation::protect_security)
             .with_context_warnings(context_warnings)
+            .with_unused_choice(description::unused_choice)
             .with_target_input(Rc::new(move |_, data| {
                 data.get("input").is_none().then(|| Takes {
                     types: vec!["object".into()],

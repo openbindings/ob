@@ -146,8 +146,6 @@ pub enum Then {
     NoLogin,
     /// It goes where the person said, whatever the description offers.
     Stays,
-    /// It goes where the description says, and the choice changes nothing.
-    Unused,
 }
 
 /// A family can share one reader across its editions. The caller reads the
