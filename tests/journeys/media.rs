@@ -532,7 +532,12 @@ fn a_call_beside_a_reference_first_says_what_it_leaves_out() {
     ]);
     let preflight = call(&j, "list", &["--preflight"], 0);
     preflight.says(&[said]);
-    host.expect(Wire::new("GET", "/kilns", JSON), json_reply(&json!([])));
+    // A redirect sends a second request, which says nothing new.
+    host.expect(
+        Wire::new("GET", "/kilns", JSON),
+        Reply::new(307, "").field("Location", "/moved"),
+    );
+    host.expect(Wire::new("GET", "/moved", JSON), json_reply(&json!([])));
     let called = call(&j, "list", &[], 0);
     assert_eq!(called.err.matches(said).count(), 1, "{}", called.err);
     let other = call(&j, "plain", &["--preflight"], 0);
