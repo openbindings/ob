@@ -2,7 +2,6 @@
 //! tool is a script that records each start beside itself.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -252,7 +251,7 @@ fn calls_in_a_circle_come_to_an_end() {
 }
 
 /// A registered copy is asked about as its original is, whatever its name and
-/// path, and one that a call registered is asked about too.
+/// path.
 #[test]
 fn a_saved_obi_keeps_whether_ob_asks() {
     let desk = Desk::new();
@@ -260,11 +259,7 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     let args = ["runtime", "register", "fetched", &url, "--at", "fetched"];
     let registered = desk.run(&args);
     assert_eq!(registered.code, Some(0), "{registered:?}");
-    for (name, from) in [
-        ("again", "app:fetched"),
-        ("mine", "notes.obi.json"),
-        ("called", "notes.obi.json"),
-    ] {
+    for (name, from) in [("again", "app:fetched"), ("mine", "notes.obi.json")] {
         let done = desk.run(&["runtime", "register", name, from]);
         assert_eq!(done.code, Some(0), "{done:?}");
     }
@@ -274,24 +269,11 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     );
     let done = desk.run(&["runtime", "register", "moved", &moved]);
     assert_eq!(done.code, Some(0), "{done:?}");
-    let record = desk.read("config/applications/called.obi");
-    let (facts, document) = record.split_once('\n').unwrap();
-    let mut facts: Value = serde_json::from_str(facts).unwrap();
-    facts["origin"] = json!({"type": "supplied"});
-    // Its check has to fit, as if ob had written the record.
-    facts.as_object_mut().unwrap().remove("check");
-    let line = facts.to_string();
-    let check = format!("{:x}", Sha256::digest(&line));
-    desk.write(
-        "config/applications/called.obi",
-        &format!("{{\"check\":\"sha256:{check}\",{}\n{document}", &line[1..]),
-    );
     let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
     for (name, about) in [
         ("fetched", format!("app:fetched from {url}")),
         ("again", format!("app:again from {url}")),
         ("moved", format!("app:moved from {moved}, served by {url},")),
-        ("called", "app:called, which a call registered,".to_owned()),
     ] {
         let app = format!("app:{name}");
         let call = ["invoke", &app, "addNote", "--input", NOTE];

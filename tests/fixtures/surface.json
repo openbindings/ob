@@ -1453,7 +1453,7 @@
           "summary": "Remove an application and what is stored for it",
           "description": "Remove an application: ob's copy of its document, its commands, and the\ncontext stored for app:<name>, sign-ins included. The file or page it\ncame from stays as it is. A name that no application has is already\nabsent: ob says so and exits 0, so a script can run twice.",
           "examples": "  # Remove one application\n  ob runtime remove tasks",
-          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, or something could not be removed\n  See 'ob help exit-codes'.",
+          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, or something could not be read or removed\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
@@ -1543,9 +1543,9 @@
           "id": "runtime-restore",
           "usage": "ob runtime restore [options] <name>",
           "summary": "Bring back an application that comes with ob",
-          "description": "Register an application that comes inside ob, as it came, with the\ncommands it starts with. It needs no network and works when ob's record of\nthe application, or of any other, is damaged. It is an application like\nany other: that it comes with ob gives it no permission. ob comes with\none, as an example: documents, below ob docs.\n\nWhat is stored for the application stays, and so do other commands you\ngave it. Where ob cannot read its record at all, it keeps the damaged file\nbeside the new one. If the saved document is whole and this ob comes with\nanother version, ob says what differs and replaces it only after a yes.\n\nEvery other application stays as it is. If one of them has the name or a\ncommand that this one starts with, ob refuses and changes nothing. --at\ngives this one a command at another path.",
+          "description": "Register an application that comes inside ob, as it came, with the\ncommands it starts with. It needs no network and works when ob's record of\nthe application, or of any other, is damaged. It is an application like\nany other: that it comes with ob gives it no permission. ob comes with\none, as an example: documents, below ob docs.\n\nWhat is stored for the application stays, and so do other commands you\ngave it. Where its record or its document is damaged, ob keeps that file\nbeside the new one. If the saved document is whole and this ob comes with\nanother version, ob says what differs and replaces it only after a yes.\n\nEvery other application stays as it is. If one of them has the name or a\ncommand that this one starts with, ob refuses and changes nothing. --at\ngives this one a command at another path.",
           "examples": "  # Add it, or bring it back\n  ob runtime restore documents\n\n  # With its operations below ob papers\n  ob runtime restore documents --at papers",
-          "exitStatus": "  0    restored\n  2    bad arguments, no such application comes with ob, or ob cannot use\n       its directory of applications\n  3    refused, nothing changed: its name or a command it starts with\n       belongs to another application, or the saved document is whole and\n       another version (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
+          "exitStatus": "  0    restored\n  2    bad arguments, no such application comes with ob, or ob cannot open\n       or read a file it needs, and then nothing is changed\n  3    refused, nothing changed: its name or a command it starts with\n       belongs to another application, or the saved document is whole and\n       another version (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",

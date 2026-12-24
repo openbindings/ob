@@ -104,14 +104,6 @@ impl Origin {
     pub fn fetched(&self) -> bool {
         matches!(self, Self::Url { .. })
     }
-    /// Whether the runtime asks before it starts a program that the document
-    /// names, since nobody here chose the document by its content.
-    pub fn asks_first(&self) -> bool {
-        match self {
-            Self::Url { .. } => true,
-            Self::File { .. } | Self::Bundled { .. } | Self::Piped => false,
-        }
-    }
 }
 
 /// The fingerprint of a document's exact bytes.
@@ -172,6 +164,6 @@ mod tests {
         assert!(!Origin::File { location }.fetched());
         let url = r#"{"type":"url","location":"x"}"#;
         assert!(serde_json::from_str::<Origin>(url).unwrap().fetched());
-        assert!(!Origin::Piped.fetched() && !Origin::Piped.asks_first());
+        assert!(!Origin::Piped.fetched());
     }
 }

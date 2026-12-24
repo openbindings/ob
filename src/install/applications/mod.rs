@@ -62,7 +62,8 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
     let Some(origin) = origin else {
         return obi::read_only(argument).then_some(asked);
     };
-    origin.asks_first().then(|| match origin {
+    match origin {
+        // Nobody here chose the document by its content.
         Origin::Url {
             location,
             served_by,
@@ -72,13 +73,13 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
                 true => asked,
                 false => format!("{asked} from {}", text::visible(location)),
             };
-            match served_by {
+            Some(match served_by {
                 Some(served_by) => format!("{from}, served by {},", text::visible(served_by)),
                 None => from,
-            }
+            })
         }
-        _ => format!("{asked}, which a call registered,"),
-    })
+        Origin::File { .. } | Origin::Bundled { .. } | Origin::Piped => None,
+    }
 }
 
 /// The context store's key for an `app:` argument.
@@ -283,7 +284,10 @@ mod tests {
                 .loaded(argument)
                 .unwrap_or_else(|_| panic!("{argument}"));
             assert!(loaded.origin.is_none());
-            let asked = origin(argument, &loaded).map_or(true, |origin| origin.asks_first());
+            // Or it is refused, and never becomes a registration.
+            let asked = origin(argument, &loaded).map_or(true, |origin| {
+                asked_about(argument, Some(&origin)).is_some()
+            });
             assert_eq!(asked, asks, "{argument}");
         }
     }
