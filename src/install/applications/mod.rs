@@ -166,6 +166,14 @@ pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
 }
 
+/// Whether a context store key is that of an application ob does not find, as
+/// one is whose record was damaged or deleted.
+fn lost(key: &str) -> bool {
+    key.strip_prefix(PREFIX)
+        .is_some_and(|rest| rest.starts_with(ID))
+        && !matches!(held(key), Ok(Some(_)))
+}
+
 /// The application with the ID in a context store key. A registration ob
 /// cannot read, when none of the others has it, is the failure.
 fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {

@@ -1657,6 +1657,7 @@ fn an_application_that_comes_with_ob_is_an_ordinary_one() {
     );
     let restored = work.run(&RESTORE, 0);
     assert_eq!(restored.out, "app:documents\n");
+    assert!(!restored.err.contains("sign-in"), "{restored:?}");
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
         shown["application"]["origin"],
@@ -1830,9 +1831,19 @@ fn a_restore_without_the_id_takes_no_sign_in() {
         "{restored:?}"
     );
     assert_eq!(fs::read(&aside).unwrap(), b"damaged");
+    let again = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents\nhint: ob context set app:documents <source> - stores one\n";
+    assert!(restored.err.contains(again), "{restored:?}");
     let now = id(&work, "documents");
     assert_ne!(now, was);
     assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    // With the file deleted as well, and not where nothing is lost.
+    fs::remove_file(work.record("documents")).unwrap();
+    let restored = work.run(&RESTORE, 0);
+    assert!(restored.err.contains(again), "{restored:?}");
+    assert!(!restored.err.contains("damaged"), "{restored:?}");
+    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    let restored = work.run(&RESTORE, 0);
+    assert!(!restored.err.contains("sign-in"), "{restored:?}");
     // A second one stands beside the first.
     fs::write(work.record("documents"), &whole[..40]).unwrap();
     work.run(&RESTORE, 0);

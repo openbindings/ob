@@ -567,14 +567,10 @@ pub(super) fn restored(
     if damaged {
         let aside = store.set_aside(name)?;
         let mut said = format!("kept the damaged file as {}", folder::shown(&aside));
-        let mut hints = vec![];
         if lost {
             said.push_str(". Other commands it gave the application are not restored");
-            hints.push(
-                "ob context list shows what is stored, also for a registration that is gone".into(),
-            );
         }
-        warnings.push(Warning::new(said).hints(hints));
+        warnings.push(Warning::new(said));
     }
     exposures.extend(kept);
     let now = utc(SystemTime::now());
@@ -583,6 +579,20 @@ pub(super) fn restored(
         exposures,
     };
     store.save(&facts, &document.as_bytes())?;
+    // The ID said whose a stored sign-in is. Without it nobody can tell, so
+    // none is used, also where the file was deleted.
+    if !same && crate::service::store::may_hold_for(super::lost) {
+        let application = argument(name);
+        warnings.push(
+            Warning::new(format!(
+                "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of {application}"
+            ))
+            .hints(vec![
+                format!("ob context set {application} <source> - stores one"),
+                "ob context list shows what is stored, also for a registration that is gone".into(),
+            ]),
+        );
+    }
     Ok(Restored::Done(Box::new(Back {
         facts,
         same,
