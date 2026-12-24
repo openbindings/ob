@@ -15,7 +15,7 @@
 //! outright, the program goes on.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
-use std::{io, path::Path, process::ExitStatus, time::Duration};
+use std::{io, ops::ControlFlow, path::Path, process::ExitStatus, time::Duration};
 
 mod find;
 pub use find::{NotFound, find};
@@ -44,7 +44,8 @@ pub struct Program<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The most bytes of standard output. One more ends the call.
+    /// The most bytes of standard output that [run] keeps. One more ends the
+    /// call. [stream] keeps none, so this does not hold there.
     pub stdout: usize,
     /// How many bytes of the end of standard error are kept.
     pub stderr: usize,
@@ -72,7 +73,7 @@ impl Default for Limits {
 #[derive(Debug)]
 pub struct Ended {
     pub status: ExitStatus,
-    /// All of its standard output.
+    /// All of its standard output, or nothing if it was handed on by [stream].
     pub stdout: Vec<u8>,
     pub stderr: Tail,
 }
@@ -114,6 +115,8 @@ pub enum NotStarted {
 pub enum Cause {
     /// Its standard output passed [`Limits::stdout`].
     TooMuchOutput,
+    /// Whoever [stream] handed its standard output to wanted no more of it.
+    Unwanted,
     /// It ended, but something it started still held its standard output, so
     /// the output had no end.
     OutputHeld(ExitStatus),
@@ -132,6 +135,24 @@ pub async fn run(program: &Program<'_>, limits: &Limits) -> Result<Ended, Failur
     #[cfg(not(unix))]
     {
         let _ = (program, limits);
+        Err(Failure::NotStarted(NotStarted::Unsupported))
+    }
+}
+
+/// Run `program` as [run] does, and give `take` its standard output as it comes,
+/// in pieces that end anywhere. While `take` has a piece, nothing more is read,
+/// so a program that writes faster waits, and nothing is kept for it here. A
+/// break stops the program.
+pub async fn stream(
+    program: &Program<'_>,
+    limits: &Limits,
+    take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+) -> Result<Ended, Failure> {
+    #[cfg(unix)]
+    return unix::stream(program, limits, take).await;
+    #[cfg(not(unix))]
+    {
+        let _ = (program, limits, take);
         Err(Failure::NotStarted(NotStarted::Unsupported))
     }
 }

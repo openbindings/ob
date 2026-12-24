@@ -9,6 +9,8 @@ use openbindings::JsonValue;
 pub enum Framing {
     Text,
     Json,
+    /// JSON Lines, for output only.
+    Jsonl,
 }
 
 #[derive(Debug)]
@@ -195,9 +197,9 @@ impl<'a> Command<'a> {
         }
         Ok(Reading {
             framing: match output.framing {
+                ob_usage_reader::Framing::Text => Framing::Text,
                 ob_usage_reader::Framing::Json => Framing::Json,
-                // The reader refuses to read JSON Lines.
-                _ => Framing::Text,
+                ob_usage_reader::Framing::Jsonl => Framing::Jsonl,
             },
             asks,
         })

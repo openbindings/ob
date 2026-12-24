@@ -5,9 +5,9 @@ use crate::{
     output::{Tense, Warning},
     run, service, text,
 };
-use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start};
+use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
 use openbindings::{JsonRef, JsonValue};
-use std::{cell::Cell, collections::BTreeMap, env, io, path::PathBuf};
+use std::{cell::Cell, collections::BTreeMap, env, io, ops::ControlFlow, path::PathBuf};
 
 pub(crate) struct Local;
 
@@ -102,6 +102,30 @@ impl Deliver for Local {
         } else {
             memory.program.deliver(run, limits).await
         };
+        if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
+            take_back();
+        }
+        ended
+    }
+}
+
+impl Stream for Local {
+    async fn stream(
+        &self,
+        run: Run,
+        limits: &Limits,
+        take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Outcome, NotStarted> {
+        // Only a process can be read while it runs, also where the tool is this ob.
+        let (run, _) = settle(run);
+        service::runs_inside(false);
+        let starting = Cell::new(None);
+        let delivery = delivery(async |start: &Start<'_>| {
+            service::allow_program(start).await?;
+            starting.set(Some(kinds::program_starting()));
+            Ok(())
+        });
+        let ended = delivery.stream(run, limits, take).await;
         if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
             take_back();
         }

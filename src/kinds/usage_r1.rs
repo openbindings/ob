@@ -5,8 +5,8 @@ use super::{
     BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable,
     declared::Declared,
 };
-use ob_tool::{Deliver, Limits, NotStarted, Run, Tail};
-use ob_usage::{Class, Cli, Failure, KIND, Refusal};
+use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
+use ob_usage::{Class, Cli, Failure, Framing, KIND, Refusal};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
@@ -23,6 +23,7 @@ use std::{
     collections::HashMap,
     future::{Future, Ready, ready},
     io,
+    ops::ControlFlow::{Break, Continue},
     path::PathBuf,
     pin::Pin,
     rc::Rc,
@@ -33,7 +34,7 @@ const SUMMARY: &str = "A command-line tool that a Usage 7.7 file describes.";
 const INVOKES: &str = "Runs the program that the source's Usage file names, once, on this computer. The program can do whatever the person running ob can do.";
 
 /// How the host runs the tools that calls name.
-pub trait Programs: Deliver {
+pub trait Programs: Deliver + Stream {
     /// The file that a run would start and the folder it would run in, without
     /// starting or asking anything.
     fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted>;
@@ -95,7 +96,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         }))
         .marked_local_preflight()
         .marked_own_errors()
-        .marked_one_value()
+        .marked_one_input()
         .marked_preview();
     registry.register(provider);
 }
@@ -217,6 +218,12 @@ impl<P: Programs> Usage<P> {
             return Err(refused(ob_usage::second_input()).into());
         }
         let run = self.run(&request, input.as_ref()).map_err(refused)?;
+        let by_line = self.with_binding(&request.interface, &request.binding, |usage| {
+            Ok(usage.framing() == Framing::Jsonl)
+        });
+        if by_line.map_err(refused)? {
+            return self.call_by_line(&request, run, io).await;
+        }
         let named = run.clone();
         let limits = Limits::default();
         let outcome = self.programs.deliver(run, &limits).await;
@@ -230,6 +237,64 @@ impl<P: Programs> Usage<P> {
             Err(failure) => Err(failed(failure, &named.tool.name, &outcome.messages).into()),
         }
     }
+
+    /// A call whose tool gives one output value on each line. Each is on its way
+    /// before the next line is looked at, so the tool waits for a slow caller.
+    async fn call_by_line(
+        &self,
+        request: &BindingRequest,
+        run: Run,
+        io: &mut ProviderIo,
+    ) -> Result<(), Told> {
+        let binding = request.interface.binding(&request.binding);
+        let binding = binding.expect("the call has looked for it");
+        let cli = self.cli(binding.source().value().get("data"));
+        let cli = cli.map_err(refused)?;
+        let usage = ob_usage::Binding::new(&cli, binding.value().get("data"));
+        let usage = usage.map_err(refused)?;
+        let lines = usage.lines(openbindings::JsonLimits::default());
+        let mut lines = lines.expect("the call has looked at the framing");
+        let named = run.clone();
+        let mut stopped = None;
+        let limits = Limits::default();
+        let outcome = self.programs.stream(run, &limits, async |mut piece| {
+            while !piece.is_empty() {
+                let sent = match lines.next(&mut piece) {
+                    Ok(Some(value)) => io.send(value).await.map_err(Stopped::Gone),
+                    // Nothing waits here, and a deadline or a signal must still
+                    // get its turn before the next of thousands of lines.
+                    Ok(None) => {
+                        tokio::task::yield_now().await;
+                        Ok(())
+                    }
+                    Err(failure) => Err(Stopped::Unread(failure)),
+                };
+                if let Err(why) = sent {
+                    stopped = Some(why);
+                    return Break(());
+                }
+            }
+            Continue(())
+        });
+        let outcome = outcome.await.map_err(|why| not_started(&named, why))?;
+        let last = match stopped {
+            Some(Stopped::Gone(error)) => return Err(error.into()),
+            Some(Stopped::Unread(failure)) => Err(failure),
+            None => lines.end(&outcome),
+        };
+        match last {
+            Ok(Some(value)) => io.send(value).await.map_err(Told::from),
+            Ok(None) => Ok(()),
+            Err(failure) => Err(failed(failure, &named.tool.name, &outcome.messages).into()),
+        }
+    }
+}
+
+/// Why a tool was stopped before all of its lines were used.
+enum Stopped {
+    /// Nothing takes another value.
+    Gone(InvocationError),
+    Unread(Failure),
 }
 
 fn context(context: &Context) -> JsonRef<'_> {
@@ -453,7 +518,7 @@ fn binding_data() -> serde_json::Value {
         ]
     });
     let slots = |what: &str| json!({"type": "object", "description": what, "additionalProperties": {"$ref": "#/$defs/slot"}});
-    let framing = |what: &str| json!({"enum": ["text", "json"], "description": what});
+    let framing = |of: &[&str], what: &str| json!({"enum": of, "description": what});
     let expression = |what: &str| json!({"type": "string", "description": what});
     json!({
         "type": "object",
@@ -466,8 +531,8 @@ fn binding_data() -> serde_json::Value {
                 "type": "string",
                 "description": "One of the outputs that the file declares for the command."
             },
-            "stdinFraming": framing("How a value becomes standard input. The usual is text."),
-            "stdoutFraming": framing("How standard output is read when the file declares no outputs. The usual is text."),
+            "stdinFraming": framing(&["text", "json"], "How a value becomes standard input. The usual is text."),
+            "stdoutFraming": framing(&["text", "json", "jsonl"], "How standard output is read when the file declares no outputs. The usual is text. With jsonl, each line is a JSON value and gives an output of its own while the tool runs."),
             "input": {
                 "description": "How the operation's input becomes the tool's flags, arguments and standard input. Without it, the input has these three as its members.",
                 "oneOf": [
@@ -483,12 +548,12 @@ fn binding_data() -> serde_json::Value {
                     expression("A JSONata expression from the operation's input to an object with flags, args and stdin.")
                 ]
             },
-            "output": expression("A JSONata expression from what the tool wrote to the operation's output. The variable status holds the exit status."),
+            "output": expression("A JSONata expression from what the tool wrote to the operation's output. The variable status holds the exit status. For JSON Lines it runs for each line, on the value of that line, and there is no status yet."),
             "failure": {
                 "description": "Which exit statuses other than 0 still give an output.",
                 "oneOf": [
                     {"type": "array", "items": {"type": "integer", "minimum": 1}},
-                    expression("A JSONata expression that gives the output, or nothing if the call failed. The variable status holds the exit status.")
+                    expression("A JSONata expression that gives the output, or nothing if the call failed. The variable status holds the exit status. Not for JSON Lines.")
                 ]
             }
         },

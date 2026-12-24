@@ -62,6 +62,10 @@ cmd "find" help="Find notes by a word of the title" {
   exit_code 1 "no title has the word"
   exit_code 3 "the notebook is damaged"
 }
+cmd "export" help="Print every note, one line of JSON for each" {
+  output "lines" framing="jsonl" default=#true
+  exit_code 3 "the notebook is damaged"
+}
 ```
 
 `bin` is the program that `ob` looks for in the folders of `PATH`. `var=#true`
@@ -141,14 +145,52 @@ member of the operation's input.
 
 ### From the program to the output
 
-Standard output becomes one value.
+Standard output becomes one value, or [one for each
+line](#one-output-for-each-line) of JSON Lines.
 
 | You want | In the binding |
 | --- | --- |
 | The text as it is | Nothing |
 | JSON, where the Usage file declares an output for it | `"format": "json"`, with that output's name. `ob` adds the option that selects it |
 | JSON, where the file declares no outputs | `"stdoutFraming": "json"` |
+| An output for each line of JSON Lines | Nothing, where the Usage file declares the output with `framing="jsonl"`. Where it declares no outputs, `"stdoutFraming": "jsonl"` |
 | Something made from either | `output`, a JSONata expression. `$` is what the program wrote |
+
+### One output for each line
+
+Some programs print JSON Lines: one JSON value on each line. The Usage file
+says so with `framing="jsonl"`, as for `export` above. The binding needs no more
+than the command:
+
+```json
+"listNotes.cli": {
+  "operation": "listNotes",
+  "source": "cli",
+  "data": { "command": "export" }
+}
+```
+
+```console
+$ ob invoke notes.obi.json addNote --input '{"title":"Oil the hinge","tags":["home"]}'
+using binding addNote.cli
+"note 2"
+$ ob invoke notes.obi.json listNotes
+using binding listNotes.cli
+{"title":"Fix the gate","tags":["home","garden"],"body":"The latch sticks."}
+{"title":"Oil the hinge","tags":["home"],"body":""}
+```
+
+Each line is an output of its own, and the caller has it while the program still
+runs. So this also suits a program that goes on, such as one that follows a log.
+Many programs hold back what they write to anything but a terminal: have yours
+flush each line, as `notes` does.
+
+An `output` expression runs for each line, and `$` is that line's value. A line
+for which it gives nothing has no output, so
+`"output": "'garden' in tags ? $"` lists only the notes with that label.
+
+If the program fails in the end, so does the call. The outputs it has given
+stand.
 
 ### Exit statuses
 
@@ -194,7 +236,8 @@ $ rm notes.json
 
 `output` does not apply to a status in that list. Where such a status needs an
 output of its own, make `failure` a JSONata expression. It gives the output, or
-nothing if the call failed, and `$status` holds the status.
+nothing if the call failed, and `$status` holds the status. JSON Lines take only
+the list.
 
 ## Check it
 

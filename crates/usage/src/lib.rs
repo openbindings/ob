@@ -1,6 +1,6 @@
 //! The rules of the kind `local.usage-7.7.r1`: from the data of a source and a
 //! binding and one input value to one [`ob_tool::Run`], and from its outcome to
-//! an output value.
+//! an output value, or from its output to one value for each line.
 //!
 //! This crate finds no tool, starts nothing and asks nobody. That belongs to
 //! whoever delivers the run. Numbers in the comments, such as 4.5, are those of
@@ -11,11 +11,13 @@ mod answer;
 mod command;
 mod context;
 mod data;
+mod lines;
 mod value;
 mod words;
 
 pub use answer::{Failure, NO_STATUS, OUTPUT, STATUS};
 pub use command::Framing;
+pub use lines::Lines;
 pub use ob_usage_reader::{Cli, read};
 
 use command::{Command, Reading};
@@ -96,6 +98,7 @@ impl<'a> Binding<'a> {
         let data = Data::read(data)?;
         let command = Command::find(cli, data.command.as_deref())?;
         let reading = command.reading(&data)?;
+        data.check_reading(&reading)?;
         data.check_places(&command)?;
         Ok(Self {
             command,

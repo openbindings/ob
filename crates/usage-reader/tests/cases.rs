@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// Cases with a refusal of the file or the binding that whoever builds the words decides, with
 /// the facts that the reader gives.
-const DECIDED_LATER: [&str; 31] = [
+const DECIDED_LATER: [&str; 33] = [
     // The source's data, before there is a file.
     "file-absent",
     "file-location",
@@ -27,6 +27,9 @@ const DECIDED_LATER: [&str; 31] = [
     "member-stdoutFraming-wrong",
     "member-unknown",
     "output-map",
+    // The reader gives an output in JSON Lines like any other.
+    "output-jsonl",
+    "output-jsonl-usual",
     "stdin-star",
     // The names in a map.
     "map-unknown-argument",
@@ -160,7 +163,7 @@ fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
             }
         }
     }
-    assert_eq!(cases.len(), 315);
+    assert_eq!(cases.len(), 318);
     let mut expected = DECIDED_LATER.to_vec();
     expected.sort_unstable();
     later.sort_unstable();

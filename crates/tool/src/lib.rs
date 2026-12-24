@@ -27,8 +27,11 @@
 //!
 //! `tests/promises` holds these as tests for any delivery.
 //!
+//! [`Stream`] is for a caller that uses the output while the tool still writes
+//! it. The promises hold there too, but for the limit on the output.
+//!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
 mod memory;
 mod process;
@@ -62,7 +65,7 @@ pub struct Tool {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The most bytes of output that a delivery takes.
+    /// The most bytes of output that [`Deliver::deliver`] takes.
     pub output: usize,
     /// How many bytes of the end of the messages it keeps.
     pub messages: usize,
@@ -81,6 +84,7 @@ impl Default for Limits {
 pub struct Outcome {
     pub status: Status,
     /// Everything the tool wrote to standard output, or why this is not known.
+    /// It is empty where [`Stream::stream`] handed on all of it.
     pub output: Result<Vec<u8>, NotWhole>,
     pub messages: Tail,
 }
@@ -128,5 +132,19 @@ pub trait Deliver {
         &self,
         run: Run,
         limits: &Limits,
+    ) -> impl Future<Output = Result<Outcome, NotStarted>>;
+}
+
+/// A delivery that can hand on the output while the tool runs.
+pub trait Stream {
+    /// Give `run` to its tool as [`Deliver::deliver`] does, and give `take` the
+    /// output as it comes, in pieces that end anywhere. The tool waits while
+    /// `take` is busy, so the delivery keeps no output for it. A break stops
+    /// the run as far as possible.
+    fn stream(
+        &self,
+        run: Run,
+        limits: &Limits,
+        take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
     ) -> impl Future<Output = Result<Outcome, NotStarted>>;
 }

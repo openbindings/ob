@@ -14,3 +14,7 @@ cmd "find" help="Find notes by a word of the title" {
   exit_code 1 "no title has the word"
   exit_code 3 "the notebook is damaged"
 }
+cmd "export" help="Print every note, one line of JSON for each" {
+  output "lines" framing="jsonl" default=#true
+  exit_code 3 "the notebook is damaged"
+}

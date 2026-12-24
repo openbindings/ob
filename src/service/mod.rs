@@ -9,6 +9,8 @@ mod input;
 mod invoke;
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
+#[cfg(all(unix, test))]
+pub(crate) use invoke::still_inside_after;
 pub(crate) use invoke::{
     ContextNeed, allow_program, answered_by_deadline, confirm_call, has_deadline,
     invocation_checkpoint, itself, refresh_preflight, runs_inside,

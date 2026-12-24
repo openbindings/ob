@@ -915,6 +915,16 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
         .unwrap_or(Ok(None))
 }
 
+/// Whether ob still says that the program runs inside itself after `work`, in a
+/// call that said so before.
+#[cfg(all(unix, test))]
+pub(crate) async fn still_inside_after(work: impl Future<Output = ()>) -> bool {
+    let deadline = Rc::new(Deadline::new(None));
+    deadline.inside.set(true);
+    INVOKE_DEADLINE.scope(deadline.clone(), work).await;
+    deadline.inside.get()
+}
+
 #[cfg(test)]
 pub(crate) fn expire_invocation() {
     INVOKE_DEADLINE.with(|deadline| {

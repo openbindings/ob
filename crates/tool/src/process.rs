@@ -1,10 +1,11 @@
-use crate::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Tail};
-use ob_runner::{Cause, Failure, NotFound, Program};
+use crate::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Stream, Tail};
+use ob_runner::{Cause, Ended, Failure, NotFound, Program};
 use std::{
     cell::Cell,
     env,
     ffi::OsString,
     io,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitStatus,
 };
@@ -58,6 +59,35 @@ pub(crate) fn depth(name: &str) -> Result<usize, NotStarted> {
 
 impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
+        let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
+            ob_runner::run(program, limits).await
+        };
+        self.start(run, limits, start).await
+    }
+}
+
+impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Stream for Process<A> {
+    async fn stream(
+        &self,
+        run: Run,
+        limits: &Limits,
+        take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Outcome, NotStarted> {
+        let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
+            ob_runner::stream(program, limits, take).await
+        };
+        self.start(run, limits, start).await
+    }
+}
+
+impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
+    /// Settle and ask everything, and only then start the program.
+    async fn start(
+        &self,
+        run: Run,
+        limits: &Limits,
+        start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
+    ) -> Result<Outcome, NotStarted> {
         let depth = depth(&run.tool.name)?.to_string();
         let (file, folder) = self.settle(&run).await?;
         let program = Program {
@@ -73,7 +103,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
             stderr: limits.messages,
             ..Default::default()
         };
-        match ob_runner::run(&program, &limits).await {
+        match start_program(&program, &limits).await {
             Ok(ended) => Ok(Outcome {
                 status: status(ended.status),
                 output: Ok(ended.stdout),
@@ -87,6 +117,13 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
                     Cause::TooMuchOutput => (
                         Status::Unknown("was stopped because it wrote too much output".into()),
                         NotWhole::TooLong,
+                    ),
+                    // Whoever took the output knows why.
+                    Cause::Unwanted => (
+                        Status::Unknown(
+                            "was stopped because no more of its output was wanted".into(),
+                        ),
+                        NotWhole::Open,
                     ),
                     Cause::OutputHeld(ended) => (status(ended), NotWhole::Open),
                     Cause::Lost(error) => (
@@ -104,9 +141,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Deliver for Process<A> {
             }
         }
     }
-}
 
-impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
     /// Everything before the start: finds the program and asks whether it may
     /// run.
     pub(crate) async fn settle(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {

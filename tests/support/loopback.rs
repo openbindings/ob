@@ -101,6 +101,7 @@ cmd "validate" {
   select "--format"
 }
 cmd "show" {
+  flag "-F --format <format>"
   arg "<obi>"
 }
 cmd "runtime" {
@@ -117,7 +118,7 @@ fn obi() -> Value {
     let binding = |operation: &str, data: Value| json!({"operation": operation, "source": "runtime", "data": data});
     json!({
         "openbindings": "0.2.0",
-        "operations": {"check": {}, "strict": {}, "public": {}, "files": {}, "show": {}},
+        "operations": {"check": {}, "strict": {}, "public": {}, "files": {}, "show": {}, "lines": {}},
         "sources": {"runtime": {"kind": "local.usage-7.7.r1", "data": {"document": USAGE}}},
         "bindings": {
             "check.run": binding("check", json!({
@@ -145,6 +146,12 @@ fn obi() -> Value {
             })),
             "show.run": binding("show", json!({
                 "command": "show", "input": {"args": {"obi": "file"}},
+            })),
+            // One line of JSON, read as JSON Lines.
+            "lines.run": binding("lines", json!({
+                "command": "show",
+                "stdoutFraming": "jsonl",
+                "input": {"flags": {"format": {"const": "json"}}, "args": {"obi": "file"}},
             })),
         }
     })
@@ -394,6 +401,72 @@ fn ob_asks_about_a_run_in_memory_as_about_a_process() {
     let allowed = desk.same(&url, &[&check[..], &["--yes"]].concat(), 1);
     assert_eq!(allowed.code, Some(0), "{allowed:?}");
     assert!(allowed.err.contains(&shows), "{allowed:?}");
+}
+
+/// A tool whose output is read line by line always is a process. It is the
+/// registered ob all the same, for the run, the question and the preflight.
+#[test]
+fn a_tool_that_is_read_by_line_is_this_ob_too() {
+    let mut desk = Desk::new();
+    desk.script("newer/ob", r#"echo '{"newer":true}'"#);
+    desk.path = format!("{}:/bin:/usr/bin", desk.at("newer").display()).into();
+    let lines = ["lines", "--input", r#"{"file":"good.json"}"#];
+    let ended = desk.call(By::Nothing, RUNTIME, &lines);
+    assert_eq!((ended.code, &*ended.out), (Some(0), "{\"newer\":true}\n"));
+
+    let own = desk.at("own/ob").display().to_string();
+    let url = serve(obi().to_string());
+    let shows = format!("{url} runs a program on this computer:\n  {own} show");
+    for by in [By::Process, By::Memory] {
+        let ended = desk.call(by, RUNTIME, &lines);
+        assert_eq!((ended.code, &*ended.out), (Some(0), &*format!("{GOOD}\n")));
+        assert_eq!(ended.by(), ["process"], "{ended:?}");
+        assert_eq!(ended.starts, ["own/ob"]);
+
+        let ended = desk.call(by, RUNTIME, &[&lines[..], &["--preflight"]].concat());
+        let shown: Value = serde_json::from_str(&ended.out).unwrap();
+        assert_eq!(shown["run"]["file"], json!(own));
+        assert_eq!(ended.starts, [""; 0]);
+
+        let refused = desk.call(by, &url, &lines);
+        assert_eq!(refused.code, Some(3), "{refused:?}");
+        assert_eq!(refused.err.matches(&shows).count(), 1, "{refused:?}");
+        assert_eq!(refused.starts, [""; 0]);
+        let allowed = [&lines[..], &["--yes"]].concat();
+        let allowed = desk.call(by, &url, &allowed);
+        assert_eq!(allowed.code, Some(0), "{allowed:?}");
+        assert_eq!(allowed.err.matches(&shows).count(), 1, "{allowed:?}");
+        assert_eq!(allowed.starts, ["own/ob"]);
+    }
+}
+
+/// An earlier attempt of the call may have run in memory. What ob says of a
+/// stop is about this one, which has a program to stop.
+#[tokio::test]
+async fn a_tool_that_is_read_by_line_does_not_run_inside_ob() {
+    use ob_tool::{NotStarted, Stream};
+    let run = ob_tool::Run {
+        tool: ob_tool::Tool {
+            name: "ob".into(),
+            program: Some("/usr/bin/true".into()),
+        },
+        words: vec![],
+        input: None,
+        folder: None,
+        environment: None,
+    };
+    let limits = ob_tool::Limits::default();
+    let mut ended = None;
+    let inside = crate::service::still_inside_after(async {
+        let stream = crate::programs::Local.stream(run, &limits, async |_| panic!("it ran"));
+        ended = Some(stream.await);
+    });
+    assert!(!inside.await);
+    // Nobody was there to allow it.
+    assert!(
+        matches!(ended, Some(Err(NotStarted::Refused(_)))),
+        "{ended:?}"
+    );
 }
 
 /// Nothing of the call but what the binding says reaches the tool.
