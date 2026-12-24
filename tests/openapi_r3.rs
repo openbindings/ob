@@ -5597,11 +5597,15 @@ fn a_refresh_that_leaves_an_optional_automatic_patch_format_open_names_the_bindi
 }
 
 /// The same under another method, where a refresh declares a second type
-/// beside a patch document type.
+/// beside a patch document type. A QUERY requires its body.
 #[test]
 fn a_refresh_that_leaves_another_methods_format_open_names_the_binding() {
     for (_, version) in patch_editions() {
-        for method in ["post"] {
+        let methods: &[&str] = match version.starts_with("3.2") {
+            true => &["post", "query", "COPY"],
+            false => &["post"],
+        };
+        for &method in methods {
             for required in [false, true] {
                 let work = Work::new();
                 let case = format!("{version} {method} required {required}");

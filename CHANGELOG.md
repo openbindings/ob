@@ -323,7 +323,8 @@ and is not kept.
   before any request, until it names `media`: `ob` used to send one of the
   types, such as JSON Patch for a POST that also declares `text/plain`, or JSON
   for a sole `*/*` under QUERY. Pull offers no binding for a required body of
-  this kind and explains the choice. See
+  this kind and explains the choice. A refresh that opens or changes the type
+  of such a body names the binding, as it does for POST, PUT and PATCH. See
   [docs/patch-media.md](docs/patch-media.md).
 
 - In OpenAPI 3.2, `deepObject` takes an object alone and `partMedia` no longer
