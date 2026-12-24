@@ -2964,8 +2964,8 @@ fn two_sources(origin: &str, version: u32) -> Value {
 }
 
 /// An ob that is stopped while it saves has moved no sign-in, some or all of
-/// them, and then the document last. Up to that the old version is in place,
-/// asks again where a sign-in has moved, and takes the same update again.
+/// them, and then the document last. Up to that the old version is in place and
+/// has its sign-ins, moved or not, and takes the same update again.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn an_update_that_was_stopped_leaves_the_old_version() {
@@ -3004,30 +3004,18 @@ fn an_update_that_was_stopped_leaves_the_old_version() {
         for (path, bytes) in before.iter().chain(moved.iter().copied()) {
             fs::write(path, bytes).unwrap();
         }
-        let asks = work
+        let of_the_new = work
             .stored()
             .iter()
             .filter(|row| row.1 == json!(true))
             .count();
-        assert_eq!(asks, moved.len());
+        assert_eq!(of_the_new, moved.len());
         arrived(&seen);
-        let calls = ["secret", "more"].map(|operation| {
-            let run = work
-                .ob(&["invoke", "app:acme", operation, "--no-input"])
-                .output();
-            run.unwrap().status.code().unwrap()
-        });
-        assert_eq!(
-            calls.iter().filter(|code| **code == 3).count(),
-            moved.len(),
-            "{calls:?}"
-        );
-        assert_eq!(
-            calls.iter().filter(|code| **code == 0).count(),
-            2 - moved.len(),
-            "{calls:?}"
-        );
-        assert_eq!(arrived(&seen).len(), 2 - moved.len());
+        call("secret", 0);
+        call("more", 0);
+        let sent = arrived(&seen);
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|request| request.0.contains("k-1")));
         let review = work.run(&["runtime", "update", "acme", "new.obi"], 3);
         let again = review
             .err
@@ -4188,12 +4176,13 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
 #[test]
 fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
     let work = Work::new();
-    let id = earlier(&work);
+    let was = earlier(&work);
     let whole = fs::read_to_string(work.record("documents")).unwrap();
-    let another = id.replacen(&id[..1], if id.starts_with('0') { "1" } else { "0" }, 1);
+    let first = if was.starts_with('0') { "1" } else { "0" };
+    let another = was.replacen(&was[..1], first, 1);
     let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents";
     for (damaged, says) in [
-        (whole.replacen(&id, &another, 1), true),
+        (whole.replacen(&was, &another, 1), true),
         // The ID itself is whole, so the sign-in is found.
         (
             whole.replacen("\"registered\":\"2", "\"registered\":\"1", 1),
@@ -4204,8 +4193,8 @@ fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
         fs::write(work.record("documents"), damaged).unwrap();
         let restored = work.run(&RESTORE, 0);
         assert_eq!(restored.err.contains(notice), says, "{restored:?}");
-        let stored = [(format!("app:id:{id}"), json!(says))];
-        assert_eq!(work.stored(), stored);
+        assert_eq!(id(&work, "documents") != was, says);
+        assert_eq!(work.stored()[0].0, format!("app:id:{was}"));
     }
 }
 

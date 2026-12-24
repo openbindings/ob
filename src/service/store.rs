@@ -33,8 +33,9 @@ struct Record {
     /// matches no entry.
     #[serde(default)]
     entry: Option<String>,
-    /// Where an update of a registered interface passed it on: what a call that
-    /// began with the version before goes by, and nothing else does.
+    /// Where an update of a registered interface passed it on: what a call goes
+    /// by that has the version before, because it began then, or because the
+    /// update was stopped before it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<Before>,
     context: String,
