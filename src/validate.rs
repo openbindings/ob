@@ -612,7 +612,7 @@ pub(crate) fn kind_data_warning(
     loaded: &Loaded,
     validate: &str,
 ) -> io::Result<Option<String>> {
-    let checks = kind_checks::Checks::built_in(argument, doc, loaded, &Run::default())?;
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded, &Run::here())?;
     Ok(checks.failing(validate))
 }
 

@@ -1,4 +1,4 @@
-//! The eight promises of a delivery (see the text of the crate), as tests that
+//! The nine promises of a delivery (see the text of the crate), as tests that
 //! any delivery can be put to. Each run names a folder of its own, where the
 //! witness records what it saw, so what is checked is what reached the tool and
 //! not what the delivery says about it.
@@ -14,8 +14,8 @@ pub trait Bench {
         self.asking(async |_: &Start<'_>| Ok(()))
     }
     fn tool(&self) -> Tool;
-    /// The variable that the delivery gives beside those of the run.
-    fn adds(&self) -> Option<(String, String)> {
+    /// The variable that the delivery gives beside those of `run`.
+    fn adds(&self, _run: &Run) -> Option<(String, String)> {
         None
     }
 }
@@ -30,6 +30,8 @@ pub async fn kept_by(bench: &impl Bench) {
     messages_keep_their_end(bench).await;
     a_dropped_call_is_stopped(bench).await;
     nothing_starts_before_the_host_agrees(bench).await;
+    runs_go_on_side_by_side(bench).await;
+    a_run_is_stopped_beside_another(bench).await;
 }
 
 struct Record(tempfile::TempDir);
@@ -105,6 +107,7 @@ async fn the_tool_gets_exactly_the_run(bench: &impl Bench) {
                     environment: environment.cloned(),
                     ..run(bench, &record, &told)
                 };
+                let adds = bench.adds(&run);
                 let ended = match bench.delivery().deliver(run, &Limits::default()).await {
                     Ok(ended) => ended,
                     Err(refused) => {
@@ -115,7 +118,7 @@ async fn the_tool_gets_exactly_the_run(bench: &impl Bench) {
                 assert_eq!(ended.status, Status::Exit(0));
                 let folder_seen = folder.unwrap_or(&own_folder).display();
                 let mut environment_seen = environment.unwrap_or(&own_environment).clone();
-                environment_seen.extend(bench.adds());
+                environment_seen.extend(adds);
                 environment_seen.sort_unstable();
                 let expected =
                     format!("{words:?}\n{input:?}\nfalse\n{folder_seen}\n{environment_seen:?}");
@@ -287,4 +290,44 @@ async fn nothing_starts_before_the_host_agrees(bench: &impl Bench) {
         assert_eq!(record.starts(), usize::from(answer.is_ok()));
         assert_eq!(*asked.borrow(), [(words, input, folder)]);
     }
+}
+
+/// Promise 9. Each of the two ends only after the other has done something.
+async fn runs_go_on_side_by_side(bench: &impl Bench) {
+    let record = Record::new();
+    let limits = Limits::default();
+    let (one, two) = tokio::join!(
+        end(bench, run(bench, &record, &["meet", "a", "b"]), &limits),
+        end(bench, run(bench, &record, &["meet", "b", "a"]), &limits),
+    );
+    assert_eq!((one.status, two.status), (Status::Exit(0), Status::Exit(0)));
+    assert_eq!(record.starts(), 2);
+}
+
+/// Promises 7 and 9. The other run is in the middle, and ends as it would alone.
+async fn a_run_is_stopped_beside_another(bench: &impl Bench) {
+    let record = Record::new();
+    let delivery = bench.delivery();
+    let limits = Limits::default();
+    let mut stopped = Box::pin(delivery.deliver(run(bench, &record, &["last"]), &limits));
+    let mut other = Box::pin(end(
+        bench,
+        run(bench, &record, &["meet", "a", "b"]),
+        &limits,
+    ));
+    let both_are_there = async {
+        while record.size("ticks") < 3 || record.size("a") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        ended = &mut stopped => panic!("ended by itself: {ended:?}"),
+        ended = &mut other => panic!("ended alone: {ended:?}"),
+        () = both_are_there => {}
+    }
+    drop(stopped);
+    let ticks = record.size("ticks");
+    fs::write(record.path().join("b"), "").unwrap();
+    assert_eq!(other.await.status, Status::Exit(0));
+    assert_eq!(record.size("ticks"), ticks, "it went on after the drop");
 }

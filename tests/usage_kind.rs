@@ -914,6 +914,8 @@ fn preflight_shows_the_program_and_never_asks_or_runs() {
     let url = serve(obi().to_string());
     let folder = desk.path("").display().to_string();
     let run = json!({
+        "delivery": "process",
+        "deliveryReason": "it is another program than this ob",
         "file": desk.path("notes"),
         "words": ["add", "--tag", "home", "--tag", "two words", "--", "-buy milk"],
         "folder": folder.trim_end_matches('/'),

@@ -665,13 +665,14 @@ impl Store {
             if !announced && started.elapsed() >= LOCK_NOTICE {
                 writeln!(output::stderr(), "waiting for the context store lock")?;
                 announced = true;
-                if remaining.is_none() {
+                if remaining.is_none() && Run::here().is_process() {
                     return file.lock().map_err(failed(&self.dir, access));
                 }
             }
             let retry = Duration::from_millis(10);
             std::thread::sleep(remaining.map_or(retry, |left| left.min(retry)));
             remaining = invoke::lock_time_left()?;
+            Run::here().going_on()?;
             if acquired()? {
                 return Ok(());
             }

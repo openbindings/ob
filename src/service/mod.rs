@@ -11,10 +11,10 @@ mod invoke;
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 #[cfg(all(unix, test))]
-pub(crate) use invoke::still_inside_after;
+pub(crate) use invoke::in_a_call;
 pub(crate) use invoke::{
-    ContextNeed, allow_program, answered_by_deadline, confirm_call, has_deadline,
-    invocation_checkpoint, itself, refresh_preflight, runs_inside,
+    ContextNeed, allow_program, answered_by_deadline, confirm_call, delivered, has_deadline,
+    invocation_checkpoint, itself, refresh_preflight,
 };
 mod oauth;
 use oauth::Renewal;
@@ -30,6 +30,7 @@ use crate::{
     json::quoted,
     obi::{self, Loaded, Problem},
     output::{self, Warnings},
+    run::Run,
     text,
 };
 use clap::ArgMatches;
@@ -529,10 +530,11 @@ fn reader_job<T: Send + 'static>(
     read: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<tokio::sync::oneshot::Receiver<Result<T>>> {
     let (reply, receive) = tokio::sync::oneshot::channel();
+    let run = Run::here();
     std::thread::Builder::new()
         .name("ob read".into())
         .spawn(move || {
-            let _ = reply.send(read());
+            let _ = reply.send(run.within(read));
         })?;
     Ok(receive)
 }

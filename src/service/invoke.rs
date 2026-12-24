@@ -236,7 +236,8 @@ pub(super) fn run(
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
     let deadline = Rc::new(Deadline::new(duration));
-    runtime()?
+    let runtime = runtime()?;
+    let ended = runtime
         .block_on(async {
             let mut work = Box::pin(INVOKE_DEADLINE.scope(
                 deadline.clone(),
@@ -252,7 +253,14 @@ pub(super) fn run(
                 ),
             ));
             // One listener for the whole call, so that no signal falls between two turns of the loop.
-            let mut interrupted = std::pin::pin!(cancellation_signal(&deadline));
+            // A caller that stops the run in memory stands for the signal it would send a process.
+            let run = Run::here();
+            let mut interrupted = std::pin::pin!(async {
+                tokio::select! {
+                    status = cancellation_signal(&deadline) => status,
+                    () = run.stopped() => Ok(130),
+                }
+            });
             // The losing call future is dropped before an interruption reads its dispatch evidence.
             loop { tokio::select! { biased;
                 signal = &mut interrupted => {
@@ -312,6 +320,11 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             opts.report_changes(&mut error.report.diagnostic);
+            if let Some(how) = &*deadline.delivery.borrow() {
+                let inside = how.as_ref().map_err(String::as_str);
+                let diagnostic = error.report.diagnostic.get_or_insert_with(Default::default);
+                diagnostic.extend(delivery_members(inside));
+            }
             error.frame.binding = opts.first_binding.take();
             error.frame.ended = opts.terminal_sent.get();
             if let Some(binding) = opts.selected_binding.take() {
@@ -331,7 +344,11 @@ pub(super) fn run(
                     && !matches!(error.code.as_str(), "ERR_REFUSED" | "CONTEXT_REQUIRED"),
             );
             error
-        })
+        });
+    // Dropped, it would wait for a name lookup that nobody can stop, and with it
+    // whoever stopped the call.
+    runtime.shutdown_background();
+    ended
 }
 async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     #[cfg(unix)]
@@ -917,15 +934,30 @@ fn document_place(doc: &str) -> Option<String> {
     }
 }
 
-/// This ob, if the host registered it as the tool of the call's source.
-pub(crate) fn itself() -> Option<crate::programs::Itself> {
+/// The program file of this ob, if it is the tool of the call's source.
+pub(crate) fn itself() -> Option<std::path::PathBuf> {
     let itself = INVOKE_DEADLINE.try_with(|deadline| deadline.itself.borrow().clone());
     itself.ok().flatten()
 }
 
-/// Whether the attempt's run is delivered in memory, with no program to stop.
-pub(crate) fn runs_inside(inside: bool) {
-    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.inside.set(inside));
+/// How the attempt's run is delivered: inside ob, and whether it only reads
+/// then, or by a process and why.
+pub(crate) fn delivered(how: std::result::Result<bool, String>) {
+    #[cfg(feature = "measure")]
+    crate::inside::record(how.as_ref().map(drop).map_err(String::as_str));
+    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.delivery.replace(Some(how)));
+}
+
+/// The members that say in a report whether a run was or would be done inside
+/// ob, and else why not.
+fn delivery_members<T>(
+    inside: std::result::Result<T, &str>,
+) -> impl Iterator<Item = (String, serde_json::Value)> {
+    let (delivery, why) = match inside {
+        Ok(_) => ("memory", None),
+        Err(why) => ("process", Some(("deliveryReason".into(), why.into()))),
+    };
+    std::iter::once(("delivery".into(), delivery.into())).chain(why)
 }
 
 /// A synchronous store operation inside invoke shares the call's clock.
@@ -943,22 +975,25 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
         .unwrap_or(Ok(None))
 }
 
-/// Whether ob still says that the program runs inside itself after `work`, in a
-/// call that said so before.
-#[cfg(all(unix, test))]
-pub(crate) async fn still_inside_after(work: impl Future<Output = ()>) -> bool {
-    let deadline = Rc::new(Deadline::new(None));
-    deadline.inside.set(true);
-    INVOKE_DEADLINE.scope(deadline.clone(), work).await;
-    deadline.inside.get()
-}
-
 #[cfg(test)]
 pub(crate) fn expire_invocation() {
     INVOKE_DEADLINE.with(|deadline| {
         deadline.end.set(Some(Instant::now()));
         deadline.changed.notify_waiters();
     });
+}
+
+/// Does `work` as one call of an OBI that a person's own file holds.
+#[cfg(all(unix, test))]
+pub(crate) async fn in_a_call<T>(work: impl Future<Output = T>) -> T {
+    let deadline = Rc::new(Deadline::new(None));
+    deadline.approval.set(Some(Approval {
+        about: None,
+        from_url: false,
+        yes: false,
+        may_ask: false,
+    }));
+    INVOKE_DEADLINE.scope(deadline, work).await
 }
 
 /// Poll synchronous setup under an expired invocation, without letting the
@@ -1031,10 +1066,10 @@ struct Deadline {
     kind: RefCell<Option<String>>,
     /// The call runs a program instead of sending something.
     runs: Cell<bool>,
-    /// This ob, if the host registered it as the tool of the binding's source.
-    itself: RefCell<Option<crate::programs::Itself>>,
-    /// The program is this ob, and it runs in memory.
-    inside: Cell<bool>,
+    /// The program file of this ob, if it is the tool of the binding's source.
+    itself: RefCell<Option<std::path::PathBuf>>,
+    /// What [`delivered`] was told of the attempt's run, once there is one.
+    delivery: RefCell<Option<std::result::Result<bool, String>>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // The outer deadline checks other bindings only if it can offer another call.
     selected: Cell<Option<(Binding, Rc<Registry>)>>,
@@ -1105,9 +1140,12 @@ impl Deadline {
     /// How far ob stopped a program that it had started.
     fn describe_stop(&self, error: &mut Error) {
         if self.runs.get() && self.dispatches.any() {
-            let stopped = match self.inside.get() {
-                true => "The command ran inside this ob, which waited until it had ended",
-                false => {
+            let stopped = match *self.delivery.borrow() {
+                Some(Ok(true)) => "The command ran inside this ob and changes nothing",
+                Some(Ok(false)) => {
+                    "ob stopped the command, which ran inside this ob. Something the command started separately may still run"
+                }
+                _ => {
                     "ob stopped the program and its process group. Something the program started separately may still run"
                 }
             };
@@ -1173,7 +1211,7 @@ impl Deadline {
             kind: RefCell::default(),
             runs: Cell::default(),
             itself: RefCell::default(),
-            inside: Cell::default(),
+            delivery: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
             emitted: Cell::new(false),
@@ -1203,6 +1241,8 @@ impl Deadline {
         });
         #[cfg(not(any(unix, windows)))]
         let signalled = false;
+        // The outer select hears of this stop too. A write that fails is no stop by itself.
+        let signalled = signalled || Run::here().is_stopped();
         if signalled || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO) {
             std::future::pending::<()>().await;
         }
@@ -1498,7 +1538,7 @@ async fn select<'a, 'ctx: 'a>(
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
     let itself = document_place(opts.doc)
-        .and_then(|document| crate::programs::registered(&document, &binding.source()));
+        .and_then(|document| crate::programs::itself(&document, &binding.source()));
     deadline.itself.replace(itself);
     Ok(Call {
         opts,
@@ -3295,13 +3335,15 @@ impl Call<'_> {
             quoted(binding),
             quoted(&self.binding.source_key()),
             planned.map_or_else(String::new, |planned| {
-                let run = serde_json::json!({
+                let mut run = serde_json::json!({
                     "file": planned.file.to_string_lossy(),
                     "words": planned.words,
                     "folder": planned.folder.to_string_lossy(),
                     "environment": planned.environment,
                     "stdin": planned.input,
                 });
+                let inside = planned.in_memory.as_ref().map_err(String::as_str);
+                (run.as_object_mut().expect("an object")).extend(delivery_members(inside));
                 format!(",\"run\":{run}")
             })
         );

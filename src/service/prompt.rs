@@ -12,11 +12,11 @@ use std::{
     pin::Pin,
 };
 /// Whether a person can answer: standard input and standard error are a
-/// terminal.
+/// terminal. A run that a caller in this process gave its own has none.
 pub(crate) fn interactive() -> bool {
     static ANSWER: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| stdin_is_terminal() && io::stderr().is_terminal());
-    *ANSWER
+        std::sync::LazyLock::new(|| io::stderr().is_terminal());
+    stdin_is_terminal() && *ANSWER
 }
 /// Whether standard input is a terminal, asked once, before ob reads it. On
 /// Windows the question waits behind a read of the same pipe that another
@@ -25,7 +25,7 @@ pub(crate) fn interactive() -> bool {
 pub(crate) fn stdin_is_terminal() -> bool {
     static ANSWER: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| io::stdin().is_terminal());
-    *ANSWER
+    Run::here().is_process() && *ANSWER
 }
 
 #[cfg(unix)]

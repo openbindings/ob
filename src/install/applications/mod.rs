@@ -9,7 +9,7 @@ pub(crate) mod paths;
 mod registration;
 mod review;
 pub(crate) mod run;
-pub(super) mod runtime;
+pub(crate) mod runtime;
 mod store;
 pub(super) mod update;
 

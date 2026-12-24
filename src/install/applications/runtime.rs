@@ -17,11 +17,11 @@ use crate::{
     json::{self, Json},
     obi::{self, Loaded, Problem, Versioned},
     output::Warning,
+    run::Run,
     text,
 };
 use clap::ArgMatches;
 use openbindings::{Conformance, ConformantDocument, ExternalSchemas, JsonValue, ValueOutcome};
-use std::io;
 
 type Answered = std::result::Result<Json, Stopped>;
 type Operation = fn(&Input) -> Answered;
@@ -36,6 +36,16 @@ const OPERATIONS: [(&str, Operation); 6] = [
     ("getBundledApplication", get_bundled),
     ("restoreBundledApplication", restore),
 ];
+
+/// Those that change nothing.
+const READS: [&str; 3] = [
+    "listApplications",
+    "listBundledApplications",
+    "getBundledApplication",
+];
+pub(crate) fn only_reads(operation: &str) -> bool {
+    READS.contains(&operation)
+}
 
 pub(in crate::install) fn call(args: &ArgMatches) -> Result<Answer> {
     let name = arg(args, "operation")?;
@@ -74,7 +84,7 @@ impl Input {
         if schema.is_none() {
             return Ok(Self(None));
         }
-        let read = obi::admitted(io::stdin().lock())
+        let read = obi::admitted(Run::here().stdin())
             .map_err(|e| unusable(format!("standard input: {}", obi::reason(&e))))?;
         let value = crate::document_limits::value(read)
             .map_err(|e| unusable(format!("standard input is not one JSON value: {e}")))?;

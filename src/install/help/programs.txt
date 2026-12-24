@@ -47,16 +47,35 @@ The program must be one that the system can start itself. ob gives no file to a
 shell, so a script needs a first line that names its interpreter, such as
 #!/bin/sh.
 
+Commands of ob itself
+A binding can name ob as its tool. If the program file is the one this ob runs
+from, ob does some commands inside itself and starts no second process: those of
+a registered interface, such as ob tasks getTask, ob validate - with no options
+but --examples, --operation, --quiet and --format, and those operations of
+app:runtime that only read. The question, the sign-in that is used and the
+result are the same.
+
+One thing differs. A command that runs out of memory or stack ends the whole ob,
+and not the command alone. That is ob's own choice, since one ob makes one call.
+It is no rule for other hosts.
+
+--preflight says which it would be: run has delivery, either memory or process,
+and deliveryReason, which says why it is a process. The -F json report of a
+failed call has both in its diagnostic.
+
 Calls inside calls
 A program can call ob again. So that calls in a circle come to an end, ob gives
 each program one more variable, OB_PROGRAM_DEPTH, the number of such programs it
-is inside. ob starts none inside eight others, and exits 3.
+is inside. A command that ob does inside itself counts too. ob starts none
+inside eight others, and exits 3.
 
 Stopping
 At the --timeout deadline or Ctrl-C, ob asks the program and its process group
 to stop, and kills them a second later, so ob can end up to two seconds late. It
 says that the call may have taken effect. Something the program started
 separately may still run, such as the background jobs of a script with set -m.
+A command that ob does inside itself is asked to stop as well. ob waits for it
+for three seconds at most, and not at all if the command only reads.
 
 If the tool fails, ob gives its exit status and the last lines that it wrote on
 standard error. A binding can name the exit statuses that still give an output.

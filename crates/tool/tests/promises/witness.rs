@@ -53,6 +53,29 @@ pub fn witness(given: Given<'_>) -> i32 {
                 Err(_) => 98,
             }
         }
+        // Lines of 16 KiB, each noted once it is written.
+        "lines" => {
+            for _ in 0..number(1) {
+                let mut line = vec![b'x'; (16 << 10) - 1];
+                line.push(b'\n');
+                if given.output.write_all(&line).is_err() || given.output.flush().is_err() {
+                    return 96;
+                }
+                append(&record.join("written"), b".");
+            }
+            0
+        }
+        // Say that it is there, and end once another run is there too.
+        "meet" => {
+            append(&record.join(&rest[1]), b".");
+            for _ in 0..1000 {
+                if record.join(&rest[2]).exists() {
+                    return 0;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            95
+        }
         // Go on until stopped, but no longer than a minute.
         "last" => {
             for _ in 0..6000 {

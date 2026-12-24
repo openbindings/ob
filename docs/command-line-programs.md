@@ -38,7 +38,7 @@ using binding findNotes.cli
 
 ```console
 $ ob invoke notes.obi.json addNote --input '{"title":"Oil the hinge","tags":["home"]}' --preflight
-{"binding":"addNote.cli","source":"cli","challenge":null,"run":{"environment":null,"file":"/home/sam/ob-notes/notes","folder":"/home/sam/ob-notes","stdin":null,"words":["add","--tag","home","Oil the hinge"]}}
+{"binding":"addNote.cli","source":"cli","challenge":null,"run":{"delivery":"process","deliveryReason":"it is another program than this ob","environment":null,"file":"/home/sam/ob-notes/notes","folder":"/home/sam/ob-notes","stdin":null,"words":["add","--tag","home","Oil the hinge"]}}
 ```
 
 ## Write the source
