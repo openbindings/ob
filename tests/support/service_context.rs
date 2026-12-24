@@ -308,12 +308,11 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
 /// complete answer to a challenge, ob answers with it and asks nothing,
 /// with or without a terminal, and offers to store nothing it did not
 /// newly acquire. Two operations with different security alternatives,
-/// called in turn by a script with no terminal, both succeed, though the
-/// stored security set names only one of them; --preflight, which then
-/// predicts nothing missing, says so. A set stored for the source that an
-/// operation does not offer is no choice of that operation's, so nothing is
-/// said of it (Decision panel 2026-12-02, item 53). Values that answer two
-/// alternatives are no one answer, so ob does not choose between them.
+/// called in turn by a script with no terminal, both succeed; --preflight,
+/// which then predicts nothing missing, says so. With a set stored for the
+/// source that one of them does not offer, that one stops: holding another
+/// credential is no choice of it. Values that answer two alternatives are no
+/// one answer either, so ob does not choose between them.
 #[test]
 fn what_ob_holds_answers_a_challenge_without_asking() {
     let d = Dir::new();
@@ -324,7 +323,7 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
     ]);
     d.run(
         &["context", "set", "api", "s", "-"],
-        r#"{"security":["api_key"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
+        r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
     )
     .exact(0, "", "stored context for api s\n");
     for operation in ["token", "key", "token", "key"] {
@@ -343,10 +342,18 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
         "",
     );
     // What was stored is as it was: nothing was acquired.
-    assert_eq!(
-        d.stored_json("api", "s")["security"],
-        serde_json::json!(["api_key"])
-    );
+    assert!(d.stored_json("api", "s").get("security").is_none());
+    let choice = ["context", "set", "api", "s", "--all-operations", "-"];
+    assert_eq!(d.run(&choice, r#"{"security":["api_key"]}"#).code, 0);
+    assert_eq!(d.run(&["invoke", "api", "key"], "").code, 0);
+    for options in [
+        &["invoke", "api", "token"][..],
+        &["invoke", "api", "token", "--preflight"],
+    ] {
+        let r = d.run(options, "");
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(r.err.contains("CONTEXT_REQUIRED"), "{}", r.err);
+    }
     d.run(
         &["context", "set", "api", "s", "-"],
         r#"{"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
@@ -384,7 +391,14 @@ fn a_terminal_asks_only_for_what_ob_does_not_hold() {
         r#"{"security":["bearer"],"credentials":{"https://api.test":{"api_key":"good-k","bearer":"good-t"}}}"#,
     )
     .exact(0, "", "stored context for api s\n");
-    let r = terminal(&d, &["invoke", "api", "key"], &[]);
+    // Another login was chosen, so the only one is asked for as well.
+    let question = "Use it? [y/N]";
+    let r = terminal(&d, &["invoke", "api", "key"], &[(question, "")]);
+    assert_eq!((r.code, r.out.as_str()), (3, ""), "{}", r.err);
+    let steps = [(question, "y"), ("3) do not store", "2")];
+    let r = terminal(&d, &["invoke", "api", "key"], &steps);
+    assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
+    let r = d.run(&["invoke", "api", "key"], "");
     assert_eq!((r.code, r.err.as_str()), (0, "using binding key\n"));
     d.run(
         &["context", "set", "api", "s", "-"],
@@ -461,7 +475,7 @@ fn an_answer_ob_already_gave_is_not_given_again_unasked() {
 fn an_attempt_after_a_challenge_carries_only_the_answer() {
     let d = Dir::new();
     d.api(&[("key", "secured:api_key"), ("token", "secured:bearer")]);
-    let stored = r#"{"note":"x","security":["basic"],"credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#;
+    let stored = r#"{"note":"x","credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#;
     d.run(&["context", "set", "api", "s", "-"], stored)
         .exact(0, "", "stored context for api s\n");
     let only = |scheme: &str| {
@@ -485,7 +499,9 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
         );
         assert_eq!(r.value(), only("bearer"), "{}", r.err);
         assert!(
-            r.err.ends_with("stored context for api s; updated 1 member: credentials; kept 2 members: note, security\n"),
+            r.err.ends_with(
+                "stored context for api s; updated 1 member: credentials; kept 1 member: note\n"
+            ),
             "{}",
             r.err
         );
@@ -501,7 +517,7 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
     d.api(&[("key", "secured:api_key")]);
     d.run(
         &["context", "set", "api", "s", "-"],
-        r#"{"note":"x","security":["basic"],"credentials":{"https://api.test":{"api_key":"bad-k"}}}"#,
+        r#"{"note":"x","credentials":{"https://api.test":{"api_key":"bad-k"}}}"#,
     )
     .exact(0, "", "stored context for api s\n");
     d.run(&["invoke", "api", "key"], "").exact(

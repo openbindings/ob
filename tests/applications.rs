@@ -3313,7 +3313,7 @@ fn a_document_cannot_bend_or_bury_its_review() {
     let kind = serde_json::to_string(&format!("foo{said}")).unwrap();
     for part in [
         format!("\"http://127.0.0.1:8/{{v}}\", with \"v\" as {quoted} or another value, for"),
-        format!("; {member} \"nnn"),
+        format!(" has {member} \"nnn"),
         "n\"... (300,000 characters), and not nothing; ob show new.obi bindings/open.http shows it whole".into(),
         "and 2,991 more new operations\n".into(),
         format!("this ob does not support the kind {kind}\n"),

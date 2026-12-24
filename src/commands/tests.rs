@@ -756,7 +756,7 @@ fn help_describes_renewal_and_the_choices_an_operation_accepts() {
         "renews it once at the original",
         "Local removal leaves the provider's grant in effect",
         "ob never sends another login's. It asks for them again at a terminal if it can ask for those alone, or returns the challenge.",
-        "refuses it if the operation does not offer it",
+        "A security choice that the operation does not offer, also one for the whole source, is replaced by no other",
         "does not wait on Retry-After",
     ] {
         assert!(openapi.contains(phrase), "{phrase}");

@@ -3729,7 +3729,18 @@ impl Call<'_> {
         } else {
             self.unasked(ch, held)
         };
+        let login = self.provider.login_choice();
         let (given, choice) = match unasked {
+            // Another login than the one chosen for the source is a person's
+            // to take, and one is here.
+            Unasked::Changes(place)
+                if self.opts.may_ask()
+                    && login == Some(&*place)
+                    && held.by_source_choice(login).is_some() =>
+            {
+                held.withdrawn = true;
+                (false, Some(changes(&place)))
+            }
             Unasked::Next(answer) => {
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
                 return held.answered(answer);
