@@ -66,12 +66,16 @@ pub(super) struct Supplied {
 /// which cannot be read twice, and a URL whose query may be a secret, by the
 /// argument's `placeholder`.
 pub(super) fn validate(argument: &str, placeholder: &str) -> String {
-    let shown = if obi::is_url(argument) && argument.contains(['?', '#']) {
+    format!("ob validate {}", operand(argument, placeholder))
+}
+/// The argument in another copyable command, as [validate] names it.
+pub(super) fn operand(argument: &str, placeholder: &str) -> String {
+    if obi::is_url(argument) && argument.contains(['?', '#']) {
         crate::text::shell(placeholder)
     } else {
         crate::validate::operand(argument, placeholder)
-    };
-    format!("ob validate {shown}")
+    }
+    .into_owned()
 }
 
 fn read(

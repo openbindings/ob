@@ -1596,6 +1596,46 @@
             }
           ],
           "children": null
+        },
+        {
+          "path": "ob runtime update",
+          "id": "runtime-update",
+          "usage": "ob runtime update [options] <name> [<obi>]",
+          "summary": "Review another version of an application's document",
+          "description": "Read a registered application's document again and say what it would\nchange: where it comes from, names that now call something else, programs\nand addresses it did not use, what happens to each sign-in, commands that\ncome and go, and inputs and outputs that differ. The name, the ID and the\ncommand paths stay. This calls nothing.\n\nAt a terminal ob then asks. Anywhere else it changes nothing, exits 3 and\ngives the digest of this one change, which --accept takes.\n\nThis ob cannot save an update yet.",
+          "examples": "  # See what a new version would change\n  ob runtime update tasks",
+          "exitStatus": "  0    nothing differs\n  1    no OBI is published at the URL\n  2    bad arguments, no such application, a document ob cannot read, or no\n       place to read it from again\n  3    refused, nothing changed: nobody said yes, or --accept is for another\n       change (ERR_APPLICATION), or the OBI declares another OpenBindings\n       line (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "name",
+              "required": true,
+              "repeated": false,
+              "help": "The application's name, as ob runtime list shows it"
+            },
+            {
+              "name": "obi",
+              "required": false,
+              "repeated": false,
+              "help": "The new document: a path, - for standard input, a URL, or another registered application (ob help documents). Without it, ob reads the place it was registered from"
+            }
+          ],
+          "flags": [
+            {
+              "name": "accept",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false
+            },
+            {
+              "name": "no-input",
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false
+            }
+          ],
+          "children": null
         }
       ]
     }

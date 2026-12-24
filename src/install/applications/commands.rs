@@ -414,7 +414,7 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         "ob runtime restore {name}{at} --yes puts it in place of the saved one"
     )))
 }
-fn eprint(line: &str, details: &[String]) -> Result<()> {
+pub(super) fn eprint(line: &str, details: &[String]) -> Result<()> {
     let mut lines = format!("{line}:\n");
     for detail in details {
         lines.push_str(&format!("  {detail}\n"));
@@ -863,7 +863,7 @@ pub(super) fn registered(registration: &Registration) -> String {
     let application = argument(&registration.name);
     format!("{application} was registered from {}", shown(registration))
 }
-fn shown(registration: &Registration) -> String {
+pub(super) fn shown(registration: &Registration) -> String {
     match &registration.origin {
         Origin::File { location } => text::visible(location).into_owned(),
         Origin::Url {
@@ -969,7 +969,7 @@ fn random_id() -> Result<String> {
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 /// A time as RFC 3339 writes it in UTC, to the second.
-fn utc(time: SystemTime) -> String {
+pub(super) fn utc(time: SystemTime) -> String {
     let seconds = (time.duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs());
     let (mut days, second) = (seconds / 86_400, seconds % 86_400);
     let leap =

@@ -2482,3 +2482,131 @@ fn published_schemas_accept_the_reports() {
         assert!(!matches!(schema.evaluate(&empty), ValueOutcome::Satisfies));
     }
 }
+
+/// The digest that a refused update offers.
+fn offered(refused: &Run) -> String {
+    let (_, rest) = refused.err.split_once("--accept ").unwrap();
+    rest.split(' ').next().unwrap().to_owned()
+}
+
+/// Another version of a document is shown, and changes nothing by that.
+#[test]
+fn an_update_shows_what_it_would_change() {
+    const UPDATE: [&str; 3] = ["runtime", "update", "acme"];
+    let work = Work::new();
+    let old = commands(NOWHERE);
+    work.file("tasks.obi", &old);
+    let register = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
+    work.run(&register, 0);
+    let expose = ["runtime", "expose", "acme", "broken", "--at", "mend"];
+    work.run(&expose, 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let before = kept(&work);
+    let same = work.run(&UPDATE, 0);
+    let place = work.path("tasks.obi");
+    let nothing = format!(
+        "nothing differs: app:acme is what {} has\n",
+        place.display()
+    );
+    assert_eq!((&*same.out, &*same.err), ("", &*nothing));
+
+    // `list-tasks` is another operation, `secret` calls another path, `broken`
+    // is gone, and the key goes to a second place in another header.
+    let mut new: Value = serde_json::from_str(&old).unwrap();
+    let operations = new["operations"].as_object_mut().unwrap();
+    operations.remove("broken");
+    operations.remove("listTasks");
+    operations.insert("list-tasks".into(), json!({}));
+    let bindings = new["bindings"].as_object_mut().unwrap();
+    bindings.remove("broken.http");
+    let mut list = bindings.remove("listTasks.http").unwrap();
+    list["operation"] = json!("list-tasks");
+    list["data"].as_object_mut().unwrap().remove("input");
+    bindings.insert("list.http".into(), list);
+    bindings["secret.http"]["data"]["path"] = json!("/open");
+    let api = &mut new["sources"]["api"]["data"]["document"];
+    api["servers"] = json!([{"url": NOWHERE}, {"url": "http://127.0.0.1:8"}]);
+    api["components"]["securitySchemes"]["key"]["name"] = json!("X-Other");
+    api["paths"]["/open"]["get"]["security"] = json!([{"key": []}]);
+    work.file("new.obi", new.to_string());
+    let update = [&UPDATE[..], &["new.obi"]].concat();
+    let refused = work.run(&update, 3);
+    for part in [
+        "error: app:acme would change, and nothing was changed (ERR_APPLICATION)",
+        "new.obi, and not",
+        "ob acme list-tasks now calls \"list-tasks\", and not \"listTasks\". It can use a sign-in you gave",
+        "calls \"secret\" (ob acme secret) in another way: the binding \"secret.http\" has the data {",
+        "calls an address it did not: http://127.0.0.1:8",
+        "the sign-in for the source \"api\" stays in use",
+        "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
+        "ob mend stays and leads to nothing, since \"broken\" is gone",
+        "no longer has \"broken\" (ob acme broken, ob mend)",
+        "hint: ob runtime update acme new.obi --accept sha256:",
+    ] {
+        assert!(refused.err.contains(part), "{part}: {}", refused.err);
+    }
+    assert_eq!(kept(&work), before);
+    // The digest is the same each time, and for this change alone.
+    assert_eq!(work.run(&update, 3), refused);
+    let digest = offered(&refused);
+    let accept =
+        |digest: &str, code| work.run(&[&update[..], &["--accept", digest]].concat(), code);
+    let other = accept(&format!("sha256:{}", "0".repeat(64)), 3);
+    assert!(
+        other.err.contains("--accept is for another update"),
+        "{other:?}"
+    );
+    accept(&digest, 2);
+    work.file("new.obi", format!("{new} "));
+    let changed = accept(&digest, 3);
+    assert_ne!(offered(&changed), digest);
+    assert_eq!(kept(&work), before);
+
+    // A key that would go into the address is asked for again.
+    let mut moved: Value = serde_json::from_str(&old).unwrap();
+    let schemes = &mut moved["sources"]["api"]["data"]["document"]["components"]["securitySchemes"];
+    schemes["key"]["in"] = json!("query");
+    work.file("new.obi", moved.to_string());
+    let refused = work.run(&update, 3);
+    let part = "the sign-in for the source \"api\" is not used";
+    assert!(refused.err.contains(part), "{refused:?}");
+    work.file("new.obi", "{\"openbindings\": \"0.2.0\"}");
+    let refused = work.run(&update, 3);
+    assert!(
+        refused.err.contains("ERR_DOCUMENT_NON_CONFORMANT"),
+        "{refused:?}"
+    );
+    assert_eq!(kept(&work), before);
+}
+
+/// ob reads the place a document came from again, where it kept that.
+#[test]
+fn an_update_reads_the_same_place_again() {
+    let work = Work::new();
+    let update = ["runtime", "update", "acme"];
+    let absent = work.run(&update, 2);
+    assert!(
+        absent
+            .err
+            .contains("no application is registered as app:acme"),
+        "{absent:?}"
+    );
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    work.file("tasks.obi", document(NOWHERE).replace("\"4\"", "\"5\""));
+    let refused = work.run(&update, 3);
+    let part = "it calls itself \"Tasks\" 5, and not \"Tasks\" 4";
+    assert!(refused.err.contains(part), "{refused:?}");
+    assert!(
+        refused
+            .err
+            .contains("hint: ob runtime update acme --accept sha256:"),
+        "{refused:?}"
+    );
+    work.run(&["runtime", "remove", "acme"], 0);
+    work.piped(&["runtime", "register", "acme", "-"], &document(NOWHERE), 0);
+    let refused = work.run(&update, 2);
+    assert!(refused.err.contains("it was given as text"), "{refused:?}");
+}

@@ -19,6 +19,7 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_expose())
     .subcommand(cmd_unexpose())
     .subcommand(cmd_restore())
+    .subcommand(cmd_update())
     .subcommand(cmd_call())
     .subcommand(cmd_validate_document())
 }
@@ -56,6 +57,7 @@ Commands:
   expose     Give an application a command
   unexpose   Take a command of an application away
   restore    Bring back an application that comes with ob
+  update     Review another version of an application's document
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -382,6 +384,61 @@ Exit status:
   3    refused, nothing changed: its name or a command it starts with
        belongs to another application, or the saved document is whole and
        another version (ERR_APPLICATION)
+  See 'ob help exit-codes'."####;
+
+fn cmd_update() -> Command {
+    page(
+        "update",
+        "Review another version of an application's document",
+        PAGE_UPDATE,
+        "ob runtime update [options] <name> [<obi>]",
+    )
+    .arg(positional("name", true, false))
+    .arg(positional("obi", false, false))
+    .arg(text("accept").value_name("digest"))
+    .arg(boolean("no-input"))
+}
+const PAGE_UPDATE: &str = r####"Review another version of an application's document
+
+Usage: ob runtime update [options] <name> [<obi>]
+
+Read a registered application's document again and say what it would
+change: where it comes from, names that now call something else, programs
+and addresses it did not use, what happens to each sign-in, commands that
+come and go, and inputs and outputs that differ. The name, the ID and the
+command paths stay. This calls nothing.
+
+At a terminal ob then asks. Anywhere else it changes nothing, exits 3 and
+gives the digest of this one change, which --accept takes.
+
+This ob cannot save an update yet.
+
+Arguments:
+  <name>    The application's name, as ob runtime list shows it
+  <obi>     The new document: a path, - for standard input, a URL, or
+            another registered application (ob help documents). Without it,
+            ob reads the place it was registered from
+
+Options:
+      --accept <digest>    Make the change with this digest, without a
+                           question
+      --no-input           Ask nothing, even at a terminal
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # See what a new version would change
+  ob runtime update tasks
+
+Exit status:
+  0    nothing differs
+  1    no OBI is published at the URL
+  2    bad arguments, no such application, a document ob cannot read, or no
+       place to read it from again
+  3    refused, nothing changed: nobody said yes, or --accept is for another
+       change (ERR_APPLICATION), or the OBI declares another OpenBindings
+       line (ERR_UNSUPPORTED_VERSION), does not conform
+       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
+       (ERR_DOCUMENT_UNDETERMINED)
   See 'ob help exit-codes'."####;
 
 /// For the bindings of app:runtime, so no list names it.

@@ -163,6 +163,7 @@ pub(crate) fn dispatch(
         RuntimeExpose => applications::commands::expose(args, json),
         RuntimeUnexpose => applications::commands::unexpose(args),
         RuntimeRestore => applications::commands::restore(args, json),
+        RuntimeUpdate => applications::update::update(args, warnings),
         RuntimeCall => applications::runtime::call(args),
         _ => return None,
     };

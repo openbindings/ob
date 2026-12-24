@@ -10,6 +10,7 @@ mod review;
 pub(crate) mod run;
 pub(super) mod runtime;
 mod store;
+pub(super) mod update;
 
 use super::folder::Unreadable;
 use crate::{
