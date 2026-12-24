@@ -10,7 +10,8 @@ for invoke and not for pull (see 'ob help interfaces'). ob kind reports what
 this installation can do with a kind; it
 never judges a document, which may use any kind.
 
-The built-in kinds call HTTP APIs described in OpenAPI {editions}.
+The built-in kinds call HTTP APIs described in OpenAPI {editions},
+and command-line tools described in Usage 7.7.
 They are previews under private names: how
 their operations take input, report error responses and use credentials
 may change, and a changed kind takes a new name. Other kinds come
@@ -35,10 +36,11 @@ supports it for, and for each what it does, in one sentence, ending
 (executes nothing on this machine) or (executes what its data names):
 its check (ob source add asks before a check that executes), its pull
 (ob source pull asks before a pull that executes) and a call under it
-(ob invoke asks before a call that executes); then its source-data
-schema and its binding-data schema, which ob source add prompts from and
-ob validate --kinds checks against. An agent fills them as it fills any
-JSON Schema. A built-in preview kind is marked (built in, preview).
+(ob invoke asks before a call that executes if it fetched the OBI); then
+its source-data schema and its binding-data schema, which ob source add
+prompts from and ob validate --kinds checks against. An agent fills them
+as it fills any JSON Schema. A built-in preview kind is marked
+(built in, preview).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in 'ob help delegation': the only one that supports the

@@ -1,29 +1,53 @@
 //! Shared text output for the CLI. Callers choose stdout or stderr and
 //! supply the content specific to the command.
-use crate::{json::Json, obi, text};
+use crate::{json::Json, obi, run::Run, text};
 use std::{
     cell::{Cell, RefCell},
     fmt,
     io::{self, Write},
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 /// Standard output, as every command writes it: what it cannot write is
 /// [`Unwritten`], told apart from any other failure of the run. A line is
 /// written as it ends; [`Write::flush`] writes what is left.
-pub(crate) struct Stdout(io::StdoutLock<'static>);
-pub(crate) fn stdout() -> Stdout {
-    Stdout(io::stdout().lock())
+pub(crate) struct Stdout<'a> {
+    to: Box<dyn Write + 'a>,
+    /// Whether it is the process's own, whose failure [`finish`] asks for.
+    process: bool,
 }
-impl Write for Stdout {
+pub(crate) fn stdout() -> Stdout<'static> {
+    Stdout {
+        to: Box::new(io::stdout().lock()),
+        process: true,
+    }
+}
+impl<'a> Stdout<'a> {
+    /// The standard output a caller gives a run ([`Run::given`]).
+    pub(crate) fn given(to: impl Write + 'a) -> Self {
+        Self {
+            to: Box::new(to),
+            process: false,
+        }
+    }
+    fn unwritten(&self, cause: io::Error) -> io::Error {
+        if self.process && cause.kind() != io::ErrorKind::Interrupted {
+            UNWRITTEN.store(true, Ordering::Relaxed);
+        }
+        io::Error::new(cause.kind(), Unwritten { cause, done: None })
+    }
+}
+impl Write for Stdout<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes).map_err(Unwritten::error)
+        self.to.write(bytes).map_err(|cause| self.unwritten(cause))
     }
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.write_all(bytes).map_err(Unwritten::error)
+        let written = self.to.write_all(bytes);
+        written.map_err(|cause| self.unwritten(cause))
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush().map_err(Unwritten::error)
+        self.to.flush().map_err(|cause| self.unwritten(cause))
     }
 }
 
@@ -35,14 +59,6 @@ struct Unwritten {
     done: Option<String>,
 }
 static UNWRITTEN: AtomicBool = AtomicBool::new(false);
-impl Unwritten {
-    fn error(cause: io::Error) -> io::Error {
-        if cause.kind() != io::ErrorKind::Interrupted {
-            UNWRITTEN.store(true, Ordering::Relaxed);
-        }
-        io::Error::new(cause.kind(), Self { cause, done: None })
-    }
-}
 /// Whether `error` is that standard output's reader went away, as `grep -q`
 /// or `head` does once it has read enough. Nothing says so: the run stops
 /// writing standard output, and its exit status stays the answer it
@@ -107,19 +123,31 @@ pub(crate) fn written<S: AsRef<str>>(files: &[S]) -> Option<String> {
 
 /// Standard error, each text formatted to it written at once, so the lines
 /// of runs that share it never mix. A partial write is the system's.
-pub(crate) struct Stderr(io::StderrLock<'static>);
-pub(crate) fn stderr() -> Stderr {
-    Stderr(io::stderr().lock())
+///
+/// No write to it fails. There is nowhere left to say so, and the run does
+/// what it does when nobody reads the text (`2>/dev/null`): its exit status
+/// stays its answer.
+pub(crate) struct Stderr<'a>(Box<dyn Write + 'a>);
+pub(crate) fn stderr() -> Stderr<'static> {
+    Stderr(Box::new(io::stderr().lock()))
 }
-impl Write for Stderr {
+impl<'a> Stderr<'a> {
+    /// The standard error a caller gives a run ([`Run::given`]).
+    pub(crate) fn given(to: impl Write + 'a) -> Self {
+        Self(Box::new(to))
+    }
+}
+impl Write for Stderr<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes)
+        let _ = self.0.write_all(bytes);
+        Ok(bytes.len())
     }
     fn write_fmt(&mut self, text: fmt::Arguments<'_>) -> io::Result<()> {
-        self.0.write_all(text.to_string().as_bytes())
+        self.write_all(text.to_string().as_bytes())
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        let _ = self.0.flush();
+        Ok(())
     }
 }
 
@@ -348,6 +376,7 @@ pub(crate) fn result(text: impl AsRef<[u8]>, warnings: &Warnings) -> io::Result<
 /// it already (STYLE S2).
 #[derive(Default)]
 pub(crate) struct Warnings {
+    run: Rc<Run>,
     quiet: bool,
     /// Whether standard output is a terminal.
     terminal: bool,
@@ -360,12 +389,17 @@ pub(crate) struct Warnings {
 impl Warnings {
     /// With `quiet` (`-q`), a run prints no warning and no report (STYLE
     /// S11), so it takes none. `terminal` says whether standard output is one.
-    pub(crate) fn new(quiet: bool, terminal: bool) -> Self {
+    pub(crate) fn new(quiet: bool, terminal: bool, run: Rc<Run>) -> Self {
         Self {
+            run,
             quiet,
             terminal,
             ..Self::default()
         }
+    }
+    /// The run they are of.
+    pub(crate) fn run(&self) -> &Run {
+        &self.run
     }
     /// Takes a warning, which [`Warnings::print`] prints.
     pub(crate) fn add(&self, warning: impl Into<Warning>) {
@@ -390,10 +424,10 @@ impl Warnings {
         Ok(())
     }
     /// Takes a warning a command prints as it goes, on standard error at
-    /// once: a closed standard error leaves nothing to tell.
+    /// once.
     pub(crate) fn warn(&self, warning: impl Into<Warning>) {
         self.add(warning);
-        let _ = self.print_added(&mut stderr());
+        let _ = self.print_added(&mut self.run.stderr());
     }
     /// Prints the warnings not printed yet, in order: the run has shown what
     /// it shows.
@@ -574,7 +608,7 @@ mod tests {
             warnings.print(&mut err).unwrap();
             String::from_utf8(err).unwrap()
         };
-        let warnings = Warnings::new(false, true);
+        let warnings = Warnings::new(false, true, Rc::default());
         assert_eq!(shown(&warnings, "\u{202e}\u{9b}\n"), "\\u202e\\u009b\n");
         warnings.add("as it goes".to_owned());
         warnings.print_added(&mut Vec::new()).unwrap();
@@ -585,16 +619,16 @@ mod tests {
             "warning: last\nwarning: 3 characters are shown escaped; redirect standard output for the exact bytes\n"
         );
         assert_eq!(printed(&warnings), "");
-        let warnings = Warnings::new(false, true);
+        let warnings = Warnings::new(false, true, Rc::default());
         shown(&warnings, "\u{200b}");
         let one = "1 character is shown escaped; redirect standard output for the exact bytes";
         assert!(report(&warnings).contains(one));
         assert_eq!(printed(&warnings), format!("warning: {one}\n"));
         // Nothing to escape, or no terminal, and nothing to say.
-        let warnings = Warnings::new(false, true);
+        let warnings = Warnings::new(false, true, Rc::default());
         shown(&warnings, "a\tb\r\n\u{200d}");
         assert_eq!(printed(&warnings), "");
-        let warnings = Warnings::new(false, false);
+        let warnings = Warnings::new(false, false, Rc::default());
         assert_eq!(shown(&warnings, "\u{202e}"), "\u{202e}");
         assert_eq!(printed(&warnings), "");
     }
@@ -623,7 +657,7 @@ mod tests {
 
     #[test]
     fn a_quiet_run_takes_no_warning() {
-        let warnings = Warnings::new(true, false);
+        let warnings = Warnings::new(true, false, Rc::default());
         warnings.add("a".to_owned());
         let mut err = Vec::new();
         warnings.print(&mut err).unwrap();

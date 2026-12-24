@@ -1,8 +1,10 @@
 //! The draft is selected only by an explicit command option. No URI loader.
 use crate::{
     exit::Status,
+    install::applications::Origin,
     json::{Json, Members},
     obi::{self, Problem},
+    run::Run,
     text,
 };
 use clap::ArgMatches;
@@ -24,18 +26,21 @@ fn configuration(message: String) -> Problem {
 pub(crate) struct Inputs(Resources);
 
 impl Inputs {
-    pub(crate) fn read(args: &ArgMatches, other: bool) -> Result<Self, Problem> {
+    pub(crate) fn read(args: &ArgMatches, other: bool, run: &Run) -> Result<Self, Problem> {
         let (file, absent) = if other {
             ("other-native-file", "other-native-absent")
         } else {
             ("native-file", "native-absent")
         };
-        Self::load(args, file, Some(absent)).map(Self)
+        Self::load(args, file, Some(absent), run).map(Self)
     }
 
-    pub(crate) fn schemas(args: &ArgMatches) -> Result<openbindings::ExternalSchemas, Problem> {
+    pub(crate) fn schemas(
+        args: &ArgMatches,
+        run: &Run,
+    ) -> Result<openbindings::ExternalSchemas, Problem> {
         let error = |message| Problem::new(Status::Trouble, "ERR_SCHEMA_CONFIG", message);
-        let Resources::Supplied(items) = Self::load(args, "schema-file", None)? else {
+        let Resources::Supplied(items) = Self::load(args, "schema-file", None, run)? else {
             return Err(error(
                 "external schema registrations exceed 256 files or 32 MiB".into(),
             ));
@@ -52,7 +57,12 @@ impl Inputs {
         openbindings::ExternalSchemas::new(schemas).map_err(|e| error(e.to_string()))
     }
 
-    fn load(args: &ArgMatches, file: &str, absent: Option<&str>) -> Result<Resources, Problem> {
+    fn load(
+        args: &ArgMatches,
+        file: &str,
+        absent: Option<&str>,
+        run: &Run,
+    ) -> Result<Resources, Problem> {
         let files = args
             .get_occurrences::<String>(file)
             .into_iter()
@@ -83,7 +93,7 @@ impl Inputs {
             if *path == "-" || obi::is_url(path) {
                 return Err(configuration(format!("--{file} needs a local file")));
             }
-            let meta = std::fs::metadata(path).map_err(|e| obi::unreadable(path, &e))?;
+            let meta = std::fs::metadata(run.path(path)).map_err(|e| obi::unreadable(path, &e))?;
             if !meta.is_file() {
                 return Err(configuration(format!(
                     "{} must be a regular file",
@@ -98,7 +108,7 @@ impl Inputs {
         let mut resources = Vec::new();
         for (uri, path) in files {
             let mut bytes = Vec::new();
-            obi::open(path)
+            obi::open(run.path(path))
                 .and_then(|f| f.take(remaining as u64 + 1).read_to_end(&mut bytes))
                 .map_err(|e| obi::unreadable(path, &e))?;
             let Some(left) = remaining.checked_sub(bytes.len()) else {
@@ -118,13 +128,18 @@ impl Inputs {
         Ok(resources.into())
     }
 
-    pub(crate) fn assess(&self, path: &str) -> Result<nd::Assessment, Problem> {
+    /// The assessment of a document, and where an application's came from.
+    pub(crate) fn assess(
+        &self,
+        path: &str,
+        run: &Run,
+    ) -> Result<(nd::Assessment, Option<Origin>), Problem> {
         if obi::is_url(path) {
             return Err(configuration(
                 "--native-draft needs a local document or -".into(),
             ));
         }
-        let bytes = obi::local_bytes(path)?;
+        let (bytes, origin) = obi::local_bytes(path, run)?;
         let resources = match &self.0 {
             Resources::Limited => Resources::Limited,
             Resources::Supplied(items) => Resources::Supplied(
@@ -140,10 +155,11 @@ impl Inputs {
                     .collect(),
             ),
         };
-        nd::assess(&bytes, resources, Limits::default()).map_err(|e| match e {
-            nd::Error::Version(v) => obi::unsupported(&obi::label(path), &v),
-            nd::Error::Registration(_) => configuration(e.to_string()),
-        })
+        match nd::assess(&bytes, resources, Limits::default()) {
+            Ok(assessment) => Ok((assessment, origin)),
+            Err(nd::Error::Version(v)) => Err(obi::unsupported(&obi::label(path), &v)),
+            Err(e @ nd::Error::Registration(_)) => Err(configuration(e.to_string())),
+        }
     }
 }
 
@@ -309,10 +325,11 @@ pub(crate) fn proof(
     args: &ArgMatches,
     path: &str,
     other: bool,
-) -> Result<openbindings::ConformantDocument, Problem> {
-    let a = Inputs::read(args, other)?.assess(path)?;
+) -> Result<(openbindings::ConformantDocument, Option<Origin>), Problem> {
+    let run = Run::default();
+    let (a, origin) = Inputs::read(args, other, &run)?.assess(path, &run)?;
     if let Some(proof) = a.conformant() {
-        return Ok(proof);
+        return Ok((proof, origin));
     }
     let report = a.report();
     let (status, code) = match report.conclusion {

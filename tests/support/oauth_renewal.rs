@@ -24,7 +24,11 @@ fn cli() {
         .unwrap()
         .unwrap()
     } else {
-        crate::run(args.into_iter().map(Into::into).collect()).unwrap()
+        crate::command(
+            args.into_iter().map(Into::into).collect(),
+            &Default::default(),
+        )
+        .unwrap()
     };
     crate::output::finish().unwrap();
     std::process::exit(status.into());

@@ -3,10 +3,12 @@
 
 This follows the SDK's tools/attribution.py, with one inventory for the binary.
 
-* The inventory is the union of the six distribution targets' closures. Each is
-  read with offline, locked Cargo metadata filtered to that target, with
-  default features. Normal and build edges are followed, and edges that are
-  only for development are not. ob itself is left out.
+* The inventory is the union of the six distribution targets' closures and those
+  of the WebAssembly modules in MODULES, which are built from their own lock
+  files and embedded. Each is read with offline, locked Cargo metadata filtered
+  to that target, with default features, so a missing lock file is an error.
+  Normal and build edges are followed, and edges that are only for development
+  are not. ob itself is left out.
 * A package's notices are its files, at any depth and in any case, that are in a
   directory named for licenses, such as .licenses or LICENSES, or whose names
   start with LICENSE, UNLICENSE, COPYING, COPYRIGHT, NOTICE or THIRD-PARTY, have
@@ -31,8 +33,8 @@ Notices found only in source comments are not collected. This inventory does not
 cover the Rust standard library and makes no claim that the texts satisfy any
 license.
 
-After a dependency or Cargo.lock changes, run `python3 tools/attribution.py`. It
-lets Cargo fetch what the lock file names, unless CARGO_NET_OFFLINE is set, and
+After a dependency or a Cargo.lock changes, run `python3 tools/attribution.py`. It
+lets Cargo fetch what the lock files name, unless CARGO_NET_OFFLINE is set, and
 rewrites both files. --check reads only fetched sources and writes nothing.
 """
 import argparse
@@ -47,7 +49,9 @@ from distribution import TARGETS
 
 ROOT = Path(__file__).resolve().parents[1]
 RETRIEVED = ROOT / 'tools/attribution/retrieved'
-SCOPE = 'normal and build dependency closure with default features; development-only edges excluded'
+MODULES = ['crates/usage-reader/guest/Cargo.toml']
+SCOPE = ('normal and build dependency closure with default features, that of each embedded WebAssembly module '
+         'included; development-only edges excluded')
 PREAMBLE = (
     'ob third-party attribution\n\n'
     'This file retains the license and notice texts found for the dependency closure of ob on its '
@@ -133,12 +137,13 @@ def notices_of(package, stored):
     return notices
 
 
-def closure(target, offline=True):
+def closure(target, offline=True, manifest='Cargo.toml'):
     result = subprocess.run(
-        ['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', target, *['--offline'] * offline],
+        ['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', target, '--manifest-path',
+         manifest, *['--offline'] * offline],
         cwd=ROOT, capture_output=True, text=True, encoding='utf-8')
     if result.returncode:
-        raise ValueError(f'cargo metadata failed for {target}:\n{result.stderr.rstrip()}')
+        raise ValueError(f'cargo metadata failed for {manifest} on {target}:\n{result.stderr.rstrip()}')
     graph = json.loads(result.stdout)
     packages = {p['id']: p for p in graph['packages']}
     nodes = {n['id']: n for n in graph['resolve']['nodes']}
@@ -185,6 +190,8 @@ def main():
         packages = {}
         for target in sorted(TARGETS):
             packages.update(closure(target, offline=check))
+        for manifest in MODULES:
+            packages.update(closure('wasm32-unknown-unknown', offline=check, manifest=manifest))
         outputs = generate(packages.values(), supplements(RETRIEVED))
     except (OSError, ValueError, KeyError) as error:
         sys.exit(f'Attribution error:\n{error}')

@@ -160,6 +160,9 @@ pub(crate) fn dispatch(
         RuntimeList => applications::commands::list(json),
         RuntimeShow => applications::commands::show(args, json),
         RuntimeRemove => applications::commands::remove(args),
+        RuntimeExpose => applications::commands::expose(args, json),
+        RuntimeUnexpose => applications::commands::unexpose(args),
+        RuntimeRestore => applications::commands::restore(args, json),
         _ => return None,
     };
     Some(print(

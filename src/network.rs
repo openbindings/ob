@@ -141,6 +141,8 @@ pub(crate) struct Served {
     /// application/vnd.openbindings+json, and allows application/json);
     /// `Some("")` when the response named none.
     pub(crate) unnamed_media_type: Option<String>,
+    /// The URL that answered, where a redirect led to it.
+    pub(crate) redirected: Option<String>,
     /// The warning that another host or port served the document.
     moved: Option<String>,
 }
@@ -670,6 +672,7 @@ where
     let bytes = retrieval.fetched.bytes;
     Ok(Served {
         validation: crate::document_limits::validate(&bytes),
+        redirected: (retrieval.redirects != 0).then_some(retrieval.fetched.uri),
         moved,
         bytes: bytes.into(),
         endpoint: None,
@@ -1287,6 +1290,7 @@ where
         bytes,
         validation,
         moved: moved(url, &hops.last, hops.redirects),
+        redirected: (hops.redirects != 0).then(|| hops.last.clone()),
         endpoint: Some(endpoint),
         unnamed_media_type: result
             .metadata

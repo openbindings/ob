@@ -1,0 +1,6 @@
+name "curl"
+bin "curl"
+flag "-s --silent"
+flag "-H --header <line>" var=#true allow_hyphen_values=#true
+flag "--url <url>" var=#true allow_hyphen_values=#true
+exit_code 22 "an HTTP error status, with --fail"

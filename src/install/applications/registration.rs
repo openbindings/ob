@@ -54,7 +54,7 @@ pub(crate) struct Claims {
 impl Claims {
     /// As much of each as a list can use; the document keeps the whole.
     const CHARACTERS: usize = 200;
-    fn of(document: &ConformantDocument) -> Self {
+    pub fn of(document: &ConformantDocument) -> Self {
         let kept = |text: &str| match text.char_indices().nth(Self::CHARACTERS) {
             Some((end, _)) => format!("{}...", &text[..end]),
             None => text.to_owned(),
@@ -66,16 +66,35 @@ impl Claims {
     }
 }
 
-/// Where the document came from, as the one that read it states.
+/// Where the document came from, as the one that read it states. Every origin
+/// says who vouches for the document, so one that nobody can tell has no
+/// place here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum Origin {
     /// A file of the person who registered it.
     File { location: String },
     /// Fetched from an address, without the parts that can hold a secret.
-    Url { location: String },
-    /// Nobody said, as for bytes from a pipe.
-    Unknown,
+    Url {
+        location: String,
+        /// The address that answered, where a redirect led to another one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        served_by: Option<String>,
+        /// Whether the address had a query, so that this one alone may lead
+        /// to another document.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shortened: bool,
+    },
+    /// It came inside a distribution of ob, under this name. The digest that
+    /// it shipped is the registration's.
+    Bundled { name: String, distribution: String },
+    /// Given as bytes by the person who registered it, from a pipe or a
+    /// device.
+    Piped,
 }
 impl Origin {
     /// Whether the runtime fetched the document from an address. Saving it
@@ -108,6 +127,8 @@ mod tests {
         let text = r#"{ "openbindings": "0.2.0", "name": "Tasks", "operations": {} }"#;
         let origin = Origin::Url {
             location: "https://a.test/x".into(),
+            served_by: Some("https://b.test/x".into()),
+            shortened: true,
         };
         let made = Registration::new(
             "1".into(),
@@ -140,13 +161,9 @@ mod tests {
     #[test]
     fn only_what_the_runtime_fetched_counts_as_fetched() {
         let location = String::from("x");
-        assert!(
-            !Origin::File {
-                location: location.clone()
-            }
-            .fetched()
-        );
-        assert!(Origin::Url { location }.fetched());
-        assert!(!Origin::Unknown.fetched());
+        assert!(!Origin::File { location }.fetched());
+        let url = r#"{"type":"url","location":"x"}"#;
+        assert!(serde_json::from_str::<Origin>(url).unwrap().fetched());
+        assert!(!Origin::Piped.fetched());
     }
 }

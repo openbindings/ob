@@ -1,5 +1,6 @@
 //! Read a description once and ask the built-in readers which kind takes it.
 use super::*;
+use crate::install::applications;
 use crate::kinds::{DescriptionHints, DescriptionInput, Ingested, Retrieval};
 use crate::network;
 use std::io::Read;
@@ -59,6 +60,9 @@ pub(super) struct Source {
     pub kind: String,
     pub data: Option<JsonValue>,
     pub warnings: Vec<crate::kinds::SourceNote>,
+    /// How ob names the OBI it was copied from before it runs one of its
+    /// programs, if it asks.
+    pub asked_about: Option<String>,
 }
 
 fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
@@ -129,6 +133,7 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
         kind: kind.into_owned(),
         data: entry.get("data").map(|v| v.to_owned()),
         warnings: vec![],
+        asked_about: applications::asked_about(path, loaded.origin.as_ref()),
     }))
 }
 
@@ -315,6 +320,7 @@ pub(super) fn ingest(
                     kind: kind.to_owned(),
                     data: Some(data),
                     warnings,
+                    asked_about: None,
                 });
             }
             Ok(None) => {

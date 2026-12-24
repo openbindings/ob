@@ -77,8 +77,9 @@ Options:
       --no-input              Ask nothing, even at a terminal
   -F, --format <format>       Failure or note report: text (default) or json
       --frames                Print every frame of the call
-      --preflight             Print the binding's challenge, acquire what
-                              is missing at a terminal, call nothing
+      --preflight             Print the binding's challenge and any program
+                              the call would run, acquire what is missing
+                              at a terminal, call nothing
       --timeout <duration>    A deadline for the call, such as 30s
   -h, --help                  Print help (see a summary with '-h')
 
@@ -106,6 +107,7 @@ Exit status:
   4    with --preflight, the binding could not answer
   129  cancelled by SIGHUP (Unix)
   130  cancelled (Ctrl-C)
+  131  cancelled by SIGQUIT (Unix)
   143  cancelled by SIGTERM (Unix)
   See 'ob help exit-codes'."####;
 
@@ -483,7 +485,8 @@ A source's kind names how to read its data and the data in its bindings.
 Names match exactly, including case. A kind may support checking,
 pulling or calling independently.
 
-The built-in previews call HTTP APIs described in OpenAPI {editions}.
+The built-in previews call HTTP APIs described in OpenAPI {editions},
+and command-line tools described in Usage 7.7.
 Other kinds come through delegates.
 
 See 'ob help kind-support' for providers, kind descriptions and reports.

@@ -1,0 +1,11 @@
+name "ripgrep"
+bin "rg"
+version "14.1.1"
+
+flag "-n --line-number" help="Print line numbers"
+flag "-e --regexp <pattern>" var=#true allow_hyphen_values=#true help="A pattern to search for"
+arg "[path]..." help="Files or directories, or - for standard input"
+
+exit_code 0 "a line matched"
+exit_code 1 "no line matched"
+exit_code 2 "an error"

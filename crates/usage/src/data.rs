@@ -1,0 +1,251 @@
+//! The data of a source and of a binding (1.2, 4.1, 9.3, 11.1).
+use crate::{Class, Framing, Refusal, command::Command, value::name};
+use openbindings::JsonRef;
+use std::{borrow::Cow, collections::BTreeSet};
+
+const NO_DOCUMENT: &str = "the source's data needs document, the text of a Usage file";
+
+pub fn document(source: Option<JsonRef<'_>>) -> Result<String, Refusal> {
+    let bad = |message: String| Refusal::new(Class::NotValid, message);
+    let members = source.and_then(JsonRef::members);
+    let mut document = None;
+    for member in members.ok_or_else(|| bad(NO_DOCUMENT.into()))? {
+        let name = name(member.name);
+        if name == "location" {
+            let message =
+                "reading a Usage file from an address is not supported: put its text in document";
+            return Err(Refusal::new(Class::Excluded, message));
+        }
+        if name == "document" {
+            document = Some(member.value);
+        } else if !name.starts_with("x-") {
+            let message = "the source's data has a member this kind does not read";
+            return Err(bad(format!("{message}: {name}")));
+        }
+    }
+    let document = document.and_then(JsonRef::as_str);
+    let document = document.ok_or_else(|| bad(NO_DOCUMENT.into()))?;
+    Ok(document.into_owned())
+}
+
+/// How a member turns one value into another.
+#[derive(Debug)]
+pub enum Input<'a> {
+    Same,
+    Map(Vec<Place<'a>>),
+    Expression(Cow<'a, str>),
+}
+
+/// Where a map puts a value, and which value.
+#[derive(Debug)]
+pub struct Place<'a> {
+    pub at: At,
+    pub slot: Slot<'a>,
+}
+
+#[derive(Debug)]
+pub enum At {
+    Flag(String),
+    Arg(String),
+    Stdin,
+}
+
+#[derive(Debug)]
+pub enum Slot<'a> {
+    /// A member of the input value.
+    Member(Cow<'a, str>),
+    Const(JsonRef<'a>),
+}
+
+/// Which exit statuses other than 0 are answers.
+#[derive(Debug)]
+pub enum Answers<'a> {
+    None,
+    These(Vec<u64>),
+    Expression(Cow<'a, str>),
+}
+
+/// A binding's data, each member in the form it must have.
+#[derive(Debug)]
+pub struct Data<'a> {
+    pub command: Option<Cow<'a, str>>,
+    pub format: Option<Cow<'a, str>>,
+    pub stdin: Option<Framing>,
+    pub stdout: Option<Framing>,
+    pub input: Input<'a>,
+    pub output: Option<Cow<'a, str>>,
+    pub failure: Answers<'a>,
+}
+
+const INPUT: &str = "a map or a JSONata expression";
+
+impl<'a> Data<'a> {
+    pub fn read(data: Option<JsonRef<'a>>) -> Result<Self, Refusal> {
+        let mut read = Self {
+            command: None,
+            format: None,
+            stdin: None,
+            stdout: None,
+            input: Input::Same,
+            output: None,
+            failure: Answers::None,
+        };
+        let Some(data) = data else {
+            return Ok(read);
+        };
+        let Some(members) = data.members() else {
+            let message = "the binding's data must be an object";
+            return Err(Refusal::new(Class::NotValid, message));
+        };
+        for member in members {
+            let (name, value) = (name(member.name), member.value);
+            let text = || value.as_str().ok_or(());
+            match &*name {
+                "command" => {
+                    let command = text().ok().filter(|text| {
+                        !text.is_empty() && text.split(' ').all(|name| !name.is_empty())
+                    });
+                    let allowed = "one or more command names with single spaces between them";
+                    read.command = Some(command.ok_or_else(|| must_be(&name, allowed))?);
+                }
+                "format" => {
+                    let format = text().map_err(|()| must_be(&name, "the name of an output"))?;
+                    read.format = Some(format);
+                }
+                "stdinFraming" => read.stdin = Some(framing(&name, value)?),
+                "stdoutFraming" => read.stdout = Some(framing(&name, value)?),
+                "input" if value.members().is_some() => read.input = Input::Map(map(value)?),
+                "input" => read.input = Input::Expression(expression(&name, value, INPUT)?),
+                "output" if value.members().is_some() => {
+                    let message = "a map is not supported for output: use a JSONata expression";
+                    return Err(Refusal::new(Class::Excluded, message));
+                }
+                "output" => {
+                    read.output = Some(expression(&name, value, "a JSONata expression")?);
+                }
+                "failure" => {
+                    let allowed = "a list of exit statuses above 0 or a JSONata expression";
+                    read.failure = match value.elements() {
+                        None => Answers::Expression(expression(&name, value, allowed)?),
+                        Some(elements) => {
+                            let statuses = elements.map(status).collect::<Option<Vec<_>>>();
+                            Answers::These(statuses.ok_or_else(|| must_be(&name, allowed))?)
+                        }
+                    };
+                }
+                _ if name.starts_with("x-") => {}
+                _ => return Err(unread(&name)),
+            }
+        }
+        Ok(read)
+    }
+
+    /// Check the places of a map against the command (4.1).
+    pub fn check_places(&self, command: &Command<'_>) -> Result<(), Refusal> {
+        let Input::Map(places) = &self.input else {
+            return Ok(());
+        };
+        for place in places {
+            match &place.at {
+                At::Flag(name) => command.flag(name).map(drop),
+                At::Arg(name) => command.argument(name).map(drop),
+                At::Stdin => Ok(()),
+            }
+            .map_err(|message| Refusal::new(Class::Unusable, message))?;
+        }
+        Ok(())
+    }
+
+    /// The input members that a map names.
+    pub fn placed(&self) -> Option<BTreeSet<&str>> {
+        let Input::Map(places) = &self.input else {
+            return None;
+        };
+        let names = places.iter().filter_map(|place| match &place.slot {
+            Slot::Member(name) => Some(&**name),
+            Slot::Const(_) => None,
+        });
+        Some(names.collect())
+    }
+}
+
+fn map(map: JsonRef<'_>) -> Result<Vec<Place<'_>>, Refusal> {
+    let shape = || must_be("input", INPUT);
+    let mut places = Vec::new();
+    for group in map.members().into_iter().flatten() {
+        let (name, value) = (name(group.name), group.value);
+        let at = match &*name {
+            "stdin" if value.as_str().as_deref() == Some("*") => {
+                let message = "\"*\" is not supported for stdin: name one member of the input";
+                return Err(Refusal::new(Class::Excluded, message));
+            }
+            "stdin" => {
+                let slot = slot(value).ok_or_else(shape)?;
+                places.push(Place {
+                    at: At::Stdin,
+                    slot,
+                });
+                continue;
+            }
+            "flags" => At::Flag,
+            "args" => At::Arg,
+            _ => return Err(unread(&format!("input.{name}"))),
+        };
+        for place in value.members().ok_or_else(shape)? {
+            places.push(Place {
+                at: at(self::name(place.name)),
+                slot: slot(place.value).ok_or_else(shape)?,
+            });
+        }
+    }
+    Ok(places)
+}
+
+fn slot(value: JsonRef<'_>) -> Option<Slot<'_>> {
+    if let Some(name) = value.as_str() {
+        return Some(Slot::Member(name));
+    }
+    let constant = value.get("const")?;
+    (value.len() == Some(1)).then_some(Slot::Const(constant))
+}
+
+fn framing(name: &str, value: JsonRef<'_>) -> Result<Framing, Refusal> {
+    match value.as_str().as_deref() {
+        Some("text") => Ok(Framing::Text),
+        Some("json") => Ok(Framing::Json),
+        Some("jsonl") => {
+            let message = format!("{name} cannot be jsonl: JSON Lines is not supported");
+            Err(Refusal::new(Class::Excluded, message))
+        }
+        _ => Err(must_be(name, "text or json")),
+    }
+}
+
+fn expression<'a>(name: &str, value: JsonRef<'a>, allowed: &str) -> Result<Cow<'a, str>, Refusal> {
+    use openbindings_jsonata::Error;
+    let text = value.as_str().ok_or_else(|| must_be(name, allowed))?;
+    openbindings_jsonata::check(&text).map_err(|error| match error {
+        Error::Syntax => {
+            let message = format!("{name} is not a JSONata expression: it cannot be read as one");
+            Refusal::new(Class::NotValid, message)
+        }
+        error => Refusal::new(Class::NotSupported, format!("{name}: {error}")),
+    })?;
+    Ok(text)
+}
+
+/// A whole number from 1 up. One past every real status matches none.
+fn status(value: JsonRef<'_>) -> Option<u64> {
+    let number = value.as_number()?;
+    let positive = !value.number_text()?.starts_with('-') && number.to_u64() != Some(0);
+    (number.is_integer() && positive).then(|| number.to_u64().unwrap_or(u64::MAX))
+}
+
+fn must_be(name: &str, allowed: &str) -> Refusal {
+    Refusal::new(Class::NotValid, format!("{name} must be {allowed}"))
+}
+
+fn unread(name: &str) -> Refusal {
+    let message = "the binding's data has a member this kind does not read";
+    Refusal::new(Class::NotValid, format!("{message}: {name}"))
+}

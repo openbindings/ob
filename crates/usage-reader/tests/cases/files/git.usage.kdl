@@ -1,0 +1,11 @@
+name "git"
+bin "git"
+flag "-C <path>"
+cmd "log" {
+  flag "--format <format>" require_equals=#true
+  flag "-n --max-count <n>"
+  arg "[path]..." double_dash="required"
+}
+cmd "rev-parse" { arg "<rev>"; }
+cmd "checkout" { arg "<ref>"; }
+cmd "grep" { flag "-e <pattern>"; }

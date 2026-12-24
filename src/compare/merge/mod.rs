@@ -488,10 +488,16 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         edits.warnings =
             crate::documents::Guard::merge().example_warnings(&ours.doc, &checked, &ours.name);
     }
-    merge.selection_warnings(&mut edits, &checked, Tense::of(args.get_flag("dry-run")));
+    let tense = Tense::of(args.get_flag("dry-run"));
+    merge.selection_warnings(&mut edits, &checked, tense);
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
+    }
+    if let Some(about) = &from.asked_about {
+        let [before, after] = [ours.doc.document(), &result].map(|doc| doc.value().view());
+        let brought = crate::programs::brought(path, about, before, after, tense);
+        edits.warnings.extend(brought);
     }
     edits.hints = merge.binding_hints(&keys, &edits);
     finish(args, &merge, &edits, &result, warnings)
@@ -1414,7 +1420,7 @@ fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocume
         text: doc.as_bytes().into(),
         validation,
         within: None,
-        saved: None,
+        origin: None,
     };
     // Both documents conform, so any rule the result does not meet is one
     // the merge broke: the guard's sentence (STYLE S4), without a code.

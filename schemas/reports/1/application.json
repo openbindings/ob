@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob runtime register and ob runtime show report, format version 1",
+  "title": "ob runtime register, ob runtime show, ob runtime expose and ob runtime restore report, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -44,18 +44,38 @@
           }
         },
         "origin": {
-          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, or unknown, as for standard input.",
+          "description": "Where ob read the document: a file, by its absolute path, a URL, without its credentials, query and fragment, piped, for standard input or a device, or bundled, for one that came inside ob, with its name there.",
           "type": "object",
           "properties": {
             "type": {
               "enum": [
                 "file",
                 "url",
-                "unknown"
+                "piped",
+                "bundled"
               ]
             },
             "location": {
               "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "distribution": {
+              "description": "For one that came inside ob, which build of ob that was.",
+              "type": "string"
+            },
+            "current": {
+              "description": "For one that came inside ob, whether this ob comes with the same document.",
+              "type": "boolean"
+            },
+            "servedBy": {
+              "description": "For a URL, the one that answered, where a redirect led to another. It has no credentials, query or fragment.",
+              "type": "string"
+            },
+            "shortened": {
+              "description": "Whether the URL had a query, which location leaves out.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -64,11 +84,14 @@
           "if": {
             "properties": {
               "type": {
-                "const": "unknown"
+                "enum": [
+                  "file",
+                  "url"
+                ]
               }
             }
           },
-          "else": {
+          "then": {
             "required": [
               "location"
             ]
@@ -86,6 +109,26 @@
         "registered": {
           "description": "When it was registered, in UTC (RFC 3339).",
           "type": "string"
+        },
+        "commands": {
+          "description": "The commands of ob that lead to it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "description": "The words after ob, with one space between them.",
+                "type": "string"
+              },
+              "operation": {
+                "description": "The key of the operation at the path. Without it, every operation of the document is below the path.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
         }
       },
       "required": [
@@ -95,7 +138,8 @@
         "origin",
         "fetched",
         "digest",
-        "registered"
+        "registered",
+        "commands"
       ]
     }
   }

@@ -669,7 +669,7 @@ fn dispatch(
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
     let loaded = if crate::native::enabled(m) {
-        let proof = crate::native::proof(m, arg, false)?;
+        let (proof, _) = crate::native::proof(m, arg, false)?;
         require_by_value(proof.uses_native_references())?;
         // Feed the existing by-value edit guards exactly the admitted bytes.
         obi::Versioned::from_bytes(proof.as_bytes().to_vec()).loaded(arg)

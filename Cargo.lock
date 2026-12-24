@@ -379,7 +379,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dynamic-openapi-client"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=afc7a4a57317212e3e88028a19af5992954bda60#afc7a4a57317212e3e88028a19af5992954bda60"
+source = "git+https://github.com/openbindings/openapi-client?rev=6dbfbefa816c5db663c002e3f34b4215fc3e3f58#6dbfbefa816c5db663c002e3f34b4215fc3e3f58"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -395,7 +395,7 @@ dependencies = [
 [[package]]
 name = "dynamic-openapi-client-reqwest"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=afc7a4a57317212e3e88028a19af5992954bda60#afc7a4a57317212e3e88028a19af5992954bda60"
+source = "git+https://github.com/openbindings/openapi-client?rev=6dbfbefa816c5db663c002e3f34b4215fc3e3f58#6dbfbefa816c5db663c002e3f34b4215fc3e3f58"
 dependencies = [
  "bytes",
  "dynamic-openapi-client",
@@ -1153,6 +1153,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-expose"
+version = "0.0.0"
+dependencies = [
+ "openbindings",
+]
+
+[[package]]
+name = "ob-runner"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ob-tool"
+version = "0.0.0"
+dependencies = [
+ "ob-runner",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ob-usage"
+version = "0.0.0"
+dependencies = [
+ "ob-tool",
+ "ob-usage-reader",
+ "openbindings",
+ "openbindings-jsonata",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ob-usage-reader"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasmi",
+]
+
+[[package]]
 name = "ob-validate"
 version = "0.0.0"
 dependencies = [
@@ -1200,6 +1247,9 @@ dependencies = [
  "hyper-util",
  "libc",
  "ob-compat",
+ "ob-expose",
+ "ob-tool",
+ "ob-usage",
  "ob-validate",
  "openbindings",
  "openbindings-context",
@@ -1316,7 +1366,7 @@ dependencies = [
 [[package]]
 name = "openbindings-jsonata"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=326d7f2b91a9aa0d88ad3f319024997627f4dbf8#326d7f2b91a9aa0d88ad3f319024997627f4dbf8"
+source = "git+https://github.com/openbindings/openapi?rev=5d6661a33b5143312a113472f4dbe24f02113529#5d6661a33b5143312a113472f4dbe24f02113529"
 dependencies = [
  "openbindings",
  "wasmi",
@@ -1335,7 +1385,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=326d7f2b91a9aa0d88ad3f319024997627f4dbf8#326d7f2b91a9aa0d88ad3f319024997627f4dbf8"
+source = "git+https://github.com/openbindings/openapi?rev=5d6661a33b5143312a113472f4dbe24f02113529#5d6661a33b5143312a113472f4dbe24f02113529"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",

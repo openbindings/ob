@@ -32,7 +32,7 @@ fn service_driver() {
     let id = command_id::CommandId::from_path(&path).unwrap();
     if let Err(msg) = syntax::validate(id, &matches, &cmd) {
         // As ob prints it, with the hint that follows.
-        let status = crate::usage_error(syntax::refusal(&path, msg)).unwrap();
+        let status = crate::usage_error(syntax::refusal(&path, msg), &Default::default()).unwrap();
         std::process::exit(i32::from(status));
     }
     std::process::exit(i32::from(
@@ -165,6 +165,17 @@ impl Dir {
     fn echo(&self, mode: &str, kind: &str, schemas: &str) {
         fs::write(self.path("echo"),format!(r#"{{"openbindings":"0.2.0","operations":{{"echo":{{{schemas}}}}},"sources":{{"s":{{"kind":"{kind}"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"#)).unwrap();
     }
+}
+
+/// Where the test transport serves what [Dir::echo] wrote, as an OBI that ob
+/// fetched.
+const ECHO_URL: &str = "https://test.example/echo";
+
+/// What ob prints before a fixture.exec call through the OBI at [ECHO_URL].
+fn exec_says() -> String {
+    format!(
+        "using binding b\n{ECHO_URL} runs something that ob cannot show:\n  fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n"
+    )
 }
 
 #[test]
@@ -637,6 +648,7 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
         .env("TMPDIR", d.dir.path())
         .env(task_fixture::KIND_ENV, d.kind)
         .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
+        .env("OB_SERVICE_FIXTURE_HTTP", "1")
         .output()
         .unwrap();
     Run::from_output(out)
@@ -926,15 +938,17 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
         assert!(r.out.is_empty());
     }
     d.echo("echo", "fixture.exec", "");
-    let denied = run(&["--frames"]);
+    let denied = d.run(&["invoke", ECHO_URL, "echo", "--frames"], "");
     assert_eq!(denied.code, 3);
     assert!(denied.err.contains("Runs the executable"));
     assert!(denied.out.contains("ERR_REFUSED"));
-    run(&["--yes", "--input", "1"]).exact(
-        0,
-        "1\n",
-        "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n",
-    );
+    let confirmed = ["invoke", ECHO_URL, "echo", "--yes", "--input", "1"];
+    d.run(&confirmed, "").exact(0, "1\n", &exec_says());
+    // An OBI from a file or a pipe runs without a question.
+    run(&["--input", "1"]).exact(0, "1\n", "using binding b\n");
+    let piped = fs::read_to_string(d.path("echo")).unwrap();
+    d.run(&["invoke", "-", "echo", "--input", "1"], &piped)
+        .exact(0, "1\n", "using binding b\n");
     run(&["--preflight"]).exact(
         0,
         "{\"binding\":\"b\",\"source\":\"s\",\"challenge\":null}\n",
@@ -1257,6 +1271,66 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
             out.stderr,
             format!("using binding b\nerror: cancelled by {}; the call may have taken effect (ERR_CANCELLED)\n", if status == 143 { "SIGTERM" } else { "SIGINT" }).as_bytes()
         );
+    }
+}
+
+/// A complete response that only asks for context, or for another request,
+/// misses the deadline. The error names the request that got it, although its
+/// exchange is over.
+#[test]
+fn a_deadline_that_leaves_more_to_ask_for_names_the_answered_request() {
+    let d = Dir::new();
+    d.echo("context-after-answer", "fixture.echo", "");
+    let call = ["invoke", "echo", "echo", "--timeout", "60s", "-Fjson"];
+    let run = d.run(&call, "");
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{}", run.err);
+    let report: serde_json::Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_CANCELLED");
+    assert_eq!(report["details"][0], "POST / to https://service.test");
+    assert_eq!(report["diagnostic"]["status"], 401, "{report}");
+    assert_eq!(report["mayHaveTakenEffect"], true);
+}
+
+/// A deadline that keeps a complete response lets the call go on, and Ctrl-C
+/// still ends it, even one that arrives as the deadline passes.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_ends_a_call_that_its_deadline_let_finish() {
+    let d = Dir::new();
+    d.echo("interrupt-after-answer", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--timeout", "60s"], "")
+        .exact(
+            130,
+            "",
+            "using binding b\nerror: cancelled by SIGINT; the call may have taken effect (ERR_CANCELLED)\n  POST / to https://service.test\n",
+        );
+}
+
+/// A call that --timeout or a signal ends is dropped, and what that drop
+/// cleans up is finished before ob exits. A kind that runs a local program
+/// relies on it to leave none behind.
+#[cfg(unix)]
+#[test]
+fn a_call_ended_early_finishes_its_cleanup_before_ob_exits() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let d = Dir::new();
+    d.echo("wait-with-cleanup", "fixture.echo", "");
+    for (timeout, signal, status) in [
+        ("2s", None, 1),
+        ("60s", Some(Signal::INT), 130),
+        ("60s", Some(Signal::TERM), 143),
+    ] {
+        let mut child = d
+            .command(&["invoke", "echo", "echo", "--frames", "--timeout", timeout])
+            .spawn()
+            .unwrap();
+        drop(child.stdin.take());
+        let _reader = next_output(&mut child);
+        if let Some(signal) = signal {
+            kill_process(Pid::from_raw(child.id() as i32).unwrap(), signal).unwrap();
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(status));
+        fs::remove_file(d.path("cleaned-up")).expect("ob exited before the cleanup finished");
     }
 }
 
@@ -2092,7 +2166,7 @@ fn no_input_asks_nothing_at_a_terminal() {
     assert_eq!(preflight.code, 3);
     assert!(!preflight.err.contains("> "), "{}", preflight.err);
     d.echo("echo", "fixture.exec", "");
-    let args = ["invoke", "echo", "echo", "--input", "1", "--no-input"];
+    let args = ["invoke", ECHO_URL, "echo", "--input", "1", "--no-input"];
     let unconfirmed = terminal(&d, &args, &[]);
     assert_eq!(unconfirmed.code, 3);
     assert!(
@@ -2111,9 +2185,12 @@ fn no_input_asks_nothing_at_a_terminal() {
 fn an_execution_prompt_requires_an_affirmative_answer() {
     let d = Dir::new();
     d.echo("echo", "fixture.exec", "");
-    let args = ["invoke", "echo", "echo", "--input", "1"];
+    // At a terminal too, an OBI from a file runs without a question.
+    let local = ["invoke", "echo", "echo", "--input", "1"];
+    terminal(&d, &local, &[]).exact(0, "1\n", "using binding b\n");
+    let args = ["invoke", ECHO_URL, "echo", "--input", "1"];
     // The sentence is the kind's, and names whose job of which source it is.
-    let says = "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n";
+    let says = exec_says();
     let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
     yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
     let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
@@ -2121,7 +2198,7 @@ fn an_execution_prompt_requires_an_affirmative_answer() {
     no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
     d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
     d.run(&[&args[..], &["--yes"]].concat(), "")
-        .exact(0, "1\n", says);
+        .exact(0, "1\n", &says);
 }
 
 #[test]

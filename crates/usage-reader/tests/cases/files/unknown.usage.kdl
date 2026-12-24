@@ -1,0 +1,18 @@
+// Words that Usage 7.7.0 does not have, each in a different place.
+name "Unknown"
+bin "u"
+flagset "shared" { flag "--in-set" shiny=#true; }
+flag "--wide <w>" global=#true
+flag "--above <a>" shiny=#true
+cmd "own-flag" { flag "--b" shiny=#true; cmd "below"; }
+cmd "own-arg" { arg "<a>" shiny=#true; }
+cmd "own-global" { flag "--g" shiny=#true global=#true; cmd "below"; }
+cmd "itself" sparkle=#true { cmd "below"; }
+cmd "uses" { use "shared"; }
+cmd "prints" {
+  flag "--json"
+  output "text" default=#true
+  output "json" framing="json" select="--json" shiny=#true
+}
+cmd "helped" { example "u helped" shiny=#true; }
+cmd "fine" { flag "--ok"; }

@@ -1,0 +1,12 @@
+name "curl"
+bin "curl"
+version "8.7.1"
+
+flag "-s --silent"
+flag "-S --show-error"
+flag "-f --fail" help="Exit 22 on an HTTP error status"
+flag "-H --header <line>" var=#true allow_hyphen_values=#true help="A header line to send"
+flag "--url <url>" var=#true allow_hyphen_values=#true
+
+exit_code 0 "the transfer succeeded"
+exit_code 22 "an HTTP error status, with --fail"

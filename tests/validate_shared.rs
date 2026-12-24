@@ -132,9 +132,14 @@ fn the_shared_decisions_answer_as_the_actual_cli() {
             }
         }
         assert_eq!(entry["externalSchemas"], listed(&document), "{name}");
-        let count = verdict::failing_examples(&document);
+        let count = failing_examples(&document);
         assert_eq!(entry["failingExampleValues"], count, "{name}");
     }
+}
+
+fn failing_examples(document: &openbindings::ConformantDocument) -> usize {
+    let Ok(count) = verdict::failing_examples(document, || Ok::<_, std::convert::Infallible>(()));
+    count
 }
 
 #[test]
@@ -153,7 +158,7 @@ fn the_shared_facts_keep_what_the_cli_counts() {
         let validation = document_limits::validate(text.as_bytes()).unwrap();
         validation.conformant().unwrap()
     };
-    assert_eq!(verdict::failing_examples(&conformant(EXAMPLES)), 3);
+    assert_eq!(failing_examples(&conformant(EXAMPLES)), 3);
     let (status, entry) = ob(EXAMPLES.as_bytes(), &["--examples"]);
     assert_eq!(status, 1);
     let shown = (entry["examples"].as_array().unwrap().iter())

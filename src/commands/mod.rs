@@ -43,6 +43,7 @@ const TOPICS: &[(&str, &str)] = &[
     ),
     ("invoking", include_str!("../install/help/invoking.txt")),
     ("openapi", include_str!("../kinds/openapi_r3/help.txt")),
+    ("programs", include_str!("../install/help/programs.txt")),
     (
         "kind-support",
         include_str!("../install/help/kind-support.txt"),
@@ -77,6 +78,7 @@ fn help_branch(command: &Command) -> Command {
         .override_usage(HELP_USAGE)
         .override_help(rendered.render_long_help())
         .subcommands(command.get_subcommands().map(help_branch))
+        .hide(command.is_hide_set())
 }
 
 pub(crate) fn root() -> Command {

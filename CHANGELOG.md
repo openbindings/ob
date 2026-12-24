@@ -18,12 +18,22 @@ and is not kept.
 
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `app:<name>` stands for it wherever a
-  command reads one. What is stored for an application belongs to that
-  registration and goes with it. A file whose name starts with `app:` is now
+  command reads one. It has no command until `ob runtime expose` puts its
+  operations below a path, or one operation at the path itself, with an option
+  for each member of its input. What is stored for an application belongs to that
+  registration and goes with it. `ob runtime restore` brings back an
+  application that comes inside `ob`, without a network. There is one, as an
+  example: `documents`. A file whose name starts with `app:` is now
   written `./app:<name>`.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
+- `ob invoke` can run a command-line tool on this computer, through the preview
+  kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
+  file or standard input runs its program without a question. For an OBI that ob
+  fetched from a URL, ob shows the program, its words and its input and asks,
+  and `--yes` allows it. `--preflight` shows what would run. This works on
+  macOS and Linux. See `ob help programs`.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. Each record's body value is a one-element array. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
   value, including null, excludes fixed query pairs and query API keys.
@@ -173,6 +183,12 @@ and is not kept.
 - Invoke failures in JSON name the selected binding's source.
 
 - Stopped OpenAPI redirects name the next step for a credential-origin stop or a Location the service needs to correct.
+
+- A service can answer in full before it has read the whole request. `ob invoke`
+  then waits for the rest of the request to be sent. If the `--timeout`
+  deadline passes first, the call finishes with the response it already holds
+  and its usual exit code. A redirect still pending at the deadline is not
+  followed, and the error names the request and its next step.
 
 - OpenAPI transport failures and in-flight deadlines give a next step for the request method. A deadline also names --timeout.
 
@@ -629,6 +645,16 @@ and is not kept.
   what it needs, including referenced schemas.
 
 ### Fixed
+
+- `ob source pull` no longer proposes to remove or replace a request `media`
+  the description stopped declaring, or that ties between declared types, on
+  a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,
+  it reports the binding as unassessed with reason
+  `openbindings.openapi.media-unmatched` and keeps it as written. While the
+  body is optional, `--check` gives no verdict for it (exit 4) instead of
+  reporting drift (exit 1).
+- A command whose standard error cannot be written, such as when its reader
+  went away, keeps its exit status and its result. A failure no longer exits 0.
 
 - OpenAPI pull preserves established schema names for newly offered inputs
   and outputs when the correspondence is unambiguous. An unrelated update

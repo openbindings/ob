@@ -8,6 +8,7 @@ use crate::{
     json::Json,
     network,
     output::Warnings,
+    run::Run,
     text,
 };
 use openbindings::{DocumentValidation, VersionRefusal};
@@ -27,9 +28,9 @@ pub(crate) struct Loaded {
     /// --at), where its text lies there: its places are the file's
     /// ([`Loaded::place`]).
     pub(crate) within: Option<crate::findings::Within>,
-    /// For a registered application's document, where it came from when it
-    /// was registered ([applications::origin]).
-    pub(crate) saved: Option<Origin>,
+    /// Where the document came from, for one read from a URL and for a
+    /// registered application's ([applications::origin]).
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Loaded {
@@ -225,7 +226,11 @@ impl Problem {
 
 /// The name findings and reports use for an argument (spine, R7).
 pub(crate) fn name(argument: &str) -> &str {
-    if argument == "-" { "<stdin>" } else { argument }
+    if argument == "-" {
+        "<stdin>"
+    } else {
+        applications::called(argument)
+    }
 }
 
 /// Admitted source bytes are retained even when the declared version is refused.
@@ -233,7 +238,7 @@ pub(crate) struct Versioned {
     pub(crate) text: Arc<[u8]>,
     pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
     /// As in [Loaded].
-    pub(crate) saved: Option<Origin>,
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Versioned {
@@ -242,7 +247,7 @@ impl Versioned {
         Self {
             text: bytes.into(),
             validation,
-            saved: None,
+            origin: None,
         }
     }
 
@@ -251,17 +256,21 @@ impl Versioned {
     }
 }
 
-/// A document argument that is no URL, read without fetching: a path, `-`,
-/// or a registered application.
+/// A document argument that is no URL, read without fetching, for a command
+/// that uses the process's own streams and folder: a path, `-`, or a
+/// registered application.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
-    if is_application(argument) {
-        let (bytes, origin) = applications::document(argument)?;
-        return Ok(Versioned {
-            saved: Some(origin),
-            ..Versioned::from_bytes(bytes)
-        });
-    }
-    Ok(Versioned::from_bytes(local_bytes(argument)?))
+    local_for(argument, &Run::default())
+}
+
+/// [`local`] for a command that takes its streams and folder from `run`. An
+/// application's document keeps where it came from.
+fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
+    let (bytes, origin) = local_bytes(argument, run)?;
+    Ok(Versioned {
+        origin,
+        ..Versioned::from_bytes(bytes)
+    })
 }
 
 /// Whether an argument names a document that ob reads and never writes: a
@@ -270,16 +279,22 @@ pub(crate) fn read_only(argument: &str) -> bool {
     is_url(argument) || is_application(argument)
 }
 
-pub(crate) fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+/// The bytes of such an argument, and where an application's came from, both
+/// from one read: its name may lead to another registration at the next one.
+pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<Origin>), Problem> {
     if is_application(argument) {
-        return Ok(applications::document(argument)?.0);
+        let (bytes, origin) = applications::document(argument)?;
+        return Ok((bytes, Some(origin)));
     }
-    if argument == "-" {
-        admitted(io::stdin().lock())
+    let read = if argument == "-" {
+        admitted(run.stdin())
     } else {
-        open(argument).and_then(admitted)
+        open(run.path(argument)).and_then(admitted)
+    };
+    match read {
+        Ok(bytes) => Ok((bytes, None)),
+        Err(error) => Err(unreadable(argument, &error)),
     }
-    .map_err(|error| unreadable(argument, &error))
 }
 
 /// Reads document arguments; the network session starts with the first URL.
@@ -303,16 +318,16 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
         if !is_url(argument) {
-            return local(argument);
+            return local_for(argument, self.warnings.run());
         }
         let served = self.network.document(argument)?;
         for warning in served.warnings() {
             self.warnings.warn(warning);
         }
         Ok(Versioned {
+            origin: Some(applications::served(argument, served.redirected.as_deref())),
             text: served.bytes,
             validation: served.validation,
-            saved: None,
         })
     }
 
@@ -322,7 +337,7 @@ impl<'a> Reader<'a> {
     /// for an origin the document its well-known path serves (R1).
     pub(crate) fn bytes(&mut self, argument: &str) -> Result<Vec<u8>, Problem> {
         if !is_url(argument) {
-            return local_bytes(argument);
+            return Ok(local_bytes(argument, self.warnings.run())?.0);
         }
         if network::is_origin(argument) {
             return Ok(self.versioned(argument)?.text.to_vec());
@@ -377,7 +392,7 @@ pub(crate) fn judge(argument: &str, read: Versioned) -> Result<Loaded, Problem> 
             text: read.text,
             validation,
             within: None,
-            saved: read.saved,
+            origin: read.origin,
         }),
         Err(refusal) => Err(unsupported(&text::name(&name), &refusal)),
     }

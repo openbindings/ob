@@ -1,8 +1,12 @@
 //! Applications registered with this ob: what `app:<name>` means wherever a
 //! command takes an OBI, and the `ob runtime` commands.
+mod bundled;
 pub(super) mod commands;
+mod exposure;
 mod names;
+mod paths;
 mod registration;
+pub(crate) mod run;
 mod store;
 
 use super::folder::Unreadable;
@@ -40,22 +44,91 @@ fn trouble(message: String) -> Problem {
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
     let (store, name) = found(argument)?;
-    let (registration, bytes) =
+    let (facts, bytes) =
         (store.document(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
-    Ok((bytes, registration.origin))
+    of_its_own(&store, &facts.registration)?;
+    Ok((bytes, facts.registration.origin))
+}
+
+/// How ob names a document whose programs it asks about before one starts;
+/// None for one that is the person's own. Only a path or a pipe is theirs where
+/// no origin is given.
+pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<String> {
+    let asked = if obi::is_url(argument) {
+        text::public_url(argument).into_owned()
+    } else {
+        text::visible(argument).into_owned()
+    };
+    let Some(origin) = origin else {
+        return obi::read_only(argument).then_some(asked);
+    };
+    match origin {
+        // Nobody here chose the document by its content.
+        Origin::Url {
+            location,
+            served_by,
+            ..
+        } => {
+            let from = match obi::is_url(argument) {
+                true => asked,
+                false => format!("{asked} from {}", text::visible(location)),
+            };
+            Some(match served_by {
+                Some(served_by) => format!("{from}, served by {},", text::visible(served_by)),
+                None => from,
+            })
+        }
+        Origin::File { .. } | Origin::Bundled { .. } | Origin::Piped => None,
+    }
 }
 
 /// The context store's key for an `app:` argument.
 pub(crate) fn key(argument: &str) -> Result<String> {
-    if (argument.strip_prefix(PREFIX)).is_some_and(|rest| rest.starts_with(ID)) {
+    // Of an application named `id`, what [exactly] gives starts like a key.
+    let its_key = |rest: &str| rest.starts_with(ID) && exact(argument).is_none();
+    if argument.strip_prefix(PREFIX).is_some_and(its_key) {
         return Ok(argument.to_owned());
     }
     let (store, name) = found(argument)?;
-    let registration = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
-    Ok(key_of(&registration))
+    let facts = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
+    of_its_own(&store, &facts.registration)?;
+    Ok(key_of(&facts.registration.id))
 }
-fn key_of(registration: &Registration) -> String {
-    format!("{PREFIX}{ID}{}", registration.id)
+fn key_of(id: &str) -> String {
+    format!("{PREFIX}{ID}{id}")
+}
+/// Refuses an application whose ID another one has too. ob gives each its
+/// own, so one is a copy, and nobody can tell whose the stored sign-ins are.
+fn of_its_own(store: &Store, registration: &Registration) -> Result<()> {
+    let name = &registration.name;
+    let Some(twin) = store.twin(name, &registration.id)? else {
+        return Ok(());
+    };
+    // One that ob cannot read is no application, so it stands in nobody's way.
+    if store.facts(&twin).is_err() {
+        return Ok(());
+    }
+    let message = format!(
+        "{} and {} have the same ID, so ob uses neither",
+        argument(name),
+        argument(&twin)
+    );
+    let hint = "ob runtime remove <name> removes the copy, and leaves what is stored";
+    Err(trouble(message).hint(hint.into()))
+}
+
+/// The argument for one registration alone: its name, which messages show,
+/// and its ID, so that a later one of the name is not taken for it.
+fn exactly(registration: &Registration) -> String {
+    format!("{PREFIX}{}:{ID}{}", registration.name, registration.id)
+}
+fn exact(argument: &str) -> Option<(&str, &str)> {
+    let (name, id) = argument.strip_prefix(PREFIX)?.split_once(':')?;
+    Some((name, id.strip_prefix(ID)?))
+}
+/// An argument as messages show it, without the ID that [exactly] adds.
+pub(crate) fn called(argument: &str) -> &str {
+    exact(argument).map_or(argument, |(name, _)| &argument[..PREFIX.len() + name.len()])
 }
 
 /// A context store key as a person types it: the application's name, or the
@@ -83,11 +156,10 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
         return Ok(None);
     };
     let mut unread = false;
-    let names = store.names(|_| ()).map_err(|_| ())?;
-    for name in names {
-        match store.facts(&name) {
-            Ok(registration) if registration.id == id => return Ok(Some((store, name))),
-            Ok(_) | Err(Unreadable::Missing) => {}
+    for (name, facts) in store.all(|_| ()).map_err(|_| ())? {
+        match facts {
+            Ok(facts) if facts.registration.id == id => return Ok(Some((store, name))),
+            Ok(_) => {}
             Err(_) => unread = true,
         }
     }
@@ -97,14 +169,19 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
 /// The store and the name of the application an `app:` argument names.
 fn found(argument: &str) -> Result<(Store, String)> {
     let rest = argument.strip_prefix(PREFIX).unwrap_or(argument);
-    let found = if rest.starts_with(ID) {
+    let found = if let Some((name, id)) = exact(argument) {
+        // What is wrong with a record that is there is for its reader to say.
+        let another =
+            |store: &Store| matches!(store.facts(name), Ok(facts) if facts.registration.id != id);
+        (Store::read()?.filter(|store| !another(store))).map(|store| (store, name.to_owned()))
+    } else if rest.starts_with(ID) {
         held(argument).unwrap_or_default()
     } else if names::shaped(rest) {
         Store::read()?.map(|store| (store, rest.to_owned()))
     } else {
         None
     };
-    found.ok_or_else(|| absent(argument))
+    found.ok_or_else(|| absent(called(argument)))
 }
 
 fn absent(argument: &str) -> Problem {
@@ -140,28 +217,78 @@ fn repairs(name: &str, unread: Unreadable) -> Vec<String> {
     match unread {
         Unreadable::Exposed(problem) => problem.hints,
         Unreadable::Newer => vec![crate::storage::NEWER_HINT.to_owned()],
-        _ => vec![format!("ob runtime remove {name} removes it")],
+        // The record may be whole, and either would lose it.
+        Unreadable::Io(_) => vec![],
+        Unreadable::Missing | Unreadable::Invalid => {
+            let restore = bundled::named(name).map(|_| {
+                format!("ob runtime restore {name} brings back the one that comes with ob")
+            });
+            let remove = format!("ob runtime remove {name} removes it");
+            restore.into_iter().chain([remove]).collect()
+        }
+    }
+}
+
+/// The origin of a document read from the URL `asked`, which a redirect to
+/// `last` answered, if one did.
+pub(crate) fn served(asked: &str, last: Option<&str>) -> Origin {
+    let location = text::uncredentialed(asked).into_owned();
+    let served_by = last.map(|last| text::uncredentialed(last).into_owned());
+    Origin::Url {
+        shortened: asked.split('#').next() != Some(&*location),
+        served_by: served_by.filter(|served_by| *served_by != location),
+        location,
     }
 }
 
 /// Where the document a command read came from. A saved one keeps the origin
 /// it was registered with, so it is still a fetched one if it was then.
-pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Origin {
-    if let Some(saved) = &loaded.saved {
-        return saved.clone();
+pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Result<Origin> {
+    if let Some(origin) = &loaded.origin {
+        return Ok(origin.clone());
     }
     if obi::is_url(argument) {
-        return Origin::Url {
-            location: text::uncredentialed(argument).into_owned(),
-        };
+        return Ok(served(argument, None));
+    }
+    // Every read of an application gives its origin. If one did not, nobody
+    // could say who vouches for the document.
+    if is_application(argument) {
+        let argument = called(argument);
+        return Err(trouble(format!("cannot tell where {argument} came from")));
     }
     // A pipe or a device, such as the /dev/fd path a shell gives a command's
     // output, says nothing of where its bytes came from.
-    if argument == "-" || !std::fs::metadata(argument).is_ok_and(|meta| meta.is_file()) {
-        return Origin::Unknown;
+    if argument == "-" || std::fs::metadata(argument).is_ok_and(|meta| !meta.is_file()) {
+        return Ok(Origin::Piped);
     }
     let path = std::path::absolute(argument).unwrap_or_else(|_| argument.into());
-    Origin::File {
+    Ok(Origin::File {
         location: path.to_string_lossy().into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_without_an_origin_never_becomes_the_persons_own() {
+        for (argument, asks) in [
+            ("https://a.test/x", true),
+            ("app:acme", true),
+            ("tasks.obi", false),
+            ("-", false),
+        ] {
+            assert_eq!(asked_about(argument, None).is_some(), asks, "{argument}");
+            let loaded = obi::Versioned::from_bytes(br#"{"openbindings":"0.2.0"}"#.to_vec())
+                .loaded(argument)
+                .unwrap_or_else(|_| panic!("{argument}"));
+            assert!(loaded.origin.is_none());
+            // Or it is refused, and never becomes a registration.
+            let asked = origin(argument, &loaded).map_or(true, |origin| {
+                asked_about(argument, Some(&origin)).is_some()
+            });
+            assert_eq!(asked, asks, "{argument}");
+        }
     }
 }

@@ -5,6 +5,9 @@ mod documents;
 mod error;
 mod exit;
 mod findings;
+#[cfg(test)]
+#[path = "../tests/support/in_memory.rs"]
+mod in_memory;
 mod install;
 #[cfg(test)]
 #[path = "../tests/support/install_kind.rs"]
@@ -15,6 +18,9 @@ use openbindings_cli::{document_limits, kinds};
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;
+#[cfg(all(unix, test))]
+#[path = "../tests/support/loopback.rs"]
+mod loopback;
 mod names;
 mod native;
 mod network;
@@ -25,6 +31,8 @@ mod obi;
 mod openapi_transport;
 mod output;
 mod parts;
+mod programs;
+mod run;
 mod schema;
 mod service;
 #[cfg(test)]
@@ -51,10 +59,14 @@ mod warnings;
 use clap::error::ErrorKind;
 use command_id::CommandId;
 use exit::Status;
+use install::applications::run::Words;
+use run::Run;
 use std::{
     borrow::Cow,
-    io::{self, IsTerminal, Write},
+    ffi::OsString,
+    io::{self, Write},
     process::ExitCode,
+    rc::Rc,
 };
 
 /// Commands ob 0.1 or an earlier draft had, and guesses at one, each with a
@@ -321,30 +333,60 @@ const REMOVED: &[(&str, &str)] = &[
 
 fn main() -> ExitCode {
     service::no_core_dumps();
-    let failure = match run(std::env::args_os().collect()) {
-        Ok(code) => match output::finish() {
+    ExitCode::from(enter(std::env::args_os().collect(), Run::default()))
+}
+
+/// One run of ob, given its words, its own name first, and what it reads and
+/// writes: its exit status. The process's own run enters here, and so may a
+/// caller in this process, for the check of `ob validate` alone, on a thread of
+/// its own that is outside any async runtime and has the stack of a main thread.
+fn enter(args: Vec<OsString>, run: Run) -> u8 {
+    let checks = |words: &[OsString]| {
+        words.first().is_some_and(|word| word == "validate")
+            || words == ["runtime", "validate-document"]
+    };
+    assert!(
+        run.is_process() || args.get(1..).is_some_and(checks),
+        "only ob validate and its check of one document can be entered in memory"
+    );
+    #[cfg(all(unix, test))]
+    loopback::entered(&args, &run);
+    let run = Rc::new(run);
+    let failure = match command(args, &run) {
+        Ok(code) => match run.finish() {
             Err(error) if !output::gone(&error) => error,
-            _ => return ExitCode::from(code),
+            _ => return code,
         },
         // A command with an answer to give keeps it when standard output's
         // reader goes away (output::gone); one that stops here had only
         // output to give, such as a page or a document, and is done.
-        Err(error) if output::gone(&error) => return ExitCode::SUCCESS,
+        Err(error) if output::gone(&error) => return Status::Done.code(),
         Err(error) => error,
     };
-    let _ = output::diagnostic(&mut output::stderr(), "error", obi::reason(&failure));
-    ExitCode::from(Status::Trouble.code())
+    let _ = output::diagnostic(&mut run.stderr(), "error", obi::reason(&failure));
+    Status::Trouble.code()
 }
 
-fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
-    let args = syntax::end_of_help_options(args);
+fn command(args: Vec<OsString>, run: &Rc<Run>) -> io::Result<u8> {
+    let mut command = commands::root();
+    let args = match install::applications::run::words(&command, args) {
+        Words::Ob(args) => syntax::end_of_help_options(args),
+        Words::Page(page) => return print(page, run),
+        Words::Refused { usage, invoke } => {
+            let (json, frames) = syntax::invoke_usage_options(&command, &invoke);
+            return if json || frames {
+                service::invoke_usage(usage, frames, json)
+            } else {
+                usage_error(usage, run)
+            };
+        }
+    };
     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
     let words: Vec<_> = args
         .iter()
         .skip(1)
         .map(|arg| arg.to_string_lossy())
         .collect();
-    let mut command = commands::root();
     let (json_usage, frames_usage) = syntax::invoke_usage_options(&command, &words);
     let (source_json, source_quiet) = syntax::source_usage_options(&command, &words);
     let usage_error = |usage, source| {
@@ -353,7 +395,7 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         } else if json_usage || frames_usage {
             service::invoke_usage(usage, frames_usage, json_usage)
         } else {
-            usage_error(usage)
+            usage_error(usage, run)
         }
     };
     if let Some((path, hint)) = fixed_hint(&words) {
@@ -375,7 +417,7 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
             if error.kind() == ErrorKind::DisplayHelp
                 && let Some(text) = short
             {
-                return print(text);
+                return print(text, run);
             }
             if error.use_stderr() {
                 return usage_error(syntax::parser_error(&command, &words, &error), None);
@@ -385,7 +427,7 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
             {
                 return usage_error(usage, None);
             }
-            return print(error);
+            return print(error, run);
         }
     };
     if let Some(("completion", sub)) = matches.subcommand()
@@ -409,7 +451,7 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
             .expect("parsed command exists");
     }
     if path == "ob help" {
-        return print(command.render_long_help());
+        return print(command.render_long_help(), run);
     }
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand is a command left unfinished,
@@ -429,7 +471,7 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
                 None,
             );
         }
-        return print(definition.render_long_help());
+        return print(definition.render_long_help(), run);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
         return usage_error(syntax::refusal(&path, message), Some(leaf));
@@ -440,11 +482,15 @@ fn run(args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         return usage_error(usage, Some(leaf));
     }
     let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
-    let warnings = output::Warnings::new(quiet == Some(&true), io::stdout().is_terminal());
+    let warnings = output::Warnings::new(
+        quiet == Some(&true),
+        run.stdout_is_terminal(),
+        Rc::clone(run),
+    );
     let status = dispatch(id, &path, leaf, &warnings);
     // A run that stopped before it printed a warning it took, such as at a
     // closed standard output, prints it here.
-    let _ = warnings.print(&mut output::stderr());
+    let _ = warnings.print(&mut run.stderr());
     status
 }
 
@@ -474,6 +520,9 @@ fn dispatch(
     if id == CommandId::Validate {
         return validate::run(leaf, warnings);
     }
+    if id == CommandId::RuntimeValidateDocument {
+        return validate::document(warnings);
+    }
     if matches!(id, CommandId::Compat | CommandId::Merge) {
         return compare::run(id, leaf, warnings);
     }
@@ -489,15 +538,15 @@ fn dispatch(
 }
 
 /// A usage error: ob's `error:` line and its hint, exit 2 (STYLE S4).
-fn usage_error(usage: syntax::Usage) -> io::Result<u8> {
+fn usage_error(usage: syntax::Usage, run: &Run) -> io::Result<u8> {
     let hints: Vec<String> = usage.hint.into_iter().collect();
-    output::message(&mut output::stderr(), "error", usage.message, &[], &hints)?;
+    output::message(&mut run.stderr(), "error", usage.message, &[], &hints)?;
     Ok(2)
 }
 
 /// A page, a topic or the version line, all the run prints.
-fn print(text: impl std::fmt::Display) -> io::Result<u8> {
-    let mut out = output::stdout();
+fn print(text: impl std::fmt::Display, run: &Run) -> io::Result<u8> {
+    let mut out = run.stdout();
     out.write_all(text.to_string().as_bytes())?;
     out.flush()?;
     Ok(0)
@@ -505,7 +554,7 @@ fn print(text: impl std::fmt::Display) -> io::Result<u8> {
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
 /// JSON token to its value option without making unrelated flags valid as operands.
-fn json_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+fn json_value_arguments(args: Vec<OsString>) -> Vec<OsString> {
     if !args.get(1).is_some_and(|arg| arg == "validate") {
         return args;
     }

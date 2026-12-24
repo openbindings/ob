@@ -1182,6 +1182,8 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             )
             .to_string(),
         );
+        work.run(&["runtime", "remove", "saved"], 0);
+        work.run(&["runtime", "register", "saved", "doc"], 0);
         for options in [&["--frames"][..], &["--preflight"][..]] {
             let args = [
                 &["invoke", "doc", "read", "--binding", "read.http", "-Fjson"][..],
@@ -1190,6 +1192,12 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             .concat();
             let output = work.run(&args, 2);
             assert!(notes(&output).contains("ob source pull doc api --check"));
+            // No pull writes to a saved copy, so its hint asks for one.
+            let mut saved = args.clone();
+            saved[1] = "app:saved";
+            let hint = work.run(&saved, 2);
+            assert!(notes(&hint).contains("with a local copy, ob source pull '<obi>' api --check"));
+            assert!(!notes(&hint).contains("ob source pull app:"));
             let report: Value =
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
             assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
@@ -4852,6 +4860,67 @@ fn a_3x_optional_patch_media_survives_refresh_and_pull_check_reports_its_withdra
     }
 }
 
+/// A DELETE whose description no longer declares the author's request media.
+/// Pull reports the binding at its media and offers no proposal, so applying
+/// every proposal cannot move the call to the type that is left. The binding
+/// has either its own input map or native input. With an optional body the
+/// binding still serves calls that leave the body out, so the check gives no
+/// verdict (exit 4). With a required body it refuses every call, a definite
+/// no (exit 1). Neither run changes the document.
+#[test]
+fn a_3x_delete_media_the_description_withdrew_is_reported_and_never_replaced() {
+    const CHOSEN: &str = "application/vnd.notes+json";
+    for (kind, version) in [(KIND_31, "3.1.1"), (openbindings_openapi::KIND_32, "3.2.0")] {
+        for (required, status) in [(false, 4), (true, 1)] {
+            for member in [Some("change"), None] {
+                let work = Work::new();
+                let case = format!("{version} required={required} {member:?}");
+                let described = api(
+                    version,
+                    PATCH_ORIGIN,
+                    json!({"/items":{"delete":{"operationId":"read",
+                        "requestBody":{"required":required,
+                            "content":{"application/json":{"schema":{"type":"object"}}}},
+                        "responses":{"204":{"description":"Done"}}}}}),
+                );
+                let mut data = json!({"path":"/items", "method":"delete", "media":CHOSEN});
+                if let Some(member) = member {
+                    data["input"] = json!({"body":member});
+                }
+                let doc = document(kind, json!({"document":described}), data).to_string();
+                work.file("doc.obi", &doc);
+                let pull = |more: &[&str], code| {
+                    let args = [&["source", "pull", "doc.obi", "api"][..], more].concat();
+                    let output = work.run(&args, code);
+                    assert_eq!(work.read("doc.obi"), doc, "{case} {more:?}");
+                    output
+                };
+                let check = pull(&["--check", "-F", "json"], status);
+                let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+                let entry = &report["sources"][0]["report"]["existing"][0];
+                assert_eq!(entry["status"], "unassessed", "{case}: {entry}");
+                assert_eq!(
+                    entry["reasonCode"], "openbindings.openapi.media-unmatched",
+                    "{case}: {entry}"
+                );
+                assert_eq!(
+                    entry["details"]["remedy"]["target"], "/media",
+                    "{case}: {entry}"
+                );
+                assert!(entry["proposal"].is_null(), "{case}: {entry}");
+                let shown = String::from_utf8(pull(&["--check"], status).stdout).unwrap();
+                let applied = notes(&pull(&["--apply"], 0)).to_owned();
+                for said in [shown, applied] {
+                    assert!(
+                        said.contains("bindings/read.http") && said.contains(CHOSEN),
+                        "{case}: {said}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Once a refresh withdraws the media chosen for a required PATCH body, in
 /// either order of the declarations, the refresh names the binding, which
 /// keeps its media. The kind check finds it at its media, preflight refuses
@@ -5979,4 +6048,148 @@ fn a_swagger_content_type_header_on_an_omitted_body_is_refused_unsent() {
         omitted(key.as_str());
         server.empty();
     }
+}
+
+/// More of a request than a connection holds while its peer reads nothing.
+const HELD_UPLOAD: usize = 8 << 20;
+
+/// A service that answers `POST /read` once it has the request's header, then
+/// reads none of the content. It says when it has answered, holds the
+/// connection until told to stop, and returns how many connections it had.
+fn answers_early(
+    work: &Work,
+    answer: &'static str,
+) -> (
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    JoinHandle<usize>,
+) {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let operation = json!({"operationId":"read",
+        "requestBody":{"content":{"application/json":{}}},
+        "responses":{"200":{"description":"Done","content":{"application/json":{}}}}});
+    let doc = document(
+        KIND_31,
+        json!({"document":api("3.1.1", &origin, json!({"/read":{"post":operation}}))}),
+        json!({"path":"/read","method":"post"}),
+    );
+    work.file("call.obi.json", doc.to_string());
+    work.file(
+        "input.json",
+        json!({"body":"x".repeat(HELD_UPLOAD)}).to_string(),
+    );
+    let (answered, told) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (mut head, mut byte) = (vec![], [0]);
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        stream.write_all(answer.as_bytes()).unwrap();
+        answered.send(()).unwrap();
+        let _ = held.recv();
+        listener.set_nonblocking(true).unwrap();
+        1 + std::iter::from_fn(|| listener.accept().ok()).count()
+    });
+    (told, release, server)
+}
+
+const HELD_CALL: &[&str] = &["invoke", "call.obi.json", "read", "--input", "@input.json"];
+
+/// A service may answer in full before it has read the whole request. When
+/// the deadline ends the rest of the upload, the call finishes with the
+/// response ob already holds.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_deadline_during_the_upload_keeps_a_complete_response() {
+    const KEPT: &str =
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 6\r\n\r\n\"kept\"";
+    for (frames, printed) in [
+        (&[][..], "\"kept\"\n"),
+        (&["--frames"][..], "{\"kind\":\"complete\"}\n"),
+    ] {
+        let work = Work::new();
+        let (_told, release, server) = answers_early(&work, KEPT);
+        let output = work
+            .ob(&[HELD_CALL, &["--timeout", "5s"], frames].concat())
+            .output()
+            .unwrap();
+        drop(release);
+        assert_eq!(server.join().unwrap(), 1, "nothing is sent again");
+        expect(&output, 0);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("\"kept\""), "{stdout}");
+        assert!(stdout.ends_with(printed), "{stdout}");
+    }
+}
+
+/// A redirect the deadline left in hand would need another request, and a
+/// body cut short is no answer: both miss the deadline, and nothing more is
+/// sent.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_deadline_during_the_upload_follows_no_redirect_and_keeps_no_partial_body() {
+    for answer in [
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /read\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n\"kept\"",
+    ] {
+        let work = Work::new();
+        let (_told, release, server) = answers_early(&work, answer);
+        let output = work
+            .ob(&[HELD_CALL, &["--timeout", "5s"]].concat())
+            .output()
+            .unwrap();
+        drop(release);
+        assert_eq!(server.join().unwrap(), 1, "{answer}");
+        expect(&output, 1);
+        assert!(output.stdout.is_empty(), "{answer}");
+        let said = notes(&output);
+        assert!(
+            said.contains("the 5s deadline for the call passed; the call may have taken effect"),
+            "{answer}: {said}"
+        );
+        assert!(said.contains("(ERR_CANCELLED)"), "{answer}: {said}");
+        assert!(
+            said.contains("\n  POST /read to http://127.0.0.1:"),
+            "{answer}: {said}"
+        );
+        let step = "Check the service's state before sending it again.";
+        assert!(said.contains(step), "{answer}: {said}");
+    }
+}
+
+/// Ctrl-C ends the call even when the response is complete and only the
+/// upload is left.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_interrupt_during_the_upload_reports_cancellation() {
+    let work = Work::new();
+    let (told, release, server) = answers_early(
+        &work,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 6\r\n\r\n\"kept\"",
+    );
+    let child = work
+        .ob(&[HELD_CALL, &["--timeout", "60s"]].concat())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    told.recv_timeout(Duration::from_secs(30)).unwrap();
+    // SAFETY: the child is not waited for yet, so its id is its own.
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let output = child.wait_with_output().unwrap();
+    drop(release);
+    assert_eq!(server.join().unwrap(), 1);
+    expect(&output, 130);
+    assert!(output.stdout.is_empty());
+    let said = notes(&output);
+    assert!(said.contains("cancelled by SIGINT"), "{said}");
 }

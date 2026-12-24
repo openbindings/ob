@@ -1,0 +1,729 @@
+//! The commands of registered applications. The words a person gives are
+//! looked up once, here, among the accepted paths. A call then becomes the
+//! words of the compiled `ob invoke` it stands for, which knows no paths, so
+//! there is one way to call, and each of ob's own options, messages and exit
+//! statuses is that command's. Help and refusals are given here, and need no
+//! more than the document.
+use super::{
+    Registration, Store, Unreadable, argument, bundled,
+    commands::leads,
+    exactly,
+    exposure::{Address, Exposure as Exposed},
+    names,
+    paths::{self, Path},
+    store::Facts,
+};
+use crate::{commands, document_limits, installed_kinds, syntax::Usage, text};
+use clap::Command;
+use ob_expose::{Exposure, Input, Opt, Read, Refusal, Takes};
+use openbindings::{Binding, ConformantDocument};
+use std::ffi::OsString;
+
+/// What ob's words are, once those of an application are read.
+pub(crate) enum Words {
+    /// Words for ob's own commands.
+    Ob(Vec<OsString>),
+    /// Help to print.
+    Page(String),
+    /// No command. `invoke` holds the words of `ob invoke` as far as they
+    /// were read, which say how to report it.
+    Refused { usage: Usage, invoke: Vec<String> },
+}
+
+/// Finds the command of an application that ob's words name.
+pub(crate) fn words(root: &Command, args: Vec<OsString>) -> Words {
+    among(root, args, applications)
+}
+/// What ob can read of the applications, and why it cannot read another.
+type Applications = (Vec<Facts>, Option<Unread>);
+struct Unread {
+    why: String,
+    /// The names whose records gave a read error, and so may be whole.
+    unopened: Vec<String>,
+}
+impl Unread {
+    fn of(why: String) -> Self {
+        let unopened = vec![];
+        Self { why, unopened }
+    }
+}
+fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications) -> Words {
+    let given: Vec<String> = (args.iter().skip(1))
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    let short = given == ["-h"];
+    if short || given.is_empty() || given == ["--help"] || given == ["help"] {
+        let (all, unread) = applications();
+        return match root_page(root, short, &all, unread.map(|unread| unread.why)) {
+            Some(page) => Words::Page(page),
+            None => Words::Ob(args),
+        };
+    }
+    let own = root.find_subcommand("invoke").expect("invoke command");
+    let (options, mut named) = given.split_at(own_options(own, &given));
+    // ob help <path> is ob <path> --help, as it is for ob's own commands.
+    let known = |word: &String| root.find_subcommand(word).is_some();
+    let mut help = false;
+    if let [first, rest @ ..] = named
+        && options.is_empty()
+        && first == "help"
+        && (rest.first()).is_some_and(|next| !known(next) && commands::topic(next).is_none())
+    {
+        (help, named) = (true, rest);
+    }
+    let Some(first) = named.first() else {
+        return Words::Ob(args);
+    };
+    if paths::fixed(first) || !names::shaped(first) {
+        return Words::Ob(args);
+    }
+    let mut invoke = vec!["invoke".to_owned()];
+    invoke.extend_from_slice(options);
+    let refused = |message: String, hint: String| Usage {
+        message: text::visible(&message).into_owned(),
+        hint: Some(text::visible(&hint).into_owned()),
+    };
+    let (all, unread) = applications();
+    let asked = match find(&all, named) {
+        Found::Nothing => {
+            let advised = |(words, _): &(&str, _)| words.split(' ').next() == Some(first);
+            // Its record may be gone, or may never have been there.
+            if !known(first)
+                && let Some((bundled, path)) = bundled::leading(named)
+                && !(unread.iter().flat_map(|unread| &unread.unopened))
+                    .any(|name| name == bundled.name)
+            {
+                let mut message = format!(
+                    "ob has no {path} command. {} comes with ob and starts with one",
+                    argument(bundled.name)
+                );
+                if let Some(Unread { why, .. }) = unread {
+                    message.push_str(&format!(". Of those registered, {why}"));
+                }
+                let hint = format!("ob runtime restore {} brings it back", bundled.name);
+                let usage = refused(message, hint);
+                return Words::Refused { usage, invoke };
+            }
+            return match unread {
+                // A command ob gained since may be an application's here.
+                Some(Unread { why, .. })
+                    if !paths::kept(first) && !crate::REMOVED.iter().any(advised) =>
+                {
+                    let message = if known(first) {
+                        format!("ob {first} may be the command of an application: {why}")
+                    } else {
+                        format!("ob has no {first} command that it can read: {why}")
+                    };
+                    let hint = "ob runtime list shows each application and what is wrong".into();
+                    let usage = refused(message, hint);
+                    Words::Refused { usage, invoke }
+                }
+                _ => Words::Ob(args),
+            };
+        }
+        Found::Above(count) => {
+            let path = named[..count].join(" ");
+            let next = named.get(count).map(String::as_str);
+            if help || matches!(next, Some("--help" | "-h")) {
+                return Words::Page(below(&all, &named[..count]));
+            }
+            let message = match next {
+                Some(next) if !next.starts_with('-') => {
+                    format!("ob {path} has no command {}", crate::json::quoted(next))
+                }
+                _ => format!("ob {path} needs a command"),
+            };
+            Err(refused(
+                message,
+                format!("ob {path} --help lists the commands"),
+            ))
+        }
+        Found::Two(one, two) => Err(refused(
+            format!(
+                "ob {} leads to {}, and ob {} to {}, so ob runs neither",
+                one.1.address,
+                leads(one.1.operation.as_deref(), &one.0.registration.name),
+                two.1.address,
+                leads(two.1.operation.as_deref(), &two.0.registration.name),
+            ),
+            format!(
+                "ob runtime unexpose {} --at {} removes the first",
+                one.0.registration.name,
+                text::shell(&one.1.address.to_string())
+            ),
+        )),
+        Found::One(facts, exposed) => {
+            let after = &named[exposed.address.words().len()..];
+            if args.iter().any(|word| word.to_str().is_none()) {
+                let path = &exposed.address;
+                Err(Usage::named(
+                    "an argument is not valid Unicode",
+                    &format!("ob {path}"),
+                ))
+            } else {
+                let after = if help {
+                    &["--help".to_owned()][..]
+                } else {
+                    after
+                };
+                command(facts, exposed, own, after).map(|asked| (asked, facts))
+            }
+        }
+    };
+    match asked {
+        Err(usage) => Words::Refused { usage, invoke },
+        Ok((Asked::Page(page), _)) => Words::Page(page),
+        Ok((Asked::Call(operation, inputs), facts)) => {
+            invoke.extend(inputs.iter().map(|input| format!("--input={input}")));
+            // What follows is a name, whatever it starts with.
+            invoke.extend(["--".to_owned(), exactly(&facts.registration)]);
+            invoke.extend(operation);
+            let program = args.into_iter().take(1);
+            Words::Ob(
+                program
+                    .chain(invoke.into_iter().map(OsString::from))
+                    .collect(),
+            )
+        }
+    }
+}
+
+fn applications() -> Applications {
+    let store = match Store::read() {
+        Ok(Some(store)) => store,
+        Ok(None) => return (vec![], None),
+        Err(problem) => return (vec![], Some(Unread::of(problem.message))),
+    };
+    let (mut all, mut unread) = (vec![], None);
+    match store.all(|_| ()) {
+        Err(problem) => unread = Some(Unread::of(problem.message)),
+        Ok(found) => {
+            for (name, facts) in found {
+                match facts {
+                    Ok(facts) => all.push(facts),
+                    Err(why) => {
+                        let reason = why.reason(&store.path(&name));
+                        let unread = unread.get_or_insert_with(|| Unread::of(String::new()));
+                        unread.why = reason;
+                        if matches!(why, Unreadable::Io(_)) {
+                            unread.unopened.push(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (all, unread)
+}
+
+type Accepted<'a> = (&'a Facts, &'a Exposed<Path>);
+fn every(all: &[Facts]) -> impl Iterator<Item = Accepted<'_>> {
+    (all.iter()).flat_map(|facts| facts.exposures.iter().map(move |exposed| (facts, exposed)))
+}
+enum Found<'a> {
+    Nothing,
+    /// The first words, this many of them, stand above longer paths.
+    Above(usize),
+    One(&'a Facts, &'a Exposed<Path>),
+    /// Two that ob would not have accepted together. Which one a person
+    /// means is not for ob to say.
+    Two(Accepted<'a>, Accepted<'a>),
+}
+fn find<'a>(all: &'a [Facts], words: &[String]) -> Found<'a> {
+    let Some(one) = every(all).find(|(_, exposed)| words.starts_with(exposed.address.words()))
+    else {
+        let shared = |(_, exposed): Accepted| {
+            let path = exposed.address.words().iter();
+            path.zip(words).take_while(|(one, two)| one == two).count()
+        };
+        return match every(all).map(shared).max() {
+            None | Some(0) => Found::Nothing,
+            Some(count) => Found::Above(count),
+        };
+    };
+    let other = every(all).find(|(_, exposed)| {
+        !std::ptr::eq(*exposed, one.1) && exposed.address.overlaps(&one.1.address)
+    });
+    match other {
+        Some(two) => Found::Two(one, two),
+        None => Found::One(one.0, one.1),
+    }
+}
+
+/// ob's own page with the commands of applications, where there are any.
+fn root_page(root: &Command, short: bool, all: &[Facts], unread: Option<String>) -> Option<String> {
+    let mut end = String::new();
+    if every(all).next().is_some() {
+        let paths = paths_of(every(all));
+        end = format!("\nCommands of registered applications:\n{paths}");
+    }
+    if let Some(why) = unread {
+        let why = text::visible(&why);
+        end.push_str(&format!("\nob cannot tell every command: {why}\n"));
+    }
+    if end.is_empty() {
+        return None;
+    }
+    let page = if short {
+        commands::root_summary()
+    } else {
+        root.clone().render_long_help().to_string()
+    };
+    Some(format!("{}\n{end}", page.trim_end()))
+}
+fn below(all: &[Facts], above: &[String]) -> String {
+    let path = above.join(" ");
+    let found = every(all).filter(|(_, exposed)| exposed.address.words().starts_with(above));
+    format!(
+        "Commands of registered applications\n\nUsage: ob [ob's options] {path} <command> [options]\n\nCommands:\n{}\nRun 'ob {path} <command> --help' for the options of a command.\n",
+        paths_of(found)
+    )
+}
+fn paths_of<'a>(found: impl Iterator<Item = Accepted<'a>>) -> String {
+    let mut rows: Vec<_> = found
+        .map(|(facts, exposed)| {
+            let leads = leads(exposed.operation.as_deref(), &facts.registration.name);
+            vec![format!("  {}", exposed.address), line(Some(&leads))]
+        })
+        .collect();
+    rows.sort();
+    rows_of(rows)
+}
+
+/// How many words from the first on are ob's own options for a call and their
+/// values. Any other option ends them, and ob's own parser judges it.
+fn own_options(invoke: &Command, given: &[String]) -> usize {
+    let mut at = 0;
+    while let Some(word) = given.get(at).filter(|word| word.starts_with('-')) {
+        let (written, attached) = match word.split_once('=') {
+            Some((written, _)) => (written, true),
+            None => (word.as_str(), false),
+        };
+        let Some(own) = own_option(invoke, written) else {
+            break;
+        };
+        at += 1;
+        let short = !written.starts_with("--");
+        if own.get_action().takes_values() && !attached && !(short && written.len() > 2) {
+            at += own.get_num_args().map_or(1, |number| number.max_values());
+        }
+    }
+    at.min(given.len())
+}
+/// The option of a call that ob has under this name. The input is the
+/// operation's, so it is none of ob's here.
+fn own_option<'a>(invoke: &'a Command, written: &str) -> Option<&'a clap::Arg> {
+    (invoke.get_arguments())
+        .find(|option| match written.strip_prefix("--") {
+            Some(long) => option.get_long() == Some(long),
+            None => (written.chars().nth(1)).is_some_and(|c| option.get_short() == Some(c)),
+        })
+        .filter(|option| option.get_id() != "input")
+}
+
+enum Asked {
+    Page(String),
+    /// The operation, and the values of `--input`.
+    Call(Option<String>, Vec<String>),
+}
+
+fn conformant(registration: &Registration) -> Option<ConformantDocument> {
+    let argument = exactly(registration);
+    let read = crate::obi::local(&argument).and_then(|read| read.loaded(&argument));
+    read.ok()?.validation.conformant()
+}
+
+/// The exact key of an operation of a document, and why ob cannot call it if
+/// it cannot.
+pub(super) fn operation(bytes: &[u8], wanted: &str) -> Option<(String, Option<String>)> {
+    let document = document_limits::validate(bytes).ok()?.conformant()?;
+    let key = document.operation_identified_by(wanted)?.key().to_owned();
+    let supported = Supported::new();
+    let command = ob_expose::Command::new(
+        &document,
+        &key,
+        &document_limits::preparation(),
+        |binding| supported.reason(binding),
+    )?;
+    Some((key, command.entry.unavailable))
+}
+
+/// Reads the words after an accepted path.
+fn command(
+    facts: &Facts,
+    exposed: &Exposed<Path>,
+    invoke: &Command,
+    words: &[String],
+) -> Result<Asked, Usage> {
+    let name = &facts.registration.name;
+    let path = &exposed.address;
+    let key = exposed.operation.as_ref();
+    let Some(document) = conformant(&facts.registration) else {
+        // ob invoke reads the same document, and says what is wrong with it.
+        return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
+    };
+    let supported = Supported::new();
+    let callable = |binding: &Binding| supported.reason(binding);
+    let limits = document_limits::preparation();
+    let refused = |message: String, hint: String| Usage {
+        message: text::visible(&message).into_owned(),
+        hint: Some(text::visible(&hint).into_owned()),
+    };
+    let own = |written: &str| {
+        let written = written.split_once('=').map_or(written, |(name, _)| name);
+        own_option(invoke, written).map(|_| written.to_owned())
+    };
+    let first_of_all = |option: &str| format!("ob's own options go first: ob {option} ... {path}");
+    // The one operation, or the one of the group that the first word names.
+    let (command, shown, words) = if let Some(key) = key {
+        let Some(command) = ob_expose::Command::new(&document, key, &limits, callable) else {
+            // ob invoke says that the document has no such operation.
+            return Ok(Asked::Call(Some(key.clone()), vec![]));
+        };
+        (command, path.to_string(), words)
+    } else {
+        let help = format!("ob {path} --help lists the commands");
+        let exposure = Exposure::new(&document, limits, callable);
+        match words.first().map(String::as_str) {
+            None => return Err(refused(format!("ob {path} needs a command"), help)),
+            Some("--help" | "-h") => {
+                return Ok(Asked::Page(listing(facts, path, invoke, &exposure)));
+            }
+            Some(word) if word.starts_with('-') && word.len() > 1 => {
+                let message = format!("ob {path} takes no option before the command");
+                let hint = match own(word) {
+                    Some(option) => first_of_all(&option),
+                    None => format!("a command's own options follow it: ob {path} <command> ..."),
+                };
+                return Err(refused(message, hint));
+            }
+            Some(word) => {
+                let Some(command) = exposure.command(word) else {
+                    let refusal = exposure.read(words).err();
+                    let refusal = refusal.map_or(String::new(), |refusal| refusal.to_string());
+                    return Err(refused(format!("ob {path}: {refusal}"), help));
+                };
+                (
+                    command,
+                    format!("{path} {}", text::shell(word)),
+                    &words[1..],
+                )
+            }
+        }
+    };
+    let key = command.entry.key.clone();
+    match command.read(words) {
+        Ok(Read::Help(_)) => {
+            let shown = match exposed.operation {
+                Some(_) => shown,
+                None => format!("{path} {}", text::shell(&command.entry.name)),
+            };
+            Ok(Asked::Page(page(name, &shown, &command)))
+        }
+        Ok(Read::Call(key, input)) => {
+            let inputs = match input {
+                Input::None => vec![],
+                Input::Value(value) => vec![value.text().to_string()],
+                Input::Structured(words) => words,
+            };
+            Ok(Asked::Call(Some(key), inputs))
+        }
+        // ob invoke gives the reason, and the way out where there is one.
+        Err(Refusal::Unavailable(_)) => Ok(Asked::Call(Some(key), vec![])),
+        Err(refusal) => {
+            let misplaced = match &refusal {
+                Refusal::Option(option, _) => own(&format!("--{option}")),
+                _ => None,
+            };
+            let hint = match misplaced {
+                Some(option) => first_of_all(&option),
+                None => format!("ob {shown} --help shows its options"),
+            };
+            Err(refused(format!("ob {shown}: {refusal}"), hint))
+        }
+    }
+}
+
+/// What ob can say of a binding without asking anything outside itself.
+struct Supported {
+    builtins: crate::kinds::Registry,
+    /// A registered delegate may support other kinds, and only a call asks it.
+    delegates: bool,
+}
+impl Supported {
+    fn new() -> Self {
+        let delegates = crate::install::store::Store::read()
+            .and_then(|store| store.scan(&mut Vec::new()))
+            .map_or(true, |delegates| !delegates.is_empty());
+        Self {
+            builtins: installed_kinds::builtins(),
+            delegates,
+        }
+    }
+    fn reason(&self, binding: &Binding) -> Result<(), String> {
+        let source = binding.source();
+        let kind = source.kind();
+        if self.delegates || self.builtins.for_invoke(&kind).is_some() {
+            return Ok(());
+        }
+        Err(format!("this ob does not support the kind {kind}"))
+    }
+}
+
+/// The first line of a text the document's author wrote, as one line of a
+/// page: nothing in it reaches the terminal raw, or makes a second line.
+fn line(description: Option<&str>) -> String {
+    const LONG: usize = 100;
+    let first = (description.unwrap_or_default().lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    match first.char_indices().nth(LONG) {
+        Some((end, _)) => format!("{}...", text::visible(&first[..end])),
+        None => text::visible(first).into_owned(),
+    }
+}
+
+fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) -> String {
+    let name = &facts.registration.name;
+    let claimed = super::commands::title(&facts.registration).map_or(String::new(), |title| {
+        format!(", which calls itself {title}")
+    });
+    let mut page = format!(
+        "The registered application {name}{claimed}\n\nUsage: ob [ob's options] {path} <command> [options]\n"
+    );
+    let (can, cannot): (Vec<_>, Vec<_>) =
+        (exposure.entries().iter()).partition(|entry| entry.unavailable.is_none());
+    for (heading, entries) in [("Commands", can), ("Commands ob cannot call", cannot)] {
+        if entries.is_empty() {
+            continue;
+        }
+        page.push_str(&format!("\n{heading}:\n"));
+        let rows = entries.into_iter().map(|entry| {
+            let names: Vec<_> = std::iter::once(&entry.name)
+                .chain(entry.aliases.iter().filter(|alias| **alias != entry.name))
+                .map(|name| text::visible(name))
+                .collect();
+            let mut said = match &entry.unavailable {
+                Some(reason) => text::visible(reason).into_owned(),
+                None => line(entry.description.as_deref()),
+            };
+            if entry.deprecated {
+                said = format!("(deprecated) {said}");
+            }
+            vec![format!("  {}", names.join(", ")), said]
+        });
+        page.push_str(&rows_of(rows.collect()));
+    }
+    let own: Vec<_> = (invoke.get_arguments())
+        .filter_map(|option| option.get_long())
+        .filter(|option| *option != "input" && !option.starts_with("native-"))
+        .map(|option| format!("--{option}"))
+        .collect();
+    page.push_str(&format!(
+        "\nob's options go first, and 'ob invoke --help' describes them:\n  {}\n\nRun 'ob {path} <command> --help' for the options of a command.\n",
+        own.join(", ")
+    ));
+    page
+}
+
+fn page(name: &str, shown: &str, command: &ob_expose::Command) -> String {
+    let entry = &command.entry;
+    let mut page = match line(entry.description.as_deref()) {
+        described if described.is_empty() => text::visible(&entry.name).into_owned(),
+        described => described,
+    };
+    page.push_str(&format!(
+        "\n\nUsage: ob [ob's options] {} [options]\n\nIt calls {}.\n",
+        text::visible(shown),
+        leads(Some(&entry.key), name)
+    ));
+    if entry.deprecated {
+        page.push_str("\nIts author advises against using it.\n");
+    }
+    if let Some(reason) = &entry.unavailable {
+        page.push_str(&format!("\nob cannot call it: {}\n", text::visible(reason)));
+    }
+    if let Some(reason) = &command.unread {
+        page.push_str(&format!(
+            "\nob cannot read what its input takes, so only --input gives one: {}\n",
+            text::visible(reason)
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut without = Vec::new();
+    let (members, below) = command.two_levels(None);
+    let cut = members.cut || below.iter().any(|below| below.cut);
+    without.extend(members.others);
+    for (option, below) in members.options.iter().zip(&below) {
+        rows.push(row(option));
+        rows.extend(below.options.iter().map(row));
+    }
+    rows.push(vec![
+        "      --input <value>".into(),
+        "The whole input as JSON, @FILE or -, in place of the options above".into(),
+    ]);
+    page.push_str("\nOptions:\n");
+    page.push_str(&rows_of(rows));
+    if cut {
+        page.push_str("\nThere are more options than these, and each of them works.\n");
+    }
+    if !without.is_empty() {
+        let names: Vec<_> = (without.iter())
+            .map(|(name, required)| {
+                let required = if *required { " (required)" } else { "" };
+                format!("{}{required}", crate::json::quoted(name))
+            })
+            .collect();
+        page.push_str(&format!(
+            "\nOnly --input can give {}.\n",
+            text::series(&names, "and")
+        ));
+    }
+    page
+}
+
+fn row(option: &Opt) -> Vec<String> {
+    let takes = match option.takes {
+        Takes::Boolean if !option.many => "[=true|false]",
+        Takes::Boolean => " <true|false>",
+        Takes::Text => " <text>",
+        Takes::TextOrNumber => " <text or number>",
+        Takes::Number => " <number>",
+        Takes::Json => " <json>",
+    };
+    let mut notes = Vec::new();
+    if option.required {
+        notes.push("required".to_owned());
+    }
+    if option.deprecated {
+        notes.push("deprecated".into());
+    }
+    if option.many {
+        notes.push("repeat for each item".into());
+    }
+    if option.members {
+        notes.push("or the options below it".into());
+    }
+    if !option.choices.is_empty() && option.takes != Takes::Boolean {
+        let (choices, more) = crate::output::shown_items(&option.choices);
+        let more = if more > 0 { ", ..." } else { "" };
+        notes.push(format!("such as {}{more}", choices.join(", ")));
+    }
+    if let Some(default) = &option.default {
+        notes.push(format!(
+            "default {}, which ob does not send",
+            default.text()
+        ));
+    }
+    let mut said = line(option.description.as_deref());
+    if !notes.is_empty() {
+        let gap = if said.is_empty() { "" } else { " " };
+        said = format!("{said}{gap}({})", text::visible(&notes.join("; ")));
+    }
+    vec![
+        format!("      --{}{takes}", text::visible(&option.name)),
+        said,
+    ]
+}
+
+/// Two columns, with nothing after an empty second one.
+fn rows_of(rows: Vec<Vec<String>>) -> String {
+    let table = crate::install::table(&rows, &[]);
+    (table.lines())
+        .map(|line| format!("{}\n", line.trim_end()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn applications() -> Applications {
+        let facts = |name: &str, paths: &[&str]| -> Facts {
+            let exposures: Vec<_> = (paths.iter())
+                .map(|path| serde_json::json!({"address": path.split(' ').collect::<Vec<_>>()}))
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "id": name, "name": name, "claims": {}, "origin": {"type": "piped"},
+                "digest": "", "registered": "", "exposures": exposures
+            }))
+            .unwrap()
+        };
+        let all = vec![
+            facts("mine", &["trace one", "trace two", "validate it"]),
+            facts("theirs", &["twice"]),
+            facts("edited", &["twice again"]),
+        ];
+        (all, None)
+    }
+    fn read(root: &Command, words: &[&str]) -> Words {
+        let args = std::iter::once("ob").chain(words.iter().copied());
+        among(root, args.map(OsString::from).collect(), applications)
+    }
+
+    /// A later ob may gain a command where a person has one. Theirs stays,
+    /// and those of today's ob are never taken.
+    #[test]
+    fn a_command_ob_gains_takes_no_path() {
+        let now = commands::root();
+        let later = commands::root().subcommand(Command::new("trace"));
+        for root in [&now, &later] {
+            let Words::Page(page) = read(root, &["trace", "--help"]) else {
+                panic!("the person's commands");
+            };
+            assert!(
+                page.contains("\n  trace two   every operation of app:mine\n"),
+                "{page}"
+            );
+            let words = ["validate", "it"];
+            assert!(matches!(read(root, &words), Words::Ob(args) if args[1..] == words));
+        }
+    }
+
+    /// What a record that ob cannot read may hold is never run as another
+    /// thing, and the list of commands says that it is not whole.
+    #[test]
+    fn a_command_ob_gains_is_not_taken_for_one_it_cannot_read() {
+        let unread = || (vec![], Some(Unread::of("mine.obi is damaged".to_owned())));
+        let later = commands::root()
+            .subcommand(Command::new("trace"))
+            .subcommand(Command::new("login"));
+        let read = |words: &[&str]| {
+            let args = std::iter::once("ob").chain(words.iter().copied());
+            among(&later, args.map(OsString::from).collect(), unread)
+        };
+        let Words::Refused { usage, .. } = read(&["trace"]) else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            usage.message,
+            "ob trace may be the command of an application: mine.obi is damaged"
+        );
+        // No application can have these.
+        for words in [&["login"][..], &["validate", "it"]] {
+            assert!(matches!(read(words), Words::Ob(_)), "{words:?}");
+        }
+        let Words::Page(page) = read(&["--help"]) else {
+            panic!("a page");
+        };
+        assert!(
+            page.ends_with("\nob cannot tell every command: mine.obi is damaged\n"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn two_records_that_claim_one_command_run_neither() {
+        for words in [&["twice"][..], &["twice", "again"]] {
+            let Words::Refused { usage, .. } = read(&commands::root(), words) else {
+                panic!("a refusal");
+            };
+            assert!(
+                usage.message.contains("so ob runs neither"),
+                "{}",
+                usage.message
+            );
+        }
+    }
+}

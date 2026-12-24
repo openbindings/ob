@@ -9,6 +9,7 @@ use crate::{
     json::{self, Json, quoted},
     obi::{self, Loaded, Problem, Reader},
     output::{Warning, Warnings},
+    run::Run,
     text,
     values::{self, Outcome, Side},
 };
@@ -77,6 +78,72 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     Ok(status.code())
 }
 
+/// `ob runtime validate-document`: the answer about the one document on
+/// standard input, as the runtime's operation `validateDocument` gives it. It
+/// is the entry that [`run`] reports for that document, without its name, and
+/// a refused version is an answer in it. Everything it says is in the answer,
+/// so it warns of nothing.
+pub(crate) fn document(warnings: &Warnings) -> io::Result<u8> {
+    const INPUT: &str = "-";
+    let run = warnings.run();
+    let (status, answer) = match Reader::new(warnings).read(INPUT) {
+        Ok(loaded) => answer(INPUT, &loaded, run)?,
+        Err(problem) if problem.code == "ERR_UNSUPPORTED_VERSION" => {
+            let why = Json::Object(vec![
+                ("code", Json::string("unsupported-version")),
+                ("message", Json::string(&problem.message)),
+                ("input", Json::string("document")),
+            ]);
+            let answer = vec![
+                ("conclusion", Json::string("not-checked")),
+                ("problems", Json::Array(vec![why])),
+            ];
+            (problem.status, answer)
+        }
+        Err(problem) => {
+            let line = problem.line();
+            let (details, hints) = (&problem.details, &problem.hints);
+            let mut err = run.stderr();
+            crate::output::message(&mut err, "error", text::visible(&line), details, hints)?;
+            return Ok(problem.status.code());
+        }
+    };
+    let text = json::member_text(&Json::Object(answer), 0) + "\n";
+    let mut out = run.stdout();
+    let written = crate::output::display(&mut out, text, warnings).and_then(|()| out.flush());
+    crate::output::unless_gone(written)?;
+    Ok(status.code())
+}
+
+fn answer(argument: &str, loaded: &Loaded, run: &Run) -> io::Result<(Status, json::Members)> {
+    let status = concluded(loaded.validation.report());
+    let Some(document) = loaded.validation.conformant() else {
+        return Ok((status, verdict(loaded, &findings::shown(loaded))));
+    };
+    let mut members = verdict(loaded, &[]);
+    let kind_data = kind_checks::Checks::built_in(argument, &document, loaded, run)?.failed();
+    let examples = ob_validate::verdict::failing_examples(&document, || run.going_on())?;
+    members.push(("failingExampleValues", Json::Number(examples)));
+    members.push(("failingKindData", Json::Number(kind_data)));
+    run.going_on()?;
+    // A search that did not come to its end would give too short a list.
+    if let Some(externals) = externals::of(&document).filter(|found| !found.incomplete) {
+        let schemas = placed(externals.schemas, loaded);
+        let schemas = schemas.iter().map(external_json).collect();
+        members.push(("externalSchemas", Json::Array(schemas)));
+    }
+    Ok((status, members))
+}
+
+/// The status of a check that came to `report`.
+fn concluded(report: &ValidationReport) -> Status {
+    match report.conclusion {
+        Conformance::Conformant => Status::Done,
+        Conformance::NonConformant => Status::No,
+        Conformance::Undetermined => Status::NoVerdict,
+    }
+}
+
 /// Where results, hints and the JSON report go (spine, R6): results to
 /// standard output, `error:`, `warning:` and `hint:` lines to standard error;
 /// `-q` keeps only errors, and `-F json` replaces the text results with one
@@ -95,7 +162,7 @@ impl Output<'_> {
         if self.quiet || self.report.is_some() || self.gone.get() {
             return Ok(());
         }
-        match writeln!(crate::output::stdout(), "{}", text::visible(line)) {
+        match writeln!(self.warnings.run().stdout(), "{}", text::visible(line)) {
             Err(error) if crate::output::gone(&error) => {
                 self.gone.set(true);
                 Ok(())
@@ -111,12 +178,12 @@ impl Output<'_> {
         if self.quiet || unread {
             return Ok(());
         }
-        crate::output::diagnostic(&mut crate::output::stderr(), label, text)
+        crate::output::diagnostic(&mut self.warnings.run().stderr(), label, text)
     }
 
     fn error(&self, line: &str, details: &[String], hints: &[String]) -> io::Result<()> {
         let hints = if self.quiet { &[] } else { hints };
-        let mut err = crate::output::stderr();
+        let mut err = self.warnings.run().stderr();
         crate::output::message(&mut err, "error", text::visible(line), details, hints)
     }
 
@@ -293,6 +360,7 @@ fn check_loaded(
             None
         }
     };
+    output.warnings.run().going_on()?;
     let external = external_schemas(&document, loaded, output.warnings);
     warn_about_external_schemas(argument, loaded, &external, output)?;
     output.entry(|| {
@@ -405,11 +473,7 @@ fn check_rules(
         )?;
     }
     output.entry(|| Json::Object(document_entry(argument, loaded, &shown)))?;
-    Ok(match report.conclusion {
-        Conformance::Conformant => Status::Done,
-        Conformance::NonConformant => Status::No,
-        Conformance::Undetermined => Status::NoVerdict,
-    })
+    Ok(concluded(report))
 }
 
 /// An external schema's entry in a conformant document's report.
@@ -452,6 +516,14 @@ fn external_schemas(
             loaded.shown()
         )));
     }
+    placed(schemas, loaded)
+}
+
+/// `schemas` with each reference placed as ob shows it.
+fn placed(
+    schemas: Vec<externals::ExternalSchema>,
+    loaded: &Loaded,
+) -> Vec<externals::ExternalSchema<Place>> {
     schemas
         .into_iter()
         .map(|schema| externals::ExternalSchema {
@@ -523,7 +595,8 @@ fn warn_about_kind_data(
     if output.quiet {
         return Ok(None);
     }
-    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    let run = output.warnings.run();
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded, run)?;
     if let Some(warning) = checks.failing(&command(argument, loaded)) {
         output.warnings.warn(warning);
     }
@@ -531,14 +604,15 @@ fn warn_about_kind_data(
 }
 
 /// [warn_about_kind_data]'s warning of a document another command reads,
-/// without its prefix, `validate` being the command that checks it.
+/// without its prefix, `validate` being the command that checks it. Only
+/// the check itself runs in memory, so this one is always a process's.
 pub(crate) fn kind_data_warning(
     argument: &str,
     doc: &ConformantDocument,
     loaded: &Loaded,
     validate: &str,
 ) -> io::Result<Option<String>> {
-    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded, &Run::default())?;
     Ok(checks.failing(validate))
 }
 
@@ -555,7 +629,7 @@ fn warn_about_examples(
     if output.quiet {
         return Ok(None);
     }
-    let failing = ob_validate::verdict::failing_examples(doc);
+    let failing = ob_validate::verdict::failing_examples(doc, || output.warnings.run().going_on())?;
     if failing == 0 {
         return Ok(Some(0));
     }
@@ -604,11 +678,14 @@ fn short(revision: &str) -> &str {
 
 /// The members every checked document's entry has; a conformant document's
 /// check adds what it found beyond the rules.
-fn document_entry(
-    argument: &str,
-    loaded: &Loaded,
-    shown: &[Shown<'_>],
-) -> Vec<(&'static str, Json)> {
+fn document_entry(argument: &str, loaded: &Loaded, shown: &[Shown<'_>]) -> json::Members {
+    let mut members = first_members(argument, loaded);
+    members.extend(verdict(loaded, shown));
+    members
+}
+
+/// What the rules' check found, without the document's name.
+fn verdict(loaded: &Loaded, shown: &[Shown<'_>]) -> json::Members {
     let report = loaded.validation.report();
     let conclusion = match report.conclusion {
         Conformance::Conformant => "conformant",
@@ -635,8 +712,7 @@ fn document_entry(
         }
         Json::Object(members)
     });
-    let mut members = first_members(argument, loaded);
-    members.extend([
+    vec![
         (
             "specification",
             Json::Line(vec![
@@ -657,8 +733,7 @@ fn document_entry(
         ),
         ("findings", Json::Array(findings.collect())),
         ("findingsTruncated", Json::Bool(report.findings_truncated)),
-    ]);
-    members
+    ]
 }
 
 /// The members every entry starts with: the document as given, and with
@@ -1028,7 +1103,7 @@ fn check_values(
         let arguments = strings(matches, side);
         for (index, value) in arguments.iter().enumerate() {
             let position = values::position(index, arguments.len());
-            match values::read(value, &format!("--{side}"), position) {
+            match values::read(value, &format!("--{side}"), position, output.warnings.run()) {
                 Ok(read) => values.extend(read),
                 Err(unread) => {
                     // A bad argument, before any document was read: the run

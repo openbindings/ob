@@ -29,6 +29,8 @@ pub(super) struct Records {
 
 pub(super) const READ: &str = "read";
 pub(super) const WRITE: &str = "write";
+/// How long ob waits for another one's change.
+const LOCKED: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) struct Folder {
     pub dir: PathBuf,
@@ -77,12 +79,31 @@ impl Folder {
                 other => other.map_err(self.failed(&self.dir, READ))?,
             }
         };
-        if write {
-            lock.lock().map_err(self.failed(&self.dir, WRITE))?;
-        } else {
-            lock.lock_shared().map_err(self.failed(&self.dir, READ))?;
+        // Another ob holds it for one change. One that was stopped then would
+        // keep every later change waiting, and a repair with them.
+        let started = std::time::Instant::now();
+        loop {
+            let (taken, access) = match write {
+                true => (lock.try_lock(), WRITE),
+                false => (lock.try_lock_shared(), READ),
+            };
+            match taken {
+                Ok(()) => return Ok(lock),
+                Err(fs::TryLockError::Error(e)) => return Err(self.failed(&self.dir, access)(e)),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() >= LOCKED => {
+                    return Err(self
+                        .trouble(format!(
+                            "cannot {access} {}: another ob has kept it locked for {} seconds",
+                            shown(&self.dir),
+                            LOCKED.as_secs()
+                        ))
+                        .hint("end that ob, then run the same command again".into()));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
         }
-        Ok(lock)
     }
     /// A record chooses what ob runs or calls, so ob reads none that another
     /// user could have written: the check the context store makes of its own

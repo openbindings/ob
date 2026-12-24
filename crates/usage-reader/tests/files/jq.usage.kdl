@@ -1,0 +1,15 @@
+name "jq"
+bin "jq"
+version "1.7.1"
+
+flag "-c --compact-output"
+flag "--unbuffered"
+arg "<filter>"
+arg "[file]..."
+
+output "indented" default=#true
+output "compact" framing="jsonl" select="--compact-output" help="One value per line"
+
+exit_code 0 "the filter ran"
+exit_code 2 "a usage error"
+exit_code 5 "a runtime error"

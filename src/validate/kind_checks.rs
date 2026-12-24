@@ -1,6 +1,7 @@
 use super::*;
 use crate::kind_data::KindSchema;
 use crate::kinds::{BindingCheck, Registry, SourceFinding, Unchecked};
+use crate::run::Run;
 use crate::sources::SourceCommands;
 use ob_validate::kind_data::{self, Described, Entry, Failing, Judgement};
 use openbindings::{JsonRef, ValueOutcome, ValueProblem};
@@ -164,7 +165,14 @@ impl Checks {
         output: &Output<'_>,
         registry: &Registry,
     ) -> io::Result<Self> {
-        Self::check(argument, doc, loaded, Some(output), registry)
+        Self::check(
+            argument,
+            doc,
+            loaded,
+            output.warnings.run(),
+            Some(output),
+            registry,
+        )
     }
 
     /// Plain validate (choice 74): the same check of each entry whose kind
@@ -176,21 +184,25 @@ impl Checks {
         argument: &str,
         doc: &ConformantDocument,
         loaded: &Loaded,
+        run: &Run,
     ) -> io::Result<Self> {
         Self::check(
             argument,
             doc,
             loaded,
+            run,
             None,
             &crate::installed_kinds::builtins(),
         )
     }
 
-    /// The check, listing each result on `listing` when given.
+    /// The check, listing each result on `listing` when given. It ends
+    /// before the next entry once `run` is stopped.
     fn check(
         argument: &str,
         doc: &ConformantDocument,
         loaded: &Loaded,
+        run: &Run,
         listing: Option<&Output<'_>>,
         registry: &Registry,
     ) -> io::Result<Self> {
@@ -201,6 +213,7 @@ impl Checks {
         let mut checks = Self::default();
         let mut unread: Vec<Unread> = Vec::new();
         for item in kind_data::entries(doc) {
+            run.going_on()?;
             let (key, kind) = (item.key(), item.kind());
             let schemas = cache
                 .entry(kind.clone())
@@ -891,6 +904,33 @@ mod tests {
     /// The source holds data the kind carries none of; op.bare holds none.
     const LENIENT: &str = r#""bindingData":{"type":"object"}"#;
 
+    /// No built-in kind has a check that only a pull makes, so this says what
+    /// one would get: a command that can run for each form of an argument.
+    #[test]
+    fn a_check_that_a_pull_makes_names_a_command_that_can_run() {
+        let unchecked = Unchecked {
+            at: "",
+            what: "target",
+            why: "is elsewhere".into(),
+            pull_checks: true,
+            code: None,
+        };
+        for (argument, pull) in [
+            ("doc.obi", "ob source pull doc.obi"),
+            ("app:acme", "ob show app:acme -F json | ob source pull -"),
+            (
+                "https://a.test/obi",
+                "ob show https://a.test/obi -F json | ob source pull -",
+            ),
+        ] {
+            let said = unchecked_binding(argument, "it", "api", &["b"], &unchecked, true);
+            assert!(
+                said.ends_with(&format!("; {pull} api --check checks it")),
+                "{said}"
+            );
+        }
+    }
+
     /// Describes `named` with `schemas`, counting how often it is asked.
     struct Supplier {
         named: &'static str,
@@ -948,7 +988,8 @@ mod tests {
             warnings: &warned,
             gone: Default::default(),
         };
-        let plain = Checks::check("t.obi.json", &doc, &loaded, None, registry).unwrap();
+        let plain =
+            Checks::check("t.obi.json", &doc, &loaded, &Run::default(), None, registry).unwrap();
         let kinds = Checks::run("t.obi.json", &doc, &loaded, &output, registry).unwrap();
         assert_eq!(plain.failed, kinds.failed);
         assert!(plain.rows.is_empty() && plain.hints.is_empty());
@@ -1010,6 +1051,62 @@ mod tests {
         );
         assert_eq!(checked(&registry), (failing(0, 3), Status::No, 0));
         assert_eq!(*asked.borrow(), ["op.ok", "op.ok", "op.bad"]);
+    }
+
+    /// An output whose flush fails with `with` once `asked` holds an entry.
+    struct StopsAfterOne {
+        asked: Rc<RefCell<Vec<String>>>,
+        with: io::ErrorKind,
+    }
+    impl io::Write for StopsAfterOne {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            match self.asked.borrow().len() {
+                0 => Ok(()),
+                _ => Err(self.with.into()),
+            }
+        }
+    }
+
+    /// A run stopped while an entry is checked checks no entry after it,
+    /// though it writes nothing between them. A reader that left stops
+    /// nothing.
+    #[test]
+    fn a_stopped_run_checks_no_further_entry() {
+        let bindings: Vec<_> = (0..20)
+            .map(|n| format!(r#""b{n}":{{"operation":"op","source":"s","data":{{}}}}"#))
+            .collect();
+        let (loaded, doc) = read(&format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"op":{{}}}},
+"sources":{{"s":{{"kind":"{KIND}","data":{{}}}}}},"bindings":{{{}}}}}"#,
+            bindings.join(",")
+        ));
+        for (with, entries) in [
+            (io::ErrorKind::Other, 1),
+            (io::ErrorKind::BrokenPipe, bindings.len()),
+        ] {
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let seen = asked.clone();
+            let mut registry = Registry::default();
+            registry.register(
+                Provider::new(KIND, "built-in", Supplier::new(KIND, STRICT)).with_binding_check(
+                    Rc::new(move |_, key| {
+                        seen.borrow_mut().push(key.to_owned());
+                        BindingCheck::Met
+                    }),
+                ),
+            );
+            let stdout = StopsAfterOne {
+                asked: asked.clone(),
+                with,
+            };
+            let run = Run::given(".".into(), io::empty(), stdout, io::sink());
+            let checks = Checks::check("t.obi.json", &doc, &loaded, &run, None, &registry);
+            assert_eq!(asked.borrow().len(), entries, "{with:?}");
+            assert_eq!(checks.is_ok(), entries > 1, "{with:?}");
+        }
     }
 
     /// A line that cannot be written, as on a full volume, ends the check

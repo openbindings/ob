@@ -1,0 +1,102 @@
+// One small command per rule. `t` is not a real program.
+name "Test tool"
+bin "t"
+min_usage_version "7.7"
+
+flag "-q --quiet" global=#true
+flag "--root <dir>"
+flag "--level <n>"
+flag "-x" global=#true
+
+exit_code 0 "fine"
+exit_code 2 "a usage error"
+
+config {
+  prop "check" type="bool" { cli "--check"; }
+}
+
+cmd "config" subcommand_required=#true {
+  cmd "add" { alias "set"; arg "<key>"; arg "<value>"; }
+  cmd "list"
+}
+
+cmd "flags" {
+  flag "-f --format <f>"
+  flag "-C <dir>"
+  flag "--pick <p>" require_equals=#true
+  flag "-p <p>" require_equals=#true
+  flag "--raw <r>" allow_hyphen_values=#true
+  flag "--header <h>" var=#true
+  flag "--tags <t>" var=#true delimiter=","
+  flag "--name <n>" default="bob"
+  flag "--kind <k>" { choices "a" "b"; }
+  flag "myid: --weird <w>"
+  flag "--stdin" overrides="--file"
+  flag "--file <f>"
+}
+
+cmd "switches" {
+  flag "--all"
+  flag "--color" negate="--no-color" default=#true
+  flag "--cache" bool_value=#true
+  flag "--pager" env="T_PAGER"
+  flag "--sign" default=#true
+  flag "--plain" default=#false
+  flag "--deep" { default_if "--all" "true"; }
+  flag "--check"
+}
+
+cmd "later" {
+  flag "-v --verbose" count=#true
+  flag "--again" var=#true
+  flag "--bump [level]" value_optional=#true
+  flag "--when <w>" default_missing="always"
+  flag "--range <from> <to>"
+  flag "--include <p>..."
+}
+
+cmd "args" { arg "<first>"; arg "[second]"; arg "[rest]..."; }
+cmd "dash" { arg "[tool]..."; arg "[-- command]..."; }
+cmd "auto" { arg "<command>..." double_dash="automatic"; }
+cmd "keep" { arg "<a>..." double_dash="preserve"; }
+cmd "plus" { arg "[t]..." sigil="+"; arg "<c>"; }
+cmd "pair" { arg "<from> <to>"; arg "[note]"; }
+cmd "items" { arg "<item>..." value_terminator=";"; }
+cmd "greedy" { arg "[many]..."; arg "[last]"; }
+cmd "two" { arg "<a>..." var_max=2; arg "[b]"; }
+cmd "csv" { arg "<v>..." delimiter=","; }
+cmd "same" { flag "--file <f>"; arg "<file>"; }
+cmd "twoflags" { flag "--dup <a>"; flag "--dup <b>"; }
+cmd "twoargs" { arg "<a>"; arg "[a]"; }
+cmd "task" { arg "[name]"; cmd "run" { alias "go"; } }
+
+cmd "names" { arg "plain"; arg "<-- file>"; }
+cmd "shorts" { flag "-c" bool_value=#true; flag "-d" bool_value=#true default=#true; }
+cmd "set" { flag "--local" global=#true; flag "--here"; arg "[key]"; cmd "unset"; }
+cmd "clean-up" subcommand_precedence_over_arg=#true { arg "<files>..."; cmd "now"; }
+cmd "tidy" { arg "<files>..."; cmd "now"; }
+cmd "either" args_conflicts_with_subcommands=#true { flag "--big"; flag "--g" global=#true; cmd "below"; }
+cmd "plan" { arg "<task>" double_dash="automatic"; arg "[args]..."; arg "[-- last]..."; }
+cmd "wrap" subcommand_precedence_over_arg=#true { arg "<command>..." double_dash="automatic"; cmd "now"; }
+cmd "autodash" { arg "<first>" double_dash="automatic"; arg "[-- last]"; }
+cmd "twodash" { arg "[-- a]"; arg "[-- b]"; arg "[c]"; }
+cmd "skips" allow_missing_positional=#true { arg "[maybe]"; arg "<must>"; }
+cmd "helpful" arg_required_else_help=#true { flag "--own"; arg "[a]"; }
+
+cmd "need" {
+  flag "--token <t>" required=#true
+  flag "--region <r>" required=#true env="T_REGION"
+  flag "--file <f>" required_unless="--region"
+  flag "--list" exclusive=#true
+  arg "<id>"
+}
+
+cmd "clash" { flag "--level <n>"; }
+cmd "short" { flag "-x --extra"; }
+
+cmd "mounted" { mount run="touch SHOULD-NOT-EXIST"; cmd "inner"; }
+cmd "claused" { clause "tasks" separator=":::" { arg "<task>"; } }
+cmd "restart" restart_token=":::" { arg "<task>"; }
+cmd "external" external_subcommand=#true { cmd "known"; }
+cmd "twice" { flag "--one"; }
+cmd "twice" { flag "--two"; }

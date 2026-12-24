@@ -1,0 +1,28 @@
+# The module that crates/usage-reader embeds as src/guest.wasm. build.py makes it.
+[package]
+name = "ob-usage-guest"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Usage's own parser as a WebAssembly module, for ob-usage-reader"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Usage 7.7.0, unmodified. Its default features only write documentation.
+usage-lib = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032d266a1d4fcc861e9b818", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Its own workspace, with its own lock file: ob's build never compiles it.
+[workspace]
