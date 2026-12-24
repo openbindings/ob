@@ -11,6 +11,7 @@ use super::{
     exposure::{Address, Exposure as Exposed},
     key_of, names,
     paths::{self, Path},
+    review::{Command as Called, Version},
     store::Facts,
 };
 use crate::{
@@ -567,6 +568,61 @@ fn command(
             };
             Err(refused(format!("ob {shown}: {refusal}"), hint))
         }
+    }
+}
+
+/// What a document's commands lead to where a registration has these paths,
+/// and what ob and each kind can tell of it. Nothing is called or asked.
+pub(super) fn version(
+    registration: &Registration,
+    exposures: &[Exposed<Path>],
+    document: &ConformantDocument,
+) -> Version {
+    let supported = Supported::new(registration);
+    let limits = document_limits::preparation();
+    let commands = Exposure::new(document, limits, |binding| supported.binding(binding));
+    let (mut groups, mut single) = (vec![], vec![]);
+    for exposed in exposures {
+        let path = &exposed.address;
+        if let Some(operation) = &exposed.operation {
+            single.push(Called {
+                name: format!("ob {path}"),
+                operation: operation.clone(),
+            });
+            continue;
+        }
+        for entry in commands.entries() {
+            let others = entry.aliases.iter().filter(|alias| **alias != entry.name);
+            groups.extend(
+                std::iter::once(&entry.name)
+                    .chain(others)
+                    .map(|name| Called {
+                        name: format!("ob {path} {}", typed(name)),
+                        operation: entry.key.clone(),
+                    }),
+            );
+        }
+    }
+    let mut used: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for binding in document.bindings().into_iter().flatten() {
+        let data = used.entry(binding.source_key().into_owned()).or_default();
+        data.extend(binding.data());
+    }
+    let reach = |(key, bindings): (String, Vec<openbindings::JsonValue>)| {
+        let source = document.source(&key).expect("a binding's source");
+        let bindings: Vec<_> = bindings.iter().map(openbindings::JsonValue::view).collect();
+        let provider = supported.builtins.for_invoke(&source.kind());
+        let told = |provider: &Provider| provider.reach(source.value().get("data"), &bindings);
+        (key, provider.map_or_else(Default::default, told))
+    };
+    Version {
+        document: document.clone(),
+        groups,
+        single,
+        unavailable: (commands.entries().iter())
+            .filter_map(|entry| Some((entry.key.clone(), entry.unavailable.clone()?)))
+            .collect(),
+        reach: used.into_iter().map(reach).collect(),
     }
 }
 

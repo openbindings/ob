@@ -44,7 +44,10 @@ mod input;
 mod invoke;
 mod openapi_r3;
 mod provider;
+mod reach;
 mod usage_r1;
+
+pub use reach::{Destination, Reach, Sent};
 
 pub use diagnosed::{
     CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown, credential_parts,

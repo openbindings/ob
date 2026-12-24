@@ -2,7 +2,8 @@
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
 use super::{
-    BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable, Unchecked,
+    BindingCheck, BindingProblem, CallEnd, Destination, Explanation, Provider, Registry,
+    Uncallable, Unchecked,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
 use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Refusal};
@@ -19,7 +20,7 @@ use openbindings_kind_description::{
 use serde_json::json;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::{Future, Ready, ready},
     io,
     ops::ControlFlow::{Break, Continue},
@@ -59,6 +60,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     });
     let (check, used) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
+    let reach = usage.clone();
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_invoker(usage, 0)
@@ -79,6 +81,10 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         .with_plan(Rc::new(move |request, input| {
             let planned = plan.plan(request, input);
             planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
+        }))
+        .with_reach(Rc::new(move |source, bindings| super::Reach {
+            to: reach.reach(source, bindings),
+            ..super::Reach::default()
         }))
         .with_explanation(Rc::new(move |end, _| match end {
             CallEnd::Invocation { control, .. } => {
@@ -197,6 +203,24 @@ impl<P: Programs> Usage<P> {
         let run = run.map_err(refused)?;
         let placed = self.programs.place(&run);
         placed.map(drop).map_err(|why| not_started(&run, why))
+    }
+
+    /// The program of a source. A file that context names is not looked at.
+    fn reach(
+        &self,
+        source: Option<JsonRef<'_>>,
+        bindings: &[JsonRef<'_>],
+    ) -> Option<BTreeSet<Destination>> {
+        let cli = self.cli(source).ok()?;
+        let mut runs = bindings.iter().filter_map(|binding| {
+            let binding = ob_usage::Binding::new(&cli, Some(*binding)).ok()?;
+            binding.surroundings(None).ok()
+        });
+        let place = |run: Run| Some(self.programs.place(&run).ok()?.0);
+        Some(BTreeSet::from([Destination::Program {
+            file: runs.next().and_then(place),
+            name: cli.bin.clone(),
+        }]))
     }
 
     /// What a call with these input values would run.

@@ -81,6 +81,8 @@ pub trait CallHints {
     fn apply_binding(&self) -> String;
     fn source_location(&self, member: &str) -> Option<String>;
 }
+/// The source's data, and the data of each binding that uses it.
+type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, &[JsonRef<'_>]) -> super::Reach>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// What a call with these input values would run on this computer, or the end
 /// that the call would have instead.
@@ -421,6 +423,7 @@ pub struct Provider {
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
     plan: Option<Plan>,
+    reach: Option<ReachOf>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
@@ -563,6 +566,7 @@ impl Provider {
             binding_diagnostic: None,
             explain: None,
             plan: None,
+            reach: None,
             explain_finding: None,
             reader: None,
             target_input: None,
@@ -880,6 +884,23 @@ impl Provider {
         input: &[JsonValue],
     ) -> Option<std::result::Result<super::Planned, Box<(InvocationError, Explanation)>>> {
         self.plan.as_ref().map(|plan| plan(request, input))
+    }
+
+    /// Attach what the kind can tell of where a source's calls go.
+    #[must_use]
+    pub(super) fn with_reach(mut self, reach: ReachOf) -> Self {
+        self.reach = Some(reach);
+        self
+    }
+
+    /// Where the calls of these bindings of a source go, as far as the kind can
+    /// tell. It calls nothing and reads no context.
+    pub fn reach(&self, source: Option<JsonRef<'_>>, bindings: &[JsonRef<'_>]) -> super::Reach {
+        let reach = self.reach.as_ref().filter(|_| self.origin == "built-in");
+        super::Reach {
+            bound: self.credentials_stay_bound(),
+            ..reach.map_or_else(Default::default, |reach| reach(source, bindings))
+        }
     }
 
     /// Whether ob asks about this kind's programs itself, just before a start.

@@ -31,6 +31,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
 mod kept_server;
+mod reach;
+pub(super) use reach::reach;
 mod review;
 
 impl crate::kinds::Provider {

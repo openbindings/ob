@@ -541,6 +541,14 @@ pub(crate) fn may_hold(document: &str, source: &Source) -> bool {
     !matches!(read(), Some(None))
 }
 
+/// Whether context that a call would use is stored for this very `source` of
+/// `document`. None where ob cannot tell without asking a person.
+pub(crate) fn holds(document: &str, source: &Source) -> Option<bool> {
+    let key = Key::from_source(document, source).ok()?;
+    let found = (Store::configured().ok()?).read_without_prompt(&key.document, &key.source)?;
+    Some(found.is_some_and(|(record, _)| key.matches(&record)))
+}
+
 /// Whether context may be stored for a document of which `is` holds, found as
 /// [may_hold] finds it.
 pub(crate) fn may_hold_for(is: impl Fn(&str) -> bool) -> bool {
