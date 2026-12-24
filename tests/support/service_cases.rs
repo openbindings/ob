@@ -1246,7 +1246,10 @@ fn an_unasked_answer_never_changes_a_value_the_caller_gave() {
     d.run(&call, "").exact(
         3,
         "",
-        "using binding b\nerror: b needs different context for s: Choose the operation server to send the request to. (CONTEXT_REQUIRED)\n  the context gives a server.url the binding does not accept, and ob does not choose another in its place\nhint: ob invoke echo echo --context @ctx.json --preflight prints what to supply; correct the object in ctx.json\n",
+        &format!(
+            "using binding b\nerror: b needs different context for s: Choose the operation server to send the request to. (CONTEXT_REQUIRED)\n  the context gives a server.url the binding does not accept, and ob does not choose another in its place\nhint: ob invoke echo echo --context {} --preflight prints what to supply; correct the object in ctx.json\n",
+            at("ctx.json")
+        ),
     );
 }
 /// `@file`, as a hint gives it: quoted for the shell it is written for, as
@@ -4024,7 +4027,10 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(
         3,
         "",
-        "using binding listTasks.http\nerror: listTasks.http needs more context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --context @ci-context.json --preflight prints what to supply; correct the object in ci-context.json\n",
+        &format!(
+            "using binding listTasks.http\nerror: listTasks.http needs more context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --context {} --preflight prints what to supply; correct the object in ci-context.json\n",
+            at("ci-context.json")
+        ),
     );
     let preflight = d.invoke(&["listTasks", "--context", "@ci-context.json", "--preflight"]);
     assert_eq!(preflight.code, 3);

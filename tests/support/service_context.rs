@@ -715,7 +715,10 @@ fn a_rejection_names_credentials_only_when_the_request_carried_some() {
     d.run(&["invoke", "api", "anon", "--context", &unsent], "").exact(
         3,
         "",
-        "using binding anon\nerror: anon needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  this call cannot take the login choice in the context, and ob does not choose another in its place\nhint: ob invoke api anon --context @unsent.json --preflight prints what to supply; correct the object in unsent.json\n",
+        &format!(
+            "using binding anon\nerror: anon needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  this call cannot take the login choice in the context, and ob does not choose another in its place\nhint: ob invoke api anon --context {} --preflight prints what to supply; correct the object in unsent.json\n",
+            super::at("unsent.json")
+        ),
     );
     assert_eq!(
         requests(&d),
@@ -744,7 +747,10 @@ fn an_election_given_with_context_is_never_replaced() {
     d.run(&["invoke", "api", "token", "--context", "@a.json"], "").exact(
         3,
         "",
-        "using binding token\nerror: token needs different context for s: The supplied security set names none of the operation's usable security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  this call cannot take the login choice in the context, and ob does not choose another in its place\nhint: ob invoke api token --context @a.json --preflight prints what to supply; correct the object in a.json\n",
+        &format!(
+            "using binding token\nerror: token needs different context for s: The supplied security set names none of the operation's usable security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  this call cannot take the login choice in the context, and ob does not choose another in its place\nhint: ob invoke api token --context {} --preflight prints what to supply; correct the object in a.json\n",
+            super::at("a.json")
+        ),
     );
     assert!(requests(&d).is_empty());
 }
