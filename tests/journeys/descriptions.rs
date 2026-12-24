@@ -37,12 +37,8 @@ fn an_omitted_operation_ref_gives_the_publishers_bundle_hint_once() {
     spec["openapi"] = json!("3.0.3");
     j.file("service.json", spec.to_string());
     let excluded = j.run(&args, 0);
-    excluded.says(&["which OpenAPI 3.0 ignores there"]);
-    assert!(
-        !excluded.err.contains("--replace --pull"),
-        "{}",
-        excluded.err
-    );
+    excluded.says(&[r#"holds "$ref": "a.yaml", which OpenAPI does not define there"#]);
+    assert_eq!(excluded.err.matches(hint).count(), 1, "{}", excluded.err);
     spec["openapi"] = json!("3.1.0");
     spec["paths"] = json!({"/a":{"get":{"$ref":"#/components/example"}},"/b":{"post":{}}});
     j.file("service.json", spec.to_string());

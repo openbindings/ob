@@ -2,20 +2,8 @@ The built-in OpenAPI kinds
 
 These kinds call HTTP APIs described in OpenAPI {editions}.
 The client reads descriptions nested at most 128 levels deep. Swagger 2.0 gets
-local.openapi-2.0.r3. Preflight places its calls by each operation's schemes,
-host and basePath against the source location, and refuses what it cannot place.
-A 3.2 description gets local.openapi-3.2.r4. It answers a successful 2xx NDJSON,
-JSON Lines or JSON text sequence response (+json-seq included) with one value
-per record as it arrives. The value is the record itself, an array only when
-the record is one. An output mapping runs per record and can suppress one. In
-an output map, "*" needs a record that is an object.
-A malformed record or mapping error after a value ends the call unsuccessfully,
-and earlier values remain. An empty sequence gives none. A complete
-application/json array is one value. The failure member, map or JSONata, sees
-a non-2xx response's complete representation. Combine values yourself for one
-result. A refresh moves a source from 3.2, or to or from 2.0, only by --kind.
-The retired local.openapi-3.2.r3 is unsupported, with no way back.
-Review its sources' bindings, then give --kind local.openapi-3.2.r4 --replace.
+local.openapi-2.0.r3, and OpenAPI 3.2 gets local.openapi-3.2.r4.
+A refresh moves a source from 3.2, or to or from 2.0, only by --kind.
 
 Credentials
 ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key
@@ -62,7 +50,8 @@ Server choice
 In 3.x, when the operation offers several servers, set server.url to the URL
 of the chosen server as written in the description. With one server, ob uses
 its variable defaults and asks nothing. Use server.variables to change them.
-Swagger 2.0 reads no servers; its schemes, host and basePath place each call.
+Swagger 2.0 has no servers. Its schemes, host and basePath place each call, at
+https if a scheme declares it, else at http, and server.url names the other.
 To see the 3.x top-level servers (paths and operations can declare their own),
   ob show DOC sources/SRC -F json | jq .data.document.servers
 Set server.baseUrl alone to replace the whole server URL, even an unusable
@@ -70,9 +59,8 @@ one. Give an absolute http or https URL without userinfo, query or fragment.
 
 Requests
 Pull keeps operationId dots. Method and path keys use underscores instead.
-These kinds take at most one input and, except r4 above, give at most one
-output. Bindings can map input to path, query, header, body, cookie (3.x)
-and querystring (3.2). Pull maps the request body to payload.
+These kinds take at most one input. Bindings can map it to path, query, header,
+body, cookie (3.x) and querystring (3.2). Pull maps the request body to payload.
   ob invoke tasks.obi.json createTask \
     --input '{"payload":{"title":"Plan the release"}}'
 To use a required object payload's own members as the operation's input,
@@ -83,6 +71,9 @@ for several types or a range in a PATCH, 3.2 QUERY or additional method, and
 for a patch document type beside another. An omitted optional body needs none.
 Pull --check shows these choices and response choices separately. partMedia
 sends a range-only part. Pull can omit an optional part if another is sendable.
+A 3.x form sends no file's own name by itself. To send it, add a text member to
+the operation's input, such as fileName, and "filename":{"file":"fileName"}
+beside "body" in the input map, where file is the form's member.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin
@@ -90,14 +81,23 @@ needs separate confirmation at a terminal, even with --yes. The earlier
 request was already sent. For a script, refresh the source if the publisher
 moved, or set server.baseUrl to the new base URL in context.
 With --timeout, the call's deadline replaces the 30-second limit on each
-request. Each still has 10 seconds to connect (including TLS) and a 32 MiB
-response body limit, including after gzip removal. JSON allows 1,000,000 values.
+request, a stream included. Each has 10 seconds to connect (including TLS).
+A response body can hold 32 MiB, also after gzip removal, and JSON of
+1,000,000 values. In a stream, that holds for each record or event.
 If a deadline or signal stops setup before any request was sent, ob says so.
 Calls and description fetches accept gzip and identity. A 406 report shows the
 Accept and Accept-Encoding sent. ob names unremoved codings and removes gzip
 and x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
 
 Responses and invocation diagnostics
+Under OpenAPI 3.2, a 2xx NDJSON, JSON Lines or JSON text sequence gives one
+value per record as it arrives, and an event stream one per event. For the same
+in 3.0 and 3.1, set "responseRecords":true and responseMedia in the binding's
+data, and make the operation's output describe one record. An event is an object
+with its text in data. "output":"$json(data)" gives the JSON in that text, and
+"output":"data = '[DONE]' ? () : $json(data)" also skips a last [DONE].
+A malformed record or mapping error ends the call, and earlier values remain.
+The failure member sees a non-2xx response whole.
 Pull leaves responseMedia unset if every possible success has the same
 schema and is read the same way, counting default if it covers an unlisted
 2xx. If the only possible success offers JPEG and PNG, both can yield Base64.

@@ -91,6 +91,18 @@ pub(super) fn explain(
             explained.sentence = Some("have form members that take canonical Base64".into());
         }
         SourceFinding::Loss {
+            code: "openbindings.openapi.file-name-not-given",
+            ..
+        } => {
+            explained.sentence = Some("send a file without its own name".into());
+        }
+        SourceFinding::Loss {
+            code: "openbindings.openapi.response-given-whole",
+            ..
+        } => {
+            explained.sentence = Some("give a sequence or event stream as one value".into());
+        }
+        SourceFinding::Loss {
             code: "openbindings.openapi.relative-server-url",
             message,
         } => {
@@ -360,8 +372,7 @@ fn declared_right(loss: &openbindings_source_pull::OmittedEntry) -> bool {
             | "required-style-value-unsendable"
             | "request-charset-unsendable"
             | "request-representation-excluded"
-            | "form-body-non-object"
-            | "form-header-unusable",
+            | "form-body-non-object",
             _,
         ) => true,
         _ => false,

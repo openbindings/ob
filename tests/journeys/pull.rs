@@ -176,19 +176,19 @@ fn exclusions_share_a_heading_and_keep_each_operations_reason() {
                 json!({"get":{"operationId":format!("op{index}"),"$ref":reference}});
         }
         let report = add(&j, &api("3.0.4", "https://example.test", paths));
-        let heading = format!("excluded {count} items under OA30-009");
+        let heading = format!("implementation-unsupported {count} items");
         assert_eq!(report.err.matches(&heading).count(), 1, "{}", report.err);
         if distinct {
             for index in 0..count {
                 let line = report
                     .err
                     .lines()
-                    .find(|line| line.contains(&format!("operations/op{index}:")))
+                    .find(|line| line.contains(&format!("operations/op{index} at ")))
                     .unwrap();
                 assert!(line.contains(&format!("resources/{index}.yaml")), "{line}");
             }
         } else {
-            assert_eq!(report.err.matches("same.yaml").count(), 1);
+            assert_eq!(report.err.matches(r#""$ref": "same.yaml""#).count(), 1);
             report.says(&["and 167 more"]);
         }
         j.finish();
@@ -210,9 +210,9 @@ fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
     }
     let report = add(&j, &api("3.0.4", "https://example.test", paths));
     for needle in [
-        "excluded 25 items under OA30-009",
-        "same.yaml",
-        "different.yaml",
+        "implementation-unsupported 25 items",
+        r#""$ref": "same.yaml""#,
+        r#""$ref": "different.yaml""#,
         "operations/op24",
     ] {
         assert_eq!(report.err.matches(needle).count(), 1, "{}", report.err);
@@ -225,14 +225,19 @@ fn a_rare_omission_sentence_is_visible_before_repeated_targets_fill_the_cap() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|w| w["message"].as_str().unwrap().contains("excluded 25 items"))
+        .find(|w| {
+            w["message"]
+                .as_str()
+                .unwrap()
+                .contains("implementation-unsupported 25 items")
+        })
         .unwrap();
     let details = warning["details"].as_array().unwrap();
     assert_eq!(details.len(), 25);
     for (index, detail) in details.iter().enumerate() {
         let detail = detail.as_str().unwrap();
         assert!(
-            detail.starts_with(&format!("operations/op{index:02}: ")),
+            detail.starts_with(&format!("operations/op{index:02} at ")),
             "{detail}"
         );
         assert!(
@@ -757,7 +762,7 @@ fn author_a_binding_for_a_range_only_part_then_apply_its_proposal() {
         ),
     );
     report.says(&[
-        "its contentType is a list or range, so the binding's partMedia must choose its type (OA31-078, OA31-132)",
+        "its contentType is a list or range, so the binding's partMedia must choose its type (OA31-078)",
         "in partMedia one concrete type for each member",
         &format!("ob source pull {DOC} kiln --check"),
         "--apply='bindings/<key>'",
@@ -1813,6 +1818,22 @@ fn contested_proposals_stay_visible_across_source_changes() {
 }
 
 #[test]
+fn streams_given_whole_are_grouped_with_the_advice_for_each() {
+    let j = Journey::new("pull two streams of a 3.1 description", 0);
+    let read = |id, media| json!({"get":output(id, media, json!({}))});
+    let paths = json!({
+        "/readings":read("readings", "application/jsonl"),
+        "/firings":read("firings", "text/event-stream"),
+    });
+    add(&j, &api("3.1.2", "https://kiln.example", paths)).says(&[
+        "2 bindings give a sequence or event stream as one value",
+        "bindings/readings.kiln: The response content \"application/jsonl\"",
+        "bindings/firings.kiln: The response content \"text/event-stream\"",
+    ]);
+    j.finish();
+}
+
+#[test]
 fn new_secured_bindings_and_form_losses_are_grouped() {
     let j = Journey::new(
         "refresh two new operations that need credentials and form octets",
@@ -1854,6 +1875,7 @@ fn new_secured_bindings_and_form_losses_are_grouped() {
     report.says(&[
         "2 new bindings of source kiln need context",
         "2 bindings have form members that take canonical Base64 (openbindings.openapi.form-member-octets)",
+        "2 bindings send a file without its own name (openbindings.openapi.file-name-not-given)",
     ]);
     assert!(!report.err.contains("unknown whether context"));
     assert!(!report.err.contains("or per operation"));

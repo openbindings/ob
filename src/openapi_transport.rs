@@ -268,9 +268,15 @@ async fn execute_tracked(
 /// a prefix, the outcome carries that prefix alone, never as a whole body.
 struct Reported<'a>(&'a mut TransportReport);
 
+/// How much ob keeps of a response read one record or event at a time, for its
+/// diagnostics. The adapter's bound is for a whole response, and a stream can
+/// stay open for hours.
+const STREAM_PREFIX: usize = 64 * 1024;
+
 impl advanced::ResponseObserver for Reported<'_> {
     fn retain_prefix(&mut self, status: u16, headers: &[Header]) -> Option<usize> {
-        self.0.retain_prefix(status, headers)
+        let kept = self.0.retain_prefix(status, headers)?;
+        Some(kept.min(STREAM_PREFIX))
     }
 
     async fn chunk(&mut self, status: u16, headers: &[Header], bytes: &[u8]) -> bool {
@@ -565,7 +571,7 @@ mod tests {
         .await;
     }
 
-    /// A request whose client keeps at most `body` bytes of a response body.
+    /// A request whose client reads at most `body` bytes of a response body.
     fn read(body: usize) -> PreparedRequest {
         request_for("read", body)
     }
@@ -579,6 +585,7 @@ mod tests {
             None,
             Limits {
                 body_bytes: body,
+                stream_bytes: body,
                 ..Limits::default()
             },
         ).unwrap();
@@ -1159,8 +1166,8 @@ mod tests {
 
     /// A body the adapter kept only a prefix of is never read as whole,
     /// even when it completed and the prefix is valid JSON: it has no raw
-    /// body, so ob claims no decoder rejection, and only the client's
-    /// typed reason names the body limit a cut stream reached.
+    /// body, so ob claims no decoder rejection. A stream has no limit in
+    /// ob, so one the client cut names no limit on a response body.
     #[tokio::test]
     async fn a_prefix_kept_for_diagnostics_is_never_read_as_a_whole_body() {
         use BodyState::{Complete, Truncated};
@@ -1170,15 +1177,14 @@ mod tests {
             connect: s(10),
             total: Some(s(30)),
         };
-        for (coding, offered, prefix, state, provenance, limit, bound) in [
-            (None, 1, &b"7"[..], Complete, Provenance::Wire, None, None),
+        for (coding, offered, prefix, state, provenance, limit) in [
+            (None, 1, &b"7"[..], Complete, Provenance::Wire, None),
             (
                 Some("gzip"),
                 4,
                 &b"7"[..],
                 Complete,
                 Provenance::Decoded,
-                None,
                 None,
             ),
             (
@@ -1188,7 +1194,6 @@ mod tests {
                 Truncated,
                 Provenance::Wire,
                 Some(StreamLimit::Wire),
-                Some(Bound::Body(4)),
             ),
             (
                 Some("gzip"),
@@ -1197,7 +1202,6 @@ mod tests {
                 Truncated,
                 Provenance::HostDelivered,
                 Some(StreamLimit::Decoded),
-                Some(Bound::Body(4)),
             ),
         ] {
             let request = read(4);
@@ -1229,7 +1233,7 @@ mod tests {
                 "{outcome:?}"
             );
             assert!(!rejected_gzip(&request, &outcome), "{outcome:?}");
-            assert_eq!(limits.reached(&outcome, s(0)), bound, "{outcome:?}");
+            assert_eq!(limits.reached(&outcome, s(0)), None, "{outcome:?}");
         }
     }
 
@@ -1298,7 +1302,12 @@ mod tests {
     /// Each value binding `b` of [records] answers through ob's own
     /// transport, compact as ob invoke prints it. `first` hears of the
     /// first value as it arrives. The call must complete.
-    async fn outputs(
+    async fn outputs(origin: &str, first: Option<tokio::sync::oneshot::Sender<()>>) -> Vec<String> {
+        outputs_through(Native::default(), origin, first).await
+    }
+
+    async fn outputs_through(
+        transport: impl Transport + 'static,
         origin: &str,
         mut first: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Vec<String> {
@@ -1308,7 +1317,7 @@ mod tests {
         let kind = openbindings_openapi::KIND_32;
         let document = records(origin);
         Exchange::observe(false, async move {
-            let registry = crate::kinds::registry_with_openapi(Native::default());
+            let registry = crate::kinds::registry_with_openapi(transport);
             let provider = registry.for_invoke(kind).unwrap();
             let invocation = (provider.invoker().unwrap())
                 .invoke(BindingRequest::new(document, "b"), CancellationToken::new())
@@ -1371,6 +1380,54 @@ mod tests {
             .await
             .expect("the first output waited for the end of the body");
         assert_eq!(values, ["2", "5"]);
+    }
+
+    /// ob's transport, noting how much of a stream its outcome holds.
+    struct Noting(Rc<Native>, Rc<std::cell::Cell<Option<usize>>>);
+
+    impl Transport for Noting {
+        type Execution<'a> = Pin<Box<dyn Future<Output = Outcome> + 'a>>;
+
+        fn execute(&self, _: PreparedRequest, _: Cancellation) -> Self::Execution<'_> {
+            unreachable!("the adapter asks for a report")
+        }
+
+        fn execute_with_report(
+            &self,
+            request: PreparedRequest,
+            cancellation: Cancellation,
+            report: TransportReport,
+        ) -> Self::Execution<'_> {
+            Box::pin(async move {
+                let outcome = self
+                    .0
+                    .execute_with_report(request, cancellation, report)
+                    .await;
+                self.1.set(outcome.stream_prefix().map(<[u8]>::len));
+                outcome
+            })
+        }
+    }
+
+    /// A stream can stay open for hours, so ob keeps only its beginning.
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn a_stream_is_kept_only_up_to_the_diagnostic_prefix() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let line = format!(
+            "{{\"n\":2,\"pad\":\"{}\"}}\n",
+            "a".repeat(STREAM_PREFIX / 2)
+        );
+        let parts = (0..4).map(|_| (None, line.clone().into_bytes())).collect();
+        let kept = Rc::default();
+        let transport = Noting(Rc::default(), Rc::clone(&kept));
+        let (_, values) = tokio::join!(
+            answer(listener, JSONL, parts),
+            outputs_through(transport, &origin, None),
+        );
+        assert_eq!(values, ["2", "2", "2", "2"]);
+        assert_eq!(kept.get(), Some(STREAM_PREFIX));
     }
 
     /// $sum(n) maps each record of a JSON Lines body, 2 and then 5, where a

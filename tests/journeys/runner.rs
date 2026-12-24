@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{
     cell::RefCell,
     env, fs,
-    io::{Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     path::PathBuf,
     process::{Command, Stdio},
     thread,
@@ -170,6 +170,51 @@ impl<S: LocalService> Journey<S> {
         report
     }
 
+    /// Run ob and give `seen` each line of its output as it is printed.
+    pub fn follow(&self, args: &[&str], mut seen: impl FnMut(&str)) {
+        let mut command = Command::new(&self.binary);
+        command.args(args).stdin(Stdio::null());
+        self.place(&mut command);
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            seen(&line.unwrap());
+        }
+        assert!(child.wait().unwrap().success(), "{}: {args:?}", self.name);
+        for (i, server) in self.servers.iter().enumerate() {
+            for request in server.verify(&self.secrets) {
+                self.checked
+                    .borrow_mut()
+                    .push(format!("origin {} {request}", i + 1));
+            }
+        }
+    }
+
+    /// The journey's folder and an environment without the caller's settings.
+    fn place(&self, command: &mut Command) {
+        let dir = self.work.path();
+        command
+            .current_dir(dir)
+            .env("OB_CONFIG_DIR", dir.join("config"));
+        for (key, _) in env::vars_os() {
+            let key_upper = key.to_string_lossy().to_ascii_uppercase();
+            if key_upper.ends_with("_PROXY")
+                || key_upper.starts_with("OB_TEST_")
+                || key_upper == "OB_SERVICE_FIXTURE_HTTP"
+            {
+                command.env_remove(key);
+            }
+        }
+        // A regression that consults an environment proxy will reach a recorder,
+        // where an absolute-form request fails the origin's wire expectation.
+        if let Some(proxy) = self.servers.iter().find_map(LocalService::proxy_trap) {
+            command
+                .env("HTTP_PROXY", proxy)
+                .env("HTTPS_PROXY", proxy)
+                .env("ALL_PROXY", proxy)
+                .env("NO_PROXY", "");
+        }
+    }
+
     #[track_caller]
     fn execute(
         &self,
@@ -193,27 +238,7 @@ impl<S: LocalService> Journey<S> {
         merge: bool,
     ) -> Report {
         let dir = self.work.path();
-        command
-            .current_dir(dir)
-            .env("OB_CONFIG_DIR", dir.join("config"));
-        for (key, _) in env::vars_os() {
-            let key_upper = key.to_string_lossy().to_ascii_uppercase();
-            if key_upper.ends_with("_PROXY")
-                || key_upper.starts_with("OB_TEST_")
-                || key_upper == "OB_SERVICE_FIXTURE_HTTP"
-            {
-                command.env_remove(key);
-            }
-        }
-        // A regression that consults an environment proxy will reach a recorder,
-        // where an absolute-form request fails the origin's wire expectation.
-        if let Some(proxy) = self.servers.iter().find_map(LocalService::proxy_trap) {
-            command
-                .env("HTTP_PROXY", proxy)
-                .env("HTTPS_PROXY", proxy)
-                .env("ALL_PROXY", proxy)
-                .env("NO_PROXY", "");
-        }
+        self.place(&mut command);
         // Capture to files so a full output pipe can never stall the child.
         let mut stdout = tempfile::tempfile_in(dir).unwrap();
         let mut stderr = tempfile::tempfile_in(dir).unwrap();

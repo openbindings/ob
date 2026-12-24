@@ -22,6 +22,9 @@ tokio::task_local! {
     static DISPATCHES: Rc<DispatchState>;
 }
 
+/// The client's words for a response that the adapter itself stopped reading.
+pub(super) const OBSERVATION_STOPPED: &str = "response observation stopped";
+
 /// Requests handed to the transport for the operation, across attempts.
 #[derive(Default)]
 pub struct Dispatches(Rc<DispatchState>);
@@ -1245,8 +1248,15 @@ impl Exchange {
             }
             _ => String::new(),
         };
+        let reason = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref());
         let with_failure = |said: String| match (last.bound, &last.failure) {
             (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
+            // The adapter's reason already says why it read no further.
+            (None, Some(failure))
+                if failure.as_str() == OBSERVATION_STOPPED && reason.is_some() =>
+            {
+                said
+            }
             (None, Some(failure)) => {
                 let spans = last.failure_reason().map(|_| [].as_slice());
                 let failure = mask.show(failure, spans, CONTENT_SHOWN).line();
@@ -1283,7 +1293,7 @@ impl Exchange {
                         ""
                     }
                 );
-                if let Some(reason) = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref()) {
+                if let Some(reason) = reason {
                     answer.push_str(": ");
                     answer.push_str(&reason.line());
                 }

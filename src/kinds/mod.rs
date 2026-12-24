@@ -274,15 +274,9 @@ impl Registry {
         }
     }
 
-    /// Whether ob's built-in support for `kind` carries one value each way
-    /// per call. False for a kind ob cannot judge, such as a delegate's.
-    pub fn carries_one_value(&self, kind: &str) -> bool {
-        self.iter()
-            .any(|p| p.kind() == kind && p.origin() == "built-in" && p.one_value_per_call())
-    }
-
     /// Whether ob's built-in support for `kind` takes one input value per
-    /// call, whatever it answers with. False for a kind ob cannot judge.
+    /// call, whatever it answers with. False for a kind ob cannot judge, such
+    /// as a delegate's.
     pub fn carries_one_input(&self, kind: &str) -> bool {
         self.iter()
             .any(|p| p.kind() == kind && p.origin() == "built-in" && p.one_input_per_call())

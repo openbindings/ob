@@ -103,6 +103,48 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
     }
 }
 
+/// A Swagger 2.0 description that declares both schemes is called over https
+/// without a question, and server.url names the http server.
+#[test]
+#[ignore = "requires loopback sockets for a TLS handshake and an HTTP call"]
+fn swagger_with_both_schemes_uses_https_unless_context_names_http() {
+    let j = Journey::new("call a Swagger 2.0 API that declares http and https", 0);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let spec = json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+        "host":host,"basePath":"/v1","schemes":["http","https"],
+        "paths":{"/jars":{"get":{"operationId":"jars",
+            "responses":{"204":{"description":"Counted"}}}}}});
+    add(&j, &spec);
+    let again = listener.try_clone().unwrap();
+    thread::scope(|scope| {
+        let peer = scope.spawn(move || {
+            let mut stream = accept(again);
+            read_client_hello(&mut stream);
+            stream
+        });
+        call(&j, "jars", &["--timeout", "1s"], 2)
+            .says(&[&format!("https://{host}"), "nothing was sent"]);
+        drop(peer.join().unwrap());
+    });
+    j.file(
+        "context.json",
+        json!({"server":{"url":format!("http://{host}/v1")}}).to_string(),
+    );
+    thread::scope(|scope| {
+        let peer = scope.spawn(move || {
+            let mut stream = accept(listener);
+            assert_eq!(Request::read(&stream).line, "GET /v1/jars HTTP/1.1");
+            stream
+                .write_all(b"HTTP/1.1 204 Done\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        call(&j, "jars", &["--context", "@context.json"], 0);
+        peer.join().unwrap();
+    });
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback sockets for a redirect to stalled TLS"]
 fn a_stalled_redirect_keeps_the_first_hops_evidence() {

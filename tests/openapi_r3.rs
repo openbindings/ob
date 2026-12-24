@@ -5386,31 +5386,36 @@ fn automatic_patch_change_of_the_sole_format_is_named_by_the_refresh() {
     }
 }
 
+/// In Swagger 2.0 a string body under a sole `*/*` needs `media` whatever the
+/// method, where an object goes as JSON.
 #[test]
-fn swagger_refresh_reports_a_post_body_that_now_needs_an_explicit_choice() {
-    let work = Work::new();
-    let mut source = patch_swagger("https", "api.example.test", &["*/*"]);
-    let path = source["paths"]["/items/{id}"].as_object_mut().unwrap();
-    let mut post = path.remove("patch").unwrap();
-    post["parameters"][1]["schema"] = json!({"type":"object"});
-    path.insert("post".to_owned(), post);
-    let doc = add_patch_source(&work, &source);
-    let bindings = bound_by(&doc, "post");
-    assert_eq!(bindings.len(), 1);
-    let key = &bindings[0];
-    assert!(doc["bindings"][key]["data"].get("media").is_none());
-    let before = work.read(PATCH_DOC);
-    source["paths"]["/items/{id}"]["post"]["parameters"][1]["schema"] = json!({"type":"string"});
-    work.file("swagger.json", source.to_string());
-    let mut dry = add_from(PATCH_DOC, "api", "swagger.json");
-    dry.extend(["--replace".into(), "--dry-run".into()]);
-    let dry = run_owned(&work, &dry, 0);
-    assert!(
-        names_format_change(&dry, key, "application/json", LEFT_OPEN),
-        "{}",
-        notes(&dry)
-    );
-    assert_eq!(work.read(PATCH_DOC), before);
+fn swagger_refresh_reports_a_body_that_now_needs_an_explicit_choice() {
+    for method in ["post", "delete"] {
+        let work = Work::new();
+        let mut source = patch_swagger("https", "api.example.test", &["*/*"]);
+        let path = source["paths"]["/items/{id}"].as_object_mut().unwrap();
+        let mut item = path.remove("patch").unwrap();
+        item["parameters"][1]["schema"] = json!({"type":"object"});
+        path.insert(method.to_owned(), item);
+        let doc = add_patch_source(&work, &source);
+        let bindings = bound_by(&doc, method);
+        assert_eq!(bindings.len(), 1, "{method}");
+        let key = &bindings[0];
+        assert!(doc["bindings"][key]["data"].get("media").is_none());
+        let before = work.read(PATCH_DOC);
+        source["paths"]["/items/{id}"][method]["parameters"][1]["schema"] =
+            json!({"type":"string"});
+        work.file("swagger.json", source.to_string());
+        let mut dry = add_from(PATCH_DOC, "api", "swagger.json");
+        dry.extend(["--replace".into(), "--dry-run".into()]);
+        let dry = run_owned(&work, &dry, 0);
+        assert!(
+            names_format_change(&dry, key, "application/json", LEFT_OPEN),
+            "{method}: {}",
+            notes(&dry)
+        );
+        assert_eq!(work.read(PATCH_DOC), before, "{method}");
+    }
 }
 
 /// Whether the replace in `output` names `binding` for a change of its

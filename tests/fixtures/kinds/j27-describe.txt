@@ -46,6 +46,7 @@ Binding data
   partMedia: object   Concrete media types keyed by exact multipart or URL-encoded member name. A choice matches a type or range in that member's contentType list or range.
   path: string   An exact key of the document's Paths Object.
   responseMedia: string   The concrete media type for final 2xx content. It must match a success response declaration and contain no *, CR, LF or q parameter.
+  responseRecords: true   Gives one output value for each record or event of a final 2xx, as it arrives. It applies to application/jsonl, application/x-ndjson, application/json-seq, subtypes ending in +json-seq, and text/event-stream. An event is an object with its data, event, id and retry fields. Without it, such content is one value, given when it is complete.
 
 JOB      PROVIDER   REASON
 pull     built in   the only one that supports the kind

@@ -357,12 +357,12 @@ pub(crate) fn adapter() -> OpenApi {
     OpenApi::new(options()).expect("ob's OpenAPI options are within the adapter's own")
 }
 
-/// The format the kind establishes for the body of each named binding's POST,
-/// PUT, PATCH, QUERY or additional method when its data names no media, or
-/// whether it leaves the format of a required or optional body open. A call may
-/// still be unable to send the format. The source is read once, and only when
-/// one of the bindings has such a method and no media. None when it cannot be
-/// read in full, as past a size limit.
+/// The format the kind establishes for each named binding's request body when
+/// its data names no media, or whether it leaves the format of a required or
+/// optional body open. A call may still be unable to send the format. The
+/// source is read once, and only when one of the bindings names no media and
+/// its method is neither GET nor HEAD, which hardly ever have a body. None when
+/// it cannot be read in full, as past a size limit.
 fn elected_request_media(
     document: &openbindings::ConformantDocument,
     source: &str,
@@ -375,16 +375,8 @@ fn elected_request_media(
         };
         binding.data().is_some_and(|data| {
             data.get("media").is_none()
-                && description::binding_method(data.view()).is_some_and(|(_, method)| {
-                    matches!(
-                        method,
-                        Method::Post
-                            | Method::Put
-                            | Method::Patch
-                            | Method::Query
-                            | Method::Extension(_)
-                    )
-                })
+                && description::binding_method(data.view())
+                    .is_some_and(|(_, method)| !matches!(method, Method::Get | Method::Head))
         })
     };
     if !bindings.iter().any(unnamed) {
@@ -614,14 +606,9 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_invoker(Rc::new(Observed(api.clone())), 0)
             .with_finding_explanation(findings::explain)
             .with_description_reader(reader.clone())
-            .marked_preview();
-        // The 3.2 kind can answer one input with an output per record.
-        let provider = if edition == Edition::OpenApi32 {
-            provider.marked_one_input()
-        } else {
-            provider.marked_one_value()
-        };
-        let provider = provider
+            .marked_preview()
+            // A response can still give a value for each record or event.
+            .marked_one_input()
             // OA31-128 binds credentials to their origin. The adapter's preflight
             // examines the description without entering its transport.
             .marked_bound_credentials()

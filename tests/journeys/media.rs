@@ -3,7 +3,8 @@ use super::{
     openapi::*,
     runner::{DOC, Journey},
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::mpsc::channel;
 
 #[test]
 #[ignore = "requires a loopback socket for a response under a new media type"]
@@ -344,6 +345,65 @@ fn multipart_editions() {
     }
 }
 
+/// The author reads what the pull says of the file, makes that change to the
+/// operation's input and the binding, and a caller names the file.
+#[test]
+#[ignore = "requires a loopback socket for a multipart upload"]
+fn a_pull_says_how_to_send_a_files_own_name() {
+    for (version, file) in [
+        ("3.0.4", json!({"type":"string","format":"binary"})),
+        (
+            "3.1.2",
+            json!({"contentMediaType":"application/octet-stream"}),
+        ),
+    ] {
+        let j = Journey::new(format!("upload a named file on {version}"), 1);
+        let host = &j.servers[0];
+        let mut op = empty("upload");
+        let schema = json!({"type":"object","required":["report"],"properties":{"report":file}});
+        body(&mut op, "multipart/form-data", schema);
+        add(
+            &j,
+            &api(version, &host.url, json!({"/reports":{"post":op}})),
+        )
+        .says(&[
+            r#"The multipart member "report" is sent as a file with filename="blob""#,
+            r#"add the member "filename_report", a string, to the operation's input"#,
+            r#""filename": {"report": "filename_report"} beside "body" in the binding's input"#,
+        ]);
+        let sent = |name: &str| {
+            let part = format!(
+                "--{{boundary}}\r\nContent-Disposition: form-data; name=\"report\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
+            );
+            host.expect(
+                Wire::new("POST", "/reports", "*/*").multipart(&part),
+                Reply::new(204, ""),
+            );
+        };
+        let payload = json!({"payload":{"report":"Q0xBWQ=="}});
+        sent("blob");
+        call(&j, "upload", &["--input", &payload.to_string()], 0);
+
+        let mut doc = j.obi();
+        doc["operations"]["upload"]["input"]["properties"]["filename_report"] =
+            json!({"type":"string"});
+        doc["bindings"]["upload.kiln"]["data"]["input"]["filename"] =
+            json!({"report":"filename_report"});
+        j.file(DOC, doc.to_string());
+        validate(&j);
+        let mut named = payload.clone();
+        named["filename_report"] = json!("käse 1.csv");
+        sent("käse 1.csv");
+        call(&j, "upload", &["--input", &named.to_string()], 0);
+        sent("blob");
+        call(&j, "upload", &["--input", &payload.to_string()], 0);
+        named["filename_report"] = json!("a\"b.csv");
+        call(&j, "upload", &["--input", &named.to_string()], 3)
+            .says(&["file-name-unsendable", "filename_report"]);
+        j.finish();
+    }
+}
+
 #[test]
 #[ignore = "requires a loopback socket for a JSON-encoded multipart part"]
 fn multipart_object_part_needs_json_encoding() {
@@ -364,13 +424,13 @@ fn multipart_object_part_needs_json_encoding() {
         paths[format!("/{id}")] = json!({"post":op});
     }
     add(&j, &api("3.0.4", &host.url, paths));
-    // Pull omits both malformed operations, so author them against the
-    // pulled source and paths to reach the adapter.
+    // Pull offers only "encoded", so bind "plain" by hand.
     let mut doc = j.obi();
     let member = "payload";
     for id in ["plain", "encoded"] {
         let binding = format!("{id}.kiln");
-        assert!(doc["bindings"].get(&binding).is_none(), "{doc}");
+        let offered = doc["bindings"].get(&binding).is_some();
+        assert_eq!(offered, id == "encoded", "{doc}");
         doc["operations"][id] = json!({"input":{
             "type":"object","properties":{(member):schema.clone()},"required":[member]
         }});
@@ -432,6 +492,137 @@ fn event_stream_emits_only_dispatched_events() {
     assert_eq!(values, [&json!({"data":"a"}), &json!({"data":"b"})]);
     assert_eq!(frames.last().unwrap()["kind"], "complete");
     j.finish();
+}
+
+/// Pull a response of `media` in 3.0 and 3.1, make the change that the pull
+/// describes, and read each value before the service sends the next.
+fn read_each_as_it_arrives(
+    media: &str,
+    pieces: &[&str],
+    mapping: Option<&str>,
+    values: [Value; 2],
+    whole: Value,
+) {
+    for version in ["3.0.4", "3.1.2"] {
+        let j = Journey::new(format!("read {media} as it arrives on {version}"), 1);
+        let host = &j.servers[0];
+        let schema = json!({"type":"object","properties":{"n":{"type":"integer"}}});
+        let op = output("readings", media, schema);
+        let pulled = add(
+            &j,
+            &api(version, &host.url, json!({"/readings":{"get":op}})),
+        );
+        pulled.says(&[
+            "is given as one value, ",
+            "and only once it is complete",
+            &format!(r#"set "responseMedia" to "{media}" and "responseRecords" to true in the binding's data"#),
+        ]);
+        if media == EVENTS {
+            pulled.says(&[
+                r#"also set "output" to "$json(data)""#,
+                r#"If the stream ends with [DONE], use "data = '[DONE]' ? () : $json(data)""#,
+            ]);
+        }
+        let get = || Wire::new("GET", "/readings", media);
+        let reply = Reply::new(200, pieces.concat()).field("Content-Type", media);
+        host.expect(get(), reply);
+        assert_eq!(call(&j, "readings", &[], 0).json(), whole);
+
+        let mut doc = j.obi();
+        let data = &mut doc["bindings"]["readings.kiln"]["data"];
+        data["responseMedia"] = json!(media);
+        data["responseRecords"] = json!(true);
+        if let Some(mapping) = mapping {
+            data["output"] = json!(mapping);
+        }
+        j.file(DOC, doc.to_string());
+        validate(&j);
+        let (release, gate) = channel();
+        let reply = Reply::in_pieces(200, pieces, gate).field("Content-Type", media);
+        host.expect(get(), reply);
+        let mut seen = Vec::<Value>::new();
+        j.follow(&["invoke", DOC, "readings", "--no-input"], |line| {
+            seen.push(serde_json::from_str(line).unwrap());
+            // The service sends the rest only after this value was printed.
+            let _ = release.send(());
+        });
+        assert_eq!(seen, values, "{version}");
+        j.finish();
+    }
+}
+
+const EVENTS: &str = "text/event-stream";
+
+#[test]
+#[ignore = "requires a loopback socket for a JSON Lines response"]
+fn a_pull_says_how_to_read_each_json_line_as_it_arrives() {
+    read_each_as_it_arrives(
+        "application/jsonl",
+        &["{\"n\":1}\n", "{\"n\":2}\n"],
+        None,
+        [json!({"n":1}), json!({"n":2})],
+        json!("eyJuIjoxfQp7Im4iOjJ9Cg=="),
+    );
+}
+
+/// ob's limits on a response hold for each record of a stream, not for all.
+#[test]
+#[ignore = "requires a loopback socket for a long stream"]
+fn a_stream_may_pass_the_body_limit_but_no_record_the_value_limit() {
+    let media = "application/jsonl";
+    let j = Journey::new("read a stream longer than the body limit", 1);
+    let host = &j.servers[0];
+    let op = output("readings", media, json!({}));
+    add(
+        &j,
+        &api("3.1.2", &host.url, json!({"/readings":{"get":op}})),
+    );
+    let mut doc = j.obi();
+    let data = &mut doc["bindings"]["readings.kiln"]["data"];
+    data["responseRecords"] = json!(true);
+    data["output"] = json!("$count(n) + $length(t)");
+    j.file(DOC, doc.to_string());
+    let long = format!("{{\"t\":\"{}\"}}\n", "a".repeat(1 << 20)).repeat(33);
+    let full = format!("{{\"n\":[{}0],\"t\":\"\"}}\n", "0,".repeat(1_000_000));
+    let get = || Wire::new("GET", "/readings", media);
+    host.expect(
+        get(),
+        Reply::new(200, long.as_bytes()).field("Content-Type", media),
+    );
+    let read = call(&j, "readings", &[], 0);
+    assert_eq!(read.out, "1048576\n".repeat(33));
+    let content = format!("{{\"n\":[1],\"t\":\"\"}}\n{full}");
+    host.expect(
+        get(),
+        Reply::new(200, content.as_bytes()).field("Content-Type", media),
+    );
+    let cut = call(&j, "readings", &[], 1);
+    assert_eq!(cut.out, "1\n");
+    cut.says(&[
+        "One record or event of the response with status 200 exceeds the limit of 1,000,000 JSON values",
+        "per record or event of a stream",
+        "openbindings.openapi.response",
+    ]);
+    let internal = "response observation stopped";
+    assert!(!cut.err.contains(internal), "{}", cut.err);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback socket for an event stream"]
+fn a_pull_says_how_to_read_each_event_as_it_arrives() {
+    let pieces = [
+        "data: {\"n\":1}\n\n",
+        "data: {\"n\":2}\n\n",
+        "data: [DONE]\n\n",
+    ];
+    read_each_as_it_arrives(
+        EVENTS,
+        &pieces,
+        Some("data = '[DONE]' ? () : $json(data)"),
+        [json!({"n":1}), json!({"n":2})],
+        json!(pieces.concat()),
+    );
 }
 
 #[test]
