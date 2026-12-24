@@ -401,13 +401,13 @@ fn takes(server: &ServerDescription, name: &str, value: &str) -> Option<bool> {
 /// else with them than to fill them in.
 fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
     let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
-    let servers = |((description, base), targets): Side<'_>| {
+    fn servers<'a>(((description, base), targets): Side<'a>) -> Option<Vec<Listed<'a>>> {
         let of = |operation: Operation| Some(Listed(operation.servers().ok()?, base.as_ref()));
         operations(description, targets)?
             .into_iter()
             .map(of)
-            .collect::<Option<Vec<_>>>()
-    };
+            .collect()
+    }
     let now = servers(is)?;
     let all: Vec<_> = now.iter().map(|it| filled(it, &chosen)).collect();
     if all.contains(&Filled::Goes) {
