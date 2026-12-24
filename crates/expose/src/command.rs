@@ -8,6 +8,7 @@ use openbindings::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::iter::once;
 
 /// Members in one option's path. A schema that contains itself has no longest path.
 const DEPTH: usize = 32;
@@ -39,7 +40,7 @@ impl fmt::Debug for Place {
 impl Place {
     fn below(&self, name: &str, exact: &str, node: Node) -> Self {
         let add = |path: &[String], last: &str| {
-            let last = std::iter::once(last.to_owned());
+            let last = once(last.to_owned());
             path.iter().cloned().chain(last).collect()
         };
         Self {
@@ -87,9 +88,23 @@ impl Command {
     }
 
     /// What the command takes: at the top of its input, or below the option with this name.
-    /// Each call looks the name up from the top, so do not make one for every option of a list.
+    /// Each call looks the name up from the top and has a limit of its own. For the options below
+    /// each option as well, use [`two_levels`](Self::two_levels).
     pub fn members(&self, below: Option<&str>) -> Members {
         self.listing(below, &mut { LISTING })
+    }
+    /// The same, and what each of those options has below it, in the same order. All of it
+    /// together has one limit, and each part says for itself whether it was cut.
+    pub fn two_levels(&self, below: Option<&str>) -> (Members, Vec<Members>) {
+        let left = &mut { LISTING };
+        let members = self.listing(below, left);
+        let options = members.options.iter();
+        let inner = options.map(|option| match option.members {
+            true => self.below(option, left),
+            false => Members::default(),
+        });
+        let inner = inner.collect();
+        (members, inner)
     }
     pub(crate) fn listing(&self, below: Option<&str>, left: &mut usize) -> Members {
         let place = match below {
@@ -291,7 +306,9 @@ impl Command {
         if !structured {
             // What is typed before the last dot stays as it is typed.
             let below = rest.and_then(|rest| Some(rest.rsplit_once('.')?.0));
-            for option in self.two_levels(below) {
+            let (members, inner) = self.two_levels(below);
+            let both = members.options.into_iter().zip(inner);
+            for option in both.flat_map(|(option, inner)| once(option).chain(inner.options)) {
                 if names.allow(&option) {
                     let word = |path: &str| {
                         let parts = below.map_or(0, |below| below.split('.').count());
@@ -318,17 +335,6 @@ impl Command {
                 }),
         );
         words
-    }
-    /// The options at a place and one level below them, within the limit of one listing.
-    fn two_levels(&self, below: Option<&str>) -> Vec<Opt> {
-        let left = &mut { LISTING };
-        let mut found = vec![];
-        for option in self.listing(below, left).options {
-            let below = option.members.then(|| self.below(&option, left).options);
-            found.push(option);
-            found.extend(below.into_iter().flatten());
-        }
-        found
     }
     fn values(&self, name: &str, before: &str, partial: &str) -> Vec<Candidate> {
         let choices = self.option(name).map(|(_, option)| option.choices);
@@ -597,11 +603,10 @@ fn put(members: &mut Vec<(String, Given)>, path: &[String], value: JsonValue, ma
 
 #[cfg(test)]
 mod tests {
-    use crate::{Exposure, shape::STEPS};
+    use crate::{Command, shape::STEPS};
     use openbindings::{PreparationLimits, validate_document};
 
-    /// The steps in the schema that one press of the Tab key takes, and the words it gives.
-    fn tab(members: usize) -> (usize, usize) {
+    fn wide(members: usize) -> Command {
         let all: Vec<_> = (0..members)
             .map(|n| format!(r##""m{n}":{{"$ref":"#/schemas/S"}}"##))
             .collect();
@@ -613,20 +618,30 @@ mod tests {
         );
         let document = validate_document(text.as_bytes()).unwrap();
         let document = document.conformant().unwrap();
-        let all = Exposure::new(&document, PreparationLimits::default(), |_| Ok(()));
-        let command = all.command("op").unwrap();
-        STEPS.set(0);
-        let words = command.complete(&[String::new()]).len();
-        (STEPS.get(), words)
+        Command::new(&document, "op", &PreparationLimits::default(), |_| Ok(())).unwrap()
     }
 
     #[test]
     fn a_wide_object_is_read_once_and_not_once_for_each_member() {
         for members in [1_000, 2_000, 4_000] {
-            let (steps, words) = tab(members);
+            let command = wide(members);
+            STEPS.set(0);
             // Each member, and the one below it, with --input and --help.
-            assert_eq!(words, 2 * members + 2);
-            assert!(steps <= 10 * members, "{members} members, {steps} steps");
+            assert_eq!(command.complete(&[String::new()]).len(), 2 * members + 2);
+            assert!(
+                STEPS.get() <= 10 * members,
+                "Tab took {} steps",
+                STEPS.get()
+            );
+            STEPS.set(0);
+            let (top, inner) = command.two_levels(None);
+            assert_eq!((top.options.len(), inner.len()), (members, members));
+            assert!(!top.cut && inner.iter().all(|m| m.options.len() == 1 && !m.cut));
+            assert!(
+                STEPS.get() <= 10 * members,
+                "help took {} steps",
+                STEPS.get()
+            );
         }
     }
 }

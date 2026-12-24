@@ -821,6 +821,10 @@ fn help_and_completion_of_a_hostile_schema_are_bounded() {
     let started = std::time::Instant::now();
     let members = all.command("op").unwrap().members(None);
     assert!(members.cut && members.options.len() > 100);
+    // The two levels of a help page share one limit, and say which parts it cut.
+    let (top, inner) = all.command("op").unwrap().two_levels(None);
+    assert_eq!(top.options.len(), inner.len());
+    assert!(top.cut && inner.iter().all(|members| members.cut));
     assert!(complete(&all, &["op", ""]).len() > 100);
     assert!(refused(&all, &["--x"]).to_string().contains("no option"));
     println!("{:?}", started.elapsed());
