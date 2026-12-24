@@ -1018,7 +1018,6 @@ fn removing_a_path_leaves_the_others() {
     let (origin, seen) = service();
     work.file("tasks.obi", commands(&origin));
     let register = ["runtime", "register", "acme", "tasks.obi"];
-    let unknown = work.run(&["acme", "--help"], 2);
     let call = |path: &[&str], code| work.run(&[path, &["--status", "open"]].concat(), code);
     let (group, direct) = (&["acme", "list-tasks"][..], &["list-tasks"][..]);
     let expose_group = ["runtime", "expose", "acme", "--at", "acme"];
@@ -1032,7 +1031,8 @@ fn removing_a_path_leaves_the_others() {
     ];
     for removed in ["list-tasks", "acme"] {
         work.run(&register, 0);
-        assert_eq!(work.run(&["acme", "--help"], 2), unknown, "no command yet");
+        let none = work.run(&["acme", "--help"], 2);
+        assert!(none.err.contains("it has no commands\n"), "{none:?}");
         work.run(&["invoke", "app:acme", "broken"], 1);
         work.run(&expose_group, 0);
         let said = work.run(&expose_one, 0);
@@ -1391,6 +1391,26 @@ fn an_unknown_operation_of_an_application_gets_a_check_that_runs() {
     let shown = work.run(&["show", "app:tasks", "-F", "json"], 0).out;
     let check = work.piped(&["source", "pull", "-", "--check"], &shown, 1);
     assert!(check.out.contains("bindings/open.http"), "{check:?}");
+}
+
+/// An application that has no command yet is not taken for one that is not
+/// there.
+#[test]
+fn an_application_without_commands_says_how_to_get_them() {
+    let work = Work::new();
+    work.file("tasks.obi", commands(NOWHERE));
+    work.run(&["runtime", "register", "idle", "tasks.obi"], 0);
+    for args in [&["idle", "now"][..], &["idle"], &["help", "idle"]] {
+        assert_eq!(
+            work.run(args, 2).err,
+            "error: app:idle is registered, but it has no commands\nhint: ob runtime expose idle --at idle gives it one for each operation\n",
+            "{args:?}"
+        );
+    }
+    let run = work.run(&["busy", "now"], 2);
+    assert!(run.err.contains("ob has no busy command"), "{run:?}");
+    work.run(&["runtime", "expose", "idle", "--at", "idle"], 0);
+    work.run(&["idle", "--help"], 0);
 }
 
 /// Each name in the list of commands is written as a shell takes it, and what

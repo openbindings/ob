@@ -94,6 +94,17 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     let (all, unread) = applications();
     let asked = match find(&all, named) {
         Found::Nothing => {
+            let idle =
+                |facts: &&Facts| facts.registration.name == *first && facts.exposures.is_empty();
+            if !known(first) && !paths::kept(first) && all.iter().any(|facts| idle(&facts)) {
+                let usage = refused(
+                    format!("app:{first} is registered, but it has no commands"),
+                    format!(
+                        "ob runtime expose {first} --at {first} gives it one for each operation"
+                    ),
+                );
+                return Words::Refused { usage, invoke };
+            }
             let advised = |(words, _): &(&str, _)| words.split(' ').next() == Some(first);
             // Its record may be gone, or may never have been there.
             if !known(first)
