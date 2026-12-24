@@ -693,6 +693,8 @@ and is not kept.
 - `ob invoke` follows a redirect that returns to the API's own origin with the
   query key the service wrote into its `Location`. It used to stop there. `ob`
   still adds no credential itself once a call has left that origin.
+- A browser sign-in keeps its renewal token when the call asks another question
+  before it uses the answer. `ob` stored the access token without it.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,
