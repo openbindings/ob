@@ -510,7 +510,10 @@ impl<'a> Supported<'a> {
                 Some(problem) => problem.message().to_owned(),
                 None => why.reason,
             }),
-            InvocationBindingCheck::Checked(BindingCheck::Met | BindingCheck::NotChecked(_))
+            // A Usage file may be unread because of the others: a call reads its
+            // own alone, and only then is a program known.
+            InvocationBindingCheck::Checked(BindingCheck::NotChecked(_)) => Ok(()),
+            InvocationBindingCheck::Checked(BindingCheck::Met)
             | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
         }
     }

@@ -1,6 +1,7 @@
 //! How ob runs the local tools that a call names: as programs on this computer,
 //! or inside itself where the tool is this ob by the host's own word.
 use crate::{
+    json::quoted,
     kinds,
     output::{Tense, Warning},
     run, service, text,
@@ -183,12 +184,17 @@ pub(crate) fn brought(
         return None;
     }
     let sources: BTreeMap<_, _> = new.iter().map(|new| (&new.source, &new.parts[2])).collect();
-    // A file that ob cannot read runs nothing, and names no program.
-    let mut programs: Vec<_> = (sources.into_values())
-        .filter_map(|data| ob_usage::document(data.as_ref().map(JsonValue::view)).ok())
-        .filter_map(|file| ob_usage::read(file.as_bytes()).ok())
-        .map(|cli| text::visible(&cli.bin).into_owned())
-        .collect();
+    let mut allowance = ob_usage::Allowance::default();
+    let (mut programs, mut unread) = (Vec::new(), Vec::new());
+    for (name, data) in sources {
+        let file = ob_usage::document(data.as_ref().map(JsonValue::view)).ok();
+        match file.and_then(|file| allowance.read(file.as_bytes())) {
+            Some(Ok(cli)) => programs.push(cli.bin.clone()),
+            // It can still name a program, for a call that reads it alone or
+            // for another ob, and nobody is asked then either.
+            _ => unread.push(name.clone()),
+        }
+    }
     programs.sort();
     programs.dedup();
     let document = match argument {
@@ -203,18 +209,68 @@ pub(crate) fn brought(
         1 => ("binding", "that runs a program"),
         _ => ("bindings", "that run programs"),
     };
-    let named = match programs.as_slice() {
+    let list = match programs.as_slice() {
         [] => String::new(),
-        programs => format!(": {}", text::series(programs, "and")),
+        programs => format!(": {}", named(programs, true)),
     };
     let mut warning = Warning::new(format!(
-        "{document} {has} {count} {bindings} of {about} {run} on this computer{named}"
+        "{document} {has} {count} {bindings} of {about} {run} on this computer{list}"
     ));
-    warning.detail(format!(
+    let (of, they) = match unread.len() {
+        1 => ("file of source", "it"),
+        _ => ("files of sources", "they"),
+    };
+    let not_read = |short| {
+        format!(
+            "ob could not read the Usage {of} {}; {they} can also run programs without another question",
+            named(&unread, short)
+        )
+    };
+    let not_asked = format!(
         "ob will not ask before it runs {}, since {document} is your own",
         if count == 1 { "it" } else { "them" }
-    ));
-    Some(warning)
+    );
+    // A report has every name, and text the first of each kind.
+    let (mut shown, mut cut) = (vec![not_asked.clone()], false);
+    warning.detail(not_asked);
+    if named(&programs, true) != named(&programs, false) {
+        cut = true;
+        warning.detail(format!("the programs are {}", named(&programs, false)));
+    }
+    if !unread.is_empty() {
+        cut |= not_read(true) != not_read(false);
+        shown.push(not_read(true));
+        warning.detail(not_read(false));
+    }
+    if cut {
+        shown.push(match tense {
+            // The change is made, so the same command would find nothing new.
+            Tense::Done if argument != "-" => format!(
+                "ob show {} -F json shows them all",
+                text::document_argument(argument)
+            ),
+            _ => "-F json lists them all".into(),
+        });
+    }
+    Some(warning.with_text_details(shown))
+}
+
+/// Names that others chose, each quoted so that none reads as ob's own words:
+/// all of them, or a `short` list that counts the rest.
+fn named(names: &[String], short: bool) -> String {
+    const LONG: usize = 64;
+    let (first, more) = match short {
+        true => output::shown_items(names),
+        false => (names, 0),
+    };
+    let shown = first
+        .iter()
+        .map(|name| match name.char_indices().nth(LONG) {
+            Some((end, _)) if short => quoted(&format!("{}...", &name[..end])),
+            _ => quoted(name),
+        });
+    let rest = (more > 0).then(|| format!("{more} more"));
+    text::series(&shown.chain(rest).collect::<Vec<_>>(), "and")
 }
 
 /// How much of a word, of all the words and of an input the question shows.

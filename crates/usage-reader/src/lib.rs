@@ -4,7 +4,7 @@
 //! that the file alone decides. Its refusals are in the words of that kind.
 //!
 //! Names and messages hold the file's text as it is, control characters too, so whoever prints
-//! them must escape those. The limits are for one file, so whoever reads many needs its own.
+//! them must escape those. An [`Allowance`] is for all the files of one document.
 //!
 //! The reading is done by Usage's own parser, unmodified, as the WebAssembly module
 //! `guest.wasm`, which `guest/build.py` makes from `guest/`. An unusual file can keep that
@@ -36,6 +36,10 @@ static MODULE: &[u8] = include_bytes!("guest.wasm");
 const FILE_BYTES: usize = 1280 << 10;
 /// Steps of the interpreter. mise takes 2.9 billion.
 const WORK: u64 = 6_000_000_000;
+/// Steps for all files of one document. A limit on their size would not do: 137 bytes can take
+/// all the steps of a file, which are about 4 seconds. mise and seleniumbase-rs take 5 billion
+/// together, and 100 files as small as most take less than one.
+pub const ALL_WORK: u64 = 2 * WORK;
 /// seleniumbase-rs takes 40 MiB.
 const MEMORY_BYTES: usize = 80 << 20;
 // The interpreter's own stack. The module's, for the parser's locals, is 1 MiB.
@@ -44,11 +48,37 @@ const STACK_BYTES: usize = 1 << 20;
 
 /// Read the bytes of one Usage file.
 pub fn read(file: &[u8]) -> Result<Cli, Refusal> {
-    if file.len() > FILE_BYTES {
-        return Err(stopped(Some(TrapCode::OutOfFuel)));
+    let read = Allowance::default().read(file);
+    read.expect("no other file took steps")
+}
+
+/// The steps that are left for reading the Usage files of one document.
+#[derive(Debug)]
+pub struct Allowance(u64);
+impl Default for Allowance {
+    fn default() -> Self {
+        Self(ALL_WORK)
     }
-    let answer = answer(file).map_err(|error| stopped(error.as_trap_code()))?;
-    serde_json::from_slice(&answer).unwrap_or_else(|_| Err(stopped(None)))
+}
+impl Allowance {
+    /// Read the bytes of one more file. `None` says nothing about the file: the files before it
+    /// left too few steps for it, and [`read`] may well read it.
+    pub fn read(&mut self, file: &[u8]) -> Option<Result<Cli, Refusal>> {
+        if file.len() > FILE_BYTES {
+            return Some(Err(stopped(Some(TrapCode::OutOfFuel))));
+        }
+        let given = self.0.min(WORK);
+        let (answer, left) = answer(file, given);
+        self.0 -= given - left;
+        Some(match answer.map_err(|error| error.as_trap_code()) {
+            Ok(answer) => serde_json::from_slice(&answer).unwrap_or_else(|_| Err(stopped(None))),
+            Err(Some(TrapCode::OutOfFuel)) if given < WORK => {
+                self.0 = 0;
+                return None;
+            }
+            Err(code) => Err(stopped(code)),
+        })
+    }
 }
 
 /// The refusal of a file whose reading ended with `code`: at a limit, or by a fault of ours.
@@ -119,8 +149,9 @@ impl Cli {
     }
 }
 
-/// The module's answer about `file`, from an instance that nothing else uses.
-fn answer(file: &[u8]) -> Result<Vec<u8>, wasmi::Error> {
+/// The module's answer about `file`, from an instance that nothing else uses, and how many of
+/// the `given` steps are left.
+fn answer(file: &[u8], given: u64) -> (Result<Vec<u8>, wasmi::Error>, u64) {
     let module = module();
     let limits = StoreLimitsBuilder::new()
         .memory_size(MEMORY_BYTES)
@@ -128,15 +159,24 @@ fn answer(file: &[u8]) -> Result<Vec<u8>, wasmi::Error> {
         .build();
     let mut store = Store::new(module.engine(), limits);
     store.limiter(|limits| limits);
-    store.set_fuel(WORK)?;
+    store.set_fuel(given).expect("the engine counts steps");
+    let answer = asked(file, module, &mut store);
+    (answer, store.get_fuel().expect("the engine counts steps"))
+}
+
+fn asked(
+    file: &[u8],
+    module: &Module,
+    mut store: &mut Store<StoreLimits>,
+) -> Result<Vec<u8>, wasmi::Error> {
     let instance = Instance::new(&mut store, module, &[])?;
     let memory = instance
         .get_memory(&store, "memory")
         .expect("the module exports its memory");
     let length = file.len() as u32;
-    let at: u32 = call(&instance, &mut store, "reader_alloc", length)?;
+    let at: u32 = call(&instance, store, "reader_alloc", length)?;
     memory.write(&mut store, at as usize, file)?;
-    let answer: u64 = call(&instance, &mut store, "reader_read", (at, length))?;
+    let answer: u64 = call(&instance, store, "reader_read", (at, length))?;
     let mut bytes = vec![0; answer as u32 as usize];
     memory.read(&store, (answer >> 32) as usize, &mut bytes)?;
     Ok(bytes)
@@ -188,5 +228,21 @@ mod tests {
         assert_eq!(super::stopped(fault).message, failed);
         let limit = super::stopped(Some(wasmi::TrapCode::OutOfFuel));
         assert_ne!(limit.message, failed);
+    }
+
+    #[test]
+    fn all_files_of_a_document_share_one_allowance() {
+        let file = b"bin \"x\"\n";
+        let mut whole = super::Allowance::default();
+        // The first file also pays for what loading the module left to do.
+        whole.read(file).unwrap().unwrap();
+        let before = whole.0;
+        whole.read(file).unwrap().unwrap();
+        let one = before - whole.0;
+        let mut two = super::Allowance(2 * one + one / 2);
+        assert!(two.read(file).unwrap().is_ok() && two.read(file).unwrap().is_ok());
+        for _ in 0..2 {
+            assert_eq!(two.read(file), None);
+        }
     }
 }

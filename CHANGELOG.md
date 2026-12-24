@@ -700,6 +700,11 @@ and is not kept.
   keeps the OBI as it is.
 - Before `ob` runs the program of an OBI from a URL, it also says when the
   program gets all of `ob`'s environment variables.
+- `ob` stops reading the Usage files of a document after 12 billion steps in
+  all, and says so. That takes seconds, and the largest published files
+  together need less than half. A file that it did not read can still be called
+  alone, and a merge or a copied source names the sources of such files, since
+  their programs can run without another question too.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,

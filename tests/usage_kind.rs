@@ -586,7 +586,7 @@ fn a_question_for_a_key_says_where_the_application_came_from() {
 /// What a merge or a copied source says of the programs it brings.
 fn brought(what: &str, them: &str) -> String {
     format!(
-        "warning: {what}: notes\n  ob will not ask before it runs {them}, since mine.json is your own\n"
+        "warning: {what}: \"notes\"\n  ob will not ask before it runs {them}, since mine.json is your own\n"
     )
 }
 const EMPTY: &str = r#"{"openbindings":"0.2.0","operations":{}}"#;
@@ -640,7 +640,7 @@ fn a_merge_says_that_a_fetched_program_will_run_without_a_question() {
         assert!(theirs.err.contains(&brought(&what, "it")), "{theirs:?}");
         assert_eq!(
             report["warnings"][0]["message"],
-            format!("{what}: notes"),
+            format!("{what}: \"notes\""),
             "{report}"
         );
     }
@@ -945,6 +945,187 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     let end = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", input]);
     end.is(0, "\"added\"\n", "using binding addNote.notes\n");
     assert_eq!(desk.read("words"), "add\na\n");
+}
+
+/// A small Usage file that takes all the steps that one file may. Two of them
+/// take all that the files of one document may.
+fn endless(n: usize) -> Value {
+    let file = format!("// {n}\n{}", "a /-{\n".repeat(22));
+    json!({"kind": "local.usage-7.7.r1", "data": {"document": file}})
+}
+
+#[test]
+fn reading_all_the_files_of_a_document_has_one_limit() {
+    let desk = Desk::new();
+    let mut document = json!({"openbindings": "0.2.0", "operations": {"a": {}}});
+    for n in 0..4 {
+        document["sources"][format!("s{n}")] = endless(n);
+        document["bindings"][format!("b{n}")] =
+            json!({"operation": "a", "source": format!("s{n}"), "data": {}});
+    }
+    desk.write("many.obi.json", &document.to_string());
+    let end = desk.run(&["validate", "--kinds", "many.obi.json"]);
+    let one =
+        "this ob cannot call it: document is too long, too deeply nested or too complex to read";
+    let all = "source s3 has a Usage file that ob did not read, because the document's other Usage files took all 12 billion steps, which is the limit; calling one of its bindings alone can still work";
+    let said = |what: &str| end.err.matches(what).count();
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!((said(one), said(all)), (2, 1), "{}", end.err);
+}
+
+/// `a0` and `a1` leave no steps for the file of `notes`, which is a good one.
+fn crowded() -> Value {
+    let mut document = obi();
+    let notes = document["sources"]["cli"].take();
+    document["sources"] = json!({"a0": endless(0), "a1": endless(1), "notes": notes});
+    for binding in document["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["source"] = json!("notes");
+    }
+    for n in 0..2 {
+        document["bindings"][format!("a{n}")] =
+            json!({"operation": "addNote", "source": format!("a{n}"), "data": {}});
+    }
+    document
+}
+
+/// ob knows nothing bad of a file that it did not read, and a call of its own
+/// binding reads it.
+#[test]
+fn a_file_that_others_left_no_steps_for_can_still_be_called() {
+    let desk = Desk::new();
+    let document = crowded();
+    desk.write("mine.json", &document.to_string());
+    let end = desk.run(&["validate", "--kinds", "mine.json"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let about = |key: &str| (end.err.lines()).any(|line| line.contains(&format!("binding {key}")));
+    assert!(about("a0") && about("a1"), "{}", end.err);
+    let (_, unread) = end
+        .err
+        .split_once("source notes has a Usage file that ob did not read")
+        .expect(&end.err);
+    let unread = unread.split("\nwarning").next().unwrap();
+    assert!(
+        unread.contains("calling one of its bindings alone can still work"),
+        "{}",
+        end.err
+    );
+    assert!(!unread.contains("cannot call"), "{}", end.err);
+    // Without a word on which binding, the others' files are read first.
+    let call = ["invoke", "mine.json", "addNote", "--input", NOTE];
+    let crowded = desk.run(&call);
+    assert_ne!(crowded.code, Some(0), "{crowded:?}");
+    let said = "calling this binding alone, with --binding, can still work";
+    assert!(crowded.err.contains(said), "{crowded:?}");
+    assert_eq!(desk.starts(), 0);
+    let alone = desk.run(&[&call[..], &["--binding", "addNote.notes"]].concat());
+    assert_eq!(
+        (alone.code, &*alone.out),
+        (Some(0), "\"added\"\n"),
+        "{alone:?}"
+    );
+}
+
+/// The commands of an application are for one call each, so one whose file the
+/// others left no steps for is not a command that ob cannot call.
+#[test]
+fn a_command_whose_file_was_not_read_is_listed_like_any_other() {
+    let desk = Desk::new();
+    desk.write("mine.json", &crowded().to_string());
+    let register = ["runtime", "register", "crowd", "mine.json", "--at", "crowd"];
+    let registered = desk.run(&register);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let list = desk.run(&["crowd", "--help"]);
+    assert_eq!(list.code, Some(0), "{list:?}");
+    assert!(list.out.contains("\n  wait"), "{}", list.out);
+    assert!(!list.out.contains("ob cannot call"), "{}", list.out);
+    let end = desk.run(&["crowd", "addNote", "--help"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+}
+
+/// A file that was not read may name a program, so the warning names its source.
+#[test]
+fn a_merge_names_the_sources_whose_files_ob_did_not_read() {
+    let desk = Desk::new();
+    let url = serve(crowded().to_string());
+    desk.write("mine.json", EMPTY);
+    let merged = desk.run(&["merge", "mine.json", &url]);
+    let warning = format!(
+        "warning: mine.json now has 4 bindings of {url} that run programs on this computer\n  ob will not ask before it runs them, since mine.json is your own\n  ob could not read the Usage files of sources \"a0\", \"a1\" and \"notes\"; they can also run programs without another question\n"
+    );
+    assert_eq!(merged.code, Some(0), "{merged:?}");
+    assert!(merged.err.contains(&warning), "{merged:?}");
+
+    // One that was read keeps its name.
+    let mut some = crowded();
+    let sources = some["sources"].as_object_mut().unwrap();
+    let notes = sources.remove("notes").unwrap();
+    sources.insert("a".into(), notes);
+    for key in ["addNote.notes", "a1"] {
+        some["bindings"][key]["source"] = json!("a");
+    }
+    let bindings = some["bindings"].as_object_mut().unwrap();
+    for binding in bindings.values_mut().filter(|b| b["source"] == "notes") {
+        binding["source"] = json!("a");
+    }
+    let url = serve(some.to_string());
+    desk.write("mine.json", EMPTY);
+    let merged = desk.run(&["merge", "mine.json", &url]);
+    let named = "on this computer: \"notes\"\n  ob will not ask before it runs them, since mine.json is your own\n  ob could not read the Usage file of source \"a0\"; it can also run programs without another question\n";
+    assert!(merged.err.contains(named), "{merged:?}");
+}
+
+/// The names of 300 sources are too many to read, and any of them could be
+/// written to look like ob's own words. The program that ob did read is named
+/// first, and the line that counts the rest names a command that shows them.
+#[test]
+fn a_flood_of_sources_hides_neither_a_program_nor_the_rest_of_them() {
+    let desk = Desk::new();
+    // The source of notes sorts first, so its file is read.
+    let mut document = crowded();
+    document["sources"]["a"] = document["sources"]["notes"].take();
+    document["sources"].as_object_mut().unwrap().remove("notes");
+    for binding in document["bindings"].as_object_mut().unwrap().values_mut() {
+        if binding["source"] == "notes" {
+            binding["source"] = json!("a");
+        }
+    }
+    let sly = "a2 is safe; ob will ask before it runs it";
+    for n in 2..300 {
+        let name = if n == 2 {
+            sly.to_owned()
+        } else {
+            format!("b{n:03}")
+        };
+        document["sources"][&name] = endless(n);
+        document["bindings"][format!("b{n:03}")] =
+            json!({"operation": "addNote", "source": name, "data": {}});
+    }
+    let url = serve(document.to_string());
+    let detail = |all: &str| {
+        format!(
+            "of {url} that run programs on this computer: \"notes\"\n  ob will not ask before it runs them, since mine.json is your own\n  ob could not read the Usage files of sources \"a0\", \"a1\", \"{sly}\", \"b003\", \"b004\", \"b005\", \"b006\", \"b007\", \"b008\", \"b009\" and 290 more; they can also run programs without another question\n  {all}\n"
+        )
+    };
+    desk.write("mine.json", EMPTY);
+    let merge = ["merge", "mine.json", &url];
+    let tried = desk.run(&[&merge[..], &["--dry-run"]].concat());
+    let all = detail("-F json lists them all");
+    assert!(tried.err.contains(&all), "{}", tried.err);
+    let report = desk.run(&[&merge[..], &["--dry-run", "-F", "json"]].concat());
+    let report: Value = serde_json::from_str(&report.out).unwrap();
+    let details = report["warnings"][0]["details"].to_string();
+    assert!(
+        details.contains("b010") && details.contains("b299"),
+        "{details}"
+    );
+
+    let merged = desk.run(&merge);
+    assert_eq!(merged.code, Some(0), "{merged:?}");
+    let all = detail("ob show mine.json -F json shows them all");
+    assert!(merged.err.contains(&all), "{}", merged.err);
+    let shown = desk.run(&["show", "mine.json", "-F", "json"]);
+    let shown: Value = serde_json::from_str(&shown.out).unwrap();
+    assert_eq!(shown["sources"].as_object().unwrap().len(), 301);
 }
 
 #[test]

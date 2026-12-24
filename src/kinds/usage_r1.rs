@@ -2,11 +2,11 @@
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
 use super::{
-    BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable,
+    BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable, Unchecked,
     declared::Declared,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
-use ob_usage::{Class, Cli, Failure, Framing, KIND, Refusal};
+use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Refusal};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
@@ -56,6 +56,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let usage = Rc::new(Usage {
         programs,
         read: RefCell::default(),
+        allowance: RefCell::default(),
     });
     let (check, unused) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
@@ -108,12 +109,12 @@ fn code(class: Class) -> &'static str {
         Class::Unusable => "openbindings.usage.unusable",
         Class::Excluded => "openbindings.usage.excluded",
         Class::CannotBeSent => "openbindings.usage.cannotBeSent",
-        Class::NotSupported => "openbindings.usage.notSupported",
+        Class::NotSupported | Class::NotRead => "openbindings.usage.notSupported",
     }
 }
 
-/// A binding that ob cannot call, for `ob validate` and for choosing among
-/// bindings.
+/// A binding that ob cannot call, or cannot tell, for `ob validate` and for
+/// choosing among bindings.
 fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
     let problem = BindingProblem {
         code: code(refusal.class).into(),
@@ -124,6 +125,16 @@ fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
         explanation: None,
     };
     match refusal.class {
+        Class::NotRead => BindingCheck::NotChecked(Unchecked {
+            at,
+            what: "data",
+            why: format!(
+                "has a Usage file that ob did not read, because {}; calling one of its bindings alone can still work",
+                ob_usage::others_took_all()
+            ),
+            pull_checks: false,
+            code: Some(problem.code),
+        }),
         Class::NotValid | Class::Unusable => BindingCheck::Problem(problem),
         // The data may be right for another version or another ob.
         Class::Excluded | Class::NotSupported | Class::CannotBeSent => {
@@ -142,6 +153,8 @@ struct Usage<P> {
     /// can take seconds for a large file, and a command asks about the same
     /// source several times.
     read: RefCell<HashMap<String, Result<Rc<Cli>, Refusal>>>,
+    /// What a command may still spend on reading files.
+    allowance: RefCell<Allowance>,
 }
 
 impl<P: Programs> Usage<P> {
@@ -151,9 +164,10 @@ impl<P: Programs> Usage<P> {
         if let Some(read) = files.get(&text) {
             return read.clone();
         }
-        let read = ob_usage::read(text.as_bytes())
-            .map(Rc::new)
-            .map_err(Refusal::from);
+        let read = match self.allowance.borrow_mut().read(text.as_bytes()) {
+            Some(read) => read.map(Rc::new).map_err(Refusal::from),
+            None => Err(Refusal::not_read()),
+        };
         files.insert(text, read.clone());
         read
     }

@@ -1,5 +1,5 @@
 //! What the reader takes from a Usage file, and that a hostile one ends as an error.
-use ob_usage_reader::{Class, Cli, Command, DoubleDash, Flag, Framing, read};
+use ob_usage_reader::{Allowance, Class, Cli, Command, DoubleDash, Flag, Framing, read};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -620,6 +620,8 @@ fn files_as_large_as_the_largest_known_are_read() {
     // As long as the published files of mise and of seleniumbase-rs, with as many commands, and
     // with flags enough to need at least the work of the first and the memory of the second.
     // The numbers are bytes, commands, flags that all commands share, and flags of each.
+    // One document may hold them both.
+    let mut allowance = Allowance::default();
     for (bytes, commands, global, own) in [(639_945, 365, 8, 12), (172_994, 160, 145, 1)] {
         let mut file = String::from("bin \"x\"\n");
         for n in 0..global {
@@ -635,7 +637,7 @@ fn files_as_large_as_the_largest_known_are_read() {
             file += &format!("{command}  long_help \"{}\"\n}}\n", "x".repeat(room + 1));
         }
         assert!(file.len() >= bytes, "{} of {bytes}", file.len());
-        let cli = cli(&file);
+        let cli = allowance.read(file.as_bytes()).unwrap().unwrap();
         assert_eq!(cli.commands.len(), commands);
         assert_eq!(cli.commands[commands - 1].flags.len(), global + own);
     }
