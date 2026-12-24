@@ -167,6 +167,9 @@ pub(in crate::kinds::openapi_r3) type Logins = BTreeSet<BTreeSet<String>>;
 /// not among the `offered`. It does where none is needed, and `context` holds
 /// nothing for another one: holding a part of one is no choice of it, and no
 /// choice against it either, so then a person chooses again.
+///
+/// This is the policy of ob as a host, and no rule of the kind. Calls and reviews
+/// both ask here. Where nothing was chosen, it has no say, and the kind elects.
 pub(in crate::kinds::openapi_r3) fn without_login(context: JsonRef<'_>, offered: &Logins) -> bool {
     let origins = context.get("credentials").and_then(JsonRef::members);
     let mut held = (origins.into_iter().flatten())

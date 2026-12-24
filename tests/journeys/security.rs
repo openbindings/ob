@@ -2819,6 +2819,44 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
     }
 }
 
+/// Where no login was chosen, the one that is optional is used when all of it is
+/// stored, and none when nothing is. A part of it is no answer, so ob asks. The
+/// rule for a choice that is not offered changes none of this.
+#[test]
+#[ignore = "requires loopback to see what each call carries"]
+fn an_optional_login_without_a_choice_is_used_when_all_of_it_is_stored() {
+    let (one, two) = ("optional-first-credential", "optional-second-credential");
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("use an optional login under {edition}"), 1);
+        j.protect(&[one, two]);
+        let host = &j.servers[0];
+        let mut spec = api(edition, &host.url, json!({"/read":{"get":empty("read")}}));
+        let scheme = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+        spec["components"] =
+            json!({"securitySchemes":{"one":scheme("X-One"),"two":scheme("X-Two")}});
+        spec["security"] = json!([{},{"one":[],"two":[]}]);
+        add(&j, &spec);
+        let wire = || Wire::new("GET", "/read", "*/*");
+        host.expect(wire(), Reply::new(204, ""));
+        call(&j, "read", &[], 0);
+        let store = |keys: Value| {
+            let context = json!({"credentials":{(&host.url):keys}});
+            let set = ["context", "set", DOC, "kiln", "-"];
+            j.input(&set, Some(&context.to_string()), 0);
+        };
+        store(json!({"one":one}));
+        for options in [&["--preflight"][..], &[]] {
+            call(&j, "read", options, 3).says(&["CONTEXT_REQUIRED"]);
+        }
+        assert!(!host.has_received(), "{edition}");
+        store(json!({"one":one,"two":two}));
+        let both = wire().field("x-one", one).field("x-two", two);
+        host.expect(both, Reply::new(204, ""));
+        call(&j, "read", &[], 0);
+        j.finish();
+    }
+}
+
 /// An answer about a server settles no login: the call goes on with the one that
 /// was chosen, and asks where one is only stored, also where none is needed.
 #[cfg(unix)]

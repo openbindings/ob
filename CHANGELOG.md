@@ -28,7 +28,9 @@ and is not kept.
   address to sign in at, its query included, and not where it would newly be
   sent in an address or `ob` cannot tell. A source that is gone or has another
   kind loses what was stored for it. `ob source add --replace --keep-context`
-  now keeps a key by the same rule, and no longer all of the record.
+  now keeps a key by the same rule, and no longer all of the record. A server
+  chosen by `server.variables` alone goes on too, and where the new version does
+  not take it the next call stops.
   `ob runtime restore` brings back an application that comes inside `ob`,
   without a network. There is one, as an example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
   operations that register, list, remove and restore applications and check a
@@ -765,7 +767,9 @@ and is not kept.
 - Invoke and preflight refuse a stored security choice the operation does
   not offer, also one stored for the whole source, and say so, including in
   JSON. No other login takes its place, even where only one is left and its
-  credential is stored: `ob` asks or stops, and sends nothing. Giving another
+  credential is stored: `ob` asks or stops, and sends nothing. Where none is
+  needed, the call goes on without a login only if nothing is stored for
+  another one that the operation offers. Giving another
   login's credential at a terminal chooses that login, for the operation or for
   the source, as the person says.
 - A pull that could not read every place under an OpenAPI description's
