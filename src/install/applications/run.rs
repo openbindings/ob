@@ -11,13 +11,16 @@ use super::{
     exposure::{Address, Exposure as Exposed},
     key_of, names,
     paths::{self, Path},
+    review::{Command as Called, Through, Unoffered, Use, Version},
     store::Facts,
 };
 use crate::{
     commands, document_limits, installed_kinds,
-    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider},
+    kinds::{
+        BindingCheck, CallEnd, InvocationBindingCheck, KeptContext, Provider, Recalled, Registry,
+    },
     programs,
-    service::store as contexts,
+    service::{carry::Stored, store as contexts},
     syntax::Usage,
     text,
 };
@@ -26,6 +29,7 @@ use ob_expose::{Candidate, Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
 use openbindings_invocation::{BindingRequest, CancellationToken};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
 };
@@ -570,6 +574,208 @@ fn command(
     }
 }
 
+/// What a document's commands lead to where a registration has these paths,
+/// and what ob and each kind can tell of it. Nothing is called or asked.
+pub(super) fn version(
+    registration: &Registration,
+    exposures: &[Exposed<Path>],
+    document: &ConformantDocument,
+) -> Version {
+    let supported = Supported::new(registration);
+    let limits = document_limits::preparation();
+    let callable = RefCell::new(BTreeMap::new());
+    let commands = Exposure::new(document, limits, |binding| {
+        let found = supported.binding(binding);
+        (callable.borrow_mut()).insert(binding.key().to_owned(), found.is_ok());
+        found
+    });
+    // As ob invoke takes one: the only binding, or the only one it can call.
+    let mut taken = BTreeMap::new();
+    for operation in document.operations() {
+        let bindings = operation.bindings();
+        let can = |binding: &&Binding| match callable.borrow().get(binding.key()) {
+            Some(can) => *can,
+            None => supported.binding(binding).is_ok(),
+        };
+        let mut can = bindings.iter().filter(can);
+        if let (Some(one), None) = (can.next(), can.next()) {
+            taken.insert(operation.key().to_owned(), one.key().to_owned());
+        }
+    }
+    let (mut groups, mut single) = (vec![], vec![]);
+    for exposed in exposures {
+        let path = &exposed.address;
+        if let Some(operation) = &exposed.operation {
+            single.push(Called {
+                name: format!("ob {path}"),
+                operation: operation.clone(),
+            });
+            continue;
+        }
+        for entry in commands.entries() {
+            let others = entry.aliases.iter().filter(|alias| **alias != entry.name);
+            groups.extend(
+                std::iter::once(&entry.name)
+                    .chain(others)
+                    .map(|name| Called {
+                        name: format!("ob {path} {}", typed(name)),
+                        operation: entry.key.clone(),
+                    }),
+            );
+        }
+    }
+    let mut used: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for binding in document.bindings().into_iter().flatten() {
+        let data = used.entry(binding.source_key().into_owned()).or_default();
+        data.extend(binding.data());
+    }
+    let reach = |(key, bindings): (String, Vec<openbindings::JsonValue>)| {
+        let source = document.source(&key).expect("a binding's source");
+        let bindings: Vec<_> = bindings.iter().map(openbindings::JsonValue::view).collect();
+        let provider = supported.builtins.for_invoke(&source.kind());
+        let told =
+            |provider: &Provider| provider.reach(source.value().get("data"), Some(&bindings));
+        (key, provider.map_or_else(Default::default, told))
+    };
+    Version {
+        document: document.clone(),
+        groups,
+        single,
+        unavailable: (commands.entries().iter())
+            .filter_map(|entry| Some((entry.key.clone(), entry.unavailable.clone()?)))
+            .collect(),
+        reach: used.into_iter().map(reach).collect(),
+        used: taken,
+    }
+}
+
+/// What is stored for a source of the document with this key in the context
+/// store. The outer None is where ob cannot tell without asking a person.
+pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Option<Stored>> {
+    let found = contexts::stored(document, source)?;
+    let builtins = installed_kinds::builtins();
+    let provider = builtins.for_invoke(&source.kind());
+    Some(found.map(|found| Stored::read(provider, &found)))
+}
+
+/// Whether something can be stored for a source of the document with this key,
+/// whichever version of the source it is for.
+pub(super) fn left(document: &str, source: &openbindings::Source) -> bool {
+    contexts::may_hold(document, source)
+}
+
+/// What a person chose, and is stored for this source, that these uses of it do
+/// not have in the later version. A choice for one operation goes before the one
+/// for all of the source, as in a call. The credentials at the places in `left`
+/// stay behind, so the calls do not have them.
+pub(super) fn not_offered(
+    document: &str,
+    (old, new): (&ConformantDocument, &ConformantDocument),
+    source: &openbindings::Source,
+    uses: &[Use],
+    left: &[String],
+) -> Vec<Unoffered> {
+    let Some(Some(found)) = contexts::stored(document, source) else {
+        return vec![];
+    };
+    let (was, is) = (old.source(source.key()), new.source(source.key()));
+    let data = |of: &Option<openbindings::Source>| {
+        let data = of.as_ref().and_then(|of| of.value().get("data"));
+        data.map(|data| data.to_owned())
+    };
+    let (was, is) = (data(&was), data(&is));
+    let builtins = installed_kinds::builtins();
+    let check = (builtins.for_invoke(&source.kind()))
+        .and_then(Provider::description_reader)
+        .zip(was.as_ref().zip(is.as_ref()))
+        .and_then(|(reader, (was, is))| reader.kept_context_check(was.view(), is.view()));
+    let Some(check) = check else {
+        return vec![];
+    };
+    // The bindings that a call can use: the one it uses, or each of several
+    // where the caller has a choice.
+    let bindings = |document: &ConformantDocument, operation: Option<&str>, used: Option<&str>| {
+        let operation = operation.and_then(|key| document.operation(key));
+        let all = operation.iter().flat_map(openbindings::Operation::bindings);
+        let all: Vec<_> = (all.filter(|binding| binding.source_key() == source.key()))
+            .filter_map(|binding| Some((binding.key().to_owned(), binding.data()?)))
+            .collect();
+        match all.iter().find(|(key, _)| Some(&**key) == used) {
+            Some(one) => vec![one.clone()],
+            None => all,
+        }
+    };
+    let mut all: Vec<Unoffered> = vec![];
+    for one in uses {
+        let stored = one.stored.as_deref().unwrap_or(&one.is);
+        let Ok(held) = found.for_operation(stored) else {
+            continue;
+        };
+        let Ok(context) = crate::service::context::without(&held, left) else {
+            continue;
+        };
+        let own = (found.choices.get(stored))
+            .is_some_and(|own| own.value().value().get("security").is_some());
+        let [was, is] = [
+            bindings(old, one.was.as_deref(), one.through[0].as_deref()),
+            bindings(new, Some(&one.is), one.through[1].as_deref()),
+        ];
+        let was: Vec<_> = was.iter().map(|(_, data)| data.view()).collect();
+        let each: Vec<_> = (is.iter())
+            .map(|(key, data)| {
+                let found = check(KeptContext {
+                    contexts: [held.value().value().view(), context.value().value().view()],
+                    targets: Some([&was, &[data.view()]]),
+                    own,
+                });
+                (key, found)
+            })
+            .collect();
+        let alike = each.iter().all(|(_, found)| *found == each[0].1);
+        for (key, found) in each.iter().take(if alike { 1 } else { each.len() }) {
+            for not in found {
+                let call = Through {
+                    operation: one.is.clone(),
+                    binding: (!alike).then(|| (*key).clone()),
+                };
+                let as_one = |it: &&mut Unoffered| {
+                    (&it.said, it.then, it.before) == (&not.said, not.then, not.before)
+                };
+                match all.iter_mut().find(as_one) {
+                    Some(it) => it.calls.push(call),
+                    None => all.push(Unoffered {
+                        said: not.said.clone(),
+                        then: not.then,
+                        before: not.before,
+                        calls: vec![call],
+                    }),
+                }
+            }
+        }
+    }
+    all
+}
+
+/// What the kind of a binding says of its call, as it was with the first of
+/// these keys and as it is with the second. None where the two are not of one kind, and where the kind has no words for it.
+pub(super) fn recalled(
+    builtins: &Registry,
+    (old, new): (&ConformantDocument, &ConformantDocument),
+    (before, now): (&str, &str),
+) -> Option<Recalled> {
+    let (was, is) = (old.binding(before)?, new.binding(now)?);
+    let (before, now) = (was.source(), is.source());
+    if before.kind() != now.kind() {
+        return None;
+    }
+    let (was, is) = (was.data(), is.data());
+    let view = openbindings::JsonValue::view;
+    builtins.for_invoke(&now.kind())?.recalled(
+        (before.value().get("data"), was.as_ref().map(view)),
+        (now.value().get("data"), is.as_ref().map(view)),
+    )
+}
+
 /// What ob can say of a binding without starting or asking anything.
 struct Supported<'a> {
     registration: &'a Registration,
@@ -592,7 +798,10 @@ impl<'a> Supported<'a> {
             return Ok(None);
         }
         let provider = self.builtins.for_invoke(kind);
-        let none = || format!("this ob does not support the kind {kind}");
+        let none = || {
+            let kind = text::excerpt(kind);
+            format!("this ob does not support the kind {kind}")
+        };
         provider.map(Some).ok_or_else(none)
     }
     /// The same, and what the kind says of the binding itself. Context can
@@ -636,7 +845,7 @@ impl<'a> Supported<'a> {
     fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
         let (key, source) = (key_of(&self.registration.id), binding.source());
         if !provider.runs_programs()
-            || programs::registered(&key, &source).is_some()
+            || programs::itself(&key, &source).is_some()
             || contexts::may_hold(&key, &source)
         {
             return Ok(());

@@ -36,8 +36,10 @@ impl<'a> Snapshot<'a> {
                 .ok()?
                 .lookup_for_refresh(path, old_source.as_ref(), &new_source)?
         };
-        if edit.kept.iter().any(|k| k == key) && old.is_some() {
-            new = old.clone();
+        if let Some((_, keep)) = edit.kept.iter().find(|(k, _)| k == key)
+            && let Some(old) = &old
+        {
+            new = keep.of(old).ok();
         }
         if let Some((_, acquired)) = edit.stored.iter().rev().find(|(k, _)| k == key) {
             let choices = new.map(|r| r.choices).unwrap_or_default();
@@ -97,7 +99,7 @@ pub(super) fn report(
     let replaced: HashSet<_> = result
         .forgotten
         .iter()
-        .chain(&result.kept)
+        .chain(result.kept.iter().map(|(key, _)| key))
         .map(String::as_str)
         .collect();
     let mut sources = BTreeMap::<_, Vec<_>>::new();

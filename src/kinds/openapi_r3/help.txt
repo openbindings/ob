@@ -9,17 +9,18 @@ Credentials
 ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key
 credentials by origin, then by OpenAPI scheme name. The security array names
 one alternative. Where an operation offers several, holding a credential does
-not choose one: set security, or answer at a terminal. ob keeps a security
-choice from --operation or --context and refuses it if the operation does not
-offer it, and sets a choice for the whole source aside there. If the service
-rejects the credentials, ob never sends another login's. It asks for them
-again at a terminal if it can ask for those alone, or returns the challenge.
+not choose one: set security, or answer at a terminal. A security choice that
+the operation does not offer, also one for the whole source, is replaced by no
+other: ob asks, or returns the challenge. The call goes on without a login only
+if none is needed and nothing is stored for another one offered. If the service
+rejects the credentials, ob never sends another login's. It asks for them again
+at a terminal if it can ask for those alone, or returns the challenge.
 If a scheme the operation offers needs a resource ob lacks, supply it or set
 security to the exact keys of a fully resolved alternative with unambiguous
 scopes or roles. An empty set selects only a declared anonymous alternative. An
-administrator can store a security or server choice for every operation, or with
---operation for one. Credentials stay in the source context, keyed by origin.
-For this example, place {"security":["bearerAuth"]} in choice.json.
+administrator can store a security or server choice for every operation, or
+with --operation for one. Credentials stay in the source context, keyed by
+origin. For this example, place {"security":["bearerAuth"]} in choice.json.
   ob context set tasks.obi.json httpApi --all-operations @choice.json
 Callers run plain ob invoke tasks.obi.json listTasks. See 'ob help invoking'.
 
@@ -71,9 +72,8 @@ ambiguous text or bytes, several types or a range in a PATCH, 3.2 QUERY or
 additional method, a patch document type beside another, or a Swagger 2.0 form
 that can go two ways. partMedia sends a range-only part. Pull --check shows
 these choices, and can omit an optional part if another is sendable.
-A form sends no file's own name by itself. To send it, add a text member such as
-fileName to the operation's input, and "filename":{"file":"fileName"} beside
-"body" (or "formData") in the input map, where file is the form's member.
+To send a file's own name, add a text member such as fileName to the input, and
+"filename":{"<form member>":"fileName"} beside "body" or "formData" in its map.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin

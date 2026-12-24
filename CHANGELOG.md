@@ -21,9 +21,18 @@ and is not kept.
   command reads one. It has no command until `ob runtime expose` puts its
   operations below a path, or one operation at the path itself, with an option
   for each member of its input. What is stored for an application belongs to that
-  registration and goes with it. `ob runtime restore` brings back an
-  application that comes inside `ob`, without a network. There is one, as an
-  example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
+  registration and goes with it. `ob runtime update` reads the document again,
+  says what the new version changes and saves it after a yes to exactly that.
+  The name and the commands stay. Each stored key and chosen login goes on by
+  itself, and only for the use it had: never to another server or for another
+  address to sign in at, its query included, and not where it would newly be
+  sent in an address or `ob` cannot tell. A source that is gone or has another
+  kind loses what was stored for it. `ob source add --replace --keep-context`
+  now keeps a key by the same rule, and no longer all of the record. A server
+  chosen by `server.variables` alone goes on too, and where the new version does
+  not take it the next call stops.
+  `ob runtime restore` brings back an application that comes inside `ob`,
+  without a network. There is one, as an example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
   operations that register, list, remove and restore applications and check a
   document, for `ob invoke` to call. `ob` asks before it runs a program that a
   document registered by such a call names. A file whose name starts with `app:`
@@ -38,7 +47,9 @@ and is not kept.
   file or standard input runs its program without a question. For an OBI that ob
   fetched from a URL, ob shows the program, its words and its input and asks,
   and `--yes` allows it. `--preflight` shows what would run. A tool that
-  writes JSON Lines gives one output per line while it runs. This works on
+  writes JSON Lines gives one output per line while it runs. Where the tool is
+  this very `ob`, some of its commands run inside it, with the same result and
+  no second process (`ob help programs`). This works on
   macOS and Linux. [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
@@ -508,9 +519,7 @@ and is not kept.
   name kind changes and server changes the built-in OpenAPI kinds can compare.
 - Source help shows a CI drift check and explains partial pull reports and
   which changes to a relied-on operation plain `--apply` holds.
-- Invoke and preflight say when the kind narrows a stored security choice
-  for an operation. The context help explains how a stored choice and an explicit
-  choice apply.
+- The context help explains how a stored choice and an explicit choice apply.
 
 - Browser sign-in uses the command in `BROWSER`. A `%s` argument placeholder
   takes the URL. Without one, ob appends the URL. If the command fails, ob
@@ -696,8 +705,8 @@ and is not kept.
   it, `ob invoke` at a terminal offers to move that record, its choices
   included.
 - `ob source add --replace` that keeps a replaced source's stored context,
-  with `--keep-context` or a yes at a terminal, keeps the whole record for
-  the new entry, the choices stored for its operations included.
+  with `--keep-context` or a yes at a terminal, keeps what the new entry uses
+  as before, the choices stored for its operations included.
 - `ob context set --operation <name>` stores the choices for one operation,
   by its key or an alias, such as the server a built-in OpenAPI kind calls
   it on, and `ob context remove --operation <name>` removes them; the
@@ -769,9 +778,13 @@ and is not kept.
   no longer makes a retained recursive schema look stale.
 
 - Invoke and preflight refuse a stored security choice the operation does
-  not offer. They set aside one stored for the whole source and say so,
-  including in JSON. A choice set aside chooses no other login: where one is
-  still to be chosen, ob asks or stops, and sends nothing.
+  not offer, also one stored for the whole source, and say so, including in
+  JSON. No other login takes its place, even where only one is left and its
+  credential is stored: `ob` asks or stops, and sends nothing. Where none is
+  needed, the call goes on without a login only if nothing is stored for
+  another one that the operation offers. Giving another
+  login's credential at a terminal chooses that login, for the operation or for
+  the source, as the person says.
 - A pull that could not read every place under an OpenAPI description's
   `paths` no longer counts as complete, so `--prune` keeps the bindings of the
   operations it may have missed and says which place to correct.

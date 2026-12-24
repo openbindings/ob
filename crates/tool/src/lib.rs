@@ -2,9 +2,9 @@
 //!
 //! A [`Run`] says nothing about how it reaches the tool. That is a delivery,
 //! [`Deliver`]. [`Process`] starts a program, and [`Memory`] hands the run to
-//! the same program's code in this process. Whoever builds a run and reads its
-//! [`Outcome`] cannot tell which it was, because every delivery keeps the same
-//! promises:
+//! the same program's code where the host says that it is in this process.
+//! Whoever builds a run and reads its [`Outcome`] cannot tell which it was,
+//! because every delivery keeps the same promises:
 //!
 //! 1. The tool gets exactly what is in the run. It can tell no input from an
 //!    empty one and sees that its output is not a terminal. A delivery that
@@ -20,10 +20,13 @@
 //! 6. The [`Limits`] hold. A tool that writes too much output is stopped, so it
 //!    has no exit status.
 //! 7. Dropping the call cancels it. That stops the run as far as possible, and
-//!    returns only then.
+//!    returns only then or a few seconds later. After that a tool goes on only
+//!    if it changes nothing or cannot be ended.
 //! 8. The host is asked once about each run, with the [`Start`] that is about
 //!    to happen, when everything else is settled. Until it agrees the tool gets
 //!    nothing, and a no is [`NotStarted::Refused`] in the host's words.
+//! 9. Runs go on side by side, also those that one thread asks for. None waits
+//!    for the end of another, and stopping one leaves the others as they are.
 //!
 //! `tests/promises` holds these as tests for any delivery.
 //!
@@ -35,7 +38,7 @@ use std::{ops::ControlFlow, path::PathBuf};
 
 mod memory;
 mod process;
-pub use memory::{Entered, Memory, Messages, Output};
+pub use memory::{Code, Entered, Memory, Messages, Output, Stop};
 pub use process::{DEPTH, Process, Start};
 
 /// One run of a tool.

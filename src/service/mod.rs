@@ -1,3 +1,4 @@
+pub(crate) mod carry;
 mod challenge;
 pub(crate) use invoke::document_read_status;
 pub(crate) mod context;
@@ -10,10 +11,10 @@ mod invoke;
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 #[cfg(all(unix, test))]
-pub(crate) use invoke::still_inside_after;
+pub(crate) use invoke::in_a_call;
 pub(crate) use invoke::{
-    ContextNeed, allow_program, answered_by_deadline, confirm_call, has_deadline,
-    invocation_checkpoint, itself, refresh_preflight, runs_inside,
+    ContextNeed, allow_program, answered_by_deadline, confirm_call, delivered, has_deadline,
+    invocation_checkpoint, itself, refresh_preflight,
 };
 mod oauth;
 use oauth::Renewal;
@@ -29,6 +30,7 @@ use crate::{
     json::quoted,
     obi::{self, Loaded, Problem},
     output::{self, Warnings},
+    run::Run,
     text,
 };
 use clap::ArgMatches;
@@ -441,10 +443,12 @@ pub(crate) fn ask(question: &str) -> std::result::Result<bool, Problem> {
 }
 
 /// Remove what is stored under a document, for its `sources` and for any
-/// other, and count them. `document` is the store's key for it.
+/// other, and count them. `document` is the store's key for it. What an ob
+/// that was stopped left of any record goes too.
 pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<usize, Problem> {
     let forget = || -> Result<usize> {
         let store = store::Store::configured()?;
+        store.sweep()?;
         let mut removed = 0;
         let mut sources = sources.to_vec();
         sources.extend(store.sources_of(document)?);
@@ -453,11 +457,70 @@ pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<
         }
         Ok(removed)
     };
-    forget().map_err(|error| {
-        let mut problem = Problem::new(Status::Trouble, "", error.message);
-        problem.details = error.details;
-        problem.hints = error.hints;
-        problem
+    forget().map_err(told)
+}
+fn told(error: Error) -> Problem {
+    let mut problem = Problem::new(Status::Trouble, "", error.message);
+    problem.details = error.details;
+    problem.hints = error.hints;
+    problem
+}
+
+/// The source as it was and as it is, and what goes on from one to the other.
+pub(crate) type Passed = (openbindings::Source, openbindings::Source, carry::Passage);
+
+/// Saves another version of the document that `document` is the store's key
+/// for. Of what is stored for the first source of each in `passed`, what passes
+/// the check is for the second from then on. For each key in `empty`, nothing is
+/// stored any more, whichever earlier version of that source it was for. All of
+/// it is done before `save`, and undone where that fails.
+pub(crate) fn follow(
+    document: &str,
+    passed: &[Passed],
+    empty: &[openbindings::Source],
+    save: impl FnOnce() -> std::result::Result<(), Problem>,
+) -> std::result::Result<(), Problem> {
+    use store::{Key, Next};
+    if passed.is_empty() && empty.is_empty() {
+        return save();
+    }
+    let builtins = crate::installed_kinds::builtins();
+    let changes = || -> Result<Vec<_>> {
+        let mut changes = vec![];
+        for (was, is, passage) in passed {
+            let provider = builtins.for_invoke(&was.kind());
+            let rule =
+                move |found: &store::Found| passage.keep(&carry::Stored::read(provider, found));
+            let was = Key::from_source(document, was)?;
+            let is = Key::from_source(document, is)?;
+            changes.push((is, Next::Checked(was, Box::new(rule))));
+        }
+        for source in empty {
+            changes.push((Key::from_source(document, source)?, Next::Nothing));
+        }
+        Ok(changes)
+    };
+    let changes = changes().map_err(told)?;
+    let store = store::Store::configured().map_err(told)?;
+    let mut unsaved = None;
+    let published = store.publish(&changes, || {
+        save().map_err(|problem| {
+            let message = problem.message.clone();
+            unsaved = Some(problem);
+            crate::error::Error::Command(Status::Trouble, message)
+        })
+    });
+    let Err(error) = published else {
+        return Ok(());
+    };
+    Err(match unsaved {
+        Some(problem) if problem.message == error.message => problem,
+        // It could not be undone either.
+        Some(mut problem) => {
+            problem.details.push(error.message);
+            problem
+        }
+        None => told(error),
     })
 }
 
@@ -467,10 +530,11 @@ fn reader_job<T: Send + 'static>(
     read: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<tokio::sync::oneshot::Receiver<Result<T>>> {
     let (reply, receive) = tokio::sync::oneshot::channel();
+    let run = Run::here();
     std::thread::Builder::new()
         .name("ob read".into())
         .spawn(move || {
-            let _ = reply.send(read());
+            let _ = reply.send(run.within(read));
         })?;
     Ok(receive)
 }

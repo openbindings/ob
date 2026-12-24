@@ -74,12 +74,12 @@ your editor and add again to take the kind's. Replacing a source is how a
 document takes a newer API description. ob reads nothing behind an embedded
 document on its own, so bringing a new version in is your act, and ob source
 pull then pulls what it offers. Context stored for the source belongs to its
-exact entry, so a newer API description, which is new data, removes it, and
-the summary says so. Whoever calls through the source acquires it again. When
-the kind stays the same and guarantees that new data cannot redirect a stored
-credential from its bound destination, ob asks at a terminal whether to keep
-the record. --keep-context says yes in a script.
-For example, the built-in OpenAPI kinds bind each credential to its origin.
+exact entry, so a newer API description, which is new data, removes it, and the
+summary says so. Where the kind stays the same and binds each credential to its
+destination, as built-in OpenAPI does, ob asks at a terminal whether to keep
+what is stored. --keep-context says yes in a script. Each is kept alone, only
+for the use it had: not where it would newly be sent in an address, where its
+server or place to sign in is another, or where ob cannot tell. ob says why.
 
 On refresh, even in a dry run, ob compares preflights using stored choices.
 It asks no questions and only checks kinds whose preflight sends nothing,

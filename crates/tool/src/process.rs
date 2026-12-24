@@ -31,6 +31,33 @@ pub struct Start<'a> {
     pub folder: &'a Path,
     pub environment: Option<&'a [(String, String)]>,
 }
+impl<'a> Start<'a> {
+    /// The start of `run` from `file` in `folder`.
+    #[must_use]
+    pub fn of(run: &'a Run, file: &'a Path, folder: &'a Path) -> Self {
+        Self {
+            name: &run.tool.name,
+            file,
+            words: &run.words,
+            input: run.input.as_deref(),
+            folder,
+            environment: run.environment.as_deref(),
+        }
+    }
+    /// Why nothing but a process can do it, if that is so. The variables of a
+    /// process are the same for all of its threads, and a folder that nothing can
+    /// be started in is for a start to report.
+    #[must_use]
+    pub fn needs_a_process(&self) -> Option<&'static str> {
+        if self.environment.is_some() {
+            Some("it has environment variables of its own")
+        } else if !self.folder.is_absolute() || !self.folder.join(".").is_dir() {
+            Some("nothing can start in its folder")
+        } else {
+            None
+        }
+    }
+}
 
 /// The variable that a process gets beside those of its run: how many runs it
 /// is inside, itself included. A host reads it from its own surroundings, so a
@@ -88,13 +115,45 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
         limits: &Limits,
         start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
     ) -> Result<Outcome, NotStarted> {
-        let depth = depth(&run.tool.name)?.to_string();
-        let (file, folder) = self.settle(&run).await?;
+        let settled = self.settle(&run).await?;
+        settled.start(&run, limits, start_program).await
+    }
+
+    /// Everything before the start: how deep it would be, the program, and
+    /// whether it may run.
+    pub(crate) async fn settle(&self, run: &Run) -> Result<Settled, NotStarted> {
+        let depth = depth(&run.tool.name)?;
+        let (file, folder) = self.place(run)?;
+        let allowed = (self.allow)(&Start::of(run, &file, &folder)).await;
+        allowed.map_err(NotStarted::Refused)?;
+        Ok(Settled {
+            file,
+            folder,
+            depth,
+        })
+    }
+}
+
+/// Where a run that the host allowed is about to start.
+pub(crate) struct Settled {
+    pub file: PathBuf,
+    pub folder: PathBuf,
+    depth: usize,
+}
+impl Settled {
+    pub async fn start(
+        self,
+        run: &Run,
+        limits: &Limits,
+        start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
+    ) -> Result<Outcome, NotStarted> {
+        let (file, folder) = (&self.file, &self.folder);
+        let depth = self.depth.to_string();
         let program = Program {
-            file: &file,
+            file,
             words: &run.words,
             stdin: run.input.as_deref(),
-            folder: &folder,
+            folder,
             environment: run.environment.as_deref(),
             mark: Some((DEPTH, &depth)),
         };
@@ -110,7 +169,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
                 messages: ended.stderr.into(),
             }),
             Err(Failure::NotStarted(why)) => {
-                Err(failed(&run.tool.name, &reason(&file, &folder, &why)))
+                Err(failed(&run.tool.name, &reason(file, folder, &why)))
             }
             Err(Failure::Started { cause, stderr }) => {
                 let (status, output) = match cause {
@@ -140,22 +199,6 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
                 })
             }
         }
-    }
-
-    /// Everything before the start: finds the program and asks whether it may
-    /// run.
-    pub(crate) async fn settle(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {
-        let (file, folder) = self.place(run)?;
-        let start = Start {
-            name: &run.tool.name,
-            file: &file,
-            words: &run.words,
-            input: run.input.as_deref(),
-            folder: &folder,
-            environment: run.environment.as_deref(),
-        };
-        (self.allow)(&start).await.map_err(NotStarted::Refused)?;
-        Ok((file, folder))
     }
 }
 

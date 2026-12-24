@@ -1,112 +1,101 @@
 //! How ob runs the local tools that a call names: as programs on this computer,
-//! or inside itself where the tool is this ob by the host's own word.
+//! or [inside itself](crate::inside) where the program is this ob.
 use crate::{
+    inside,
     json::quoted,
     kinds,
     output::{self, Tense, Warning},
-    run, service, text,
+    service, text,
 };
-use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
+use ob_tool::{Code, Deliver, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
 use openbindings::{JsonRef, JsonValue};
-use std::{cell::Cell, collections::BTreeMap, env, io, ops::ControlFlow, path::PathBuf};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    env,
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 pub(crate) struct Local;
 
-/// This ob as the tool of a source, and how a run reaches it.
-#[derive(Clone, Debug)]
-pub(crate) struct Itself {
-    /// The program file of this ob, which a process is started from and which a
-    /// person is shown either way.
-    pub file: PathBuf,
-    pub in_memory: bool,
+/// The program file of a source whose tool is this ob: one that ob ships and
+/// nobody has changed since. The tool of any other source is found as programs
+/// are. `document` is an address, an absolute path in which no link was
+/// followed, or the key of a registration.
+pub(crate) fn itself(document: &str, source: &openbindings::Source) -> Option<PathBuf> {
+    let ships = crate::install::applications::is_run_by_ob(document, source);
+    ships.then(inside::file).flatten()
 }
 
-/// What the host registered as this ob: the tool of `source`, in the document
-/// at `document`. Only the host's own record may say so. The tool's name, a file
-/// and what the document holds say nothing about it.
-///
-/// `document` is an address, or an absolute path in which no link was followed.
-/// `source` is what ob read there for this call. A record must match both, the
-/// source by its key, its kind and its data: a document can change where it is.
-#[cfg(not(all(unix, test)))]
-pub(crate) fn registered(document: &str, source: &openbindings::Source) -> Option<Itself> {
-    if !crate::install::applications::is_run_by_ob(document, source) {
-        return None;
+/// Names the program file of a tool that is this ob. A file that the caller
+/// names is the tool.
+fn settle(mut run: Run) -> Run {
+    if run.tool.program.is_none() {
+        run.tool.program = service::itself();
     }
-    Some(Itself {
-        file: env::current_exe().ok()?,
-        in_memory: false,
-    })
-}
-#[cfg(all(unix, test))]
-pub(crate) use crate::loopback::registered;
-
-/// Turns the tool into a program file if it is this ob, and says whether ob may
-/// run it inside itself. A program file that the caller names is the tool.
-fn settle(mut run: Run) -> (Run, bool) {
-    match service::itself() {
-        Some(itself) if run.tool.program.is_none() => {
-            run.tool.program = Some(itself.file);
-            (run, itself.in_memory)
-        }
-        _ => (run, false),
-    }
+    run
 }
 
-/// The runs that [`crate::enter`] takes in memory: the check of the document in
-/// the run's own input. A run in memory ends only by itself, so it must have
-/// nothing to wait for, and this command opens nothing else. ob validate can
-/// name a pipe, an address or this ob's own input, so it always is a process.
-fn enterable(run: &Run) -> bool {
-    let words: Vec<_> = run.words.iter().map(String::as_str).collect();
-    words == ["runtime", "validate-document"]
-}
-
-fn enter(entered: Entered) -> i32 {
-    let args = std::iter::once("ob".to_owned()).chain(entered.words);
-    let input = io::Cursor::new(entered.input.unwrap_or_default());
-    let run = run::Run::given(entered.folder, input, entered.output, entered.messages);
-    crate::enter(args.map(Into::into).collect(), run).into()
-}
-
-fn delivery<A>(allow: A) -> Process<A> {
+fn process<A>(allow: A) -> Process<A> {
     Process {
         path: env::var_os("PATH").unwrap_or_default(),
         allow,
     }
 }
 
+/// What takes back that a program was about to start.
+type Starting = Rc<Cell<Option<Box<dyn FnOnce()>>>>;
+
+/// Delivers one run: finds its program, asks about it, and only then decides
+/// whether ob is that program, once and for good.
+fn delivery(
+    starting: &Starting,
+) -> Memory<impl AsyncFn(&Start<'_>) -> Result<(), String>, impl Fn(&Start<'_>) -> Option<Code>> {
+    let starting = starting.clone();
+    let allow = async move |start: &Start<'_>| {
+        service::allow_program(start).await?;
+        starting.set(Some(Box::new(kinds::program_starting())));
+        // Nothing else is asked about such a run.
+        if let Some(why) = start.needs_a_process() {
+            service::delivered(Err(why.into()));
+        }
+        Ok(())
+    };
+    let local = |start: &Start<'_>| {
+        let code = inside::code(start);
+        let how = code.as_ref().map(|code| code.only_reads);
+        service::delivered(how.map_err(Clone::clone));
+        code.ok()
+    };
+    Memory {
+        program: process(allow),
+        local,
+    }
+}
+
+fn ended(ended: Result<Outcome, NotStarted>, starting: &Starting) -> Result<Outcome, NotStarted> {
+    if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
+        take_back();
+    }
+    ended
+}
+
 impl kinds::Programs for Local {
     fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {
-        delivery(()).place(&settle(run.clone()).0)
+        process(()).place(&settle(run.clone()))
+    }
+    fn delivery(&self, run: &Run, file: &Path, folder: &Path) -> Result<(), String> {
+        inside::code(&Start::of(run, file, folder)).map(drop)
     }
 }
 
 impl Deliver for Local {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
-        let (run, in_memory) = settle(run);
-        let starting = Cell::new(None);
-        let delivery = delivery(async |start: &Start<'_>| {
-            service::allow_program(start).await?;
-            starting.set(Some(kinds::program_starting()));
-            Ok(())
-        });
-        let memory = Memory {
-            program: delivery,
-            enter,
-        };
-        // Chosen here, before anything starts, and never again for this run.
-        let in_memory = in_memory && enterable(&run) && memory.takes(&run);
-        service::runs_inside(in_memory);
-        let ended = if in_memory {
-            memory.deliver(run, limits).await
-        } else {
-            memory.program.deliver(run, limits).await
-        };
-        if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
-            take_back();
-        }
-        ended
+        let starting = Starting::default();
+        let run = delivery(&starting).deliver(settle(run), limits).await;
+        ended(run, &starting)
     }
 }
 
@@ -117,20 +106,9 @@ impl Stream for Local {
         limits: &Limits,
         take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Outcome, NotStarted> {
-        // Only a process can be read while it runs, also where the tool is this ob.
-        let (run, _) = settle(run);
-        service::runs_inside(false);
-        let starting = Cell::new(None);
-        let delivery = delivery(async |start: &Start<'_>| {
-            service::allow_program(start).await?;
-            starting.set(Some(kinds::program_starting()));
-            Ok(())
-        });
-        let ended = delivery.stream(run, limits, take).await;
-        if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
-            take_back();
-        }
-        ended
+        let starting = Starting::default();
+        let run = delivery(&starting).stream(settle(run), limits, take).await;
+        ended(run, &starting)
     }
 }
 

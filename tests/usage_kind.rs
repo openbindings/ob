@@ -914,6 +914,8 @@ fn preflight_shows_the_program_and_never_asks_or_runs() {
     let url = serve(obi().to_string());
     let folder = desk.path("").display().to_string();
     let run = json!({
+        "delivery": "process",
+        "deliveryReason": "it is another program than this ob",
         "file": desk.path("notes"),
         "words": ["add", "--tag", "home", "--tag", "two words", "--", "-buy milk"],
         "folder": folder.trim_end_matches('/'),
@@ -1050,7 +1052,10 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     fs::remove_file(desk.path("notes")).unwrap();
     for (name, why) in [
         ("mine", "no program file is known for notes"),
-        ("other", "this ob does not support the kind example.other"),
+        (
+            "other",
+            "this ob does not support the kind \"example.other\"",
+        ),
     ] {
         let page = desk.run(&[name, "add-note", "--help"]).out;
         assert!(page.contains(why) && page.contains("--due "), "{page}");

@@ -1,0 +1,109 @@
+//! What a kind can tell of where a source leads, from its data alone.
+use openbindings::JsonRef;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    /// Where the calls of its bindings go. None where the kind cannot tell.
+    pub to: Option<BTreeSet<Destination>>,
+    /// Whether the kind sends a stored credential to no other destination
+    /// than the one it was given for, whatever the source says later.
+    pub bound: bool,
+    /// The name of each credential that its bindings can use, and how it is
+    /// sent. None where the kind cannot tell.
+    pub credentials: Option<BTreeMap<String, Sent>>,
+    /// Whether calls that the kind cannot read are left out of this.
+    pub partial: bool,
+}
+
+/// How a credential is sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// In words, such as `in the header "X-Key"`.
+    pub how: String,
+    /// What it is, such as an API key. One of another form is another credential.
+    pub form: &'static str,
+    /// Whether that is in the address, which services often keep.
+    pub in_address: bool,
+    /// The origins it is sent to. None where the kind cannot tell.
+    pub to: Option<BTreeSet<String>>,
+    /// Where a person signs in to get one, and where it is renewed.
+    pub signs_in_at: BTreeSet<Address>,
+    /// The scopes or roles that some call needs, by their names.
+    pub scopes: BTreeSet<String>,
+}
+
+/// What stored context holds for the calls of a source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub given: Vec<Given>,
+    /// The members that choose among what a source offers, or say where on this
+    /// computer it is run. None of them is a credential of a service.
+    pub choices: Vec<String>,
+    /// Where calls go, if a choice says that.
+    pub server: Option<Server>,
+    /// Each of `choices` in words, such as `the login "admin" that you chose`.
+    /// One that the kind cannot read is told as that. It goes on as it is, so
+    /// that the kind refuses the next call too.
+    pub chosen: Vec<String>,
+    /// The names of the credentials that a chosen login takes, if one is chosen.
+    pub login: Option<Vec<String>>,
+    /// Whether there is more, which the kind does not know. It is no choice.
+    pub unread: bool,
+}
+/// One stored credential, never its value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Given {
+    /// Its place in the context, as a JSON Pointer.
+    pub at: String,
+    pub name: String,
+    /// The only origin that it is for. None where no request matches it.
+    pub origin: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Server {
+    At(String),
+    /// Its origin depends on what a caller fills in.
+    Untold,
+}
+
+/// What a kind says of one call, before and after its source or binding changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recalled {
+    /// Another request, in the kind's words, such as `now runs "orders remove",
+    /// and not "orders list"`. What a document's author wrote is quoted and cut.
+    Other(String),
+    Same,
+    /// The kind cannot tell.
+    Untold,
+}
+/// The data of a source and of one of its bindings.
+pub type CallData<'a> = (Option<JsonRef<'a>>, Option<JsonRef<'a>>);
+
+/// Two addresses are the same only where all of `exact` is, and `shown` can
+/// leave some of it out.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address {
+    pub exact: String,
+    /// In words, with what the document's author wrote in quotes.
+    pub shown: String,
+}
+
+/// Where a call goes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Destination {
+    /// The program with this name, and the file that is today, if there is one.
+    Program { name: String, file: Option<PathBuf> },
+    /// The address, or template of addresses, of a server.
+    Address(Address),
+    /// The address of a place to sign in.
+    SignIn(Address),
+}
+
+/// A stored choice that a kind cannot read, in words.
+pub fn unread_choice(what: &str) -> String {
+    format!("a choice of a {what} that ob cannot read, so that calls stop")
+}

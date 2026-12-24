@@ -604,8 +604,10 @@ fn reask_security(
 }
 
 /// Ask the adapter what this operation needs without a stored, unoffered
-/// choice. Where it then needs nothing, only an operation with several
-/// alternatives says so here: a sole one is the answer to the challenge.
+/// choice. Where it then needs nothing, the call goes on without a login if one
+/// is not needed and nothing is stored for another. It then says so itself, so
+/// that the adapter elects none. Another login that a credential is there for
+/// is none that a person chose, so the challenge stays.
 pub(super) fn stored_challenge<T>(
     api: &OpenApi<T>,
     binding: &openbindings::Binding,
@@ -632,9 +634,19 @@ pub(super) fn stored_challenge<T>(
     request.context = Some(context.clone());
     match api.preflight_details(&request, control).ok()? {
         Preflight::Challenge(ch) => Some((Some(ch), context)),
-        Preflight::Ready => (challenge.schema().value().get("oneOf"))
-            .is_some()
-            .then_some((None, context)),
+        Preflight::Ready => {
+            let offered = super::description::bound_operation(binding)
+                .and_then(|operation| super::description::logins_of(&operation));
+            if !offered.is_some_and(|it| super::description::without_login(value.view(), &it)) {
+                return Some((Some(challenge.clone()), context));
+            }
+            let none = JsonValue::parse("[]").ok()?;
+            let none = Document::from_json(context.value().value().clone())
+                .set("/security", &none)
+                .ok()?;
+            let none = none.value().clone();
+            Some((None, openbindings_context::Context::try_from(none).ok()?))
+        }
         _ => None,
     }
 }
@@ -738,6 +750,22 @@ fn open_logins(
     lines
 }
 
+/// What a person can choose in place of a login that is not offered, as the
+/// context has it. Empty where the challenge asks for something else.
+fn usable_logins(challenge: &ContextChallenge, mask: &MessageMask) -> Vec<String> {
+    let schema = challenge.schema();
+    let logins: Vec<_> = branches(schema.value().view())
+        .filter_map(|branch| {
+            let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
+            let none = if names.is_empty() { " (no login)" } else { "" };
+            let names = election_names(names.into_iter(), mask);
+            Some(format!("{{\"security\":{names}}}{none}"))
+        })
+        .collect();
+    let said = || format!("this call can take {}", crate::text::series(&logins, "or"));
+    (!logins.is_empty()).then(said).into_iter().collect()
+}
+
 /// The pinned adapter offers either a server or usable security sets. Its
 /// credential schemas key the required schemes by the elected origin.
 fn challenge_reason(
@@ -807,6 +835,7 @@ fn challenge_reason(
     }
     if selected.is_some() && offered == 0 {
         explanation.unoffered_choice = Some(("security", "its login names are not shown".into()));
+        explanation.open_choice = usable_logins(challenge, mask);
         "security-not-offered"
     } else if satisfied > 0 && (offered > 1 || selected.is_none()) {
         // Credentials for a login do not choose it.

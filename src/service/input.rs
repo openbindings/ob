@@ -59,7 +59,7 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
                 position,
                 Takes::Value,
                 JsonLimits::default(),
-                &crate::run::Run::default(),
+                &Run::here(),
             )?;
             holds = true;
             Input::Inline(v)
@@ -418,17 +418,19 @@ fn start_reader(path: Option<PathBuf>) -> Result<mpsc::Receiver<Result<Vec<u8>>>
     let (tx, rx) = mpsc::channel(1);
     // Keep blocking OS reads off the executor. A deadline or early terminal
     // frame ends the CLI even when a script holds its pipe open.
+    let run = Run::here();
+    let read = move || {
+        let result = match path {
+            Some(path) => crate::obi::open(path).and_then(|f| copy_chunks(f, &tx)),
+            None => copy_chunks(Run::here().stdin(), &tx),
+        };
+        if let Err(e) = result {
+            let _ = tx.blocking_send(Err(e.into()));
+        }
+    };
     std::thread::Builder::new()
         .name("ob stream input".into())
-        .spawn(move || {
-            let result = match path {
-                Some(path) => crate::obi::open(path).and_then(|f| copy_chunks(f, &tx)),
-                None => copy_chunks(io::stdin().lock(), &tx),
-            };
-            if let Err(e) = result {
-                let _ = tx.blocking_send(Err(e.into()));
-            }
-        })?;
+        .spawn(move || run.within(read))?;
     Ok(rx)
 }
 fn copy_chunks(mut reader: impl Read, tx: &mpsc::Sender<Result<Vec<u8>>>) -> io::Result<()> {

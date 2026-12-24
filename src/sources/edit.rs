@@ -93,9 +93,8 @@ pub(super) struct Finish {
     /// Binding proposals taken in this edit, for comparing advisory preflight.
     pub applied_bindings: HashSet<String>,
     pub stored: Vec<(String, openbindings_context::Context)>,
-    /// The sources whose stored record the new entry keeps whole, its
-    /// context and the choices stored for its operations.
-    pub kept: Vec<String>,
+    /// The sources of whose stored record the new entry keeps a part, and which.
+    pub kept: Vec<(String, crate::service::carry::Keep)>,
     /// What the command warns of, after the guard.
     pub warnings: Vec<Warning>,
     /// Next-step hints, printed after the summary of an edit that wrote.

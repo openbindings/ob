@@ -2,7 +2,8 @@
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
 use super::{
-    BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable, Unchecked,
+    BindingCheck, BindingProblem, CallData, CallEnd, Destination, Explanation, Held, Provider,
+    Recalled, Registry, Uncallable, Unchecked,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
 use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Refusal};
@@ -19,11 +20,11 @@ use openbindings_kind_description::{
 use serde_json::json;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     future::{Future, Ready, ready},
     io,
     ops::ControlFlow::{Break, Continue},
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
     sync::Arc,
@@ -37,6 +38,9 @@ pub trait Programs: Deliver + Stream {
     /// The file that a run would start and the folder it would run in, without
     /// starting or asking anything.
     fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted>;
+    /// Whether the host would do the run itself, being the program at `file`, and
+    /// else why the run needs a process.
+    fn delivery(&self, run: &Run, file: &Path, folder: &Path) -> Result<(), String>;
 }
 
 /// What a call would run, for a person who wants to see it first.
@@ -49,6 +53,8 @@ pub struct Planned {
     pub environment: Option<Vec<String>>,
     /// Its standard input, or none if it gets no input.
     pub input: Option<String>,
+    /// Whether the host does it itself, in memory, and else why not.
+    pub in_memory: Result<(), String>,
 }
 
 pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
@@ -59,6 +65,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     });
     let (check, used) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
+    let (reach, recall) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_invoker(usage, 0)
@@ -80,6 +87,12 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             let planned = plan.plan(request, input);
             planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
         }))
+        .with_reach(Rc::new(move |source, bindings| super::Reach {
+            to: reach.reach(source, bindings),
+            ..super::Reach::default()
+        }))
+        .with_held(held)
+        .with_recall(Rc::new(move |was, is| recall.recalled(was, is)))
         .with_explanation(Rc::new(move |end, _| match end {
             CallEnd::Invocation { control, .. } => {
                 let diagnostic = control.diagnostic();
@@ -97,6 +110,36 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         .marked_one_input()
         .marked_preview();
     registry.register(provider);
+}
+
+/// What a stored context chooses for the tool, and no value of a variable.
+fn held(context: JsonRef<'_>) -> Option<Held> {
+    let mut held = Held::default();
+    for member in context.members()? {
+        let name = member.name.as_str()?;
+        let what = match &*name {
+            "program" => "program file",
+            "folder" => "folder",
+            "environment" => {
+                held.choices.push("/environment".into());
+                held.chosen.push("the environment that you chose".into());
+                continue;
+            }
+            _ => {
+                held.unread = true;
+                continue;
+            }
+        };
+        held.choices.push(format!("/{name}"));
+        held.chosen.push(match member.value.as_str() {
+            Some(path) => {
+                let path = crate::text::excerpt(&path);
+                format!("the {what} {path} that you chose")
+            }
+            None => super::unread_choice(what),
+        });
+    }
+    Some(held)
 }
 
 /// The kind's name for a class of refusals.
@@ -199,6 +242,51 @@ impl<P: Programs> Usage<P> {
         placed.map(drop).map_err(|why| not_started(&run, why))
     }
 
+    /// The program of a source. A file that context names is not looked at.
+    fn reach(
+        &self,
+        source: Option<JsonRef<'_>>,
+        bindings: Option<&[JsonRef<'_>]>,
+    ) -> Option<BTreeSet<Destination>> {
+        let cli = self.cli(source).ok()?;
+        let mut runs = bindings.into_iter().flatten().filter_map(|binding| {
+            let binding = ob_usage::Binding::new(&cli, Some(*binding)).ok()?;
+            binding.surroundings(None).ok()
+        });
+        let place = |run: Run| Some(self.programs.place(&run).ok()?.0);
+        Some(BTreeSet::from([Destination::Program {
+            file: runs.next().and_then(place),
+            name: cli.bin.clone(),
+        }]))
+    }
+
+    /// Which command a binding runs, before and after a change.
+    fn recalled(&self, was: CallData<'_>, is: CallData<'_>) -> Recalled {
+        let (Ok(old), Ok(new)) = (self.cli(was.0), self.cli(is.0)) else {
+            return Recalled::Untold;
+        };
+        let (Ok(before), Ok(now)) = (
+            ob_usage::Binding::new(&old, was.1),
+            ob_usage::Binding::new(&new, is.1),
+        ) else {
+            return Recalled::Untold;
+        };
+        let (runs, ran) = (now.command(), before.command());
+        if runs != ran {
+            let (runs, ran) = (crate::text::excerpt(runs), crate::text::excerpt(ran));
+            return Recalled::Other(format!("now runs {runs}, and not {ran}"));
+        }
+        let same_data = match (was.1, is.1) {
+            (Some(was), Some(is)) => was.to_owned().semantic_eq(&is.to_owned()) == Some(true),
+            (was, is) => was.is_none() && is.is_none(),
+        };
+        if same_data && now.declared_as(&before) {
+            return Recalled::Same;
+        }
+        let runs = crate::text::excerpt(runs);
+        Recalled::Other(format!("still runs {runs}, and can pass it something else"))
+    }
+
     /// What a call with these input values would run.
     fn plan(
         &self,
@@ -211,6 +299,7 @@ impl<P: Programs> Usage<P> {
         let run = self.run(request, input.first()).map_err(refused)?;
         let (file, folder) = (self.programs.place(&run)).map_err(|why| not_started(&run, why))?;
         Ok(Planned {
+            in_memory: self.programs.delivery(&run, &file, &folder),
             file,
             folder,
             environment: (run.environment)

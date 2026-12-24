@@ -97,6 +97,7 @@ ob runtime expose tasks --at tasks         # every operation, below ob tasks
 ob tasks create-task --payload.title "Fix the gate"
 ob runtime expose tasks getTask --at task  # one operation, at a path of its own
 ob runtime unexpose tasks --at task        # takes that path away again
+ob runtime update tasks                    # what a new version changes; asks before it replaces
 ob runtime remove tasks                    # the application, its commands and stored keys
 ob runtime restore documents               # an application that comes with ob
 ```
@@ -112,7 +113,7 @@ goes through these steps with the practice API.
 | Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `context` (`set`, `list`, `remove`) |
-| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `remove`, `expose`, `unexpose`, `restore`; a preview) |
+| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |
 | Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or

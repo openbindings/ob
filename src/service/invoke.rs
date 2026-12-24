@@ -236,7 +236,8 @@ pub(super) fn run(
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
     let deadline = Rc::new(Deadline::new(duration));
-    runtime()?
+    let runtime = runtime()?;
+    let ended = runtime
         .block_on(async {
             let mut work = Box::pin(INVOKE_DEADLINE.scope(
                 deadline.clone(),
@@ -252,7 +253,14 @@ pub(super) fn run(
                 ),
             ));
             // One listener for the whole call, so that no signal falls between two turns of the loop.
-            let mut interrupted = std::pin::pin!(cancellation_signal(&deadline));
+            // A caller that stops the run in memory stands for the signal it would send a process.
+            let run = Run::here();
+            let mut interrupted = std::pin::pin!(async {
+                tokio::select! {
+                    status = cancellation_signal(&deadline) => status,
+                    () = run.stopped() => Ok(130),
+                }
+            });
             // The losing call future is dropped before an interruption reads its dispatch evidence.
             loop { tokio::select! { biased;
                 signal = &mut interrupted => {
@@ -312,6 +320,11 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             opts.report_changes(&mut error.report.diagnostic);
+            if let Some(how) = &*deadline.delivery.borrow() {
+                let inside = how.as_ref().map_err(String::as_str);
+                let diagnostic = error.report.diagnostic.get_or_insert_with(Default::default);
+                diagnostic.extend(delivery_members(inside));
+            }
             error.frame.binding = opts.first_binding.take();
             error.frame.ended = opts.terminal_sent.get();
             if let Some(binding) = opts.selected_binding.take() {
@@ -331,7 +344,11 @@ pub(super) fn run(
                     && !matches!(error.code.as_str(), "ERR_REFUSED" | "CONTEXT_REQUIRED"),
             );
             error
-        })
+        });
+    // Dropped, it would wait for a name lookup that nobody can stop, and with it
+    // whoever stopped the call.
+    runtime.shutdown_background();
+    ended
 }
 async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     #[cfg(unix)]
@@ -923,15 +940,30 @@ fn document_place(doc: &str) -> Option<String> {
     }
 }
 
-/// This ob, if the host registered it as the tool of the call's source.
-pub(crate) fn itself() -> Option<crate::programs::Itself> {
+/// The program file of this ob, if it is the tool of the call's source.
+pub(crate) fn itself() -> Option<std::path::PathBuf> {
     let itself = INVOKE_DEADLINE.try_with(|deadline| deadline.itself.borrow().clone());
     itself.ok().flatten()
 }
 
-/// Whether the attempt's run is delivered in memory, with no program to stop.
-pub(crate) fn runs_inside(inside: bool) {
-    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.inside.set(inside));
+/// How the attempt's run is delivered: inside ob, and whether it only reads
+/// then, or by a process and why.
+pub(crate) fn delivered(how: std::result::Result<bool, String>) {
+    #[cfg(feature = "measure")]
+    crate::inside::record(how.as_ref().map(drop).map_err(String::as_str));
+    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.delivery.replace(Some(how)));
+}
+
+/// The members that say in a report whether a run was or would be done inside
+/// ob, and else why not.
+fn delivery_members<T>(
+    inside: std::result::Result<T, &str>,
+) -> impl Iterator<Item = (String, serde_json::Value)> {
+    let (delivery, why) = match inside {
+        Ok(_) => ("memory", None),
+        Err(why) => ("process", Some(("deliveryReason".into(), why.into()))),
+    };
+    std::iter::once(("delivery".into(), delivery.into())).chain(why)
 }
 
 /// A synchronous store operation inside invoke shares the call's clock.
@@ -949,22 +981,25 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
         .unwrap_or(Ok(None))
 }
 
-/// Whether ob still says that the program runs inside itself after `work`, in a
-/// call that said so before.
-#[cfg(all(unix, test))]
-pub(crate) async fn still_inside_after(work: impl Future<Output = ()>) -> bool {
-    let deadline = Rc::new(Deadline::new(None));
-    deadline.inside.set(true);
-    INVOKE_DEADLINE.scope(deadline.clone(), work).await;
-    deadline.inside.get()
-}
-
 #[cfg(test)]
 pub(crate) fn expire_invocation() {
     INVOKE_DEADLINE.with(|deadline| {
         deadline.end.set(Some(Instant::now()));
         deadline.changed.notify_waiters();
     });
+}
+
+/// Does `work` as one call of an OBI that a person's own file holds.
+#[cfg(all(unix, test))]
+pub(crate) async fn in_a_call<T>(work: impl Future<Output = T>) -> T {
+    let deadline = Rc::new(Deadline::new(None));
+    deadline.approval.set(Some(Approval {
+        about: None,
+        from_url: false,
+        yes: false,
+        may_ask: false,
+    }));
+    INVOKE_DEADLINE.scope(deadline, work).await
 }
 
 /// Poll synchronous setup under an expired invocation, without letting the
@@ -1037,10 +1072,10 @@ struct Deadline {
     kind: RefCell<Option<String>>,
     /// The call runs a program instead of sending something.
     runs: Cell<bool>,
-    /// This ob, if the host registered it as the tool of the binding's source.
-    itself: RefCell<Option<crate::programs::Itself>>,
-    /// The program is this ob, and it runs in memory.
-    inside: Cell<bool>,
+    /// The program file of this ob, if it is the tool of the binding's source.
+    itself: RefCell<Option<std::path::PathBuf>>,
+    /// What [`delivered`] was told of the attempt's run, once there is one.
+    delivery: RefCell<Option<std::result::Result<bool, String>>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
     // The outer deadline checks other bindings only if it can offer another call.
     selected: Cell<Option<(Binding, Rc<Registry>)>>,
@@ -1111,9 +1146,12 @@ impl Deadline {
     /// How far ob stopped a program that it had started.
     fn describe_stop(&self, error: &mut Error) {
         if self.runs.get() && self.dispatches.any() {
-            let stopped = match self.inside.get() {
-                true => "The command ran inside this ob, which waited until it had ended",
-                false => {
+            let stopped = match *self.delivery.borrow() {
+                Some(Ok(true)) => "The command ran inside this ob and changes nothing",
+                Some(Ok(false)) => {
+                    "ob stopped the command, which ran inside this ob. Something the command started separately may still run"
+                }
+                _ => {
                     "ob stopped the program and its process group. Something the program started separately may still run"
                 }
             };
@@ -1179,7 +1217,7 @@ impl Deadline {
             kind: RefCell::default(),
             runs: Cell::default(),
             itself: RefCell::default(),
-            inside: Cell::default(),
+            delivery: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
             emitted: Cell::new(false),
@@ -1209,6 +1247,8 @@ impl Deadline {
         });
         #[cfg(not(any(unix, windows)))]
         let signalled = false;
+        // The outer select hears of this stop too. A write that fails is no stop by itself.
+        let signalled = signalled || Run::here().is_stopped();
         if signalled || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO) {
             std::future::pending::<()>().await;
         }
@@ -1504,7 +1544,7 @@ async fn select<'a, 'ctx: 'a>(
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
     let itself = document_place(opts.doc)
-        .and_then(|document| crate::programs::registered(&document, &binding.source()));
+        .and_then(|document| crate::programs::itself(&document, &binding.source()));
     deadline.itself.replace(itself);
     Ok(Call {
         opts,
@@ -1520,8 +1560,6 @@ async fn select<'a, 'ctx: 'a>(
         stored_answer: Cell::new(false),
         choices: Default::default(),
         renewal_places: RefCell::default(),
-        replaced: Default::default(),
-        narrowed: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
         copy_of: Default::default(),
@@ -1559,6 +1597,7 @@ async fn execute(
             .set(Some((call.binding.clone(), registry.clone())));
     }
     loop {
+        call.has_effect(context.as_ref(), &held)?;
         held.carry(context.as_ref());
         let request = call.request(context.clone());
         let invocation = invoker
@@ -1688,7 +1727,7 @@ async fn execute(
                     if let Some(error) = call.refused_choice(&held, ch, &explanation) {
                         return Err(error);
                     }
-                    if let Some((missing, effective)) =
+                    if let Some((missing, effective, others)) =
                         call.stored_challenge(ch, &mut held, control)
                     {
                         let Some(missing) = missing else {
@@ -1696,6 +1735,9 @@ async fn execute(
                             continue;
                         };
                         explanation = call.explain_challenge(&missing, Some(&effective));
+                        if explanation.open_choice.is_empty() {
+                            explanation.open_choice = others;
+                        }
                         context = Some(effective);
                         challenge = Some(missing);
                     }
@@ -1761,10 +1803,14 @@ async fn execute(
 
 /// Why ob does not answer a challenge from what it holds when that changes
 /// the value the caller gave at `place`.
-fn changes(place: &str) -> String {
+fn changes(place: &str, why: &kinds::Explanation) -> String {
+    let label = (why.unoffered_choice.as_ref())
+        .filter(|(member, _)| *member == place)
+        .map(|(_, label)| format!(": {}", text::visible(label)));
     format!(
-        "the context gives a {} the binding does not accept, and ob does not choose another in its place",
-        text::visible(place)
+        "the context gives a {} the binding does not accept, and ob does not choose another in its place{}",
+        text::visible(place),
+        label.unwrap_or_default()
     )
 }
 /// The refusal of --input arguments that hold no JSON value. An empty file or
@@ -2533,10 +2579,6 @@ struct Call<'a> {
     choices: std::cell::OnceCell<store::Choices>,
     /// Credential paths from this call's record, considered together for one renewal.
     renewal_places: RefCell<Vec<String>>,
-    /// ob has said that an answer it gave from what it holds replaced a
-    /// choice the context made.
-    replaced: Cell<bool>,
-    narrowed: Cell<bool>,
     /// How many times ob has asked a person for context in this call.
     asked: Cell<usize>,
     /// ob has looked for context stored for this source's entry under
@@ -2578,6 +2620,9 @@ struct Held {
     /// kind asked ob to set aside, each once, where the kind names one
     /// credential by several members ([prompt::acquire]). Never a value.
     withheld: Vec<String>,
+    /// Whether ob set aside a login that a person chose. The call then takes
+    /// no other one until a person chooses that.
+    withdrawn: bool,
 }
 
 struct SaveContext {
@@ -2649,46 +2694,57 @@ impl Held {
             members: provider.choices(),
             login: provider.login_choice(),
             carried: self.carried.last(),
+            withdrawn: self.withdrawn,
+        }
+    }
+    /// The context of the attempt after `answer`: what the challenge describes
+    /// and no more, unless it says nothing of a login, `login`, as one for a
+    /// server does. That settles none, so the attempt carries what the call
+    /// holds, the choice of a login too. Without it a kind could go on with no
+    /// login, or elect one.
+    fn next(
+        &self,
+        challenge: &ContextChallenge,
+        answer: &prompt::Answer,
+        login: Option<&str>,
+    ) -> Result<Context> {
+        match login.filter(|login| self.keeps && !prompt::described(challenge).contains(*login)) {
+            Some(_) => context::merged(self.values.as_ref(), &answer.value, &answer.open),
+            None => Ok(answer.value.clone()),
         }
     }
     /// What the call holds makes of the challenge unasked
     /// (panel-ob ruling 3): the one complete answer it and the schema make
     /// ([prompt::held]), unless an attempt carried exactly that already,
     /// which would only meet the same challenge again.
-    fn unasked(
-        &self,
-        ch: &ContextChallenge,
-        binding: &Binding,
-        provider: &Provider,
-        explicit: bool,
-    ) -> Unasked {
+    fn unasked(&self, ch: &ContextChallenge, binding: &Binding, provider: &Provider) -> Unasked {
         let held = self.values.as_ref();
         let choices = self.choices(provider);
         let Some(answer) = prompt::held(ch, held, binding.document(), choices) else {
             return Unasked::Lacking;
         };
-        if self.carried(&answer.value) {
+        let next = self.next(ch, &answer, provider.login_choice());
+        if next.is_ok_and(|next| self.carried(&next)) {
             return Unasked::Given;
         }
-        // An answer that gives another value where the caller gave one
-        // changes the caller's choice. ob keeps explicit context and
-        // replaces a stored choice only if the kind can name it.
-        if let Some(held) = &self.values
-            && let Some(place) = changed(
+        // An answer that gives another value where there is one changes what
+        // a person chose or gave, and only a person does that.
+        let place = held.and_then(|held| {
+            changed(
                 held.value().value().view(),
                 answer.value.value().value().view(),
             )
+        });
+        if let Some(place) = place {
+            return Unasked::Changes(place);
+        }
+        // However the kind and ob read the description, no answer that ob makes
+        // takes the call away from what a person chose.
+        let answered = answer.value.value().value();
+        if let Some(chosen) =
+            held.and_then(|held| provider.left_out(held.value().value(), answered))
         {
-            let source = binding.source().data();
-            let carried = held.value().value();
-            let answer_value = answer.value.value().value();
-            if explicit
-                || provider
-                    .replaced(source.as_ref(), carried, answer_value)
-                    .is_none()
-            {
-                return Unasked::Changes(place);
-            }
+            return Unasked::LeavesOut(chosen);
         }
         Unasked::Next(answer)
     }
@@ -2705,12 +2761,14 @@ impl Held {
             .then_some(self.values.as_ref()?)
     }
     /// The call goes on with `effective`: what it holds without the source's
-    /// choice of a login, `login`, which is then no choice of this call.
+    /// choice of a login, `login`, which is then no choice of this call. Nor is
+    /// the one that `effective` makes to have none.
     fn set_aside(&mut self, effective: &Context, login: Option<&str>) {
-        self.values = Some(effective.clone());
+        self.withdrawn = true;
         let place = login.map(|login| format!("/{}", challenge::token(login)));
-        self.source_choice = (self.source_choice.take())
-            .and_then(|choice| context::without(&choice, place.as_slice()).ok());
+        let without = |context: &Context| context::without(context, place.as_slice()).ok();
+        self.values = Some(effective).and_then(without);
+        self.source_choice = self.source_choice.as_ref().and_then(without);
     }
     /// An attempt is about to carry `context`.
     fn carry(&mut self, context: Option<&Context>) {
@@ -2740,9 +2798,15 @@ impl Held {
         }
         Ok(())
     }
-    /// The answer, which the next attempt carries, kept with what the call
-    /// holds.
-    fn answered(&mut self, answer: prompt::Answer) -> Result<Context> {
+    /// What the next attempt carries ([Held::next]), and the answer kept with
+    /// what the call holds.
+    fn answered(
+        &mut self,
+        challenge: &ContextChallenge,
+        answer: prompt::Answer,
+        login: Option<&str>,
+    ) -> Result<Context> {
+        let next = self.next(challenge, &answer, login)?;
         if self.keeps {
             let values = context::merged(self.values.as_ref(), &answer.value, &answer.open)?;
             self.values = Some(values);
@@ -2750,7 +2814,7 @@ impl Held {
         if answer.acquired {
             self.choice = Some(context::merged(self.choice.as_ref(), &answer.value, &[])?);
         }
-        Ok(answer.value)
+        Ok(next)
     }
 }
 /// Offer another call after a failed attempt. Keep supplied context only for the same source.
@@ -2831,6 +2895,7 @@ impl Call<'_> {
             superseded: None,
             renewed: None,
             withheld: Vec::new(),
+            withdrawn: false,
         }
     }
     fn key(&self) -> Result<Option<store::Key>> {
@@ -3076,6 +3141,7 @@ impl Call<'_> {
         inputs: &mut [input::Input],
     ) -> Result<Option<u8>> {
         loop {
+            self.has_effect(context.as_ref(), held)?;
             held.carry(context.as_ref());
             let request = self.request(context.clone());
             let answer = crate::install::answer::Answer::binding(
@@ -3141,7 +3207,8 @@ impl Call<'_> {
                 }
                 return Err(error);
             }
-            if let Some((missing, effective)) = challenge
+            let mut others = vec![];
+            if let Some((missing, effective, usable)) = challenge
                 .as_ref()
                 .and_then(|ch| self.stored_challenge(ch, held, control))
             {
@@ -3149,7 +3216,7 @@ impl Call<'_> {
                 if missing.is_none() {
                     continue;
                 }
-                challenge = missing;
+                (challenge, others) = (missing, usable);
             }
             let mut unchosen = None;
             if let Some(ch) = &challenge
@@ -3162,15 +3229,19 @@ impl Call<'_> {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
                         Unasked::Next(answer) => {
-                            self.say_replaced(ch, held.values.as_ref(), &answer, false);
-                            Some(held.answered(answer)?)
+                            Some(held.answered(ch, answer, self.provider.login_choice())?)
                         }
+                        Unasked::LeavesOut(chosen) => return Err(self.idle(&chosen, held)),
                         Unasked::Changes(place) => {
-                            unchosen = Some(changes(&place));
+                            let why = self.explain_challenge(ch, context.as_ref());
+                            unchosen = Some(changes(&place, &why));
                             None
                         }
                         _ if self.opts.may_ask() => {
-                            let why = self.explain_challenge(ch, context.as_ref());
+                            let mut why = self.explain_challenge(ch, context.as_ref());
+                            if why.open_choice.is_empty() {
+                                why.open_choice.append(&mut others);
+                            }
                             Some(
                                 self.acquire(ch, context.as_ref(), &why, held)
                                     .await
@@ -3218,7 +3289,10 @@ impl Call<'_> {
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
                     err.report.text_details = why.text_details;
-                    err.report.text_details.extend(why.open_choice);
+                    err.report.text_details.extend(match why.open_choice {
+                        open if open.is_empty() => others,
+                        open => open,
+                    });
                     err.report
                         .text_details
                         .extend(self.opts.context_note(why.context_note.as_ref()).cloned());
@@ -3267,13 +3341,15 @@ impl Call<'_> {
             quoted(binding),
             quoted(&self.binding.source_key()),
             planned.map_or_else(String::new, |planned| {
-                let run = serde_json::json!({
+                let mut run = serde_json::json!({
                     "file": planned.file.to_string_lossy(),
                     "words": planned.words,
                     "folder": planned.folder.to_string_lossy(),
                     "environment": planned.environment,
                     "stdin": planned.input,
                 });
+                let inside = planned.in_memory.as_ref().map_err(String::as_str);
+                (run.as_object_mut().expect("an object")).extend(delivery_members(inside));
                 format!(",\"run\":{run}")
             })
         );
@@ -3283,6 +3359,35 @@ impl Call<'_> {
         self.opts.terminal_sent.set(true);
         crate::output::unless_gone(written).map_err(Error::output)?;
         Ok(())
+    }
+
+    /// Stops where the context holds a choice that changes nothing of the call:
+    /// it would else go to a server that nobody chose.
+    fn has_effect(&self, context: Option<&Context>, held: &Held) -> Result<()> {
+        let unused = |it: &Context| {
+            self.provider
+                .unused_choice(&self.binding, it.value().value())
+        };
+        match context.and_then(unused) {
+            Some(chosen) => Err(self.idle(&chosen, held)),
+            None => Ok(()),
+        }
+    }
+    fn idle(&self, chosen: &str, held: &Held) -> Error {
+        let mut error = Error::new(
+            3,
+            "ERR_REFUSED",
+            format!(
+                "{} was not called, because {chosen} was chosen and has no effect on where the call would go. Nothing was sent",
+                text::visible(self.binding.key())
+            ),
+        );
+        error.report.may_have_taken_effect = Some(false);
+        error.hint(match self.one_call() {
+            Some(given) => format!("correct {given}"),
+            None if held.choice.is_some() => self.choice_replaces(),
+            None => self.choice_hint(),
+        })
     }
 
     /// A choice made for this operation stands even where the operation no
@@ -3316,6 +3421,7 @@ impl Call<'_> {
         error.report.challenge = error.frame.data.clone();
         error.report.context_rejected = true;
         error.report.diagnostic = why.diagnostic.clone();
+        error.report.text_details = why.open_choice.clone();
         Some(error)
     }
 
@@ -3358,20 +3464,22 @@ impl Call<'_> {
     }
 
     /// Where the operation does not offer the login stored for the whole
-    /// source: the challenge that remains without that choice, if any, and
-    /// what the call then holds. The choice is no part of either.
+    /// source: the challenge that remains without that choice, if any, what the
+    /// call then holds, and in words which logins it can take instead. The
+    /// choice is no part of the first two.
     fn stored_challenge(
         &self,
         ch: &ContextChallenge,
         held: &mut Held,
         control: &CancellationToken,
-    ) -> Option<(Option<ContextChallenge>, Context)> {
+    ) -> Option<(Option<ContextChallenge>, Context, Vec<String>)> {
         let login = self.provider.login_choice();
         let values = held.by_source_choice(login)?;
         let set_aside = self
             .provider
             .stored_challenge(&self.binding, ch, values, control)?;
-        if let Some((member, label)) = &self.explain_challenge(ch, Some(values)).unoffered_choice {
+        let why = self.explain_challenge(ch, Some(values));
+        if let Some((member, label)) = &why.unoffered_choice {
             self.say_change(format!(
                 "the {member} choice stored for source {} ({}) was not used, because this operation does not offer it",
                 text::visible(&self.binding.source_key()),
@@ -3379,7 +3487,7 @@ impl Call<'_> {
             ));
         }
         held.set_aside(&set_aside.1, login);
-        Some(set_aside)
+        Some((set_aside.0, set_aside.1, why.open_choice))
     }
     fn explain_challenge(
         &self,
@@ -3566,7 +3674,7 @@ impl Call<'_> {
     }
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
         let explicit = self.opts.context.is_some();
-        let answer = held.unasked(ch, &self.binding, self.provider, explicit);
+        let answer = held.unasked(ch, &self.binding, self.provider);
         if matches!(answer, Unasked::Lacking)
             && let Some(place) = held
                 .values
@@ -3588,48 +3696,6 @@ impl Call<'_> {
             return Unasked::Changes(place);
         }
         answer
-    }
-    /// Say once when an answer ob gives without asking replaces a choice
-    /// in `carried`: what a rejected attempt carried, or else what the call
-    /// holds. The kind names the choice.
-    fn say_replaced(
-        &self,
-        challenge: &ContextChallenge,
-        carried: Option<&Context>,
-        answer: &prompt::Answer,
-        after_rejection: bool,
-    ) {
-        let said = if after_rejection {
-            &self.replaced
-        } else {
-            &self.narrowed
-        };
-        let Some(carried) = carried.filter(|_| !said.get()) else {
-            return;
-        };
-        let source = self.binding.source().data();
-        let (was, now) = (carried.value().value(), answer.value.value().value());
-        let words = if after_rejection {
-            self.provider.replaced(source.as_ref(), was, now)
-        } else {
-            self.stored.get().and_then(|_| {
-                self.provider.narrowed(
-                    source.as_ref(),
-                    was,
-                    now,
-                    challenge,
-                    self.stored_choice().map(|ctx| ctx.value().value()),
-                )
-            })
-        };
-        if let Some(words) = words {
-            said.set(true);
-            self.say_change(format!(
-                "ob answered the challenge of {} from the context it holds: {}",
-                text::visible(self.binding.key()),
-                text::visible(&words)
-            ));
-        }
     }
     /// On a live rejection, try one renewal before answering the challenge.
     async fn renew(
@@ -3795,29 +3861,41 @@ impl Call<'_> {
         } else {
             self.unasked(ch, held)
         };
+        // Another login than the chosen one is a person's to take, and one is
+        // here: ob asks for it, whatever it holds. After a refusal by the
+        // service, `protected` has its own question.
+        let login = self.provider.login_choice();
+        let gone = login.filter(|login| {
+            let values = held.values.as_ref();
+            (self.opts.may_ask() && protected.is_none())
+                && values.is_some_and(|it| prompt::not_offered(ch, it, login))
+        });
+        let withdrawn = gone.is_some();
+        if let (Some(login), Some(values)) = (gone, &held.values) {
+            let place = format!("/{}", challenge::token(login));
+            let rest = context::without(values, &[place])?;
+            held.set_aside(&rest, Some(login));
+        }
         let (given, choice) = match unasked {
+            Unasked::Changes(place) if withdrawn && login == Some(&*place) => {
+                (false, Some(changes(&place, explanation)))
+            }
             Unasked::Next(answer) => {
-                let after_rejection = rejection || rejected.is_some();
-                let was = if after_rejection {
-                    context
-                } else {
-                    held.values.as_ref()
-                };
-                self.say_replaced(ch, was, &answer, after_rejection);
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
-                return held.answered(answer);
+                return held.answered(ch, answer, login);
             }
             Unasked::Changes(place) => {
                 if explanation.anonymous_rejected {
                     return Err(missing(rejected, false, None));
                 }
                 let mut err = missing(rejected, true, None);
-                err.details.insert(0, changes(&place));
+                err.details.insert(0, changes(&place, explanation));
                 return Err(err);
             }
+            Unasked::LeavesOut(chosen) => return Err(self.idle(&chosen, held)),
             Unasked::Given => (true, None),
             Unasked::Choose(_) if explanation.anonymous_rejected => (false, None),
-            Unasked::Choose(place) => (false, Some(changes(place))),
+            Unasked::Choose(place) => (false, Some(changes(place, explanation))),
             Unasked::Lacking => (false, None),
         };
         let refused = refused || given || choice.is_some();
@@ -4040,7 +4118,7 @@ impl Call<'_> {
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
             }
         }
-        held.answered(answer)
+        held.answered(ch, answer, login)
     }
     /// An answer the person chose not to store serves this attempt alone,
     /// for a call and --preflight alike: say so, since the next call needs
@@ -4118,6 +4196,7 @@ pub(crate) async fn refresh_preflight(
         superseded: None,
         renewed: None,
         withheld: Vec::new(),
+        withdrawn: false,
     };
     let control = CancellationToken::new();
     loop {
@@ -4150,9 +4229,9 @@ pub(crate) async fn refresh_preflight(
         let refused = login.is_some_and(|login| {
             own.is_some_and(|own| prompt::not_offered(&challenge, own, login))
         });
-        match held.unasked(&challenge, binding, provider, false) {
+        match held.unasked(&challenge, binding, provider) {
             Unasked::Next(answer) if !refused => {
-                context = Some(held.answered(answer).ok()?);
+                context = Some(held.answered(&challenge, answer, login).ok()?);
             }
             _ => {
                 let choice = prompt::choice_only(
@@ -4316,6 +4395,8 @@ enum Unasked {
     /// One answer, which changes the value the caller gave at this member,
     /// by its dotted name, and which the kind cannot describe.
     Changes(String),
+    /// One answer, without what a person chose, in words ([Provider::left_out]).
+    LeavesOut(String),
 }
 /// The first member, by its dotted name, where `answer` gives another
 /// value than `held` does; a member only one of them holds is not compared.

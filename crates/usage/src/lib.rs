@@ -131,6 +131,11 @@ impl<'a> Binding<'a> {
         self.command.said()
     }
 
+    /// Whether the files describe the command of both in the same way.
+    pub fn declared_as(&self, other: &Binding<'_>) -> bool {
+        self.command.chain == other.command.chain
+    }
+
     /// How standard output is read.
     pub fn framing(&self) -> Framing {
         self.reading.framing

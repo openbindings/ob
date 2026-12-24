@@ -12,6 +12,11 @@ publish = false
 name = "ob"
 path = "src/main.rs"
 
+[features]
+# For measuring alone: OB_MEASURE_DELIVERY=process gives every local tool a
+# process, and OB_MEASURE_RECORD names a file that gets a line for each run.
+measure = []
+
 [dependencies]
 clap = {version="4.6.7",features=["string"]}
 clap_complete = "4.6.11"

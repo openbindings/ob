@@ -284,54 +284,6 @@ fn the_destination_words_name_the_base_url_member_ob_accepts() {
     }
 }
 
-/// An answer that elects another security alternative than the context
-/// did is named by its schemes and the context's election (OA31-100 step
-/// 1). The context's names are said only when the description declares
-/// each, in an embedded object, JSON or YAML text; otherwise it is "the
-/// alternative the context elected". The same set, or no election, is no
-/// replacement.
-#[test]
-fn a_replaced_election_names_only_what_the_description_declares() {
-    let parse = |text: &str| JsonValue::parse(text).unwrap();
-    let schemes = r#"{"openapi":"3.1.0","info":{"title":"test","version":"1"},"paths":{},"components":{"securitySchemes":{"key":{},"bearer":{},"basic":{}}}}"#;
-    let embedded = parse(&format!(r#"{{"document":{schemes}}}"#));
-    let text = parse(&json!({ "document": schemes }).to_string());
-    let yaml = parse(
-        r#"{"document":"openapi: 3.1.0\ninfo: {title: test, version: '1'}\npaths: {}\ncomponents:\n  securitySchemes:\n    key: {}\n"}"#,
-    );
-    let answer = parse(r#"{"security":["bearer"],"credentials":{}}"#);
-    let said = |source: &JsonValue, carried: &str, answer: &JsonValue| {
-        reelected(Some(source), &parse(carried), answer, false)
-    };
-    let named = "the security alternative bearer replaces key, which the context elected";
-    let unnamed = "the security alternative bearer replaces the alternative the context elected";
-    let key = r#"{"security":["key"]}"#;
-    assert!(reelected(Some(&embedded), &parse(key), &answer, true).is_none());
-    assert_eq!(said(&embedded, key, &answer).as_deref(), Some(named));
-    assert_eq!(said(&text, key, &answer).as_deref(), Some(named));
-    assert_eq!(said(&yaml, key, &answer).as_deref(), Some(named));
-    assert_eq!(
-        said(&embedded, r#"{"security":["sk-not-a-name"]}"#, &answer).as_deref(),
-        Some(unnamed)
-    );
-    assert_eq!(
-        said(&embedded, r#"{"security":[]}"#, &answer).as_deref(),
-        Some(
-            "the security alternative bearer replaces the anonymous alternative, which the context elected"
-        )
-    );
-    assert_eq!(
-        said(&embedded, key, &parse(r#"{"security":["basic","key"]}"#)).as_deref(),
-        Some("the security alternative basic and key replaces key, which the context elected")
-    );
-    assert_eq!(
-        said(&embedded, key, &parse(r#"{"security":[]}"#)).as_deref(),
-        Some("the anonymous alternative replaces key, which the context elected")
-    );
-    assert_eq!(said(&embedded, r#"{"security":["bearer"]}"#, &answer), None);
-    assert_eq!(said(&embedded, r#"{"credentials":{}}"#, &answer), None);
-}
-
 /// Swagger 2.0 declares its schemes in securityDefinitions, in an embedded
 /// object or text alike, so a source with one may need credentials. A 3.x
 /// member it does not define names no scheme of its own.

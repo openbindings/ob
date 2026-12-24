@@ -2,13 +2,16 @@
 //! command takes an OBI, and the `ob runtime` commands.
 mod bundled;
 pub(super) mod commands;
+mod differences;
 mod exposure;
 mod names;
 pub(crate) mod paths;
 mod registration;
+mod review;
 pub(crate) mod run;
-pub(super) mod runtime;
+pub(crate) mod runtime;
 mod store;
+pub(super) mod update;
 
 use super::folder::Unreadable;
 use crate::{

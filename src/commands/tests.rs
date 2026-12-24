@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 24);
+    assert_eq!(count, 25);
 }
 
 /// What a completion script says of an argument is its row in its page: each
@@ -207,7 +207,7 @@ fn every_frozen_description_is_its_pages() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 28);
+    assert_eq!(count, 29);
 }
 
 #[test]
@@ -756,7 +756,7 @@ fn help_describes_renewal_and_the_choices_an_operation_accepts() {
         "renews it once at the original",
         "Local removal leaves the provider's grant in effect",
         "ob never sends another login's. It asks for them again at a terminal if it can ask for those alone, or returns the challenge.",
-        "refuses it if the operation does not offer it",
+        "A security choice that the operation does not offer, also one for the whole source, is replaced by no other",
         "does not wait on Retry-After",
     ] {
         assert!(openapi.contains(phrase), "{phrase}");
@@ -866,7 +866,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
     assert!(set.contains("counts a removed top-level member once."));
-    assert!(set.contains("is set aside where an operation does not offer it."));
+    assert!(set.contains("is replaced by no other: ob asks, or returns the challenge."));
 
     let compatibility = topic("compatibility").unwrap();
     assert!(!compatibility.contains("detail carries it verbatim"));

@@ -12,20 +12,24 @@ use std::{
 /// Standard output, as every command writes it: what it cannot write is
 /// [`Unwritten`], told apart from any other failure of the run. A line is
 /// written as it ends; [`Write::flush`] writes what is left.
-pub(crate) struct Stdout<'a> {
-    to: Box<dyn Write + 'a>,
+pub(crate) struct Stdout {
+    to: Box<dyn Write>,
     /// Whether it is the process's own, whose failure [`finish`] asks for.
     process: bool,
 }
-pub(crate) fn stdout() -> Stdout<'static> {
-    Stdout {
-        to: Box::new(io::stdout().lock()),
-        process: true,
-    }
+/// The standard output of the run of this thread.
+pub(crate) fn stdout() -> Stdout {
+    Run::here().stdout()
 }
-impl<'a> Stdout<'a> {
+impl Stdout {
+    pub(crate) fn process() -> Self {
+        Self {
+            to: Box::new(io::stdout().lock()),
+            process: true,
+        }
+    }
     /// The standard output a caller gives a run ([`Run::given`]).
-    pub(crate) fn given(to: impl Write + 'a) -> Self {
+    pub(crate) fn given(to: impl Write + 'static) -> Self {
         Self {
             to: Box::new(to),
             process: false,
@@ -38,7 +42,7 @@ impl<'a> Stdout<'a> {
         io::Error::new(cause.kind(), Unwritten { cause, done: None })
     }
 }
-impl Write for Stdout<'_> {
+impl Write for Stdout {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.to.write(bytes).map_err(|cause| self.unwritten(cause))
     }
@@ -82,7 +86,7 @@ pub(crate) fn finish() -> io::Result<()> {
     if UNWRITTEN.load(Ordering::Relaxed) {
         return Ok(());
     }
-    stdout().flush()
+    Stdout::process().flush()
 }
 impl std::error::Error for Unwritten {}
 impl fmt::Display for Unwritten {
@@ -127,17 +131,21 @@ pub(crate) fn written<S: AsRef<str>>(files: &[S]) -> Option<String> {
 /// No write to it fails. There is nowhere left to say so, and the run does
 /// what it does when nobody reads the text (`2>/dev/null`): its exit status
 /// stays its answer.
-pub(crate) struct Stderr<'a>(Box<dyn Write + 'a>);
-pub(crate) fn stderr() -> Stderr<'static> {
-    Stderr(Box::new(io::stderr().lock()))
+pub(crate) struct Stderr(Box<dyn Write>);
+/// The standard error of the run of this thread.
+pub(crate) fn stderr() -> Stderr {
+    Run::here().stderr()
 }
-impl<'a> Stderr<'a> {
+impl Stderr {
+    pub(crate) fn process() -> Self {
+        Self(Box::new(io::stderr().lock()))
+    }
     /// The standard error a caller gives a run ([`Run::given`]).
-    pub(crate) fn given(to: impl Write + 'a) -> Self {
+    pub(crate) fn given(to: impl Write + 'static) -> Self {
         Self(Box::new(to))
     }
 }
-impl Write for Stderr<'_> {
+impl Write for Stderr {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let _ = self.0.write_all(bytes);
         Ok(bytes.len())
@@ -485,12 +493,15 @@ pub(crate) fn constrained_columns() -> Option<usize> {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .or_else(|| terminal_columns(io::stdout()))
+        .or_else(|| {
+            let process = Run::here().is_process();
+            process.then(|| terminal_columns(io::stdout())).flatten()
+        })
 }
 
 /// The width of the terminal that standard error is, or None if it is none.
 pub(crate) fn error_columns() -> Option<usize> {
-    let terminal = io::stderr().is_terminal();
+    let terminal = Run::here().is_process() && io::stderr().is_terminal();
     terminal.then(|| terminal_columns(io::stderr()).unwrap_or(80))
 }
 

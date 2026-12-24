@@ -503,15 +503,70 @@ fn runs_at_the_same_time_do_not_meet() {
     });
 }
 
+/// The whole set, and whether nobody waits for a stopped one. Everything else
+/// gets a process of its own.
 #[test]
-#[should_panic(expected = "can be entered in memory")]
-fn another_command_is_not_entered_in_memory() {
-    let run = Run::given(".".into(), io::empty(), io::sink(), io::sink());
-    enter(vec!["ob".into(), "init".into(), "x.json".into()], run);
-}
-#[test]
-#[should_panic(expected = "can be entered in memory")]
-fn no_other_command_of_the_runtime_is_entered_in_memory() {
-    let run = Run::given(".".into(), io::empty(), io::sink(), io::sink());
-    enter(vec!["ob".into(), "runtime".into(), "list".into()], run);
+fn ob_runs_these_commands_inside_itself_and_no_other() {
+    let inside = |words: &str| {
+        let words: Vec<_> = words.split(' ').map(str::to_owned).collect();
+        let asked = crate::Asked::by(&words).unwrap_or_else(|| panic!("no command: {words:?}"));
+        asked.only_reads().ok()
+    };
+    for words in [
+        "runtime validate-document",
+        "runtime call listApplications",
+        "runtime call listBundledApplications",
+        "runtime call getBundledApplication",
+        "validate -",
+        "validate - -q -F json --operation a --examples",
+    ] {
+        assert_eq!(inside(words), Some(true), "{words}");
+    }
+    for words in [
+        "invoke app:a op",
+        "invoke app:a op --input {} --binding b --yes --no-input --timeout 1s",
+        "invoke app:a op -F json --preflight",
+        "invoke app:a op --frames",
+        "invoke app:a op --input -",
+    ] {
+        assert_eq!(inside(words), Some(false), "{words}");
+    }
+    for words in [
+        "runtime call registerApplication",
+        "runtime call removeApplication",
+        "runtime call restoreBundledApplication",
+        "runtime call other",
+        "runtime list",
+        "runtime show a",
+        "runtime register a a.json",
+        "runtime remove a",
+        "runtime expose a --at a",
+        "runtime unexpose a --at a",
+        "runtime restore documents",
+        "validate a.json",
+        "validate - a.json",
+        "validate - --kinds",
+        "validate - --input {} --operation a",
+        "invoke a.json op",
+        "invoke - op",
+        "invoke https://a.example op",
+        "invoke app:a op --input @a.json",
+        "invoke app:a op --context @a.json",
+        "init a.json",
+        "show app:a",
+        "fmt a.json",
+        "merge a.json b.json",
+        "bundle a.json",
+        "compat a.json b.json",
+        "kind",
+        "source pull a.json s",
+        "context list",
+        "context set a.json s @c.json",
+        "context remove a.json s",
+        "delegate list",
+        "delegate remove a",
+        "delegate add a.json --job pull",
+    ] {
+        assert_eq!(inside(words), None, "{words}");
+    }
 }

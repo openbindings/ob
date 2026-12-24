@@ -12,11 +12,11 @@ use std::{
     pin::Pin,
 };
 /// Whether a person can answer: standard input and standard error are a
-/// terminal.
+/// terminal. A run that a caller in this process gave its own has none.
 pub(crate) fn interactive() -> bool {
     static ANSWER: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| stdin_is_terminal() && io::stderr().is_terminal());
-    *ANSWER
+        std::sync::LazyLock::new(|| io::stderr().is_terminal());
+    stdin_is_terminal() && *ANSWER
 }
 /// Whether standard input is a terminal, asked once, before ob reads it. On
 /// Windows the question waits behind a read of the same pipe that another
@@ -25,7 +25,7 @@ pub(crate) fn interactive() -> bool {
 pub(crate) fn stdin_is_terminal() -> bool {
     static ANSWER: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| io::stdin().is_terminal());
-    *ANSWER
+    Run::here().is_process() && *ANSWER
 }
 
 #[cfg(unix)]
@@ -250,6 +250,15 @@ pub(crate) struct Choices<'a> {
     /// [Provider::login_choice].
     pub login: Option<&'a str>,
     pub carried: Option<&'a Context>,
+    /// Whether a person chose a login that the operation does not offer.
+    pub withdrawn: bool,
+}
+impl Choices<'_> {
+    /// Whether only a person can take the login of an answer that is `rest`
+    /// without it: ob asked with all of that before, or a person chose another.
+    fn asks_for_login(&self, rest: &Context) -> bool {
+        self.withdrawn || within_context(self.carried, rest)
+    }
 }
 /// The one complete answer to a challenge that what ob holds, `held`, and
 /// what the challenge's schema fixes make, none of it asked for: None when
@@ -264,22 +273,19 @@ pub(crate) struct Choices<'a> {
 /// `login`, the choice of a login ([Provider::login_choice]), made by being
 /// the only one offered: the next attempt then carries what ob holds without
 /// a choice, and where `carried`, the last attempt's context, held that
-/// already, there is no answer.
+/// already, there is no answer. Nor is there one where a person chose a login
+/// that is not offered, `withdrawn`: another needs another choice.
 pub(crate) fn held(
     challenge: &ContextChallenge,
     held: Option<&Context>,
     document: &ConformantDocument,
-    Choices {
-        members,
-        login,
-        carried,
-    }: Choices<'_>,
+    choices: Choices<'_>,
 ) -> Option<Answer> {
-    let answer = complete(challenge, held, document, members)?;
-    let Some(rest) = unchosen(&answer, held, login) else {
+    let answer = complete(challenge, held, document, choices.members)?;
+    let Some(rest) = unchosen(&answer, held, choices.login) else {
         return Some(answer);
     };
-    (!within_context(carried, &rest)).then_some(Answer {
+    (!choices.asks_for_login(&rest)).then_some(Answer {
         value: rest,
         ..answer
     })
@@ -529,7 +535,8 @@ fn empty(shown: &str, again: &mut bool) -> Result<()> {
 /// `members`: those a person chooses where the challenge offers
 /// several alternatives, whatever ob holds for one of them ([held]).
 /// `login`: the one of them a person chooses even where it offers one, once
-/// `carried`, the last attempt's context, held all else ([held]).
+/// `carried`, the last attempt's context, held all else, or where the one
+/// chosen before is `withdrawn` ([held]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
@@ -537,16 +544,12 @@ pub(crate) async fn acquire(
     held: Option<&Context>,
     aliases: bool,
     withheld: &[String],
-    Choices {
-        members: choices,
-        login,
-        carried,
-    }: Choices<'_>,
+    choices: Choices<'_>,
 ) -> Result<Answer> {
     let schema = challenge.schema();
-    if let Some(login) = login
-        && let Some(mut answer) = complete(challenge, held, document, choices)
-        && unchosen(&answer, held, Some(login)).is_some_and(|rest| within_context(carried, &rest))
+    if let Some(login) = choices.login
+        && let Some(mut answer) = complete(challenge, held, document, choices.members)
+        && unchosen(&answer, held, Some(login)).is_some_and(|rest| choices.asks_for_login(&rest))
     {
         let shown = match schema.value().get("title").and_then(JsonRef::as_str) {
             Some(title) => title.into_owned(),
@@ -564,7 +567,7 @@ pub(crate) async fn acquire(
         (answer.acquired, answer.chose_login) = (true, true);
         return Ok(answer);
     }
-    let open = open_choices(schema.value().view(), choices);
+    let open = open_choices(schema.value().view(), choices.members);
     let walk = Walk::new(&schema, held, document, from)
         .asking(&open)
         .with_aliases(aliases)
@@ -574,7 +577,8 @@ pub(crate) async fn acquire(
         value: context::parse(asked.text.as_bytes())?,
         open: asked.open,
         acquired: asked.acquired,
-        chose_login: false,
+        // What a person gives for another login than the chosen one chooses it.
+        chose_login: choices.withdrawn,
         acquired_renewals: asked.acquired_renewals,
     })
 }
@@ -590,7 +594,8 @@ pub(crate) struct Answer {
     /// Whether a person gave any of it, by typing it, choosing it from a
     /// menu or signing in for it, so there is something new to store.
     pub acquired: bool,
-    /// Whether a person chose the only login the challenge offers.
+    /// Whether a person chose the only login the challenge offers, by saying so
+    /// or by giving its credential where another one was chosen before.
     pub chose_login: bool,
     pub(super) acquired_renewals: store::AcquiredRenewals,
 }
