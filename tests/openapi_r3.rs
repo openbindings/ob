@@ -2499,10 +2499,15 @@ fn prune_keeps_the_binding_of_an_operation_the_pull_could_not_read() {
                 after["bindings"] = json!({});
                 assert_eq!(written(&work, "doc.obi"), after, "{id} {status}");
                 // Nothing in the description is wrong.
+                let said = notes(&prune);
                 assert!(
-                    !notes(&prune).contains("hint: correct the OpenAPI description"),
-                    "{}",
-                    notes(&prune)
+                    said.contains(&format!("api: {status} operations/{id} under ")),
+                    "{said}"
+                );
+                assert!(
+                    !said.contains("orrect the description")
+                        && !said.contains("orrect the OpenAPI description"),
+                    "{said}"
                 );
             }
         }

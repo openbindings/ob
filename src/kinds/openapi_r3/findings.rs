@@ -318,7 +318,17 @@ pub(super) fn explain(
                     .as_deref()
                     .and_then(|message| message.rsplit_once(". Correct the description at "))
                 {
-                    explained.omission_group = Some(format!("{cause}."));
+                    let cause = format!("{cause}.");
+                    // There is nothing to correct in a declaration that is right. A form
+                    // body that admits no object was read, but no call can send it.
+                    if !explained.omission_at_fault
+                        && loss.reason_code().as_str().as_deref()
+                            != Some("openbindings.openapi.form-body-non-object")
+                    {
+                        explained.hints.clear();
+                        explained.omission_cause = Some(cause.clone());
+                    }
+                    explained.omission_group = Some(cause);
                 }
             }
             _ => {}
