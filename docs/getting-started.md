@@ -488,15 +488,38 @@ using binding whoAmI.api
 {"name":"Sam"}
 ```
 
+### Put a new version in place
+
+To see this, open `tasks.obi.json` and add the line `"version": "2",` directly
+after the line with `"name"`. The registered copy stays as it is until you
+update it:
+
+```console
+$ ob runtime update tasks
+app:tasks would change:
+  it calls itself "Tasks" 2, and not "Tasks"
+  the sign-in for the source "api" stays as it is
+Update app:tasks? [y/N] y
+updated tasks to what /home/sam/ob-practice/tasks.obi.json had
+app:tasks
+```
+
+`ob` first says what the new version would change: for example a command that
+now does something else, an address it did not use before, or a key that you
+have to give again. The name and the commands stay, and so does the key unless
+the review says otherwise. `ob` keeps no earlier version, so keep your own file.
+A script gets the same review with exit status 3, and a digest that `--accept`
+takes to make that one change.
+
 ### See, change and remove it
 
 ```console
 $ ob runtime show tasks
 name           tasks
-calls itself   "Tasks"
+calls itself   "Tasks" 2
 origin         /home/sam/ob-practice/tasks.obi.json
-digest         sha256:0d76674ca426dac516c47674e1d187368b5619dc69f5d18c569a20931f76777d
-registered     2026-12-24T04:24:52Z
+digest         sha256:bf43306ffa38d5097a94115f30951f8010e71287713715d4920452101d6f405a
+registered     2026-12-24T07:19:16Z
 id             3f025f04a5c21b894db24ae90d0c7793
 command        ob tasks (every operation)
 command        ob task ("getTask")
@@ -509,9 +532,6 @@ removed application tasks and the context stored for it
 `unexpose` takes one path away and leaves the rest. `remove` takes the
 application, its commands and what is stored for it, and leaves your file and the
 service as they are.
-
-There is no command yet that replaces the document of a registered application.
-Remove it and register the new one, then expose it and store its key again.
 
 ### Bring back an application that comes with ob
 

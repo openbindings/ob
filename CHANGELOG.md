@@ -21,7 +21,10 @@ and is not kept.
   command reads one. It has no command until `ob runtime expose` puts its
   operations below a path, or one operation at the path itself, with an option
   for each member of its input. What is stored for an application belongs to that
-  registration and goes with it. `ob runtime restore` brings back an
+  registration and goes with it. `ob runtime update` reads the document again,
+  says what the new version changes and saves it after a yes. The name and the
+  commands stay, and so do stored keys unless `ob` says otherwise.
+  `ob runtime restore` brings back an
   application that comes inside `ob`, without a network. There is one, as an
   example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
   operations that register, list, remove and restore applications and check a
