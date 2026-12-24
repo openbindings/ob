@@ -183,7 +183,9 @@ impl SignIn {
 
     /// Whether calls can use what goes on.
     fn is_of_use(&self, is: &Reach) -> bool {
+        let known = |stored: &Stored| stored.held.is_some() || self.fate != Fate::Checked;
         self.fate.goes_on()
+            && self.stored.as_ref().is_none_or(known)
             && match self.credentials.is_empty() {
                 true => {
                     (self.fate == Fate::Same)
@@ -568,7 +570,7 @@ mod tests {
     use super::*;
     use crate::{
         kinds::{Address, Given, Sent, Server},
-        service::carry::Why,
+        service::carry::{self, Why},
     };
     use serde_json::{Value, json};
 
@@ -1086,6 +1088,30 @@ mod tests {
         assert_eq!(found.sign_ins[0].resent[0].is, "other header");
         assert!((found.changed.iter()).all(|changed| changed.is.signs_in.is_some()));
         assert!(!found.passages["api"].touches(found.sign_ins[0].stored.as_ref()));
+        // The version before did not have the source at all.
+        let mut before = first();
+        before["sources"].as_object_mut().unwrap().remove("api");
+        before["bindings"] = json!({});
+        let found = review(&version(&before), &later, stored);
+        assert_eq!(found.sign_ins[0].fate, Fate::Again);
+        assert!(!found.passages.contains_key("api"));
+    }
+
+    /// Where the kind cannot tell all that is stored, none of it goes on.
+    #[test]
+    fn what_a_kind_does_not_know_stays_behind() {
+        let mut new = first();
+        new["sources"]["api"]["data"]["v"] = 2.into();
+        let unknown = Stored::default();
+        let review = review(&version(&first()), &version(&new), |source| {
+            Some((source.key() == "api").then(|| unknown.clone()))
+        });
+        let sign_in = &review.sign_ins[0];
+        assert_eq!(sign_in.fate, Fate::Checked);
+        assert_eq!(review.passages["api"].keep(&unknown), None);
+        let left = carry::left(sign_in.fate, Some(&unknown), &sign_in.credentials);
+        assert_eq!(left, [(None, "ob cannot tell what it is".to_owned())]);
+        assert!((review.changed.iter()).all(|changed| changed.is.signs_in.is_none()));
     }
 
     #[test]

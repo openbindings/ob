@@ -228,7 +228,7 @@ def exercise(binary, stack, scenario):
                                       "tokenUrl": issuer + "/token", "scopes": {}}}}}}}
     def source(*flags):
         Path("service.json").write_text(json.dumps(spec))
-        ob("source", "add", doc, "api", "--from", "service.json", *flags)
+        return ob("source", "add", doc, "api", "--from", "service.json", *flags)[1]
 
     ob("init", doc)
     source("--pull")
@@ -590,6 +590,16 @@ def exercise(binary, stack, scenario):
     assert not list((config / "contexts").glob("?" * 64))
     Path("moved.obi.json").rename(doc)
 
+    sign_in()
+    # Another version of the same service keeps the token and not its renewal.
+    spec["info"]["version"] = "2"
+    told = source("--replace", "--keep-context")
+    assert "the renewal token stored for source api is not kept" in told, told
+    listed(False)
+    assert all(s not in record() for s in renewals)
+    ob(*invoke, "--no-input")
+    state.saw("Bearer access-one")
+    ob("context", "remove", doc, "api")
     sign_in()
     flow = spec["components"]["securitySchemes"]["login"]["flows"]["authorizationCode"]
     flow["tokenUrl"] = issuer + "/other"
