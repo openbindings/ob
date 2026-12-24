@@ -3,8 +3,9 @@
 gate     refuses a commit that is not ready to be released
 collect  gathers the archives of every target into one directory
 sign     signs that directory's SHA256SUMS with a key from the environment
-verify   checks the signature and every file against the expected version
-notes    prints the changelog entry of a version
+verify   checks the signature and every file against the expected version and commit
+notes    prints the changelog entry of a version and the systems it leaves out
+draft    checks GitHub's list of releases before and after the draft is made
 
 .github/workflows/release-archives.yml runs these, and tools/rehearse_signing.py
 runs collect, sign and verify with throwaway keys. The tool opens no network
@@ -149,9 +150,9 @@ def sign(dist, variable, namespace):
     signature.write_bytes(result.stdout)
 
 
-def verify(dist, version, signers, fingerprint, identity, namespace):
-    """Refuse unless dist holds exactly the files of version, each listed in
-    a SHA256SUMS that the pinned key signed."""
+def verify(dist, version, commit, signers, fingerprint, identity, namespace):
+    """Refuse unless dist holds exactly the files of version, built from
+    commit, each listed in a SHA256SUMS that the pinned key signed."""
     names = set(d.read_sums(dist / SUMS))
     provenance = provenance_name(version)
     archives = {d.archive_name(version, target): target for target in d.TARGETS}
@@ -175,7 +176,42 @@ def verify(dist, version, signers, fingerprint, identity, namespace):
     recorded = {entry['archive']['name']: entry['archive']['sha256'] for entry in record['targets'].values()}
     if record['version'] != version or recorded != {n: d.sha256(dist / n) for n in names - {provenance}}:
         raise d.Failure(f'{provenance} does not describe these archives')
+    if record['source']['commit'] != commit:
+        raise d.Failure(f'{provenance} names commit {record["source"]["commit"]}, not {commit}')
     return sorted(names)
+
+
+def notes(source, version, dist):
+    """The changelog entry, and the targets dist has no archive for."""
+    names = d.read_sums(dist / SUMS)
+    missing = [target for target in sorted(d.TARGETS) if d.archive_name(version, target) not in names]
+    text = changelog_entry(source, version)
+    if missing:
+        text += '\nThis release has no archive for ' + ', '.join(f'`{target}`' for target in missing) + '.\n'
+    return text
+
+
+def draft(releases, version, dist):
+    """Check the pages of GitHub's release list. Without dist, refuse if a
+    release of version exists, a draft that an earlier run left behind
+    included. With dist, refuse unless the one release is a draft that holds
+    exactly the files of dist."""
+    tag = f'v{version}'
+    found = [release for page in json.loads(releases.read_text(encoding='utf-8')) for release in page
+             if release['tag_name'] == tag]
+    if dist is None:
+        if found:
+            kind = 'draft' if found[0]['draft'] else 'published release'
+            raise d.Failure(f'a {kind} for {tag} exists already. Delete a draft by hand, then start again')
+        return f'no release for {tag} exists'
+    if len(found) != 1 or not found[0]['draft']:
+        raise d.Failure(f'expected one draft for {tag}, found {len(found)} releases')
+    uploaded = {asset['name']: asset['digest'] for asset in found[0]['assets'] if asset['state'] == 'uploaded'}
+    expected = {path.name: f'sha256:{d.sha256(path)}' for path in dist.iterdir()}
+    wrong = sorted(name for name in uploaded.keys() | expected.keys() if uploaded.get(name) != expected.get(name))
+    if wrong:
+        raise d.Failure(f'the draft for {tag} is incomplete or differs in {", ".join(wrong)}. Delete it by hand')
+    return f'the draft for {tag} holds all {len(expected)} files'
 
 
 def main():
@@ -193,9 +229,10 @@ def main():
     command('gate', source, ('--version', {}), ('--ref', {}), ('--branch', {}))
     command('collect', ('--from', path | {'dest': 'incoming'}), ('--version', {}), ('--commit', {}), ('--out', path))
     command('sign', ('--dist', path), ('--key-variable', {}), namespace)
-    command('verify', ('--dist', path), ('--version', {}), ('--signers', path), ('--fingerprint', {}),
+    command('verify', ('--dist', path), ('--version', {}), ('--commit', {}), ('--signers', path), ('--fingerprint', {}),
             ('--identity', {'default': IDENTITY, 'required': False}), namespace)
-    command('notes', source, ('--version', {}))
+    command('notes', source, ('--version', {}), ('--dist', path))
+    command('draft', ('--releases', path), ('--version', {}), ('--dist', path | {'required': False}))
     args = parser.parse_args()
     try:
         if args.command == 'gate':
@@ -206,10 +243,13 @@ def main():
             sign(args.dist, args.key_variable, args.namespace)
             print(f'signed {args.dist / SUMS}')
         elif args.command == 'verify':
-            names = verify(args.dist, args.version, args.signers, args.fingerprint, args.identity, args.namespace)
+            names = verify(args.dist, args.version, args.commit, args.signers, args.fingerprint, args.identity,
+                           args.namespace)
             print('verified ' + ', '.join(names))
+        elif args.command == 'notes':
+            print(notes(args.source, args.version, args.dist), end='')
         else:
-            print(changelog_entry(args.source, args.version), end='')
+            print(draft(args.releases, args.version, args.dist))
     except (d.Failure, OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         print(f'refused: {error}', file=sys.stderr)
         return 1

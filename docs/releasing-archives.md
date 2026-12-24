@@ -11,16 +11,21 @@ A maintainer starts it by hand from an existing annotated tag, `vX.Y.Z`.
 
 | Job | Work |
 | --- | --- |
-| gate | Refuses unless the typed version, `Cargo.toml` and the tag agree, the tagged commit is on `release/0.2`, the changelog entry is dated, the hold is lifted and CI passed on that commit |
+| gate | Refuses unless the typed version, `Cargo.toml` and the tag agree, the tagged commit is on `release/0.2`, the changelog entry is dated, the hold is lifted and CI passed for its push to that branch |
 | build | Builds each of the six targets on its own runner and tests the archive with [`tools/distribution.py`](distribution.md) |
 | assemble | Checks the archives against each other and writes one provenance file and one `SHA256SUMS` |
 | sign | Waits for a reviewer, signs `SHA256SUMS`, checks the result and has GitHub attest the build |
-| draft | Checks the files again and makes a draft release |
+| draft | Checks the files and the tag again, makes a draft release and compares its files |
 
-The release page stays a draft until a maintainer publishes it. The two
-optional targets are left out if they fail. The rehearsals against an earlier
-0.2 build, `ob` 0.1.0 and Homebrew run in the Distribution check on the pull
-request that sets the version, and that check has to pass first.
+The release page stays a draft until a maintainer publishes it. **Publish it
+only after a run in which every required job finished green.** A failed upload
+leaves an incomplete draft behind, and the next run refuses to make another
+until a maintainer has deleted it. The two optional targets are left out if
+they fail, and the release text names them.
+
+The rehearsals against an earlier 0.2 build, `ob` 0.1.0 and Homebrew run in the
+Distribution check on the pull request that sets the version, and that check
+has to pass first.
 
 ## Files
 
@@ -61,10 +66,10 @@ the draft release. Those run on GitHub only.
 
 ## Switching it on
 
-Do this only with explicit authorization for one release. Tests in
-`tools/test_release.py` fail if any switch is on while the hold stands. GitHub
-runs the workflow file of the tag, so the changes have to land before the tag
-is made.
+Do this only with explicit authorization for one release. Make all the file
+changes together: tests in `tools/test_release.py` fail while only some of the
+switches are on or `release-signers` is missing. GitHub runs the workflow file
+of the tag, so the changes have to land before the tag is made.
 
 In `release-archives.yml`:
 

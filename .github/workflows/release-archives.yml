@@ -58,14 +58,15 @@ jobs:
         run: |
           git fetch --force origin "+$REF:$REF"
           python -B tools/release.py gate --version "$VERSION" --ref "$REF" --branch origin/release/0.2
-      - name: Require a passing CI run on this commit
+      - name: Require a passing CI run of this commit on the branch
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
         run: |
-          runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&status=success" --jq .total_count)
-          if [ "$runs" -lt 1 ]; then echo "CI has not passed on $COMMIT" >&2; exit 1; fi
+          query="head_sha=$COMMIT&branch=release/0.2&event=push&status=success"
+          runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?$query" --jq .total_count)
+          if [ "$runs" -lt 1 ]; then echo "CI has not passed on release/0.2 at $COMMIT" >&2; exit 1; fi
 
   build:
     name: build ${{ matrix.target }}
@@ -201,8 +202,9 @@ jobs:
       - name: Verify the signed files
         env:
           VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
         run: |
-          python -B tools/release.py verify --dist "$RUNNER_TEMP/dist" --version "$VERSION" \
+          python -B tools/release.py verify --dist "$RUNNER_TEMP/dist" --version "$VERSION" --commit "$COMMIT" \
             --signers release-signers --fingerprint "$SIGNER_FINGERPRINT"
       # GitHub signs a statement that this workflow built each listed file.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -233,16 +235,31 @@ jobs:
         with:
           name: release-signed
           path: ${{ runner.temp }}/dist
-      - name: Verify the files again and draft the release
+      - name: Verify the files and the tag again
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          python -B tools/release.py verify --dist "$RUNNER_TEMP/dist" --version "$VERSION" --commit "$COMMIT" \
+            --signers release-signers --fingerprint "$SIGNER_FINGERPRINT"
+          git fetch --force --depth 1 origin "+refs/tags/v$VERSION:refs/tags/v$VERSION"
+          tagged=$(git rev-parse "refs/tags/v$VERSION^{commit}")
+          if [ "$tagged" != "$COMMIT" ]; then echo "v$VERSION now names $tagged" >&2; exit 1; fi
+      # An upload that fails leaves its draft behind. The first check refuses
+      # such a leftover, and the second compares the new draft with the files.
+      - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
         run: |
-          python -B tools/release.py verify --dist "$RUNNER_TEMP/dist" --version "$VERSION" \
-            --signers release-signers --fingerprint "$SIGNER_FINGERPRINT"
-          python -B tools/release.py notes --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          releases="$RUNNER_TEMP/releases.json"
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$releases"
+          python -B tools/release.py draft --releases "$releases" --version "$VERSION"
+          python -B tools/release.py notes --version "$VERSION" --dist "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/notes.md"
           prerelease=()
           case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
           gh release create "v$VERSION" "$RUNNER_TEMP"/dist/* --draft --verify-tag "${prerelease[@]}" \
             --title "ob $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$releases"
+          python -B tools/release.py draft --releases "$releases" --version "$VERSION" --dist "$RUNNER_TEMP/dist"

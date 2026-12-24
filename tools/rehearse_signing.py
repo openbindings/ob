@@ -19,7 +19,7 @@ import distribution as d
 import release as r
 
 VERSION, OLDER, NEWER = '9.9.9-rehearsal.2', '9.9.9-rehearsal.1', '9.9.9-rehearsal.3'
-COMMIT = '0123456789abcdef0123456789abcdef01234567'
+COMMIT, OTHER = '0123456789abcdef0123456789abcdef01234567', 'f' * 40
 IDENTITY, NAMESPACE = 'rehearsal@ob.invalid', 'ob-rehearsal-archive'
 VARIABLE = 'OB_REHEARSAL_SIGNING_KEY'
 TOOL = Path(r.__file__).resolve()
@@ -69,17 +69,17 @@ class Rehearsal:
         return subprocess.run([sys.executable, '-B', str(TOOL), *map(str, args)], env=env, capture_output=True,
                               text=True, timeout=120)
 
-    def collect(self, incoming, version=VERSION):
+    def collect(self, incoming, version=VERSION, commit=COMMIT):
         out = self.work / f'dist-{incoming.name}'
-        return out, self.tool('collect', '--from', incoming, '--version', version, '--commit', COMMIT, '--out', out)
+        return out, self.tool('collect', '--from', incoming, '--version', version, '--commit', commit, '--out', out)
 
     def sign(self, dist, key, namespace=NAMESPACE):
         (dist / r.SIGNATURE).unlink(missing_ok=True)
         return self.tool('sign', '--dist', dist, '--key-variable', VARIABLE, '--namespace', namespace, key=key)
 
     def verify(self, dist, version=VERSION, signers=None):
-        return self.tool('verify', '--dist', dist, '--version', version, '--signers', signers or self.signers,
-                         '--fingerprint', self.fingerprint, '--identity', IDENTITY, '--namespace', NAMESPACE)
+        return self.tool('verify', '--dist', dist, '--version', version, '--commit', COMMIT,
+                         '--signers', signers or self.signers, '--fingerprint', self.fingerprint, '--identity', IDENTITY, '--namespace', NAMESPACE)
 
     def record(self, name, result, refusal=None):
         """The case holds if the tool accepted, or refused with the text refusal."""
@@ -142,6 +142,10 @@ class Rehearsal:
         self.record('an older signed release under new file names', self.verify(dist),
                     f'SHA256SUMS lists no ob-{VERSION}')
 
+        dist, _ = self.collect(stages(self.work / 'other-commit', VERSION, commit=OTHER), commit=OTHER)
+        self.sign(dist, self.key)
+        self.record('a signed release of another commit', self.verify(dist), f'names commit {OTHER}')
+
         dist = self.copy(good, 'no-key')
         self.record('no signing key', self.sign(dist, None), 'holds no signing key')
         self.record('a damaged signing key', self.sign(dist, self.key.replace('OPENSSH', 'BROKEN')), 'did not sign')
@@ -155,7 +159,7 @@ class Rehearsal:
         self.sign(dist, self.key)
         self.record('and verifies', self.verify(dist))
         incoming = stages(self.work / 'mixed', VERSION, targets=[t for t in d.TARGETS if t != REQUIRED])
-        stages(incoming, VERSION, commit='f' * 40, targets=[REQUIRED])
+        stages(incoming, VERSION, commit=OTHER, targets=[REQUIRED])
         self.record('one archive built from another commit', self.collect(incoming)[1], 'records commit')
         self.record('archives of another version', self.collect(stages(self.work / 'old', OLDER))[1], 'not the files of')
         return all(self.results)

@@ -13,10 +13,10 @@ key and has no permission to write a release.
 switching it on takes. The distribution check workflow stages, installs and
 rolls back archives on each runner and keeps every file there.
 
-The Go release workflow is gone from this branch. Commits on `main` still
-contain it, and its file asks to start on any `v*` tag. GitHub lists it as
-deleted, and nobody has shown that this stops it. Do not push a `v*` tag that
-names such a commit. Existing release tags and assets remain unchanged.
+The Go release workflow is gone from this branch. Commits of this branch before
+`9d38e71` and the tag `v0.1.0` still contain it, and its file asks to start on
+any `v*` tag. GitHub lists it as deleted, and nobody has shown that this stops
+it. Do not push a `v*` tag that names such a commit. Existing release tags and assets remain unchanged.
 
 ## Before the first Rust release
 
