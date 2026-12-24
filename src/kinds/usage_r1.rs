@@ -2,8 +2,8 @@
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
 use super::{
-    BindingCheck, BindingProblem, CallEnd, Destination, Explanation, Held, Provider, Registry,
-    Uncallable, Unchecked,
+    BindingCheck, BindingProblem, CallData, CallEnd, Destination, Explanation, Held, Provider,
+    Recalled, Registry, Uncallable, Unchecked,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
 use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Refusal};
@@ -60,7 +60,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     });
     let (check, used) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
-    let reach = usage.clone();
+    let (reach, recall) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_invoker(usage, 0)
@@ -87,6 +87,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             ..super::Reach::default()
         }))
         .with_held(held)
+        .with_recall(Rc::new(move |was, is| recall.recalled(was, is)))
         .with_explanation(Rc::new(move |end, _| match end {
             CallEnd::Invocation { control, .. } => {
                 let diagnostic = control.diagnostic();
@@ -109,14 +110,21 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
 /// What a stored context chooses for the tool, and no value of a variable.
 fn held(context: JsonRef<'_>) -> Option<Held> {
     let mut held = Held::default();
-    for (member, what) in [("program", "program file"), ("folder", "folder")] {
-        if let Some(path) = context.get(member) {
-            let path = crate::text::excerpt(&path.as_str()?);
-            (held.chosen).push(format!("the {what} {path} that you chose"));
-        }
-    }
-    if context.get("environment").is_some() {
-        held.chosen.push("the environment that you chose".into());
+    for member in context.members()? {
+        let name = member.name.as_str()?;
+        let what = match &*name {
+            "program" => "program file",
+            "folder" => "folder",
+            "environment" => {
+                held.choices.push("/environment".into());
+                held.chosen.push("the environment that you chose".into());
+                continue;
+            }
+            _ => return None,
+        };
+        let path = crate::text::excerpt(&member.value.as_str()?);
+        held.choices.push(format!("/{name}"));
+        (held.chosen).push(format!("the {what} {path} that you chose"));
     }
     Some(held)
 }
@@ -225,10 +233,10 @@ impl<P: Programs> Usage<P> {
     fn reach(
         &self,
         source: Option<JsonRef<'_>>,
-        bindings: &[JsonRef<'_>],
+        bindings: Option<&[JsonRef<'_>]>,
     ) -> Option<BTreeSet<Destination>> {
         let cli = self.cli(source).ok()?;
-        let mut runs = bindings.iter().filter_map(|binding| {
+        let mut runs = bindings.into_iter().flatten().filter_map(|binding| {
             let binding = ob_usage::Binding::new(&cli, Some(*binding)).ok()?;
             binding.surroundings(None).ok()
         });
@@ -237,6 +245,33 @@ impl<P: Programs> Usage<P> {
             file: runs.next().and_then(place),
             name: cli.bin.clone(),
         }]))
+    }
+
+    /// Which command a binding runs, before and after a change.
+    fn recalled(&self, was: CallData<'_>, is: CallData<'_>) -> Recalled {
+        let (Ok(old), Ok(new)) = (self.cli(was.0), self.cli(is.0)) else {
+            return Recalled::Untold;
+        };
+        let (Ok(before), Ok(now)) = (
+            ob_usage::Binding::new(&old, was.1),
+            ob_usage::Binding::new(&new, is.1),
+        ) else {
+            return Recalled::Untold;
+        };
+        let (runs, ran) = (now.command(), before.command());
+        if runs != ran {
+            let (runs, ran) = (crate::text::excerpt(runs), crate::text::excerpt(ran));
+            return Recalled::Other(format!("now runs {runs}, and not {ran}"));
+        }
+        let same_data = match (was.1, is.1) {
+            (Some(was), Some(is)) => was.to_owned().semantic_eq(&is.to_owned()) == Some(true),
+            (was, is) => was.is_none() && is.is_none(),
+        };
+        if same_data && now.declared_as(&before) {
+            return Recalled::Same;
+        }
+        let runs = crate::text::excerpt(runs);
+        Recalled::Other(format!("still runs {runs}, and can pass it something else"))
     }
 
     /// What a call with these input values would run.

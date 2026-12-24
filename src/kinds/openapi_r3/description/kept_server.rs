@@ -1,4 +1,4 @@
-//! Check whether a source replacement removed a stored server choice.
+//! Check whether a source replacement removed a stored choice of a server or login.
 use super::{OpenApi, Value, default_server_url, embedded};
 use crate::text;
 use openbindings::JsonRef;
@@ -16,7 +16,7 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
     });
     Box::new(move |context, targets| {
         let mut warnings = Vec::new();
-        if context.get("server").is_none() && context.get("credentials").is_none() {
+        if context.get("server").is_none() && context.get("security").is_none() {
             return warnings;
         }
         let Some(after) = after.as_ref() else {
@@ -25,64 +25,8 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
         if let Some(note) = removed_server(context, targets, before.as_ref(), after) {
             warnings.push(note);
         }
-        let kept = context.get("server").and_then(kept_url);
-        for member in context
-            .get("credentials")
-            .and_then(JsonRef::members)
-            .into_iter()
-            .flatten()
-        {
-            let Some(origin) = member.name.as_str() else {
-                continue;
-            };
-            // OA31-129 compares the exact canonical origin. Other member
-            // names cannot establish a destination and may contain userinfo.
-            if !url::Url::parse(&origin).is_ok_and(|u| {
-                matches!(u.scheme(), "http" | "https")
-                    && u.origin().ascii_serialization() == *origin
-            }) {
-                continue;
-            }
-            let kept_matches = |servers: &Servers| {
-                kept.as_ref().is_some_and(|url| {
-                    matches_origin(url, None, servers.1.as_ref(), &origin) == Some(true)
-                })
-            };
-            if kept_matches(after) {
-                continue;
-            }
-            let offers = |(description, base): &Servers| {
-                server_offers(
-                    description,
-                    targets,
-                    |url, vars| matches_origin(url, vars, base.as_ref(), &origin),
-                    |url, vars| {
-                        let expanded = default_server_url(url.to_owned(), vars);
-                        reqwest::Url::options()
-                            .base_url(base.as_ref())
-                            .parse(&expanded)
-                            .ok()
-                            .map(|url| url.origin())
-                            .filter(url::Origin::is_tuple)
-                            .map(|origin| origin.ascii_serialization())
-                            .unwrap_or_default()
-                    },
-                )
-            };
-            if let Some(Offer::Others(mut choices)) = offers(after)
-                && !choices.is_empty()
-                && (before.as_ref().is_some_and(kept_matches)
-                    || matches!(before.as_ref().and_then(offers), Some(Offer::Matches)))
-            {
-                choices.remove("");
-                let offered = if choices.is_empty() {
-                    "no matching origin".to_owned()
-                } else {
-                    choices.into_iter().collect::<Vec<_>>().join(" or ")
-                };
-                let member = super::super::explanation::pointer_key(&origin);
-                warnings.push(format!("the kept credentials name the origin {origin}, but the new description offers {offered}. Review /credentials/{member}"));
-            }
+        if let Some(note) = removed_login(context, targets, before.as_ref(), after) {
+            warnings.push(note);
         }
         warnings
     })
@@ -113,6 +57,79 @@ pub(super) fn kept_url(server: JsonRef<'_>) -> Option<String> {
     }
     expanded.push_str(rest);
     Some(expanded)
+}
+
+/// A chosen login that no operation takes any more. ob asks again for one then,
+/// and never uses another in its place.
+fn removed_login(
+    context: JsonRef<'_>,
+    targets: Option<&[JsonRef<'_>]>,
+    before: Option<&Servers>,
+    after: &Servers,
+) -> Option<String> {
+    let names = context.get("security")?.elements()?;
+    let names: Option<BTreeSet<_>> = names.map(|it| Some(it.as_str()?.into_owned())).collect();
+    let chosen = names?;
+    if !logins(&before?.0, targets)?.contains(&chosen) {
+        return None;
+    }
+    let offered = logins(&after.0, targets)?;
+    if offered.contains(&chosen) {
+        return None;
+    }
+    let login = |names: &BTreeSet<String>| match names.is_empty() {
+        true => "no login".to_owned(),
+        false => {
+            let names: Vec<_> = names.iter().map(|name| text::excerpt(name)).collect();
+            text::series(&names, "and")
+        }
+    };
+    // The most logins that are named.
+    const SOME: usize = 10;
+    let mut others: Vec<_> = offered.iter().take(SOME).map(login).collect();
+    if others.is_empty() {
+        others.push("no login".into());
+    }
+    if offered.len() > SOME {
+        others.push(format!("{} more", text::grouped(offered.len() - SOME)));
+    }
+    Some(format!(
+        "the kept login is {}, but the new description offers {}",
+        login(&chosen),
+        text::series(&others, "or")
+    ))
+}
+
+/// The logins that these bindings can choose among, or any operation.
+fn logins(
+    description: &OpenApi,
+    targets: Option<&[JsonRef<'_>]>,
+) -> Option<BTreeSet<BTreeSet<String>>> {
+    let operations: Vec<_> = match targets {
+        Some(bindings) => (bindings.iter())
+            .map(|binding| {
+                let path = binding.get("path")?.as_str()?;
+                let method = super::binding_method(*binding)?.1;
+                description.operation(&path, method).ok()
+            })
+            .collect::<Option<_>>()?,
+        None => description.operations().collect(),
+    };
+    let mut found = BTreeSet::new();
+    for operation in operations {
+        let cancellation = dynamic_openapi_client::Cancellation::default();
+        let (read, None) = (operation.describe_for_security_selection(&cancellation)).ok()? else {
+            return None;
+        };
+        let names = |needs: Vec<&String>| needs.into_iter().cloned().collect::<BTreeSet<_>>();
+        if read.security.is_empty() {
+            found.insert(BTreeSet::new());
+        }
+        found.extend((read.security.iter()).map(|alternative| {
+            names(alternative.requirements.iter().map(|it| &it.name).collect())
+        }));
+    }
+    Some(found)
 }
 
 fn removed_server(
@@ -154,37 +171,6 @@ fn removed_server(
         text::public_url(&held),
         choices.into_iter().collect::<Vec<_>>().join(" or ")
     ))
-}
-
-fn matches_origin(
-    url: &str,
-    variables: Option<&Value>,
-    base: Option<&reqwest::Url>,
-    held: &str,
-) -> Option<bool> {
-    // Paths and their template variables do not change an origin.
-    if !url.contains('{') {
-        let resolved = reqwest::Url::options().base_url(base).parse(url).ok()?;
-        return Some(resolved.origin().ascii_serialization() == held);
-    }
-    if let Some((scheme, rest)) = url.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next()?;
-        return matches_base(&format!("{scheme}://{authority}"), variables, None, held);
-    }
-    if let Some(rest) = url.strip_prefix("//") {
-        let authority = rest.split(['/', '?', '#']).next()?;
-        return matches_base(
-            &format!("{}://{authority}", base?.scheme()),
-            variables,
-            None,
-            held,
-        );
-    }
-    // A variable at the beginning could expand to an absolute URL.
-    if url.starts_with('{') {
-        return None;
-    }
-    Some(base?.origin().ascii_serialization() == held)
 }
 
 enum Offer {
@@ -581,19 +567,57 @@ fn a_swagger_kept_choice_follows_each_operations_destination() {
         ) && w.contains("b.example")),
         "{moved:?}"
     );
-    // Only /write moved to http. A credential kept for /read is still bound
-    // to its origin there, and another operation's destination says nothing of it.
-    let credentials = json!({"credentials":{"https://a.example":{"key":"example"}}});
+    // Only /write moved to http, which says nothing of another operation.
+    let server = json!({"server":{"baseUrl":"https://a.example/v1"}});
     let after = data("a.example", "http");
-    let read = warnings(&before, &after, credentials.clone(), Some(("/read", "get")));
+    let read = warnings(&before, &after, server.clone(), Some(("/read", "get")));
     assert!(read.is_empty(), "{read:?}");
-    let write = warnings(&before, &after, credentials, Some(("/write", "post")));
+    let write = warnings(&before, &after, server, Some(("/write", "post")));
     assert!(
-        write.iter().any(|w| w.starts_with(
-            "the kept credentials name the origin https://a.example, but the new description offers http://a.example."
-        )),
+        write.iter().any(|w| w.contains("http://a.example")),
         "{write:?}"
     );
+}
+
+/// A login that is gone is told, for all of the source or for one operation.
+#[test]
+fn a_kept_login_that_is_not_offered_is_told() {
+    use super::{DescriptionReader, Reader};
+    use openbindings::JsonValue;
+    use serde_json::json;
+    let data = |security: serde_json::Value| {
+        let ok = json!({"200": {"description": "ok"}});
+        let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+        JsonValue::from_serializable(&json!({"document": {
+            "openapi": "3.1.1", "info": {"title": "t", "version": "1"},
+            "components": {"securitySchemes": {"admin": key, "user": key}},
+            "paths": {
+                "/a": {"get": {"responses": ok, "security": security}},
+                "/b": {"get": {"responses": ok, "security": [{"admin": []}]}}
+            }
+        }}))
+        .unwrap()
+    };
+    let (user, admin) = (json!([{"user": []}]), json!([{"admin": []}]));
+    let note = |old: &serde_json::Value, new: &serde_json::Value, chosen: &str, all: bool| {
+        let (old, new) = (data(old.clone()), data(new.clone()));
+        let context = JsonValue::from_serializable(&json!({"security": [chosen]})).unwrap();
+        let binding = JsonValue::from_serializable(&json!({"path": "/a", "method": "get"}));
+        let binding = binding.unwrap();
+        let targets = [binding.view()];
+        let check = Reader.kept_context_check(old.view(), new.view()).unwrap();
+        check(context.view(), (!all).then_some(&targets[..])).pop()
+    };
+    let gone = "the kept login is \"user\", but the new description offers \"admin\"";
+    assert_eq!(note(&user, &admin, "user", true).as_deref(), Some(gone));
+    assert_eq!(note(&user, &admin, "user", false).as_deref(), Some(gone));
+    // Another operation still takes this one.
+    assert_eq!(note(&admin, &user, "admin", true), None);
+    assert!(note(&admin, &user, "admin", false).is_some());
+    let none = note(&user, &json!([{}]), "user", false).unwrap();
+    assert!(none.ends_with("offers no login"), "{none}");
+    // One that was not offered before is the person's own.
+    assert_eq!(note(&admin, &admin, "user", false), None);
 }
 
 /// A Swagger 2.0 target the description lacks offers no servers to judge,

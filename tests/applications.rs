@@ -2665,6 +2665,222 @@ fn an_update_keeps_the_application_and_its_sign_in() {
     assert!(again.err.starts_with("nothing differs"), "{again:?}");
 }
 
+/// Two registrations of the same bytes are two applications, each with the
+/// sign-in it was given. Another version of one, with a path less, keeps its own
+/// sign-in also where a call does something else, which the review says first.
+/// One that is registered again under the old name has nothing.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn each_registration_has_its_own_sign_in() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    work.file("tasks.obi", document(&origin));
+    for (name, value) in [("acme", "k-1"), ("other", "k-2")] {
+        work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
+        let key = json!({"credentials": {(origin.clone()): {"key": value}}});
+        work.file("key.json", key.to_string());
+        let app = format!("app:{name}");
+        work.run(&["context", "set", &app, "api", "@key.json"], 0);
+    }
+    for path in ["tell", "more"] {
+        let expose = ["runtime", "expose", "acme", "secret", "--at", path];
+        work.run(&expose, 0);
+    }
+    // The line and the key of the one request that a command sends.
+    let sent = |words: &[&str]| {
+        arrived(&seen);
+        let args = [&["--no-input"][..], words].concat();
+        work.ob(&args).output().unwrap();
+        let mut requests = arrived(&seen);
+        assert!(requests.len() < 2, "{requests:?}");
+        requests.pop().map(|(request, _)| {
+            let method = request.split(' ').next().unwrap().to_owned();
+            let key = ["k-1", "k-2"].into_iter().find(|key| request.contains(key));
+            (method, key)
+        })
+    };
+    let of = |method: &str, key| Some((method.to_owned(), Some(key)));
+    assert_eq!(sent(&["acme", "secret"]), of("GET", "k-1"));
+    assert_eq!(sent(&["other", "secret"]), of("GET", "k-2"));
+
+    let mut new: Value = serde_json::from_str(&document(&origin)).unwrap();
+    let path = "/sources/api/data/document/paths/~1secret";
+    let path = new.pointer_mut(path).unwrap();
+    path["delete"] = path["get"].clone();
+    path["delete"]["operationId"] = json!("remove");
+    new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let first = review.lines().nth(1).unwrap();
+    assert!(
+        first.contains("\"secret\" (ob acme secret, ob more, ob tell)")
+            && first.contains("delete")
+            && first.ends_with(". It can use a sign-in you gave"),
+        "{review}"
+    );
+    assert!(
+        review.contains("the sign-in for the source \"api\" stays in use\n"),
+        "{review}"
+    );
+    assert_eq!(sent(&["acme", "secret"]), of("GET", "k-1"));
+    let other = fs::read(work.record("other")).unwrap();
+    let was = id(&work, "acme");
+    accept(&work, "acme", "new.obi");
+    assert_eq!(id(&work, "acme"), was);
+    work.run(&["runtime", "unexpose", "acme", "--at", "more"], 0);
+    for words in [&["acme", "secret"][..], &["tell"]] {
+        assert_eq!(sent(words), of("DELETE", "k-1"), "{words:?}");
+    }
+    assert_eq!(sent(&["more"]), None);
+    assert_eq!(sent(&["other", "secret"]), of("GET", "k-2"));
+    assert_eq!(fs::read(work.record("other")).unwrap(), other);
+
+    work.run(&["runtime", "remove", "acme"], 0);
+    let again = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
+    work.run(&again, 0);
+    assert_ne!(id(&work, "acme"), was);
+    assert_eq!(work.stored(), [("app:other".to_owned(), json!(false))]);
+    work.run(&["--no-input", "acme", "secret"], 3);
+    assert_eq!(sent(&["acme", "secret"]), None);
+    assert_eq!(sent(&["other", "secret"]), of("GET", "k-2"));
+}
+
+/// Each credential, and each choice, goes on by itself.
+#[test]
+fn an_update_keeps_only_what_was_checked() {
+    let work = Work::new();
+    let mut old: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let api = "/sources/api/data/document";
+    let flow = |at: &str| {
+        json!({"type": "oauth2", "flows": {"clientCredentials":
+            {"tokenUrl": format!("https://{at}/token"), "scopes": {}}}})
+    };
+    let key = |place: &str| json!({"type": "apiKey", "in": place, "name": "X-Key"});
+    let schemes = json!({"one": key("header"), "two": key("header"), "sign": flow("a.test")});
+    let document = old.pointer_mut(api).unwrap();
+    document["components"]["securitySchemes"] = schemes;
+    let all = json!([{"one": []}, {"two": []}, {"sign": []}]);
+    for path in ["/open", "/secret"] {
+        document["paths"][path]["get"]["security"] = all.clone();
+    }
+    work.file("tasks.obi", old.to_string());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let held = json!({"one": "k-1", "two": "k-2", "sign": "k-3"});
+    let context = json!({"credentials": {(NOWHERE): held, "http://127.0.0.1:7": {"one": "k-4"}}});
+    let set = |context: &Value, more: &[&str]| {
+        work.file("key.json", context.to_string());
+        let set = ["context", "set", "app:acme", "api", "@key.json"];
+        work.run(&[&set[..], more].concat(), 0);
+    };
+    set(&context, &[]);
+    for (operation, login) in [("open", "one"), ("secret", "two")] {
+        set(&json!({"security": [login]}), &["--operation", operation]);
+    }
+    let mut new = old;
+    let document = new.pointer_mut(api).unwrap();
+    let schemes = &mut document["components"]["securitySchemes"];
+    (schemes["two"], schemes["sign"]) = (key("query"), flow("b.test"));
+    document["paths"]["/open"]["get"]["security"] = json!([{"sign": []}, {"two": []}]);
+    // `secret` is `reveal` now.
+    let operations = new["operations"].as_object_mut().unwrap();
+    operations.remove("secret");
+    operations.insert("reveal".into(), json!({"aliases": ["secret"]}));
+    new["bindings"]["secret.http"]["operation"] = json!("reveal");
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let not = |name: &str, at: &str, why: &str| {
+        format!("  the sign-in \"{name}\" for {at} of the source \"api\" is not used: {why}\n")
+    };
+    for part in [
+        "  the sign-in for the source \"api\" stays in use\n".to_owned(),
+        not(
+            "two",
+            NOWHERE,
+            "it would be sent in an address, which services often keep",
+        ),
+        not(
+            "sign",
+            NOWHERE,
+            "people sign in for it at another place now",
+        ),
+        not("one", "http://127.0.0.1:7", "calls go to other servers now"),
+        "  signs in at a place it did not: \"https://b.test/token\", for the source \"api\"\n"
+            .into(),
+        "  calls \"reveal\" with the login \"two\" that you chose\n".into(),
+        "  the kept login is \"one\", but the new description offers \"sign\" or \"two\"\n".into(),
+    ] {
+        assert!(review.contains(&part), "{part}: {review}");
+    }
+    assert!(!review.contains("k-1"));
+    let updated = accept(&work, "acme", "new.obi");
+    let hint = "hint: ob context set app:acme api - stores one\n";
+    assert!(updated.err.contains(hint), "{updated:?}");
+    let list = work.json(&["context", "list", "app:acme"]);
+    let stored = &list["contexts"][0];
+    assert_eq!(stored["stale"], json!(false));
+    let credentials = stored["context"]["credentials"].as_object().unwrap();
+    assert_eq!(credentials.keys().collect::<Vec<_>>(), [NOWHERE]);
+    let names = credentials[NOWHERE].as_object().unwrap();
+    assert_eq!(names.keys().collect::<Vec<_>>(), ["one"]);
+    let choices = json!({"open": {"security": ["one"]}, "reveal": {"security": ["two"]}});
+    assert_eq!(stored["choices"], choices);
+    // What is left on this computer is no other value.
+    let left = kept(&work);
+    for gone in ["k-2", "k-3", "k-4"] {
+        let held = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(gone);
+        assert!(!left.iter().any(|(_, bytes)| held(bytes)), "{gone}");
+    }
+}
+
+/// A program is named by the command that it runs, before and now, and what
+/// was chosen for it stays while it is the same program.
+#[test]
+fn an_update_says_what_a_program_runs_now() {
+    let work = Work::new();
+    let tool = |name: &str, more: &str| {
+        let file = format!(
+            "bin \"{name}\"\ncmd \"list\" effect=\"read\" {{ }}\ncmd \"remove\" effect=\"write\" {{ }}\n{more}"
+        );
+        json!({
+            "openbindings": "0.2.0", "name": "Notes", "operations": {"notes": {}},
+            "sources": {"cli": {"kind": "local.usage-7.7.r1", "data": {"document": file}}},
+            "bindings": {"notes.cli": {"operation": "notes", "source": "cli", "data": {"command": "list"}}}
+        })
+    };
+    work.file("tasks.obi", tool("notes", "").to_string());
+    work.run(
+        &["runtime", "register", "acme", "tasks.obi", "--at", "acme"],
+        0,
+    );
+    let environment = json!({"environment": {"NOTES_TOKEN": "k-1"}});
+    work.file("key.json", environment.to_string());
+    work.run(&["context", "set", "app:acme", "cli", "@key.json"], 0);
+    let review = |new: Value| {
+        work.file("new.obi", new.to_string());
+        work.run(&["runtime", "update", "acme", "new.obi"], 3).err
+    };
+    let gives = "It can use a sign-in you gave, with the environment that you chose\n";
+    let mut removes = tool("notes", "");
+    removes["bindings"]["notes.cli"]["data"]["command"] = json!("remove");
+    let said = review(removes);
+    let runs = "\"notes\" (ob acme notes) now runs \"notes remove\", and not \"notes list\": ";
+    assert!(said.lines().nth(1).unwrap().contains(runs), "{said}");
+    assert!(said.contains(gives), "{said}");
+    // Another command in the file changes no call of this one.
+    let said = review(tool("notes", "cmd \"add\" effect=\"write\" { }\n"));
+    assert!(!said.contains("runs"), "{said}");
+    let stays =
+        "the sign-in for the source \"cli\" stays in use, with the environment that you chose\n";
+    assert!(said.contains(stays), "{said}");
+    // It is for the program that it was given for, and for no other.
+    let said = review(tool("rm", ""));
+    let runs = "now runs \"rm list\", and not \"notes list\"\n";
+    let not = "the sign-in for the source \"cli\" is not used: ob cannot tell whether it would go where it did, and nowhere else\n";
+    assert!(said.contains(runs) && said.contains(not), "{said}");
+    accept(&work, "acme", "new.obi");
+    assert_eq!(work.stored()[0].1, json!(true));
+}
+
 /// Two sources of one service, each with an operation and a sign-in.
 fn two_sources(origin: &str, version: u32) -> Value {
     let mut document: Value = serde_json::from_str(&document(origin)).unwrap();
@@ -2959,17 +3175,19 @@ fn a_key_does_not_reach_the_address_over_two_updates() {
     *new.pointer_mut(get).unwrap() = json!([]);
     work.file("two.obi", new.to_string());
     let review = work.run(&["runtime", "update", "acme", "two.obi"], 3).err;
-    let part = "the sign-in for the source \"api\" is kept, and no call uses it now\n";
+    let part = "the sign-in for the source \"api\" is not used: no call asks for it now\n";
     assert!(review.contains(part), "{review}");
     accept(&work, "acme", "two.obi");
     *new.pointer_mut(get).unwrap() = json!([{"key": []}]);
     let schemes = "/sources/api/data/document/components/securitySchemes/key/in";
     *new.pointer_mut(schemes).unwrap() = json!("query");
     work.file("three.obi", new.to_string());
+    // It stayed with the first version, and is none of the second.
+    assert_eq!(work.stored()[0].1, json!(true));
     let review = work.run(&["runtime", "update", "acme", "three.obi"], 3).err;
-    let part = "the sign-in for the source \"api\" is not used: it would be sent in an address";
-    assert!(review.contains(part), "{review}");
+    assert!(!review.contains("stays in use"), "{review}");
     accept(&work, "acme", "three.obi");
+    assert_eq!(work.stored()[0].1, json!(true));
     // It asks for one, and calls nothing.
     let secret = ["invoke", "app:acme", "secret", "--no-input"];
     work.run(&secret, 3);

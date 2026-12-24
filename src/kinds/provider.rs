@@ -81,8 +81,11 @@ pub trait CallHints {
     fn apply_binding(&self) -> String;
     fn source_location(&self, member: &str) -> Option<String>;
 }
-/// The source's data, and the data of each binding that uses it.
-type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, &[JsonRef<'_>]) -> super::Reach>;
+/// The source's data, and the data of the bindings to look at. Without them it
+/// is about everything that the source describes.
+type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, Option<&[JsonRef<'_>]>) -> super::Reach>;
+/// One call as it was, and as it is.
+type Recall = Rc<dyn Fn(super::CallData<'_>, super::CallData<'_>) -> super::Recalled>;
 /// The kind's context, as stored. None where it is not the kind's.
 type HeldBy = fn(JsonRef<'_>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
@@ -427,6 +430,7 @@ pub struct Provider {
     plan: Option<Plan>,
     reach: Option<ReachOf>,
     held: Option<HeldBy>,
+    recall: Option<Recall>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
@@ -571,6 +575,7 @@ impl Provider {
             plan: None,
             reach: None,
             held: None,
+            recall: None,
             explain_finding: None,
             reader: None,
             target_input: None,
@@ -892,14 +897,14 @@ impl Provider {
 
     /// Attach what the kind can tell of where a source's calls go.
     #[must_use]
-    pub(super) fn with_reach(mut self, reach: ReachOf) -> Self {
+    pub fn with_reach(mut self, reach: ReachOf) -> Self {
         self.reach = Some(reach);
         self
     }
 
     /// Attach what the kind can tell of the credentials its context holds.
     #[must_use]
-    pub(super) fn with_held(mut self, held: HeldBy) -> Self {
+    pub fn with_held(mut self, held: HeldBy) -> Self {
         self.held = Some(held);
         self
     }
@@ -910,9 +915,33 @@ impl Provider {
         self.held.filter(|_| self.origin == "built-in")?(context)
     }
 
-    /// Where the calls of these bindings of a source go, as far as the kind can
-    /// tell. It calls nothing and reads no context.
-    pub fn reach(&self, source: Option<JsonRef<'_>>, bindings: &[JsonRef<'_>]) -> super::Reach {
+    /// Attach the kind's words for a call that is another one now.
+    #[must_use]
+    pub(super) fn with_recall(mut self, recall: Recall) -> Self {
+        self.recall = Some(recall);
+        self
+    }
+
+    /// What became of a call when its source or binding changed. It calls
+    /// nothing and reads no input or context. None where the kind has no words
+    /// for it, which is not the same as one that cannot tell.
+    pub fn recalled(
+        &self,
+        was: super::CallData<'_>,
+        is: super::CallData<'_>,
+    ) -> Option<super::Recalled> {
+        let recall = self.recall.as_ref().filter(|_| self.origin == "built-in")?;
+        Some(recall(was, is))
+    }
+
+    /// Where the calls of these bindings of a source go, or of all that it
+    /// describes, as far as the kind can tell. It calls nothing and reads no
+    /// context.
+    pub fn reach(
+        &self,
+        source: Option<JsonRef<'_>>,
+        bindings: Option<&[JsonRef<'_>]>,
+    ) -> super::Reach {
         let reach = self.reach.as_ref().filter(|_| self.origin == "built-in");
         super::Reach {
             bound: self.credentials_stay_bound(),

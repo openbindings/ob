@@ -1,3 +1,4 @@
+pub(crate) mod carry;
 mod challenge;
 pub(crate) use invoke::document_read_status;
 pub(crate) mod context;
@@ -464,25 +465,34 @@ fn told(error: Error) -> Problem {
     problem
 }
 
+/// The source as it was and as it is, and what goes on from one to the other.
+pub(crate) type Passed = (openbindings::Source, openbindings::Source, carry::Passage);
+
 /// Saves another version of the document that `document` is the store's key
-/// for. What is stored for the first source of each pair in `moved` is for the
-/// second from then on, and what is stored for those in `removed` is deleted.
-/// All of it is done before `save`, and undone where that fails.
+/// for. Of what is stored for the first source of each in `passed`, what passes
+/// the check is for the second from then on, and what is stored for those in
+/// `removed` is deleted. All of it is done before `save`, and undone where that
+/// fails.
 pub(crate) fn follow(
     document: &str,
-    moved: &[(openbindings::Source, openbindings::Source)],
+    passed: &[Passed],
     removed: &[openbindings::Source],
     save: impl FnOnce() -> std::result::Result<(), Problem>,
 ) -> std::result::Result<(), Problem> {
     use store::{Key, Next};
-    if moved.is_empty() && removed.is_empty() {
+    if passed.is_empty() && removed.is_empty() {
         return save();
     }
+    let builtins = crate::installed_kinds::builtins();
     let changes = || -> Result<Vec<_>> {
         let mut changes = vec![];
-        for (was, is) in moved {
+        for (was, is, passage) in passed {
+            let provider = builtins.for_invoke(&was.kind());
+            let rule =
+                move |found: &store::Found| passage.keep(&carry::Stored::read(provider, found));
             let was = Key::from_source(document, was)?;
-            changes.push((Key::from_source(document, is)?, Next::Moved(was)));
+            let is = Key::from_source(document, is)?;
+            changes.push((is, Next::Checked(was, Box::new(rule))));
         }
         for was in removed {
             changes.push((Key::from_source(document, was)?, Next::Removed));

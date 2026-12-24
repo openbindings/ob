@@ -1,4 +1,5 @@
 //! What a kind can tell of where a source leads, from its data alone.
+use openbindings::JsonRef;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -21,6 +22,8 @@ pub struct Reach {
 pub struct Sent {
     /// In words, such as `in the header "X-Key"`.
     pub how: String,
+    /// What it is, such as an API key. One of another form is another credential.
+    pub form: &'static str,
     /// Whether that is in the address, which services often keep.
     pub in_address: bool,
     /// The origins it is sent to. None where the kind cannot tell.
@@ -32,14 +35,43 @@ pub struct Sent {
 /// What stored context holds for the calls of a source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
-    /// The origins that each was given for, by its name.
-    pub given: BTreeMap<String, BTreeSet<String>>,
-    /// Whether the context also says which server calls go to.
-    pub server: bool,
-    /// Each choice that calls follow, in words, such as `the login "admin" that
-    /// you chose`.
+    pub given: Vec<Given>,
+    /// The members that choose among what a source offers, or say where on this
+    /// computer it is run. None of them is a credential of a service.
+    pub choices: Vec<String>,
+    /// Where calls go, if a choice says that.
+    pub server: Option<Server>,
+    /// Each of `choices` in words, such as `the login "admin" that you chose`.
     pub chosen: Vec<String>,
 }
+/// One stored credential, never its value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Given {
+    /// Its place in the context, as a JSON Pointer.
+    pub at: String,
+    pub name: String,
+    /// The only origin that it is for. None where no request matches it.
+    pub origin: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Server {
+    At(String),
+    /// Its origin depends on what a caller fills in.
+    Untold,
+}
+
+/// What a kind says of one call, before and after its source or binding changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recalled {
+    /// Another request, in the kind's words, such as `now runs "orders remove",
+    /// and not "orders list"`. What a document's author wrote is quoted and cut.
+    Other(String),
+    Same,
+    /// The kind cannot tell.
+    Untold,
+}
+/// The data of a source and of one of its bindings.
+pub type CallData<'a> = (Option<JsonRef<'a>>, Option<JsonRef<'a>>);
 
 /// Two addresses are the same only where all of `exact` is, and `shown` can
 /// leave some of it out.

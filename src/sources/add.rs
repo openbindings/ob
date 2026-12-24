@@ -890,28 +890,43 @@ fn write_checked(
                 "--keep-context keeps a replaced source's stored context for its new entry".into(),
             );
         }
-        match kept(m, key, o, same_kind)? {
-            Some(context) => {
-                let dry = preview(m);
-                result.fields.push(("contextKept", Json::Bool(true)));
-                result.summary.push_str(if dry {
-                    "; would keep its stored context"
-                } else {
-                    "; kept its stored context"
-                });
-                // The record, the choices stored for its operations
-                // included, is stored again under the new entry's digest;
-                // a dry run moves nothing.
-                result.kept.push(key.into());
-                if let Some(check) = source.value().get("data").and_then(|data| {
-                    checked
-                        .provider
-                        .description_reader()?
-                        .kept_context_check(o.get("data")?, data)
-                }) {
-                    kept_context_warnings(&mut result, path, key, doc, &context, check);
+        match kept(
+            m,
+            key,
+            (o, source.value().view()),
+            doc,
+            checked.provider,
+            same_kind,
+        )? {
+            Some(Kept { goes_on, left }) => {
+                let whole = left.is_empty();
+                for left in left {
+                    not_kept(&mut result, path, key, left);
                 }
-                kept_context = Some(context.context);
+                if let Some((record, keep)) = goes_on {
+                    let dry = preview(m);
+                    result.fields.push(("contextKept", Json::Bool(true)));
+                    result.summary.push_str(match (dry, whole) {
+                        (true, true) => "; would keep its stored context",
+                        (true, false) => "; would keep a part of its stored context",
+                        (false, true) => "; kept its stored context",
+                        (false, false) => "; kept a part of its stored context",
+                    });
+                    // What is kept is stored again under the new entry's digest;
+                    // a dry run moves nothing.
+                    result.kept.push((key.into(), keep));
+                    if let Some(check) = source.value().get("data").and_then(|data| {
+                        checked
+                            .provider
+                            .description_reader()?
+                            .kept_context_check(o.get("data")?, data)
+                    }) {
+                        kept_context_warnings(&mut result, path, key, doc, &record, check);
+                    }
+                    kept_context = Some(record.context);
+                } else {
+                    result.forgotten.push(key.into());
+                }
             }
             None => result.forgotten.push(key.into()),
         }
@@ -1290,35 +1305,72 @@ fn kept_context_warnings(
     }
 }
 
-/// The context stored for `old`, the entry a replacement of the same
-/// kind replaces, when it is kept for the new entry (Decision 3):
-/// with --keep-context, or when the answer at a terminal is yes. A dry run
-/// asks nothing, and without either the record is not read, as before.
-/// The kind guarantees that changing the data cannot redirect a credential
-/// from its bound destination, as the built-in OpenAPI kinds bind each
-/// credential to its origin (OA31-128). A record
+/// What a new entry keeps of the record of the one it replaces.
+struct Kept {
+    /// What is left of it, and which places that is. None where nothing is.
+    goes_on: Option<(crate::service::store::Found, crate::service::carry::Keep)>,
+    /// The credentials that are not kept, or none for all of it, and why.
+    left: Vec<(Option<String>, String)>,
+}
+
+/// What the replacement of a source by one of the same kind keeps of its stored
+/// context (Decision 3): with --keep-context, or when the answer at a terminal
+/// is yes. A dry run asks nothing, and without either the record is not read,
+/// as before. Each credential is checked by the rule that an update of an
+/// application has ([crate::service::carry]), against all that the source
+/// describes, since a later pull can bind any of it. A record
 /// ob cannot read refuses the add when --keep-context asked to keep it, so
 /// nothing is written or removed; asked at a terminal, it is not kept, and
 /// removing it says why.
 fn kept(
     m: &ArgMatches,
     key: &str,
-    old: JsonRef<'_>,
+    (old, new): (JsonRef<'_>, JsonRef<'_>),
+    doc: &Document,
+    provider: &Provider,
     same_kind: bool,
-) -> Result<Option<crate::service::store::Found>> {
+) -> Result<Option<Kept>> {
+    use crate::service::carry::{Passage, Side, Stored, left};
     let path = one(m, "obi");
     let flagged = flag(m, "keep-context");
     let asked = !preview(m) && prompt::terminal();
     if !same_kind || path == "-" || !(flagged || asked) {
         return Ok(None);
     }
-    let context = match context::record(path, key, old) {
-        Ok(Some(context)) => context,
+    let record = match context::record(path, key, old) {
+        Ok(Some(record)) => record,
         Ok(None) => return Ok(None),
         Err(e) if flagged => return Err(e),
         Err(_) => return Ok(None),
     };
-    let keep = flagged
+    let stored = Stored::read(Some(provider), &record);
+    // An operation's own choice stays with it while a binding of it is here.
+    let bindings = doc.value().get("bindings").and_then(|v| v.members());
+    let text_of =
+        |binding: JsonRef<'_>, member: &str| Some(binding.get(member)?.as_str()?.into_owned());
+    let follows = (bindings.into_iter().flatten())
+        .filter(|binding| text_of(binding.value, "source").as_deref() == Some(key))
+        .filter_map(|binding| text_of(binding.value, "operation"))
+        .map(|operation| (operation.clone(), Some(operation)))
+        .collect();
+    let reach = [old, new].map(|source| provider.reach(source.get("data"), None));
+    let side = |source: JsonRef<'_>, reach| Side {
+        kind: provider.kind(),
+        data: source.get("data"),
+        reach,
+    };
+    let (was, is) = (side(old, &reach[0]), side(new, &reach[1]));
+    let mut passage = Passage::new(was, Some(is), follows);
+    // A renewal stays bound to the entry it was given for.
+    passage.renews = false;
+    let left = left(passage.fate, Some(&stored), &passage.credentials(&stored));
+    let Some(keep) = passage.keep(&stored) else {
+        return Ok(Some(Kept {
+            goes_on: None,
+            left,
+        }));
+    };
+    let yes = flagged
         || prompt::yes(
             &format!(
                 "Keep the context stored for source {} for the new entry?",
@@ -1326,7 +1378,33 @@ fn kept(
             ),
             "give --keep-context to keep the stored context for the new entry",
         )?;
-    Ok(keep.then_some(context))
+    Ok(match yes {
+        true => Some(Kept {
+            goes_on: Some((keep.of(&record)?, keep)),
+            left,
+        }),
+        false => None,
+    })
+}
+/// Says what a new entry does not keep, why, and what to do about it.
+fn not_kept(
+    result: &mut Finish,
+    path: &str,
+    key: &str,
+    (credential, why): (Option<String>, String),
+) {
+    let source = text::visible(key);
+    let what = match credential {
+        None => format!("the context stored for source {source}"),
+        Some(one) => format!("the stored credential {one} of source {source}"),
+    };
+    result.warnings.push(
+        Warning::new(format!("{what} is not kept: {why}")).hints(vec![format!(
+            "ob context set {} {} - stores context for the new entry",
+            hint_document(path),
+            text::shell(key)
+        )]),
+    );
 }
 /// What the add wrote, in one line: the entry's kind, description and size,
 /// and the delegate that checked it, if one did.

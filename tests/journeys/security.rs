@@ -2207,12 +2207,15 @@ fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
 }
 
 #[test]
-fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
+fn replacement_keeps_a_credential_only_for_the_use_it_had() {
     let mut j = Journey::new("warn about credentials for the previous origin", 0);
     j.protect(&[TOKEN]);
     let old = "https://old.example";
     let next = "https://new.example/v2";
     let mut spec = api("3.1.1", old, json!({"/seal":{"post":empty("seal")}}));
+    let staff = json!({"type":"apiKey","in":"header","name":"X-Key"});
+    spec["components"] = json!({"securitySchemes":{"staff":staff}});
+    spec["security"] = json!([{"staff":[]}]);
     add(&j, &spec);
     let credentials = json!({(old):{"staff":TOKEN}});
     j.file(
@@ -2233,18 +2236,14 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
     ];
     j.file("next.json", spec.to_string());
     let same = j.run(&[&replace[..], &["--dry-run"]].concat(), 0);
-    assert!(!same.err.contains("kept credentials"), "{}", same.err);
+    assert!(!same.err.contains("is not kept"), "{}", same.err);
     same.says(&["the kept server.baseUrl"]);
     spec["servers"] = json!([{"url": next}]);
     j.file("next.json", spec.to_string());
     let preview = [&replace[..], &["--dry-run"]].concat();
     let report = j.run(&preview, 0);
     report.says(&["the kept server.baseUrl", "holds credentials and server"]);
-    assert!(
-        !report.err.contains("the kept credentials"),
-        "{}",
-        report.err
-    );
+    assert!(!report.err.contains("is not kept"), "{}", report.err);
 
     // A caller's own destination stays in effect across replacements.
     let stage = "https://staging.example";
@@ -2263,45 +2262,66 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
             json!({"server":server,"credentials":{(stage):{"staff":TOKEN}}}).to_string(),
         );
         j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-        assert!(!j.run(&preview, 0).err.contains("the kept credentials"));
+        assert!(!j.run(&preview, 0).err.contains("is not kept"));
     }
-    // Only the two origins actually removed get warnings, with one remedy.
+    // Of three, the one for a server that is still called is kept.
     let second = "https://second.example";
     spec["servers"] = json!([{"url":old},{"url":second}]);
     j.file("next.json", spec.to_string());
     j.run(&replace, 0);
-    j.file("ctx.json", json!({"credentials":{(old):{"staff":TOKEN},(second):{"staff":TOKEN},(stage):{"staff":TOKEN}}}).to_string());
-    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-    spec["servers"] = json!([{"url":next}]);
+    let all = json!({(old):{"staff":TOKEN},(second):{"staff":TOKEN},(stage):{"staff":TOKEN}});
+    let all = json!({"credentials":all}).to_string();
+    j.file("ctx.json", &all);
+    let set = ["context", "set", DOC, "kiln", "@ctx.json"];
+    let listed = |j: &Journey| {
+        let list = j.run(&["context", "list", DOC, "-Fjson"], 0).json();
+        list["contexts"].as_array().unwrap().clone()
+    };
+    j.run(&set, 0);
+    spec["servers"] = json!([{"url":next},{"url":second}]);
     j.file("next.json", spec.to_string());
-    let report = j.run(&[&preview[..], &["-Fjson"]].concat(), 0).json();
-    let warnings = report["keptContextWarnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 2);
-    for warning in warnings {
-        assert_eq!(
-            warning["hint"],
-            format!(
-                "ob context set {DOC} kiln - replaces the stored object, which holds credentials (include the members you want to keep)"
-            )
-        );
-    }
+    let of = |origin: &str| {
+        format!(
+            "the stored credential \"staff\" for {origin} of source kiln is not kept: calls go to other servers now"
+        )
+    };
     for flags in [&["--dry-run"][..], &[]] {
         let report = j.run(&[&replace[..], flags].concat(), 0);
-        assert_eq!(
-            report
-                .err
-                .matches("the kept credentials name the origin")
-                .count(),
-            2
-        );
-        assert_eq!(report.err.matches("which holds credentials (").count(), 1);
-        report.says(&[
-            "the new description offers https://new.example",
-            "/credentials/https:~1~1old.example",
-            "/credentials/https:~1~1second.example",
-            "include the members you want to keep",
-        ]);
-        assert!(!report.err.contains(stage));
+        report.says(&[&of(old), &of(stage), "a part of its stored context"]);
+        assert!(!report.err.contains(&of(second)), "{}", report.err);
+        assert!(!report.err.contains(TOKEN));
+    }
+    let left = listed(&j);
+    let left = left[0]["context"]["credentials"].as_object().unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), [second]);
+    // A key that would newly be sent in an address is not kept, and neither is
+    // one of which nothing can be told.
+    let mut address = spec.clone();
+    address["components"]["securitySchemes"]["staff"]["in"] = json!("query");
+    let mut unreadable = spec.clone();
+    unreadable["components"]["securitySchemes"]["staff"] = json!({"$ref":"other.json#/staff"});
+    for (next, why) in [
+        (
+            address,
+            "it would be sent in an address, which services often keep",
+        ),
+        (
+            unreadable,
+            "ob cannot tell whether it would be sent in an address",
+        ),
+    ] {
+        j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+        j.file("next.json", next.to_string());
+        let report = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
+        let why = format!("the context stored for source kiln is not kept: {why}");
+        let set = format!("ob context set {DOC} kiln - stores context for the new entry");
+        report.says(&[&why, &set]);
+        let said = report.json();
+        assert!(said.get("contextKept").is_none(), "{said}");
+        assert_eq!(said["contextRemoved"], true, "{said}");
+        assert_eq!(listed(&j).len(), 0);
+        j.file("next.json", spec.to_string());
+        j.run(&replace, 0);
     }
     j.finish();
 }

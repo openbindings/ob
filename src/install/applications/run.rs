@@ -11,21 +11,20 @@ use super::{
     exposure::{Address, Exposure as Exposed},
     key_of, names,
     paths::{self, Path},
-    review::{Command as Called, Stored, Version},
+    review::{Command as Called, Version},
     store::Facts,
 };
 use crate::{
     commands, document_limits, installed_kinds,
-    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider},
+    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider, Recalled, Registry},
     programs,
-    service::store as contexts,
+    service::{self, carry::Stored, store as contexts},
     syntax::Usage,
     text,
 };
 use clap::Command;
 use ob_expose::{Candidate, Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
-use openbindings_context::Context;
 use openbindings_invocation::{BindingRequest, CancellationToken};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -613,7 +612,8 @@ pub(super) fn version(
         let source = document.source(&key).expect("a binding's source");
         let bindings: Vec<_> = bindings.iter().map(openbindings::JsonValue::view).collect();
         let provider = supported.builtins.for_invoke(&source.kind());
-        let told = |provider: &Provider| provider.reach(source.value().get("data"), &bindings);
+        let told =
+            |provider: &Provider| provider.reach(source.value().get("data"), Some(&bindings));
         (key, provider.map_or_else(Default::default, told))
     };
     Version {
@@ -631,18 +631,66 @@ pub(super) fn version(
 /// store. The outer None is where ob cannot tell without asking a person.
 pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Option<Stored>> {
     let found = crate::service::store::stored(document, source)?;
-    Some(found.map(|found| {
-        let builtins = installed_kinds::builtins();
-        let provider = builtins.for_invoke(&source.kind());
-        let held = |context: &Context| provider?.held(context.value().value().view());
-        let chosen =
-            |(operation, choice): (&String, _)| Some((operation.clone(), held(choice)?.chosen));
-        Stored {
-            held: held(&found.context),
-            chosen: found.choices.iter().filter_map(chosen).collect(),
-            renews: !found.renewal_places.is_empty(),
-        }
-    }))
+    let builtins = installed_kinds::builtins();
+    let provider = builtins.for_invoke(&source.kind());
+    Some(found.map(|found| Stored::read(provider, &found)))
+}
+
+/// What a person chose for a source, or for one operation, that the later
+/// version does not offer, in the kind's words.
+pub(super) fn not_offered(
+    document: &str,
+    passed: &service::Passed,
+    new: &ConformantDocument,
+) -> Vec<String> {
+    let (was, is, passage) = passed;
+    let Some(Some(found)) = crate::service::store::stored(document, was) else {
+        return vec![];
+    };
+    let builtins = installed_kinds::builtins();
+    let provider = builtins.for_invoke(&is.kind());
+    let (was, now) = (was.value().get("data"), is.value().get("data"));
+    let check = provider
+        .and_then(Provider::description_reader)
+        .zip(was.zip(now))
+        .and_then(|(reader, (was, now))| reader.kept_context_check(was, now));
+    let Some(check) = check else {
+        return vec![];
+    };
+    let mut said = check(found.context.value().value().view(), None);
+    for (operation, choice) in &found.choices {
+        let Some(operation) = passage.now(operation).and_then(|key| new.operation(key)) else {
+            continue;
+        };
+        let bindings = operation.bindings().into_iter();
+        let targets: Vec<_> = bindings
+            .filter(|binding| binding.source_key() == is.key())
+            .filter_map(|binding| binding.data())
+            .collect();
+        let targets: Vec<_> = targets.iter().map(openbindings::JsonValue::view).collect();
+        said.extend(check(choice.value().value().view(), Some(&targets)));
+    }
+    said
+}
+
+/// What the kind of a binding says of its call, as it was and as it is. None
+/// where the two are not of one kind, and where the kind has no words for it.
+pub(super) fn recalled(
+    builtins: &Registry,
+    (old, new): (&ConformantDocument, &ConformantDocument),
+    binding: &str,
+) -> Option<Recalled> {
+    let (was, is) = (old.binding(binding)?, new.binding(binding)?);
+    let (before, now) = (was.source(), is.source());
+    if before.kind() != now.kind() {
+        return None;
+    }
+    let (was, is) = (was.data(), is.data());
+    let view = openbindings::JsonValue::view;
+    builtins.for_invoke(&now.kind())?.recalled(
+        (before.value().get("data"), was.as_ref().map(view)),
+        (now.value().get("data"), is.as_ref().map(view)),
+    )
 }
 
 /// What ob can say of a binding without starting or asking anything.

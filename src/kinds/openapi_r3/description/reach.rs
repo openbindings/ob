@@ -1,8 +1,10 @@
 //! Where the calls of a source's bindings go, and which credentials they put
 //! in an address.
-use super::{OpenApi, Value, binding_method, embedded, kept_server::kept_url};
+use super::{
+    super::credential_path, OpenApi, Value, binding_method, embedded, kept_server::kept_url,
+};
 use crate::{
-    kinds::{Address, Destination, Held, Reach, Sent},
+    kinds::{Address, Destination, Given, Held, Reach, Sent, Server},
     text,
 };
 use dynamic_openapi_client::{
@@ -14,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::kinds::openapi_r3) fn reach(
     source: Option<JsonRef<'_>>,
-    bindings: &[JsonRef<'_>],
+    bindings: Option<&[JsonRef<'_>]>,
 ) -> Reach {
     let Some((source, description)) = source.and_then(|it| Some((it, embedded(it)?))) else {
         return Reach::default();
@@ -22,9 +24,12 @@ pub(in crate::kinds::openapi_r3) fn reach(
     let base = (source.get("location").and_then(JsonRef::as_str))
         .and_then(|location| reqwest::Url::parse(&location).ok());
     // Of an operation that ob does not find it can tell nothing.
-    let operations: Option<Vec<_>> = (bindings.iter())
-        .map(|binding| called(&description, *binding))
-        .collect();
+    let operations: Option<Vec<_>> = match bindings {
+        Some(bindings) => (bindings.iter())
+            .map(|binding| called(&description, *binding))
+            .collect(),
+        None => Some(description.operations().collect()),
+    };
     let Some(operations) = operations else {
         return Reach::default();
     };
@@ -45,38 +50,49 @@ pub(in crate::kinds::openapi_r3) fn reach(
 }
 
 /// The credentials in a stored context, by origin and scheme name, and which
-/// login and server it chooses.
+/// login and server it chooses. None for a member that is not the kind's.
 pub(in crate::kinds::openapi_r3) fn held(context: JsonRef<'_>) -> Option<Held> {
     let mut held = Held::default();
-    if let Some(logins) = context.get("security") {
-        let logins: Option<Vec<_>> = (logins.elements()?)
-            .map(|login| Some(text::excerpt(&login.as_str()?)))
-            .collect();
-        held.chosen.push(match &logins?[..] {
-            [] => "no login, as you chose".into(),
-            [login] => format!("the login {login} that you chose"),
-            logins => format!("the logins {} that you chose", text::series(logins, "and")),
-        });
-    }
-    if let Some(server) = context.get("server") {
-        held.server = true;
-        let url = kept_url(server)?;
-        let url = text::address_excerpt(&text::uncredentialed(&url));
-        held.chosen.push(format!("the server {url} that you chose"));
-    }
-    let Some(credentials) = context.get("credentials") else {
-        return Some(held);
-    };
-    for entry in credentials.members()? {
-        let origin = entry.name.as_str()?;
-        // One that is not written as an origin applies to no request.
-        let canonical = reqwest::Url::parse(&origin)
-            .is_ok_and(|url| url.origin().ascii_serialization() == origin);
-        for member in entry.value.members()? {
-            let name = member.name.as_str()?.into_owned();
-            let origins = held.given.entry(name).or_default();
-            origins.extend(canonical.then(|| origin.clone().into_owned()));
+    for member in context.members()? {
+        let (name, value) = (member.name.as_str()?, member.value);
+        match &*name {
+            "security" => {
+                let logins = value.elements()?;
+                let logins: Option<Vec<_>> = logins
+                    .map(|login| Some(text::excerpt(&login.as_str()?)))
+                    .collect();
+                held.chosen.push(match &logins?[..] {
+                    [] => "no login, as you chose".into(),
+                    [login] => format!("the login {login} that you chose"),
+                    logins => format!("the logins {} that you chose", text::series(logins, "and")),
+                });
+            }
+            "server" => {
+                let url = kept_url(value)?;
+                held.server = Some(origin(&url, None).map_or(Server::Untold, Server::At));
+                let url = text::address_excerpt(&text::uncredentialed(&url));
+                held.chosen.push(format!("the server {url} that you chose"));
+            }
+            "credentials" => {
+                for entry in value.members()? {
+                    let origin = entry.name.as_str()?;
+                    // One that is not written as an origin applies to no request.
+                    let canonical = reqwest::Url::parse(&origin)
+                        .is_ok_and(|url| url.origin().ascii_serialization() == origin);
+                    for member in entry.value.members()? {
+                        let name = member.name.as_str()?.into_owned();
+                        held.given.push(Given {
+                            at: credential_path(&origin, &name),
+                            name,
+                            origin: canonical.then(|| origin.clone().into_owned()),
+                        });
+                    }
+                }
+                continue;
+            }
+            _ => return None,
         }
+        held.choices.push(format!("/{name}"));
     }
     Some(held)
 }
@@ -147,9 +163,8 @@ fn resolved(address: &str, base: Option<&reqwest::Url>) -> String {
     let address = resolved.map_or_else(|_| address.to_owned(), Into::into);
     text::uncredentialed(&address).into_owned()
 }
-/// The origin of a server. None where a variable may be a part of it.
-fn origin(server: &ServerDescription, base: Option<&reqwest::Url>) -> Option<String> {
-    let url = &server.url;
+/// The origin of a server's address. None where a variable may be a part of it.
+fn origin(url: &str, base: Option<&reqwest::Url>) -> Option<String> {
     let start = url.find("//").map_or(0, |at| at + 2);
     let end = url[start..].find(['/', '?', '#']);
     let authority = &url[..end.map_or(url.len(), |end| start + end)];
@@ -178,7 +193,7 @@ fn credentials(
         };
         let servers = operation.servers().ok();
         let to = servers.and_then(|servers| {
-            let origins = servers.iter().map(|server| origin(server, base));
+            let origins = servers.iter().map(|server| origin(&server.url, base));
             origins.collect::<Option<BTreeSet<_>>>()
         });
         for needed in description.security.iter().flat_map(|it| &it.requirements) {
@@ -194,24 +209,33 @@ fn credentials(
     Some(found)
 }
 fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
-    let (how, in_address) = match scheme {
+    let (form, how, in_address) = match scheme {
         SecurityScheme::ApiKey { name, location } => {
             let name = text::quoted(name);
-            match location {
+            let (how, in_address) = match location {
                 ParameterLocation::Header => (format!("in the header {name}"), false),
                 ParameterLocation::Cookie => (format!("in the cookie {name}"), false),
                 ParameterLocation::Path
                 | ParameterLocation::Query
                 | ParameterLocation::QueryString => (format!("in the address, as {name}"), true),
-            }
+            };
+            ("an API key", how, in_address)
         }
-        SecurityScheme::Basic => ("as a user name and password".into(), false),
+        SecurityScheme::Basic => (
+            "a user name and password",
+            "as a user name and password".into(),
+            false,
+        ),
         SecurityScheme::Bearer { .. }
         | SecurityScheme::OAuth2 { .. }
-        | SecurityScheme::OpenIdConnect { .. } => ("as a bearer token".into(), false),
-        SecurityScheme::MutualTls => ("as a client certificate".into(), false),
+        | SecurityScheme::OpenIdConnect { .. } => ("a token", "as a bearer token".into(), false),
+        SecurityScheme::MutualTls => ("a certificate", "as a client certificate".into(), false),
         // What ob does not know may be anything.
-        _ => ("in a way ob does not know".into(), true),
+        _ => (
+            "something ob does not know",
+            "in a way ob does not know".into(),
+            true,
+        ),
     };
     let places: Vec<&String> = match scheme {
         SecurityScheme::OAuth2 { flows } => (flows.iter())
@@ -230,6 +254,7 @@ fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
     };
     Sent {
         how,
+        form,
         in_address,
         to: Some(BTreeSet::new()),
         signs_in_at: (places.into_iter())
@@ -252,7 +277,7 @@ mod tests {
             .map(|binding| JsonValue::from_serializable(&binding).unwrap())
             .collect();
         let bindings: Vec<_> = bindings.iter().map(JsonValue::view).collect();
-        reach(Some(source.view()), &bindings)
+        reach(Some(source.view()), Some(&bindings))
     }
     fn shown(reach: &Reach) -> Vec<&str> {
         (reach.to.iter().flatten())
@@ -289,24 +314,31 @@ mod tests {
             shown(&one),
             [r#""https://a.test/v1""#, r#""https://docs.test/here""#]
         );
-        let sent = |how: &str, in_address, to: &[&str]| Sent {
+        let sent = |how: &str, form, in_address, to: &[&str]| Sent {
             how: how.into(),
+            form,
             in_address,
             to: (!to.is_empty()).then(|| to.iter().map(|to| (*to).to_owned()).collect()),
             signs_in_at: BTreeSet::new(),
         };
         let both = ["https://a.test", "https://docs.test"];
-        let head = sent("in the header \"X-Key\"", false, &both);
+        let head = sent("in the header \"X-Key\"", "an API key", false, &both);
         let head = ("head".to_owned(), head);
-        let token = ("token".to_owned(), sent("as a bearer token", false, &both));
+        let token = sent("as a bearer token", "a token", false, &both);
+        let token = ("token".to_owned(), token);
         assert_eq!(one.credentials, Some(BTreeMap::from([head, token])));
         let other = told(source.clone(), &["/b"]);
         let template = r#""https://{zone}.b.test", with "zone" as "eu" of "eu", "us""#;
         assert_eq!(shown(&other), [template]);
         // Which origin it is sent to depends on what a caller fills in.
-        let query = sent("in the address, as \"key\"", true, &[]);
+        let query = sent("in the address, as \"key\"", "an API key", true, &[]);
         let query = ("query".to_owned(), query);
         assert_eq!(other.credentials, Some(BTreeMap::from([query])));
+        // All that it describes counts where no binding is given.
+        let source_value = JsonValue::from_serializable(&source).unwrap();
+        let all = reach(Some(source_value.view()), None);
+        assert_eq!(all.to.unwrap().len(), 3);
+        assert_eq!(all.credentials.unwrap().len(), 3);
         let unread = json!({"document": "no description"});
         for (source, paths) in [(source, &["/a", "/gone"][..]), (unread, &["/a"][..])] {
             let told = told(source, paths);
@@ -394,12 +426,17 @@ mod tests {
             "https://a.test": {"key": "s-1"}, "https://b.test": {"key": "s-2", "other": "s-3"},
             "https://u:p@c.test/x": {"third": "s-4"}
         }}));
-        let origins = |origins: &[&str]| origins.iter().map(|it| (*it).to_owned()).collect();
-        let given = BTreeMap::from([
-            ("key".into(), origins(&["https://a.test", "https://b.test"])),
-            ("other".into(), origins(&["https://b.test"])),
-            ("third".into(), BTreeSet::new()),
-        ]);
+        let given = |at: &str, name: &str, origin: Option<&str>| Given {
+            at: format!("/credentials/https:~1~1{at}/{name}"),
+            name: name.into(),
+            origin: origin.map(str::to_owned),
+        };
+        let given = vec![
+            given("a.test", "key", Some("https://a.test")),
+            given("b.test", "key", Some("https://b.test")),
+            given("b.test", "other", Some("https://b.test")),
+            given("u:p@c.test~1x", "third", None),
+        ];
         let expected = Held {
             given,
             ..Held::default()
@@ -407,12 +444,19 @@ mod tests {
         assert_eq!(told, Some(expected));
         let server = json!({"baseUrl": "https://u:p@a.test/v1?key=s-6"});
         let chosen = held(json!({"server": server, "security": ["admin"]})).unwrap();
-        assert!(chosen.server && chosen.given.is_empty());
-        let words = [
-            "the login \"admin\" that you chose",
-            "the server \"https://a.test/v1\" that you chose",
-        ];
-        assert_eq!(chosen.chosen, words);
+        assert_eq!(chosen.server, Some(Server::At("https://a.test".into())));
+        assert!(chosen.given.is_empty() && chosen.choices.len() == 2);
+        let words = |login: &str| {
+            let mut chosen = chosen.chosen.clone();
+            chosen.sort();
+            assert_eq!(chosen[0], login);
+            assert_eq!(chosen[1], "the server \"https://a.test/v1\" that you chose");
+        };
+        words("the login \"admin\" that you chose");
+        let zone = json!({"url": "https://{zone}.test", "variables": {}});
+        let untold = held(json!({"server": zone})).unwrap();
+        assert_eq!(untold.server, Some(Server::Untold));
+        assert_eq!(held(json!({"token": "s-7"})), None);
         let chosen = |context| held(context).unwrap().chosen;
         assert_eq!(chosen(json!({"security": []})), ["no login, as you chose"]);
         let both = ["the logins \"a\" and \"b\" that you chose"];
