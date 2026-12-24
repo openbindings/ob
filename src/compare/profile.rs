@@ -617,6 +617,31 @@ pub(crate) fn realized(required: &Side, key: &str, provided: &Side, candidate: &
     }
 }
 
+/// What changes for the callers of `old` once `new` serves them, in the words
+/// compat prints, for each operation of `new` that one of `old` identifies and
+/// that is not compatible or that it did not compare.
+pub(crate) fn replaced(
+    old: &Side,
+    new: &Side,
+) -> std::result::Result<Vec<(String, Vec<String>)>, String> {
+    let roles = Roles::new(&new.doc, Role::Realized);
+    let rows = interface(old, new, &BTreeSet::new(), &roles).map_err(|error| match error {
+        Error::Diagnostic(_, message) => message,
+        Error::Io(error) => obi::reason(&error),
+        Error::Draft(_, problem) => problem.message.clone(),
+    })?;
+    Ok((rows.into_iter())
+        .filter_map(|row| {
+            let mut lines = match row.verdict {
+                Verdict::Compatible => vec![],
+                _ => row.lines(old, new),
+            };
+            lines.extend(row.not_compared.iter().map(NotCompared::line));
+            Some((row.provided?, lines)).filter(|(_, lines)| !lines.is_empty())
+        })
+        .collect())
+}
+
 /// One pair checked as `role` says, whatever its own role, as merge checks
 /// a kept operation both ways before it brings bindings. Select the same
 /// two SDK directions as check_interface, retaining each document's context.

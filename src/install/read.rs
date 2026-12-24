@@ -12,7 +12,7 @@ pub(super) fn document(
     argument: &str,
     command: &str,
     placeholder: &str,
-    supplied: Option<&Supplied>,
+    supplied: Option<&Supplied<'_>>,
     warnings: &Warnings,
 ) -> Result<(ConformantDocument, obi::Loaded)> {
     let loaded = read(argument, command, supplied, warnings)?;
@@ -58,26 +58,31 @@ pub(super) fn document(
 }
 /// The hints for an OBI that a tool supplies, so that neither a missing one
 /// nor one from another line is the reader's to write with ob init.
-pub(super) struct Supplied {
-    pub other_line: &'static str,
-    pub missing: &'static str,
+pub(super) struct Supplied<'a> {
+    /// None where another line's hints are the usual ones.
+    pub other_line: Option<&'a str>,
+    pub missing: &'a str,
 }
 /// The ob validate command for the OBI `argument` names: standard input,
 /// which cannot be read twice, and a URL whose query may be a secret, by the
 /// argument's `placeholder`.
 pub(super) fn validate(argument: &str, placeholder: &str) -> String {
-    let shown = if obi::is_url(argument) && argument.contains(['?', '#']) {
+    format!("ob validate {}", operand(argument, placeholder))
+}
+/// The argument in another copyable command, as [validate] names it.
+pub(super) fn operand(argument: &str, placeholder: &str) -> String {
+    if obi::is_url(argument) && argument.contains(['?', '#']) {
         crate::text::shell(placeholder)
     } else {
         crate::validate::operand(argument, placeholder)
-    };
-    format!("ob validate {shown}")
+    }
+    .into_owned()
 }
 
 fn read(
     argument: &str,
     command: &str,
-    supplied: Option<&Supplied>,
+    supplied: Option<&Supplied<'_>>,
     warnings: &Warnings,
 ) -> Result<obi::Loaded> {
     let scheme = argument.split_once("://").map(|(scheme, _)| scheme);
@@ -106,7 +111,9 @@ fn read(
                 return error;
             };
             if error.code == "ERR_UNSUPPORTED_VERSION" {
-                error.hints = vec![supplied.other_line.to_owned()];
+                if let Some(hint) = supplied.other_line {
+                    error.hints = vec![hint.to_owned()];
+                }
             } else if !obi::is_url(argument)
                 && error
                     .unread

@@ -562,7 +562,7 @@ fn a_kept_swagger_context_names_the_moved_host() {
         "the kept server.baseUrl is https://old.example/v1, but the new description offers https://new.example/v1",
     ]);
     // The stored base URL still holds the credential at its own origin.
-    assert!(!moved.err.contains("the kept credentials"), "{}", moved.err);
+    assert!(!moved.err.contains("is not kept"), "{}", moved.err);
     j.finish();
 }
 

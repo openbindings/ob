@@ -368,8 +368,36 @@ pub(super) fn merged(
 /// `context` without the values at `places`, JSON Pointers into it, such as
 /// credentials a server rejected. Every other name and value keeps its
 /// exact spelling.
-pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
+pub(crate) fn without(context: &Context, places: &[String]) -> Result<Context> {
     parse(pruned(context.value().value().view(), "", places).as_bytes())
+}
+/// `context` with only the values at `places`, JSON Pointers into it. Each
+/// keeps its exact spelling.
+pub(super) fn only(context: &Context, places: &[String]) -> Result<Context> {
+    fn at(object: JsonRef<'_>, above: &str, places: &[String]) -> String {
+        let mut parts = vec![];
+        for (name, token, value) in entries(object) {
+            let Some(name) = name.and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let place = format!("{above}/{}", super::challenge::token(&name));
+            let value = match places.contains(&place) {
+                true => value.text().into_owned(),
+                false if value.members().is_none() => continue,
+                false => match &*at(value, &place, places) {
+                    "{}" => continue,
+                    some => some.to_owned(),
+                },
+            };
+            parts.push(format!("{token}:{value}"));
+        }
+        format!("{{{}}}", parts.join(","))
+    }
+    // The empty pointer is all of it.
+    if places.iter().any(String::is_empty) {
+        return Ok(context.clone());
+    }
+    parse(at(context.value().value().view(), "", places).as_bytes())
 }
 /// The members of `context` that `other` holds with the same value.
 pub(super) fn shared(context: &Context, other: &Context) -> Result<Context> {

@@ -88,11 +88,11 @@ pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Resul
 }
 /// What an edit does to stored context: the sources whose context goes with
 /// their old entry, context acquired at a terminal to store against the
-/// entry written, and the sources whose record the new entry keeps whole.
+/// entry written, and what the new entry keeps of a replaced one's record.
 pub(super) struct Changes<'a> {
     pub forgotten: &'a [String],
     pub stored: &'a [(String, Context)],
-    pub kept: &'a [String],
+    pub kept: &'a [(String, crate::service::carry::Keep)],
 }
 /// Publish an edit with its context changes; whether stored context was
 /// removed.
@@ -113,11 +113,12 @@ pub(super) fn commit(
             changes.push((key(path, id, source)?, Next::Removed));
         }
     }
-    // A kept record holds its context and choices for the new entry.
-    for id in edit.kept {
+    for (id, keep) in edit.kept {
         if let (Some(before), Some(after)) = (entry(old, id), entry(next, id)) {
             let replaced = key(path, id, before)?;
-            changes.push((key(path, id, after)?, Next::Kept(replaced)));
+            // Only the places that were checked go on, whatever is there now.
+            let rule = Box::new(|_: &_| Some(keep.clone()));
+            changes.push((key(path, id, after)?, Next::Checked(replaced, rule)));
         }
     }
     for (id, ctx) in edit.stored {

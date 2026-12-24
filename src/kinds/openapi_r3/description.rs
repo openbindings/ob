@@ -31,6 +31,9 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) struct Reader;
 
 mod kept_server;
+mod reach;
+pub(super) use kept_server::{left_out, logins_of, unused_choice, without_login};
+pub(super) use reach::{held, reach};
 mod review;
 
 impl crate::kinds::Provider {

@@ -1,7 +1,7 @@
 use super::{
     http::{Reply, Wire},
     openapi::*,
-    runner::{DOC, Journey},
+    runner::{DOC, Journey, Report},
 };
 use serde_json::{Value, json};
 
@@ -537,25 +537,20 @@ fn context_and_schemes() {
         Some(&shared.to_string()),
         0,
     );
-    let narrowed = "the stored security choice (bear and tag) narrows to tag";
-    for args in [vec!["--preflight"], vec![]] {
-        if args.is_empty() {
-            service.expect(
-                Wire::new("GET", "/tag", "*/*").field("x-kiln-key", HEADER),
-                Reply::new(204, ""),
-            );
-        }
-        let report = call(&j, "tag", &args, 0);
-        assert_eq!(report.err.matches(narrowed).count(), 1, "{}", report.err);
+    // Two logins together are another choice than one of them alone.
+    let both = "the security choice stored for source kiln ([\"bear\",\"tag\"]) was not used, because this operation does not offer it";
+    for args in [&["--preflight"][..], &[]] {
+        let report = call(&j, "tag", args, 3);
+        report.says(&["CONTEXT_REQUIRED"]);
+        assert_eq!(report.err.matches(both).count(), 1, "{}", report.err);
     }
     let report = call(&j, "public", &["--preflight"], 0);
-    assert!(!report.err.contains("narrows to"), "{}", report.err);
+    assert!(!report.err.contains("needs"), "{}", report.err);
     service.expect(
         Wire::new("GET", "/public?page=3", "*/*"),
         Reply::new(204, ""),
     );
-    let report = call(&j, "public", &["--input", "@page.json"], 0);
-    assert!(!report.err.contains("narrows to"), "{}", report.err);
+    call(&j, "public", &["--input", "@page.json"], 0);
     j.input(
         &["context", "set", DOC, "kiln", "--operation", "public", "-"],
         Some(r#"{"security":["tag"]}"#),
@@ -566,7 +561,7 @@ fn context_and_schemes() {
     j.file("shared.json", shared.to_string());
     let refused = call(&j, "tag", &["--context", "@shared.json"], 3);
     refused.says(&["CONTEXT_REQUIRED"]);
-    assert!(!refused.err.contains(narrowed));
+    assert!(!refused.err.contains(both));
     j.run(&["context", "remove", DOC, "kiln"], 0);
     call(&j, "bear", &[], 3).says(&["CONTEXT_REQUIRED"]);
     j.finish();
@@ -993,7 +988,7 @@ fn answer_stored_choice(wrong_origin: bool) {
         &["invoke", DOC, "listTeams"],
         &[
             ("legacyKey (not echoed):", LEGACY),
-            ("once used? [Y/n] ", "y"),
+            ("3) do not store", "2"),
         ],
         0,
     );
@@ -1010,10 +1005,14 @@ fn answer_stored_choice(wrong_origin: bool) {
         )]);
     }
 
-    // Teams offers one login, so answering made no choice of it: the
-    // source-wide choice is as it was, and Teams uses its one login.
+    // Answering chose the other login, here for Teams alone: the source-wide
+    // choice is as it was, and Teams uses the one that was given for it.
     let held = j.run(&["context", "list", DOC, "api", "-Fjson"], 0).json();
-    assert!(held["contexts"][0].get("choices").is_none(), "{held}");
+    assert_eq!(
+        held["contexts"][0]["choices"]["listTeams"]["security"],
+        json!(["legacyKey"]),
+        "{held}"
+    );
     assert_eq!(
         held["contexts"][0]["context"]["security"],
         json!(["staffKey"])
@@ -2207,12 +2206,15 @@ fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
 }
 
 #[test]
-fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
+fn replacement_keeps_a_credential_only_for_the_use_it_had() {
     let mut j = Journey::new("warn about credentials for the previous origin", 0);
     j.protect(&[TOKEN]);
     let old = "https://old.example";
     let next = "https://new.example/v2";
     let mut spec = api("3.1.1", old, json!({"/seal":{"post":empty("seal")}}));
+    let staff = json!({"type":"apiKey","in":"header","name":"X-Key"});
+    spec["components"] = json!({"securitySchemes":{"staff":staff}});
+    spec["security"] = json!([{"staff":[]}]);
     add(&j, &spec);
     let credentials = json!({(old):{"staff":TOKEN}});
     j.file(
@@ -2233,18 +2235,14 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
     ];
     j.file("next.json", spec.to_string());
     let same = j.run(&[&replace[..], &["--dry-run"]].concat(), 0);
-    assert!(!same.err.contains("kept credentials"), "{}", same.err);
+    assert!(!same.err.contains("is not kept"), "{}", same.err);
     same.says(&["the kept server.baseUrl"]);
     spec["servers"] = json!([{"url": next}]);
     j.file("next.json", spec.to_string());
     let preview = [&replace[..], &["--dry-run"]].concat();
     let report = j.run(&preview, 0);
     report.says(&["the kept server.baseUrl", "holds credentials and server"]);
-    assert!(
-        !report.err.contains("the kept credentials"),
-        "{}",
-        report.err
-    );
+    assert!(!report.err.contains("is not kept"), "{}", report.err);
 
     // A caller's own destination stays in effect across replacements.
     let stage = "https://staging.example";
@@ -2263,46 +2261,78 @@ fn replacement_names_kept_credential_origins_and_only_stored_member_names() {
             json!({"server":server,"credentials":{(stage):{"staff":TOKEN}}}).to_string(),
         );
         j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-        assert!(!j.run(&preview, 0).err.contains("the kept credentials"));
+        assert!(!j.run(&preview, 0).err.contains("is not kept"));
     }
-    // Only the two origins actually removed get warnings, with one remedy.
+    // Of three, the one for a server that is still called is kept.
     let second = "https://second.example";
     spec["servers"] = json!([{"url":old},{"url":second}]);
     j.file("next.json", spec.to_string());
     j.run(&replace, 0);
-    j.file("ctx.json", json!({"credentials":{(old):{"staff":TOKEN},(second):{"staff":TOKEN},(stage):{"staff":TOKEN}}}).to_string());
-    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-    spec["servers"] = json!([{"url":next}]);
+    let all = json!({(old):{"staff":TOKEN},(second):{"staff":TOKEN},(stage):{"staff":TOKEN}});
+    let all = json!({"credentials":all}).to_string();
+    j.file("ctx.json", &all);
+    let set = ["context", "set", DOC, "kiln", "@ctx.json"];
+    let listed = |j: &Journey| {
+        let list = j.run(&["context", "list", DOC, "-Fjson"], 0).json();
+        list["contexts"].as_array().unwrap().clone()
+    };
+    j.run(&set, 0);
+    spec["servers"] = json!([{"url":next},{"url":second}]);
     j.file("next.json", spec.to_string());
-    let report = j.run(&[&preview[..], &["-Fjson"]].concat(), 0).json();
-    let warnings = report["keptContextWarnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 2);
-    for warning in warnings {
-        assert_eq!(
-            warning["hint"],
-            format!(
-                "ob context set {DOC} kiln - replaces the stored object, which holds credentials (include the members you want to keep)"
-            )
-        );
-    }
+    let of = |origin: &str| {
+        format!(
+            "the stored credential \"staff\" for {origin} of source kiln is not kept: calls go to other servers now"
+        )
+    };
     for flags in [&["--dry-run"][..], &[]] {
         let report = j.run(&[&replace[..], flags].concat(), 0);
-        assert_eq!(
-            report
-                .err
-                .matches("the kept credentials name the origin")
-                .count(),
-            2
-        );
-        assert_eq!(report.err.matches("which holds credentials (").count(), 1);
-        report.says(&[
-            "the new description offers https://new.example",
-            "/credentials/https:~1~1old.example",
-            "/credentials/https:~1~1second.example",
-            "include the members you want to keep",
-        ]);
-        assert!(!report.err.contains(stage));
+        report.says(&[&of(old), &of(stage), "a part of its stored context"]);
+        assert!(!report.err.contains(&of(second)), "{}", report.err);
+        assert!(!report.err.contains(TOKEN));
     }
+    let left = listed(&j);
+    let left = left[0]["context"]["credentials"].as_object().unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), [second]);
+    // A key that would newly be sent in an address is not kept, and neither is
+    // one of which nothing can be told.
+    let mut address = spec.clone();
+    address["components"]["securitySchemes"]["staff"]["in"] = json!("query");
+    let mut unreadable = spec.clone();
+    unreadable["components"]["securitySchemes"]["staff"] = json!({"$ref":"other.json#/staff"});
+    for (next, why) in [
+        (
+            address,
+            "it would be sent in an address, which services often keep",
+        ),
+        (unreadable, "ob cannot tell where it would be sent"),
+    ] {
+        j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+        j.file("next.json", next.to_string());
+        let report = j.run(&[&replace[..], &["-Fjson"]].concat(), 0);
+        let why = format!("the context stored for source kiln is not kept: {why}");
+        let set = format!("ob context set {DOC} kiln - stores context for the new entry");
+        report.says(&[&why, &set]);
+        let said = report.json();
+        assert!(said.get("contextKept").is_none(), "{said}");
+        assert_eq!(said["contextRemoved"], true, "{said}");
+        assert_eq!(listed(&j).len(), 0);
+        j.file("next.json", spec.to_string());
+        j.run(&replace, 0);
+    }
+    // A call that ob cannot read is no reason against the others, and other
+    // scopes are only told.
+    j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
+    spec["components"]["securitySchemes"]["gone"] = json!({"$ref":"other.json#/gone"});
+    spec["paths"]["/broken"] = json!({"get":empty("broken")});
+    spec["paths"]["/broken"]["get"]["security"] = json!([{"gone":[]}]);
+    spec["security"] = json!([{"staff":["admin"]}]);
+    j.file("next.json", spec.to_string());
+    let report = j.run(&replace, 0);
+    let scopes = "calls with \"staff\" of the source \"kiln\" need the scope \"admin\" now";
+    report.says(&["kept a part of its stored context", scopes]);
+    let left = listed(&j);
+    let left = left[0]["context"]["credentials"].as_object().unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), [second]);
     j.finish();
 }
 
@@ -2669,6 +2699,315 @@ fn a_source_choice_is_set_aside_where_no_login_is_needed() {
     let note = "the security choice stored for source kiln (it names a login the API description does not declare) was not used, because this operation does not offer it";
     let ready = call(&j, "open", &["--preflight"], 0);
     assert_eq!(ready.err.matches(note).count(), 1, "{}", ready.err);
+    // The key of the optional login is no choice of it.
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({"security":["auth"],"credentials":{(&j.servers[0].url):{"other":credential}}})
+                .to_string(),
+        ),
+        0,
+    );
+    for options in [&["--preflight"][..], &[]] {
+        call(&j, "open", options, 3).says(&["CONTEXT_REQUIRED"]);
+    }
+    j.finish();
+}
+
+/// The same operation where something is stored for the login that it offers:
+/// that was not chosen, so nothing is sent before a person chooses, and one who
+/// chooses to have no login gets that. A login of more or fewer schemes than the
+/// chosen one is another login too.
+#[test]
+#[ignore = "requires loopback to count the requests and what they carry"]
+fn a_source_choice_is_replaced_by_no_optional_login() {
+    let (user, admin) = ("chosen-user-credential", "stored-admin-credential");
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("offer another login or none under {edition}"), 1);
+        j.protect(&[user, admin]);
+        let host = &j.servers[0];
+        let mut both = empty("both");
+        both["security"] = json!([{"user":[]},{"user":[],"admin":[]}]);
+        let paths = json!({"/open":{"get":empty("open")},"/both":{"get":both}});
+        let mut spec = api(edition, &host.url, paths);
+        let scheme = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+        spec["components"] =
+            json!({"securitySchemes":{"user":scheme("X-User"),"admin":scheme("X-Admin")}});
+        add(&j, &spec);
+        let first = j.obi();
+        let pull = |offered: &Value| {
+            let mut doc = first.clone();
+            doc["sources"]["kiln"]["data"]["document"]["paths"]["/open"]["get"]["security"] =
+                offered.clone();
+            j.file(DOC, doc.to_string());
+        };
+        let store = |chosen: &Value, origin: &str, names: &[&str]| {
+            let of = |name: &&str| (*name).to_owned();
+            let secret = |name: &str| if name == "user" { user } else { admin };
+            let keys: serde_json::Map<_, _> = (names.iter())
+                .map(|name| (of(name), json!(secret(name))))
+                .collect();
+            let context = json!({"security":chosen,"credentials":{(origin):keys}});
+            let set = ["context", "set", DOC, "kiln", "-"];
+            j.input(&set, Some(&context.to_string()), 0);
+        };
+        let note = "was not used, because this operation does not offer it";
+        let (one, two) = (json!(["user"]), json!(["user", "admin"]));
+        let either = json!([{},{"admin":[]}]);
+        let together = json!([{},{"user":[],"admin":[]}]);
+        let elsewhere = "https://elsewhere.test";
+        for (offered, chosen, origin, names) in [
+            (&either, &one, &*host.url, &["user", "admin"][..]),
+            // For another server, which is stored all the same.
+            (&either, &one, elsewhere, &["admin"]),
+            (&together, &one, &host.url, &["user", "admin"]),
+            // Only a part of it.
+            (&together, &one, &host.url, &["user"]),
+            (&either, &two, &host.url, &["user", "admin"]),
+        ] {
+            pull(offered);
+            store(chosen, origin, names);
+            for options in [&[][..], &["--preflight"]] {
+                let stopped = call(&j, "open", options, 3);
+                stopped.says(&["CONTEXT_REQUIRED"]);
+                assert_eq!(stopped.err.matches(note).count(), 1, "{}", stopped.err);
+            }
+            assert!(!host.has_received(), "{edition} {offered} {chosen}");
+        }
+        // One given for this call is not set aside either.
+        let given = json!({"security":["user"],"credentials":{(&host.url):{"admin":admin}}});
+        j.file("given.json", given.to_string());
+        for offered in [&either, &json!([{}])] {
+            pull(offered);
+            let stopped = call(&j, "open", &["--context", "@given.json"], 3);
+            stopped.says(&["in its place: [\"user\"]", "given.json"]);
+            says_what_it_can_take(&stopped, offered);
+            assert!(!host.has_received(), "{edition} {offered}");
+        }
+        // One for this operation stops it too, also where no login is needed.
+        // What it says is enough to go on.
+        let own = |login: &Value| {
+            let own = ["context", "set", DOC, "kiln", "--operation", "open", "-"];
+            j.input(&own, Some(&json!({"security":login}).to_string()), 0);
+        };
+        for offered in [&either, &json!([{}]), &json!([{"admin":[]}])] {
+            pull(offered);
+            store(&one, &host.url, &["user"]);
+            own(&one);
+            for options in [&[][..], &["--preflight"]] {
+                let stopped = call(&j, "open", options, 3);
+                stopped.says(&[
+                    "choice for this operation ([\"user\"])",
+                    "--operation open -",
+                ]);
+                says_what_it_can_take(&stopped, offered);
+            }
+            assert!(!host.has_received(), "{edition} {offered}");
+        }
+        pull(&either);
+        store(&one, &host.url, &["user"]);
+        own(&json!([]));
+        host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+        call(&j, "open", &[], 0);
+        j.run(
+            &["context", "remove", DOC, "kiln", "--operation", "open"],
+            0,
+        );
+        // The only login offered is named too where one for the source is set aside.
+        pull(&json!([{"admin":[]}]));
+        store(&one, &host.url, &["user"]);
+        for options in [&[][..], &["--preflight"]] {
+            let stopped = call(&j, "open", options, 3);
+            says_what_it_can_take(&stopped, &json!([{"admin":[]}]));
+        }
+        assert!(!host.has_received(), "{edition}");
+        // Without a login: nothing is stored for another one, or there is none.
+        for (offered, names, refused) in [
+            (&either, &["user"][..], 3),
+            // There is no login to ask for, so the answer of the service stands.
+            (&json!([{}]), &["user", "admin"], 1),
+            (&json!([]), &["user", "admin"], 1),
+        ] {
+            pull(offered);
+            store(&one, &host.url, names);
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+            let sent = call(&j, "open", &[], 0);
+            assert_eq!(sent.err.matches(note).count(), 1, "{}", sent.err);
+            // Where the service wants one, that chooses none either.
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(401, ""));
+            let refused = j.run(&["invoke", DOC, "open", "--no-input"], refused);
+            assert!(!refused.err.contains(admin), "{}", refused.err);
+        }
+        #[cfg(unix)]
+        {
+            pull(&either);
+            store(&one, &host.url, &["user", "admin"]);
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+            let menu = [("> ", "1"), ("> ", "2")];
+            j.terminal(&["invoke", DOC, "open"], &menu, 0)
+                .says(&["No credentials", "only for open"]);
+            // It is stored for this operation, and for no other one.
+            host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+            assert!(!call(&j, "open", &[], 0).err.contains(note));
+            host.expect(
+                Wire::new("GET", "/both", "*/*").field("x-user", user),
+                Reply::new(204, ""),
+            );
+            call(&j, "both", &[], 0);
+        }
+        j.finish();
+    }
+}
+
+/// Whatever else a description lists beside it, a call never goes to a server
+/// that has no use for the chosen variable: ob does not answer for a person that
+/// it may. This looks at the calls alone, and at no words.
+#[test]
+#[ignore = "requires loopback to see that nothing is sent"]
+fn no_call_goes_to_a_server_that_leaves_out_what_was_chosen() {
+    let credential = "key-of-the-other-server";
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("choose a server variable under {edition}"), 1);
+        j.protect(&[credential]);
+        let host = &j.servers[0];
+        let mut spec = api(edition, &host.url, json!({"/read":{"get":empty("read")}}));
+        spec["components"] =
+            json!({"securitySchemes":{"one":{"type":"apiKey","in":"header","name":"X-One"}}});
+        spec["security"] = json!([{"one":[]}]);
+        add(&j, &spec);
+        let first = j.obi();
+        let (_, port) = host.url.rsplit_once(':').unwrap();
+        let with = |url: &str| json!({"url":url,"variables":{"p":{"default":"a"}}});
+        let other = json!({"url":"http://127.0.0.1:{q}",
+            "variables":{"p":{"default":"a"},"q":{"default":port}}});
+        let beside = [
+            None,
+            Some(with("ws://{p}.example")),
+            Some(with("/{p}")),
+            Some(with("https://{p}.example/{undeclared}")),
+            Some(with("https://{p}.example/?query")),
+        ];
+        for (at, unused) in [with(&host.url), other].iter().enumerate() {
+            for more in &beside {
+                for turned in [false, true] {
+                    let mut servers: Vec<_> = [Some(unused.clone()), more.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if turned {
+                        servers.reverse();
+                    }
+                    let mut doc = first.clone();
+                    let data = &mut doc["sources"]["kiln"]["data"];
+                    data["document"]["servers"] = servers.into();
+                    data.as_object_mut().unwrap().remove("location");
+                    j.file(DOC, doc.to_string());
+                    let context = json!({"security":["one"],"server":{"variables":{"p":"b"}},
+                        "credentials":{(&host.url):{"one":credential}}});
+                    j.file("given.json", context.to_string());
+                    let set = ["context", "set", DOC, "kiln", "-"];
+                    j.input(&set, Some(&context.to_string()), 0);
+                    for options in [&["--preflight"][..], &[], &["--context", "@given.json"]] {
+                        call(&j, "read", options, 3);
+                        assert!(!host.has_received(), "{edition} {at} {more:?} {options:?}");
+                    }
+                    #[cfg(unix)]
+                    j.terminal(&["invoke", DOC, "read"], &[], 3);
+                    assert!(!host.has_received(), "{edition} {at} {more:?}");
+                }
+            }
+        }
+        // Of two variables, the one without effect is named.
+        let mut doc = first.clone();
+        let of = json!({"default":"a"});
+        doc["sources"]["kiln"]["data"]["document"]["servers"] = json!([
+            {"url":format!("{}/{{r}}", host.url),"variables":{"p":of,"r":of}}]);
+        j.file(DOC, doc.to_string());
+        let context = json!({"server":{"variables":{"p":"b","r":"c"}}});
+        j.file("given.json", context.to_string());
+        call(&j, "read", &["--context", "@given.json"], 3)
+            .says(&["because the server variable \"p\" as \"b\" was chosen"]);
+        assert!(!host.has_received(), "{edition}");
+        j.finish();
+    }
+}
+
+/// The text, and not only the JSON, names each login that a call can take.
+fn says_what_it_can_take(stopped: &Report, offered: &Value) {
+    let line = (stopped.err.lines()).find(|line| line.contains("this call can take "));
+    let line = line.unwrap_or_else(|| panic!("{}", stopped.err));
+    for login in offered.as_array().unwrap() {
+        let names: Vec<_> = login.as_object().unwrap().keys().collect();
+        let said = json!({"security":names}).to_string();
+        assert!(line.contains(&said), "{said}: {line}");
+        assert!(!names.is_empty() || line.contains("(no login)"), "{line}");
+    }
+}
+
+/// Where no login was chosen, the one that is optional is used when all of it is
+/// stored, and none when nothing is. A part of it is no answer, so ob asks. The
+/// rule for a choice that is not offered changes none of this.
+#[test]
+#[ignore = "requires loopback to see what each call carries"]
+fn an_optional_login_without_a_choice_is_used_when_all_of_it_is_stored() {
+    let (one, two) = ("optional-first-credential", "optional-second-credential");
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("use an optional login under {edition}"), 1);
+        j.protect(&[one, two]);
+        let host = &j.servers[0];
+        let mut spec = api(edition, &host.url, json!({"/read":{"get":empty("read")}}));
+        let scheme = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+        spec["components"] =
+            json!({"securitySchemes":{"one":scheme("X-One"),"two":scheme("X-Two")}});
+        spec["security"] = json!([{},{"one":[],"two":[]}]);
+        add(&j, &spec);
+        let wire = || Wire::new("GET", "/read", "*/*");
+        host.expect(wire(), Reply::new(204, ""));
+        call(&j, "read", &[], 0);
+        let store = |keys: Value| {
+            let context = json!({"credentials":{(&host.url):keys}});
+            let set = ["context", "set", DOC, "kiln", "-"];
+            j.input(&set, Some(&context.to_string()), 0);
+        };
+        store(json!({"one":one}));
+        for options in [&["--preflight"][..], &[]] {
+            call(&j, "read", options, 3).says(&["CONTEXT_REQUIRED"]);
+        }
+        assert!(!host.has_received(), "{edition}");
+        store(json!({"one":one,"two":two}));
+        let both = wire().field("x-one", one).field("x-two", two);
+        host.expect(both, Reply::new(204, ""));
+        call(&j, "read", &[], 0);
+        j.finish();
+    }
+}
+
+/// An answer about a server settles no login: the call goes on with the one that
+/// was chosen, and asks where one is only stored, also where none is needed.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback to see what the call carries"]
+fn a_server_that_is_asked_for_leaves_the_login_as_it_was() {
+    let mut j = Journey::new("choose a server beside an optional login", 2);
+    let credential = "optional-login-credential";
+    j.protect(&[credential]);
+    let (host, second) = (&j.servers[0], &j.servers[1]);
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    spec["servers"] = json!([{"url":host.url},{"url":second.url}]);
+    spec["components"] =
+        json!({"securitySchemes":{"one":{"type":"apiKey","in":"header","name":"X-One"}}});
+    spec["security"] = json!([{},{"one":[]}]);
+    add(&j, &spec);
+    let context = json!({"security":["one"],"credentials":{(&host.url):{"one":credential}}});
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&context.to_string()), 0);
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-one", credential),
+        Reply::new(204, ""),
+    );
+    let server = [("> ", "1"), ("> ", "3")];
+    j.terminal(&["invoke", DOC, "read"], &server, 0);
+    assert!(!second.has_received());
     j.finish();
 }
 
@@ -2812,58 +3151,121 @@ fn a_choice_not_offered_is_no_choice_after_a_server_is_chosen() {
     }
 }
 
-/// With one login and nothing else open, a source choice that is not offered
-/// raises no question.
+/// A person who chose a login for the whole source did not choose the only one
+/// that this operation takes, whose credential is there: the call stops, or
+/// asks at a terminal, and sends nothing before a yes. The same goes where a
+/// server is to be chosen first.
 #[test]
-#[ignore = "requires loopback to check the credential that is sent"]
-fn a_source_choice_not_offered_asks_nothing_of_a_single_login() {
-    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
-        let mut j = Journey::new(format!("use the only login under {edition}"), 1);
+#[ignore = "requires loopback to check that nothing is sent before a choice"]
+fn a_source_choice_not_offered_is_no_choice_of_the_only_login() {
+    for (edition, hosts) in [("3.0.4", 1), ("3.1.1", 1), ("3.2.0", 1), ("3.1.1", 2)] {
+        let name = format!("ask for the only login under {edition} of {hosts} servers");
+        let mut j = Journey::new(name, hosts);
         let credential = "only-stored-credential";
         j.protect(&[credential]);
-        let host = &j.servers[0];
-        let mut spec = beside_a_missing_login(edition, &[&host.url], &json!({}));
+        let servers: Vec<_> = j.servers.iter().map(|host| &*host.url).collect();
+        let mut spec = beside_a_missing_login(edition, &servers, &json!({}));
         spec["paths"]["/read"]["get"]["security"] = json!([{"one":[]}]);
         add(&j, &spec);
         let held = json!({"security":["elsewhere"],
-            "credentials":{(&host.url):{"one":credential}}});
+            "credentials":{(servers[0]):{"one":credential}}});
         j.input(
             &["context", "set", DOC, "kiln", "-"],
             Some(&held.to_string()),
             0,
         );
-        for terminal in [false, true] {
-            if terminal && !cfg!(unix) {
-                continue;
-            }
-            host.expect(
+        let stops = |options: &[&str]| {
+            let stopped = call(&j, "read", options, 3);
+            stopped.says(&["CONTEXT_REQUIRED"]);
+            // Which server a login is for is asked first.
+            let told = usize::from(hosts == 1);
+            assert_eq!(
+                stopped.err.matches(ELSEWHERE).count(),
+                told,
+                "{}",
+                stopped.err
+            );
+        };
+        stops(&[]);
+        stops(&["--preflight"]);
+        #[cfg(unix)]
+        {
+            let question = "Use it? [y/N]";
+            let ask = ["invoke", DOC, "read"];
+            let server = [("> ", "1"), ("3) do not store", "3")];
+            let server = if hosts == 2 { &server[..] } else { &[] };
+            let left = j.terminal(&ask, &[server, &[(question, "")]].concat(), 3);
+            assert_eq!(left.err.matches(ELSEWHERE).count(), 1, "{}", left.err);
+            assert!(!j.servers[0].has_received(), "{edition}");
+            j.servers[0].expect(
                 Wire::new("GET", "/read", "*/*").field("x-one", credential),
                 Reply::new(204, ""),
             );
-            let sent = match terminal {
-                #[cfg(unix)]
-                true => j.terminal(&["invoke", DOC, "read"], &[], 0),
-                _ => call(&j, "read", &[], 0),
-            };
-            sent.says(&["one replaces elsewhere"]);
+            // Kept for this operation, and the choice for the others stays.
+            let steps = [server, &[(question, "y"), ("3) do not store", "2")]].concat();
+            j.terminal(&ask, &steps, 0);
+        }
+        if cfg!(unix) && hosts == 1 {
+            j.servers[0].expect(
+                Wire::new("GET", "/read", "*/*").field("x-one", credential),
+                Reply::new(204, ""),
+            );
+            let sent = call(&j, "read", &[], 0);
+            assert!(!sent.err.contains(ELSEWHERE), "{}", sent.err);
         }
         j.finish();
     }
 }
 
-/// Where a refresh brings a login whose document is missing, ob says that the
-/// binding now needs a choice, whatever is stored for the whole source.
+/// A server that a person chose and the description does not list is not
+/// replaced by the only one that it lists, also beside a login that is offered.
 #[test]
-fn a_refresh_counts_no_source_choice_that_the_operation_does_not_offer() {
-    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+#[ignore = "requires loopback to check that nothing is sent"]
+fn a_chosen_server_that_is_not_offered_stops_the_call() {
+    for scope in [&["--all-operations"][..], &["--operation", "read"]] {
+        let mut j = Journey::new(format!("choose a server that is gone {scope:?}"), 1);
+        let credential = "only-stored-credential";
+        j.protect(&[credential]);
+        let host = &j.servers[0];
+        let mut spec = beside_a_missing_login("3.1.1", &[&host.url], &json!({}));
+        spec["paths"]["/read"]["get"]["security"] = json!([{"one":[]}]);
+        add(&j, &spec);
+        let held = json!({"security":["one"],"credentials":{(&host.url):{"one":credential}}});
+        j.input(
+            &["context", "set", DOC, "kiln", "-"],
+            Some(&held.to_string()),
+            0,
+        );
+        let choose = [&["context", "set", DOC, "kiln"], scope, &["-"]].concat();
+        let server = json!({"server":{"url":format!("{}/before", host.url)},"security":["one"]});
+        j.input(&choose, Some(&server.to_string()), 0);
+        for options in [&[][..], &["--preflight"]] {
+            call(&j, "read", options, 3).says(&["CONTEXT_REQUIRED", "server.url"]);
+        }
+        assert!(!host.has_received());
+        j.finish();
+    }
+}
+
+/// Where a refresh brings a login whose document is missing, ob says that the
+/// binding now needs a choice. A choice for the whole source that the
+/// operation does not offer stopped the call before too, so nothing is new.
+#[test]
+fn a_refresh_counts_a_source_choice_that_the_operation_does_not_offer() {
+    for (edition, chosen) in ["3.0.4", "3.1.1", "3.2.0"]
+        .into_iter()
+        .flat_map(|edition| [(edition, false), (edition, true)])
+    {
         let j = Journey::new(format!("refresh beside a source choice under {edition}"), 0);
         let origin = "https://kiln.example";
         let spec = beside_a_missing_login(edition, &[origin], &json!({"one":[]}));
         let mut before = spec.clone();
         before["paths"]["/read"]["get"]["security"] = json!([{"one":[]}]);
         add(&j, &before);
-        let held = json!({"security":["elsewhere"],
-            "credentials":{(origin):{"one":"held","elsewhere":"held"}}});
+        let mut held = json!({"credentials":{(origin):{"one":"held","elsewhere":"held"}}});
+        if chosen {
+            held["security"] = json!(["elsewhere"]);
+        }
         j.input(
             &["context", "set", DOC, "kiln", "-"],
             Some(&held.to_string()),
@@ -2872,8 +3274,9 @@ fn a_refresh_counts_no_source_choice_that_the_operation_does_not_offer() {
         j.file("service.json", spec.to_string());
         let replace = ["source", "add", DOC, "kiln", "--from", "service.json"];
         let more = ["--replace", "--keep-context"];
-        j.run(&[&replace[..], &more].concat(), 0)
-            .says(&["read through read.kiln newly needs context according to preflight"]);
+        let replaced = j.run(&[&replace[..], &more].concat(), 0);
+        let newly = "read through read.kiln newly needs context according to preflight";
+        assert_eq!(replaced.err.contains(newly), !chosen, "{}", replaced.err);
         j.finish();
     }
 }

@@ -22,7 +22,7 @@ use std::{
 
 pub(crate) use compat::bind;
 pub(crate) use ob_compat::limits;
-pub(crate) use profile::{Side, realized};
+pub(crate) use profile::{Side, realized, replaced};
 
 type Result<T> = std::result::Result<T, Error>;
 

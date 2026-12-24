@@ -22,8 +22,10 @@ use std::{
 const ADD: &str = "delegate add";
 /// Its argument, as usage names it.
 const OBI: &str = "<delegate-obi>";
-const SUPPLIED: read::Supplied = read::Supplied {
-    other_line: "a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)",
+const SUPPLIED: read::Supplied<'static> = read::Supplied {
+    other_line: Some(
+        "a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)",
+    ),
     missing: "check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run",
 };
 

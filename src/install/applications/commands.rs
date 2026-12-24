@@ -165,7 +165,7 @@ pub(super) fn free(store: &Store, name: &str) -> Change<()> {
         format!("an application is already registered as {name}"),
     )
     .hint(format!(
-        "register this one under another name, or remove that one first: ob runtime remove {name}"
+        "register this one under another name; or ob runtime update {name} <obi> reviews it as a new version of that one"
     ));
     Err(Stopped::by("name-taken", name, taken))
 }
@@ -414,7 +414,7 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         "ob runtime restore {name}{at} --yes puts it in place of the saved one"
     )))
 }
-fn eprint(line: &str, details: &[String]) -> Result<()> {
+pub(super) fn eprint(line: &str, details: &[String]) -> Result<()> {
     let mut lines = format!("{line}:\n");
     for detail in details {
         lines.push_str(&format!("  {detail}\n"));
@@ -853,7 +853,10 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
     let claims = &registration.claims;
     let name = crate::json::quoted(claims.name.as_deref()?);
     Some(match &claims.version {
-        Some(version) => format!("{} {}", text::visible(&name), text::visible(version)),
+        Some(version) => {
+            let version = crate::json::quoted(version);
+            format!("{} {}", text::visible(&name), text::visible(&version))
+        }
         None => text::visible(&name).into_owned(),
     })
 }
@@ -863,7 +866,7 @@ pub(super) fn registered(registration: &Registration) -> String {
     let application = argument(&registration.name);
     format!("{application} was registered from {}", shown(registration))
 }
-fn shown(registration: &Registration) -> String {
+pub(super) fn shown(registration: &Registration) -> String {
     match &registration.origin {
         Origin::File { location } => text::visible(location).into_owned(),
         Origin::Url {
@@ -894,7 +897,7 @@ fn shown(registration: &Registration) -> String {
         Origin::Supplied => "a call to app:runtime".into(),
     }
 }
-fn report(facts: &Facts) -> Json {
+pub(super) fn report(facts: &Facts) -> Json {
     let registration = &facts.registration;
     let claims = &registration.claims;
     let claims = [("name", &claims.name), ("version", &claims.version)];
@@ -969,7 +972,7 @@ fn random_id() -> Result<String> {
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 /// A time as RFC 3339 writes it in UTC, to the second.
-fn utc(time: SystemTime) -> String {
+pub(super) fn utc(time: SystemTime) -> String {
     let seconds = (time.duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs());
     let (mut days, second) = (seconds / 86_400, seconds % 86_400);
     let leap =

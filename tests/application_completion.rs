@@ -173,6 +173,95 @@ fn tab_knows_what_help_and_a_call_know() {
     assert_eq!(work.asked(&["my", "tasks", ""]), (vec![], true));
 }
 
+/// Tab offers the words of the version that is in place: the old ones up to
+/// the yes, and then the new ones. Nothing that is stored is ever among them.
+#[test]
+fn tab_follows_an_update_and_shows_nothing_stored() {
+    let work = Work::new();
+    let origin = "http://127.0.0.1:9";
+    let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+    let api = json!({
+        "openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "servers": [{"url": origin}],
+        "components": {"securitySchemes": {"staff-login": key, "guest-login": key}},
+        "security": [{"staff-login": []}, {"guest-login": []}],
+        "paths": {"/tasks": {"get": {"responses": {"200": {"description": "Done"}}}}}
+    });
+    let version = |operations: Value, bound: &str| {
+        json!({
+            "openbindings": "0.2.0", "operations": operations,
+            "sources": {"api": {"kind": openbindings_openapi::KIND_31, "data": {"document": api}}},
+            "bindings": {"b": {"operation": bound, "source": "api",
+                "data": {"path": "/tasks", "method": "get"}}}
+        })
+    };
+    let status =
+        |values: [&str; 2]| json!({"type": "object", "properties": {"status": {"enum": values}}});
+    let old = version(
+        json!({"listTasks": {"input": status(["open", "done"])}, "closeTask": {}}),
+        "listTasks",
+    );
+    // `listTasks` has another key now, and its command `list` follows it.
+    let new = version(
+        json!({
+            "findTasks": {"aliases": ["listTasks"], "input": status(["open", "later"])},
+            "addTask": {}
+        }),
+        "findTasks",
+    );
+    work.register("tasks", &old, &[GROUP, ONE]);
+    let stored = json!({"credentials": {(origin): {"staff-login": "s3cr3t"}}});
+    let login = json!({"security": ["staff-login"]});
+    fs::write(work.path("key.json"), stored.to_string()).unwrap();
+    fs::write(work.path("login.json"), login.to_string()).unwrap();
+    let set = ["context", "set", "app:tasks", "api"];
+    work.ob(&[&set[..], &["@key.json"]].concat());
+    work.ob(&[&set[..], &["--operation", "listTasks", "@login.json"]].concat());
+
+    // Every word and text that Tab gives, with those of these places apart.
+    let offered = || {
+        let group = work.words(&["my", "tasks", ""]);
+        let values = work.words(&["list", "--status", ""]);
+        let mut all = work.asked(&[""]).0;
+        for command in &group {
+            all.extend(work.asked(&["my", "tasks", command, ""]).0);
+            all.extend(work.asked(&["my", "tasks", command, "--"]).0);
+        }
+        all.extend(work.asked(&["my", "tasks", ""]).0);
+        all.extend(work.asked(&["list", ""]).0);
+        let all = all.join("\n");
+        for held in ["s3cr3t", "-login", "127.0.0.1", "X-Key"] {
+            assert!(!all.contains(held), "{held}: {all}");
+        }
+        (group, values, all)
+    };
+    let before = offered();
+    assert_eq!(before.0, ["close-task", "list-tasks"]);
+    assert_eq!(before.1, ["open", "done"]);
+    assert!(before.2.contains("list\t\"listTasks\" of app:tasks"));
+
+    fs::write(work.path("document.obi"), new.to_string()).unwrap();
+    let refused = (work.program(env!("CARGO_BIN_EXE_ob")))
+        .args(["runtime", "update", "tasks"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert_eq!(offered(), before);
+    let review = String::from_utf8(refused.stderr).unwrap();
+    let (_, digest) = review.split_once("--accept ").unwrap();
+    let digest = digest.split(' ').next().unwrap();
+    work.ob(&["runtime", "update", "tasks", "--accept", digest]);
+
+    let after = offered();
+    // The name before is an alias now, and stays a word of its own.
+    assert_eq!(after.0, ["add-task", "find-tasks", "listTasks"]);
+    assert_eq!(after.1, ["open", "later"]);
+    assert!(after.2.contains("list\t\"findTasks\" of app:tasks"));
+    assert_eq!(
+        work.words(&["my", "tasks", "listTasks", "--st"]),
+        ["--status"]
+    );
+}
+
 /// Neither a record nor a document that ob cannot use says anything, or
 /// takes the words of another registered interface away.
 #[test]

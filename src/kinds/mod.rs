@@ -44,7 +44,12 @@ mod input;
 mod invoke;
 mod openapi_r3;
 mod provider;
+mod reach;
 mod usage_r1;
+
+pub use reach::{
+    Address, CallData, Destination, Given, Held, Reach, Recalled, Sent, Server, unread_choice,
+};
 
 pub use diagnosed::{
     CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown, credential_parts,

@@ -19,6 +19,7 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_expose())
     .subcommand(cmd_unexpose())
     .subcommand(cmd_restore())
+    .subcommand(cmd_update())
     .subcommand(cmd_call())
     .subcommand(cmd_validate_document())
 }
@@ -29,7 +30,7 @@ Usage: ob runtime <command> [options]
 An application is an OBI that ob keeps under a name you choose. Every
 command that reads an OBI then takes app:<name> in its place, from any
 directory, and calls what was registered even after the original file or
-page changes.
+page changes. ob runtime update puts a new version in place after a review.
 
 An application has no command until you give it one. ob runtime expose
 puts all its operations below a path you choose, or one operation at the
@@ -56,6 +57,7 @@ Commands:
   expose     Give an application a command
   unexpose   Take a command of an application away
   restore    Bring back an application that comes with ob
+  update     Replace a registered interface's document after a review
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -84,8 +86,8 @@ be for ob invoke. Registering calls nothing, and makes no command unless
 you ask for one with --at.
 
 A name is up to 64 lowercase letters, digits and hyphens, and starts with
-a letter. A name that is taken is refused: remove that application first
-to replace it, which also removes what is stored for it.
+a letter. A name that is taken is refused: ob runtime update gives that
+interface another document.
 
 ob records where the document came from: the file's absolute path, or the
 URL without its credentials, query and fragment. A document from standard
@@ -382,6 +384,81 @@ Exit status:
   3    refused, nothing changed: its name or a command it starts with
        belongs to another application, or the saved document is whole and
        another version (ERR_APPLICATION)
+  See 'ob help exit-codes'."####;
+
+fn cmd_update() -> Command {
+    page(
+        "update",
+        "Replace a registered interface's document after a review",
+        PAGE_UPDATE,
+        "ob runtime update [options] <name> [<obi>]",
+    )
+    .arg(positional("name", true, false))
+    .arg(positional("obi", false, false))
+    .arg(text("accept").value_name("digest"))
+    .arg(boolean("no-input"))
+    .arg(format(&["text", "json"]))
+}
+const PAGE_UPDATE: &str = r####"Replace a registered interface's document after a review
+
+Usage: ob runtime update [options] <name> [<obi>]
+
+Read a registered interface's document again, say what the new version
+changes, and put it in place after a yes. The review names where it comes
+from, commands that now do something else, programs and addresses it did
+not use, what happens to each sign-in, commands that come and go, and
+inputs and outputs that differ. It calls nothing.
+
+A command that is called in another way comes first, with each member of
+its binding that differs, before and now.
+
+At a terminal ob asks. Anywhere else it changes nothing, exits 3 and gives
+the digest of this one change, which --accept takes. It no longer fits if
+the document, the registration, a sign-in or a program changes in between, so
+that the review would say something else.
+
+The name and the command paths stay. Of what is stored for a source, each
+key goes on where the new version sends it to the same server for the same
+sign-in. It is not used where it would newly be sent in an address, where
+people sign in for it at another address, or where ob cannot tell. The
+review says which, and you give that one again. A login you chose stays
+too, for the source or for one operation. Where it is no longer offered, a
+call stops and asks, and no other login takes its place. For a source that
+is gone or has another kind all is deleted. A yes is no approval of a
+call: what a command asked before, it asks again. ob keeps no earlier
+version: ob show app:<name> -F json prints the one you have.
+
+Arguments:
+  <name>    The registered interface's name, as ob runtime list shows it
+  <obi>     The new document: a path, - for standard input, a URL, or
+            another registered interface (ob help documents). Without it,
+            ob reads the place it was registered from
+
+Options:
+      --accept <digest>    Make the change with this digest, without a
+                           question
+      --no-input           Ask nothing, even at a terminal
+  -F, --format <format>    Output format: text or json [default: text]
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # Read it again from where it was registered, and ask
+  ob runtime update tasks
+
+  # Take another file, as a script that has seen the review
+  ob runtime update tasks new.obi.json --accept sha256:1f0c...
+
+Exit status:
+  0    updated, or nothing differs
+  1    no OBI is published at the URL
+  2    bad arguments, no such interface, a document ob cannot read, or no
+       place to read it from again
+  3    refused, nothing changed: nobody said yes, --accept is for another
+       change, or the registration was changed meanwhile (ERR_APPLICATION),
+       or the OBI declares another OpenBindings line
+       (ERR_UNSUPPORTED_VERSION), does not conform
+       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
+       (ERR_DOCUMENT_UNDETERMINED)
   See 'ob help exit-codes'."####;
 
 /// For the bindings of app:runtime, so no list names it.

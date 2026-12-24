@@ -293,7 +293,8 @@ using binding whoAmI.api
 
 If you move or copy the document, store the credential again for the new path.
 Replacing a changed description removes the stored credential, unless you add
-`--keep-context`.
+`--keep-context`. Even then `ob` does not keep one that the new description
+would send in an address, or to another server. It says so.
 
 ## 7. Change your scripts
 

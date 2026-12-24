@@ -228,7 +228,7 @@ def exercise(binary, stack, scenario):
                                       "tokenUrl": issuer + "/token", "scopes": {}}}}}}}
     def source(*flags):
         Path("service.json").write_text(json.dumps(spec))
-        ob("source", "add", doc, "api", "--from", "service.json", *flags)
+        return ob("source", "add", doc, "api", "--from", "service.json", *flags)[1]
 
     ob("init", doc)
     source("--pull")
@@ -326,17 +326,14 @@ def exercise(binary, stack, scenario):
         state.accepted = "access-two"
         state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated})
     if scenario.startswith("source_choice_"):
-        # A login stored for every operation that this one does not offer. The
-        # renewal after a 401 keeps the login the call used, and asks nothing new.
+        # A login stored for every operation that this one does not offer. Only
+        # a person takes another, and the renewal after a 401 keeps that one.
         ob("context", "set", doc, "api", "--all-operations", "-",
            stdin=b'{"security":["elsewhere"]}')
         listed(True)
-        if scenario == "source_choice_not_offered":
-            ob(*invoke, "--no-input")
-        else:
-            ob(*invoke, "--no-input", code=3)
-            state.saw()
-            ob(*invoke, steps=[("Use it? [y/N]", "y"), ("3) do not store", "3")])
+        ob(*invoke, "--no-input", code=3)
+        state.saw()
+        ob(*invoke, steps=[("Use it? [y/N]", "y"), ("3) do not store", "3")])
         state.saw("Bearer access-one", "refresh", "Bearer access-two")
         listed(True)
         return
@@ -591,14 +588,23 @@ def exercise(binary, stack, scenario):
     Path("moved.obi.json").rename(doc)
 
     sign_in()
-    flow = spec["components"]["securitySchemes"]["login"]["flows"]["authorizationCode"]
-    flow["tokenUrl"] = issuer + "/other"
-    source("--replace", "--keep-context")
+    # Another version of the same service keeps the token and not its renewal.
+    spec["info"]["version"] = "2"
+    told = source("--replace", "--keep-context")
+    assert "the renewal token stored for source api is not kept" in told, told
     listed(False)
     assert all(s not in record() for s in renewals)
-    state.accepted = "expired"
-    ob(*invoke, "--no-input", code=3)
+    ob(*invoke, "--no-input")
     state.saw("Bearer access-one")
+    ob("context", "remove", doc, "api")
+    sign_in()
+    flow = spec["components"]["securitySchemes"]["login"]["flows"]["authorizationCode"]
+    flow["tokenUrl"] = issuer + "/other"
+    # Neither token goes on where people sign in for it at another place.
+    source("--replace", "--keep-context")
+    assert not list((config / "contexts").glob("?" * 64))
+    ob(*invoke, "--no-input", code=3)
+    state.saw()
     flow["tokenUrl"] = issuer + "/token"
     source("--replace")
     sign_in()

@@ -92,6 +92,18 @@ pub(super) fn providers() -> Vec<Provider> {
                 p.marked_bound_credentials()
                     .marked_local_preflight()
                     .with_finding_explanation(ledger_finding)
+                    .with_reach(std::rc::Rc::new(|_, _| crate::kinds::Reach {
+                        credentials: Some(Default::default()),
+                        ..Default::default()
+                    }))
+                    .with_held(|context| {
+                        context.get("saved")?;
+                        Some(crate::kinds::Held {
+                            choices: vec!["/saved".into()],
+                            chosen: vec!["the ledger that you chose".into()],
+                            ..Default::default()
+                        })
+                    })
             } else {
                 p
             });

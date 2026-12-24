@@ -81,6 +81,13 @@ pub trait CallHints {
     fn apply_binding(&self) -> String;
     fn source_location(&self, member: &str) -> Option<String>;
 }
+/// The source's data, and the data of the bindings to look at. Without them it
+/// is about everything that the source describes.
+type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, Option<&[JsonRef<'_>]>) -> super::Reach>;
+/// One call as it was, and as it is.
+type Recall = Rc<dyn Fn(super::CallData<'_>, super::CallData<'_>) -> super::Recalled>;
+/// The kind's context, as stored. None where it is not the kind's.
+type HeldBy = fn(JsonRef<'_>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// What a call with these input values would run on this computer, or the end
 /// that the call would have instead.
@@ -92,18 +99,6 @@ type Plan = Rc<
 >;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
-/// Given a binding's source data, the context an attempt carried and the
-/// answer ob gives the challenge after it, what the answer replaces.
-type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
-type Narrowed = Rc<
-    dyn Fn(
-        Option<&JsonValue>,
-        &JsonValue,
-        &JsonValue,
-        &ContextChallenge,
-        Option<&JsonValue>,
-    ) -> Option<String>,
->;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
@@ -122,6 +117,8 @@ type ProtectChoice =
     fn(&ContextChallenge, &JsonValue, Option<&Rejected>) -> Option<ProtectedChoice>;
 type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
+type UnusedChoice = fn(&Binding, &JsonValue) -> Option<String>;
+type LeftOut = fn(&JsonValue, &JsonValue) -> Option<String>;
 type ProtectInput = fn(&Binding, Option<&JsonValue>);
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
@@ -221,7 +218,8 @@ pub struct Explanation {
     /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
     pub text_details: Vec<String>,
     /// Text lines for an error that leaves a choice open. A terminal's menu
-    /// already says what they say.
+    /// already says what they say. With [Self::unoffered_choice], what a person can
+    /// choose instead.
     pub open_choice: Vec<String>,
     /// A text detail the host prints only once across context questions.
     pub context_note: Option<String>,
@@ -421,14 +419,15 @@ pub struct Provider {
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
     plan: Option<Plan>,
+    reach: Option<ReachOf>,
+    held: Option<HeldBy>,
+    recall: Option<Recall>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
-    replaced: Option<Replaced>,
-    narrowed: Option<Narrowed>,
     choices: &'static [&'static str],
     login_choice: Option<&'static str>,
     unaccepted_choice: Option<UnacceptedChoice>,
@@ -437,6 +436,8 @@ pub struct Provider {
     protect_choice: Option<ProtectChoice>,
     stored_entries: Option<StoredEntries>,
     context_warnings: Option<ContextWarnings>,
+    unused_choice: Option<UnusedChoice>,
+    left_out: Option<LeftOut>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
@@ -563,14 +564,15 @@ impl Provider {
             binding_diagnostic: None,
             explain: None,
             plan: None,
+            reach: None,
+            held: None,
+            recall: None,
             explain_finding: None,
             reader: None,
             target_input: None,
             carrier: None,
             unrouted: None,
             destination: None,
-            replaced: None,
-            narrowed: None,
             choices: &[],
             unaccepted_choice: None,
             show_choice: None,
@@ -579,6 +581,8 @@ impl Provider {
             login_choice: None,
             stored_entries: None,
             context_warnings: None,
+            unused_choice: None,
+            left_out: None,
             context_summary_group: None,
             protect_input: None,
             elected_formats: None,
@@ -882,6 +886,60 @@ impl Provider {
         self.plan.as_ref().map(|plan| plan(request, input))
     }
 
+    /// Attach what the kind can tell of where a source's calls go.
+    #[must_use]
+    pub fn with_reach(mut self, reach: ReachOf) -> Self {
+        self.reach = Some(reach);
+        self
+    }
+
+    /// Attach what the kind can tell of the credentials its context holds.
+    #[must_use]
+    pub fn with_held(mut self, held: HeldBy) -> Self {
+        self.held = Some(held);
+        self
+    }
+
+    /// The credentials that context stored for this kind holds, never their
+    /// values. None where the kind cannot tell.
+    pub fn held(&self, context: JsonRef<'_>) -> Option<super::Held> {
+        self.held.filter(|_| self.origin == "built-in")?(context)
+    }
+
+    /// Attach the kind's words for a call that is another one now.
+    #[must_use]
+    pub(super) fn with_recall(mut self, recall: Recall) -> Self {
+        self.recall = Some(recall);
+        self
+    }
+
+    /// What became of a call when its source or binding changed. It calls
+    /// nothing and reads no input or context. None where the kind has no words
+    /// for it, which is not the same as one that cannot tell.
+    pub fn recalled(
+        &self,
+        was: super::CallData<'_>,
+        is: super::CallData<'_>,
+    ) -> Option<super::Recalled> {
+        let recall = self.recall.as_ref().filter(|_| self.origin == "built-in")?;
+        Some(recall(was, is))
+    }
+
+    /// Where the calls of these bindings of a source go, or of all that it
+    /// describes, as far as the kind can tell. It calls nothing and reads no
+    /// context.
+    pub fn reach(
+        &self,
+        source: Option<JsonRef<'_>>,
+        bindings: Option<&[JsonRef<'_>]>,
+    ) -> super::Reach {
+        let reach = self.reach.as_ref().filter(|_| self.origin == "built-in");
+        super::Reach {
+            bound: self.credentials_stay_bound(),
+            ..reach.map_or_else(Default::default, |reach| reach(source, bindings))
+        }
+    }
+
     /// Whether ob asks about this kind's programs itself, just before a start.
     pub fn runs_programs(&self) -> bool {
         self.plan.is_some()
@@ -945,47 +1003,6 @@ impl Provider {
 
     pub fn destination_pointer(&self) -> Option<&'static str> {
         self.destination.map(|(_, at)| at)
-    }
-
-    /// Attach what says, in a built-in kind's words, which choice of the
-    /// caller's an answer ob gives a challenge from what it holds replaces,
-    /// such as the security alternative the context elected. Context
-    /// members are the kind's, and no interface carries this either.
-    #[must_use]
-    pub fn with_replaced(mut self, replaced: Replaced) -> Self {
-        self.replaced = Some(replaced);
-        self
-    }
-
-    /// An explanation for an answer that narrows an election stored for the source.
-    #[must_use]
-    pub(super) fn with_narrowed(mut self, narrowed: Narrowed) -> Self {
-        self.narrowed = Some(narrowed);
-        self
-    }
-
-    pub fn narrowed(
-        &self,
-        source: Option<&JsonValue>,
-        carried: &JsonValue,
-        answer: &JsonValue,
-        challenge: &ContextChallenge,
-        operation_choice: Option<&JsonValue>,
-    ) -> Option<String> {
-        self.narrowed.as_ref()?(source, carried, answer, challenge, operation_choice)
-    }
-
-    /// The choice the context an attempt carried made, `carried`, that
-    /// `answer`, the next attempt's context, replaces, in the kind's words,
-    /// given the binding's `source` data; None when it replaces none the
-    /// kind names, or the provider has no hook.
-    pub fn replaced(
-        &self,
-        source: Option<&JsonValue>,
-        carried: &JsonValue,
-        answer: &JsonValue,
-    ) -> Option<String> {
-        self.replaced.as_ref()?(source, carried, answer)
     }
 
     /// Attach the context members through which a built-in kind elects,
@@ -1215,6 +1232,22 @@ impl Provider {
     ) -> Vec<SourceNote> {
         self.context_warnings
             .map_or_else(Vec::new, |warnings| warnings(source, value))
+    }
+
+    pub(super) fn with_unused_choice(mut self, unused: UnusedChoice, left: LeftOut) -> Self {
+        (self.unused_choice, self.left_out) = (Some(unused), Some(left));
+        self
+    }
+
+    /// The choice in this context, in words, that changes nothing of the
+    /// binding's call, though a person made it.
+    pub fn unused_choice(&self, binding: &Binding, context: &JsonValue) -> Option<String> {
+        self.unused_choice?(binding, context)
+    }
+    /// The choice in this context, in words, that `answer` leaves out, though it
+    /// settles the same: ob makes no such answer for a person.
+    pub fn left_out(&self, context: &JsonValue, answer: &JsonValue) -> Option<String> {
+        self.left_out?(context, answer)
     }
 
     pub fn input_credentials(&self) -> Option<ProtectInput> {
