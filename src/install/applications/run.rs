@@ -534,17 +534,18 @@ impl<'a> Supported<'a> {
             | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
         }
     }
-    /// The input members that some binding of an operation uses, or none where
-    /// one uses all of them or ob cannot tell.
+    /// The input members that some binding ob can call uses, or none where one
+    /// uses all of them, ob cannot tell, or there is no such binding.
     fn used(&self, document: &ConformantDocument, key: &str) -> Option<BTreeSet<String>> {
-        let mut all = BTreeSet::new();
+        let mut all: Option<BTreeSet<String>> = None;
         for binding in document.operation(key)?.bindings() {
             if self.binding(&binding).is_ok() {
                 let provider = self.kind(&binding.source().kind()).ok()??;
-                all.extend(provider.used_input(&binding)?);
+                all.get_or_insert_default()
+                    .extend(provider.used_input(&binding)?);
             }
         }
-        Some(all)
+        all
     }
     /// Whether the program of a binding that runs one is there. This ob is,
     /// and context stored for the source may name another file.

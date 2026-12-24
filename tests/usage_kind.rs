@@ -1040,6 +1040,22 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
         matches!(marked[..], [row] if row.trim_start().starts_with("--due ")),
         "{page}"
     );
+
+    // Nothing is known of what a call uses where ob cannot make one.
+    document["sources"]["cli"]["kind"] = json!("example.other");
+    desk.write("other.obi.json", &document.to_string());
+    let register = ["runtime", "register", "other", "other.obi.json"];
+    let end = desk.run(&[&register[..], &["--at", "other"]].concat());
+    assert_eq!(end.code, Some(0), "{end:?}");
+    fs::remove_file(desk.path("notes")).unwrap();
+    for (name, why) in [
+        ("mine", "no program file is known for notes"),
+        ("other", "this ob does not support the kind example.other"),
+    ] {
+        let page = desk.run(&[name, "add-note", "--help"]).out;
+        assert!(page.contains(why) && page.contains("--due "), "{page}");
+        assert!(!page.contains("a call does not use it"), "{page}");
+    }
 }
 
 /// A small Usage file that takes all the steps that one file may. Two of them
