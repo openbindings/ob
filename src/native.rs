@@ -1,6 +1,7 @@
 //! The draft is selected only by an explicit command option. No URI loader.
 use crate::{
     exit::Status,
+    install::applications::Origin,
     json::{Json, Members},
     obi::{self, Problem},
     run::Run,
@@ -127,13 +128,18 @@ impl Inputs {
         Ok(resources.into())
     }
 
-    pub(crate) fn assess(&self, path: &str, run: &Run) -> Result<nd::Assessment, Problem> {
+    /// The assessment of a document, and where an application's came from.
+    pub(crate) fn assess(
+        &self,
+        path: &str,
+        run: &Run,
+    ) -> Result<(nd::Assessment, Option<Origin>), Problem> {
         if obi::is_url(path) {
             return Err(configuration(
                 "--native-draft needs a local document or -".into(),
             ));
         }
-        let bytes = obi::local_bytes(path, run)?;
+        let (bytes, origin) = obi::local_bytes(path, run)?;
         let resources = match &self.0 {
             Resources::Limited => Resources::Limited,
             Resources::Supplied(items) => Resources::Supplied(
@@ -149,10 +155,11 @@ impl Inputs {
                     .collect(),
             ),
         };
-        nd::assess(&bytes, resources, Limits::default()).map_err(|e| match e {
-            nd::Error::Version(v) => obi::unsupported(&obi::label(path), &v),
-            nd::Error::Registration(_) => configuration(e.to_string()),
-        })
+        match nd::assess(&bytes, resources, Limits::default()) {
+            Ok(assessment) => Ok((assessment, origin)),
+            Err(nd::Error::Version(v)) => Err(obi::unsupported(&obi::label(path), &v)),
+            Err(e @ nd::Error::Registration(_)) => Err(configuration(e.to_string())),
+        }
     }
 }
 
@@ -318,11 +325,11 @@ pub(crate) fn proof(
     args: &ArgMatches,
     path: &str,
     other: bool,
-) -> Result<openbindings::ConformantDocument, Problem> {
+) -> Result<(openbindings::ConformantDocument, Option<Origin>), Problem> {
     let run = Run::default();
-    let a = Inputs::read(args, other, &run)?.assess(path, &run)?;
+    let (a, origin) = Inputs::read(args, other, &run)?.assess(path, &run)?;
     if let Some(proof) = a.conformant() {
-        return Ok(proof);
+        return Ok((proof, origin));
     }
     let report = a.report();
     let (status, code) = match report.conclusion {

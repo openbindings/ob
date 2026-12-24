@@ -9,7 +9,7 @@ use openbindings::native_draft::Entry;
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");
-    let proof = native::proof(m, path, false)?;
+    let (proof, _) = native::proof(m, path, false)?;
     show(m, warnings, proof)
 }
 

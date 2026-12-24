@@ -266,14 +266,11 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
 /// [`local`] for a command that takes its streams and folder from `run`. An
 /// application's document keeps where it came from.
 fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
-    if is_application(argument) {
-        let (bytes, origin) = applications::document(argument)?;
-        return Ok(Versioned {
-            origin: Some(origin),
-            ..Versioned::from_bytes(bytes)
-        });
-    }
-    Ok(Versioned::from_bytes(local_bytes(argument, run)?))
+    let (bytes, origin) = local_bytes(argument, run)?;
+    Ok(Versioned {
+        origin,
+        ..Versioned::from_bytes(bytes)
+    })
 }
 
 /// Whether an argument names a document that ob reads and never writes: a
@@ -282,16 +279,22 @@ pub(crate) fn read_only(argument: &str) -> bool {
     is_url(argument) || is_application(argument)
 }
 
-pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<Vec<u8>, Problem> {
+/// The bytes of such an argument, and where an application's came from, both
+/// from one read: its name may lead to another registration at the next one.
+pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<Origin>), Problem> {
     if is_application(argument) {
-        return Ok(applications::document(argument)?.0);
+        let (bytes, origin) = applications::document(argument)?;
+        return Ok((bytes, Some(origin)));
     }
-    if argument == "-" {
+    let read = if argument == "-" {
         admitted(run.stdin())
     } else {
         open(run.path(argument)).and_then(admitted)
+    };
+    match read {
+        Ok(bytes) => Ok((bytes, None)),
+        Err(error) => Err(unreadable(argument, &error)),
     }
-    .map_err(|error| unreadable(argument, &error))
 }
 
 /// Reads document arguments; the network session starts with the first URL.
@@ -334,7 +337,7 @@ impl<'a> Reader<'a> {
     /// for an origin the document its well-known path serves (R1).
     pub(crate) fn bytes(&mut self, argument: &str) -> Result<Vec<u8>, Problem> {
         if !is_url(argument) {
-            return local_bytes(argument, self.warnings.run());
+            return Ok(local_bytes(argument, self.warnings.run())?.0);
         }
         if network::is_origin(argument) {
             return Ok(self.versioned(argument)?.text.to_vec());

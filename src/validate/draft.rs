@@ -11,7 +11,7 @@ pub(super) fn run(m: &ArgMatches, paths: &[String], output: &mut Output<'_>) -> 
     for path in paths {
         let checked = match &inputs {
             Ok((inputs, schemas)) => match inputs.assess(path, from) {
-                Ok(a) => document(path, m, &a, schemas, output)?,
+                Ok((a, _)) => document(path, m, &a, schemas, output)?,
                 Err(e) => output.problem(native::first(path), &e)?,
             },
             Err(e) => output.problem(native::first(path), e)?,

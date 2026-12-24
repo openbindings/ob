@@ -49,7 +49,7 @@ impl Side {
     ) -> Result<Self> {
         let arg = arg(args, side);
         let (doc, name) = if crate::native::enabled(args) {
-            let doc = crate::native::proof(args, arg, side != "obi")
+            let (doc, _) = crate::native::proof(args, arg, side != "obi")
                 .map_err(|e| Error::Draft(side, Box::new(e)))?;
             (doc, obi::name(arg).into())
         } else {

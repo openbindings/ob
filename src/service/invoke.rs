@@ -391,28 +391,13 @@ async fn call(
 ) -> Result<u8> {
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
-    let proof = if let Some(args) = opts.draft {
+    let read = if let Some(args) = opts.draft {
         let args = args.clone();
-        // The draft's reader takes no address, and does not say where a
-        // registered document came from. ob asks where that cannot be read.
-        if applications::is_application(opts.exact) {
-            let about = match applications::document(opts.exact) {
-                Ok((_, origin)) => applications::asked_about(opts.doc, Some(&origin)),
-                Err(_) => Some(text::visible(opts.doc).into_owned()),
-            };
-            opts.asked_about.replace(about);
-        }
         read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
     } else {
-        conformant(opts.exact, deadline, warnings)
-            .await
-            .map(|(proof, origin)| {
-                let asked = applications::asked_about(opts.doc, origin.as_ref());
-                opts.asked_about.replace(asked);
-                proof
-            })
+        conformant(opts.exact, deadline, warnings).await
     };
-    let mut proof = match proof {
+    let (mut proof, origin) = match read {
         Err(error)
             if error
                 .report
@@ -425,6 +410,8 @@ async fn call(
         }
         other => other?,
     };
+    let asked = applications::asked_about(opts.doc, origin.as_ref());
+    opts.asked_about.replace(asked);
     deadline.checkpoint().await;
     deadline.reading.set(false);
     opts.native_hops.set(proof.uses_native_references());
