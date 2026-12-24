@@ -230,6 +230,7 @@ Without `payload`, the call is refused and nothing is sent.
 ```console
 $ ob invoke tasks.obi.json createTask --input '{"title":"Water the beds"}'
 using binding createTask.api
+warning: binding createTask.api does not use the input member "title"
 error: createTask.api refused the call: body-required-absent: The request body is required, and the request gives none (OA31-055). Correct the invocation input at /payload. (ERR_REFUSED)
   refusal class: cannotBeSent
 hint: correct /payload in the call input supplied with --input

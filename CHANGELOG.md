@@ -75,7 +75,9 @@ and is not kept.
 - `ob validate --kinds` warns of declared input members that the member map of
   an OpenAPI or command-line binding does not use. A binding may use a part of
   the input, so the warning fails nothing. Pull and invocation take such a
-  binding, and a call ignores the members it does not use.
+  binding, and a call ignores the members it does not use. `ob invoke`, also with
+  `--preflight`, names those it was given in a warning, with the member that a
+  misspelled one may mean.
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid

@@ -1,4 +1,4 @@
-use super::SourceNote;
+use super::{SourceNote, declared::Declared};
 
 use openbindings::{Binding, ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
@@ -11,7 +11,7 @@ use openbindings_kind_description::{
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
 use openbindings_source_pull::{PullFailure, PullNotice, PullOutcome, PullRequest, SourcePuller};
-use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
+use std::{borrow::Cow, collections::BTreeSet, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
 // objects. Erase only the callables internally. The public boundary uses the
@@ -24,7 +24,9 @@ type Pull = std::result::Result<PullOutcome, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
-pub(super) type UnusedInput = Rc<dyn Fn(&Binding) -> Option<String>>;
+/// The input members that a binding uses, or none where it uses all of them or
+/// the kind cannot tell.
+pub(super) type UsedInput = Rc<dyn Fn(&Binding) -> Option<BTreeSet<String>>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 pub(super) type InvocationBindingRule =
     Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
@@ -412,7 +414,8 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
-    unused_input: Option<UnusedInput>,
+    used_input: Option<UsedInput>,
+    declared: Rc<Declared>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
     binding_diagnostic: Option<BindingDiagnostic>,
@@ -554,7 +557,8 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
-            unused_input: None,
+            used_input: None,
+            declared: Rc::default(),
             invocation_binding_check: None,
             binding_notes: None,
             binding_diagnostic: None,
@@ -775,11 +779,30 @@ impl Provider {
         self
     }
 
-    /// Attach what a kind says of declared input members a binding does not use.
+    /// Attach which input members a binding uses.
     #[must_use]
-    pub(super) fn with_unused_input(mut self, note: UnusedInput) -> Self {
-        self.unused_input = Some(note);
+    pub(super) fn with_used_input(mut self, used: UsedInput) -> Self {
+        self.used_input = Some(used);
         self
+    }
+
+    /// The input members that `binding` uses, or none where it uses all of
+    /// them or ob cannot tell.
+    pub fn used_input(&self, binding: &Binding) -> Option<BTreeSet<String>> {
+        self.used_input.as_ref()?(binding)
+    }
+
+    /// What to tell whoever gave `given` in a call of the members that a
+    /// binding which uses `used` ignores, if any. `meant` picks the name that
+    /// one of them is close to.
+    pub fn ignored_input(
+        &self,
+        binding: &Binding,
+        used: &BTreeSet<String>,
+        given: JsonRef<'_>,
+        meant: impl for<'a> Fn(&str, &[&'a str]) -> Option<&'a str>,
+    ) -> Option<String> {
+        self.declared.ignored(binding, used, given, meant)
     }
 
     /// The kind's rule for binding data beyond its descriptor's schema, for
@@ -829,7 +852,9 @@ impl Provider {
         let mut notes = self
             .binding_notes
             .map_or_else(Vec::new, |notes| notes(data));
-        if let Some(unused) = self.unused_input.as_ref().and_then(|note| note(binding)) {
+        if let Some(used) = self.used_input(binding)
+            && let Some(unused) = self.declared.unused(binding, &used)
+        {
             notes.push((data.get("input").unwrap_or(data), unused));
         }
         notes

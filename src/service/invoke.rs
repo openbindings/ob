@@ -419,6 +419,7 @@ async fn call(
     // looking up its context. Reselect using the document read with the
     // kept record before opening the call.
     let mut announced: Option<String> = None;
+    let mut looked_at: Option<String> = None;
     let mut context = StartingContext::new(opts, deadline);
     loop {
         let op = identify(opts, &proof, control)?;
@@ -477,6 +478,18 @@ async fn call(
                 call.passed_over
             )?;
             announced = Some(call.binding.key().to_owned());
+        }
+        // Of a kind that says what its bindings use, a call takes one value.
+        if looked_at.as_deref() != Some(call.binding.key())
+            && let Some(used) = call.provider.used_input(&call.binding)
+            && let Some(given) = input::peek(&mut context.inputs).await?
+        {
+            let ignored =
+                (call.provider).ignored_input(&call.binding, &used, given.view(), |name, names| {
+                    validate::suggest_key(name, names.iter().copied())
+                });
+            ignored.into_iter().for_each(|said| warnings.warn(said));
+            looked_at = Some(call.binding.key().to_owned());
         }
         if !opts.preflight {
             call.confirm(control).await?;

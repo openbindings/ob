@@ -973,7 +973,7 @@ fn a_value_that_cannot_be_sent_runs_nothing() {
 }
 
 /// The operation takes `due`, and the map does not name it. The author hears of
-/// it, and a call goes on without it.
+/// it, and so does whoever gives it in a call, which goes on without it.
 #[test]
 fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     let desk = Desk::new();
@@ -986,8 +986,60 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     assert!(end.err.contains(note), "{}", end.err);
     let input = r#"{"title":"a","due":"today","other":null}"#;
     let end = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", input]);
-    end.is(0, "\"added\"\n", "using binding addNote.notes\n");
+    let ignored =
+        |names: &str| format!("warning: binding addNote.notes does not use the input {names}\n");
+    let using = "using binding addNote.notes\n";
+    let two = ignored("members \"due\" and \"other\"");
+    end.is(0, "\"added\"\n", &format!("{using}{two}"));
     assert_eq!(desk.read("words"), "add\na\n");
+
+    // Before any answer, wherever the input comes from, and never in an output.
+    let looked = desk.run(&[
+        "invoke",
+        "notes.obi.json",
+        "addNote",
+        "--input",
+        input,
+        "--preflight",
+    ]);
+    assert_eq!((looked.code, looked.err), (Some(0), two.clone()));
+    assert!(!looked.out.contains("due"), "{}", looked.out);
+    desk.write("input.json", input);
+    let end = desk.run(&[
+        "invoke",
+        "notes.obi.json",
+        "addNote",
+        "--input",
+        "@input.json",
+        "--frames",
+        "-F",
+        "json",
+    ]);
+    assert_eq!((end.code, end.err), (Some(0), format!("{using}{two}")));
+    assert!(end.out.contains("\"added\"") && !end.out.contains("due"));
+    assert_eq!(desk.read("words"), "add\na\n".repeat(2));
+
+    // A name that is nearly one the binding uses, and one that is somebody else's text.
+    let input = r#"{"title":"a","tegs":["b"],"\u001b[2J":"secret"}"#;
+    let end = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", input]);
+    let said = ignored("members \"\\u001b[2J\" and \"tegs\" (did you mean \"tags\"?)");
+    end.is(0, "\"added\"\n", &format!("{using}{said}"));
+
+    // As a command of its own, whose help says it first.
+    let register = ["runtime", "register", "mine", "notes.obi.json"];
+    let end = desk.run(&[&register[..], &["--at", "mine"]].concat());
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let end = desk.run(&["mine", "add-note", "--title", "a", "--due", "\"today\""]);
+    let due = ignored("member \"due\"");
+    end.is(0, "\"added\"\n", &format!("{using}{due}"));
+    let page = desk.run(&["mine", "add-note", "--help"]).out;
+    let marked: Vec<_> = (page.lines())
+        .filter(|row| row.contains("a call does not use it"))
+        .collect();
+    assert!(
+        matches!(marked[..], [row] if row.trim_start().starts_with("--due ")),
+        "{page}"
+    );
 }
 
 /// A small Usage file that takes all the steps that one file may. Two of them

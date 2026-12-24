@@ -1,6 +1,7 @@
-//! The members that an operation's input schema declares and a binding's
-//! member map does not use. A map may use a part of the input, so this informs
-//! an author and fails nothing.
+//! What a binding's member map does not use: of the members that the
+//! operation's input schema declares, for an author, and of those given in a
+//! call, for whoever calls. A map may use a part of the input, so neither
+//! fails anything.
 use openbindings::{Binding, ConformantDocument, ExternalSchemas, JsonRef, NeverCancelled};
 use std::{
     borrow::Cow,
@@ -91,9 +92,8 @@ impl Walk<'_> {
 pub(super) struct Declared(RefCell<(Option<ConformantDocument>, usize)>);
 
 impl Declared {
-    /// What to say of the declared members that a map which uses `used` leaves
-    /// out, if any.
-    pub(super) fn unused(&self, binding: &Binding, used: &BTreeSet<&str>) -> Option<String> {
+    /// The members that the operation's input declares.
+    fn names(&self, binding: &Binding) -> Option<BTreeSet<String>> {
         let operation = binding.operation();
         let root = operation.value().get("input")?;
         let (read, work) = &mut *self.0.borrow_mut();
@@ -108,31 +108,75 @@ impl Declared {
             work,
         };
         walk.input(binding, root)?;
-        let mut unused = walk.names;
-        unused.retain(|name| !used.contains(name.as_str()));
-        note(&unused)
+        Some(walk.names)
+    }
+
+    /// What to say of the declared members that a map which uses `used` leaves
+    /// out, if any.
+    pub(super) fn unused(&self, binding: &Binding, used: &BTreeSet<String>) -> Option<String> {
+        let mut unused = self.names(binding)?;
+        unused.retain(|name| !used.contains(name));
+        let (member, it) = match unused.len() {
+            0 => return None,
+            1 => ("member", "it"),
+            _ => ("members", "them"),
+        };
+        Some(format!(
+            "the operation declares input {member} {}, and this binding does not use {it}. That can be intended",
+            listed(&unused, shown)
+        ))
+    }
+
+    /// The same of the members of a value given in a call. One that the
+    /// operation does not declare may be a misspelling of one that the binding
+    /// uses, and `meant` picks which of those not given. The value is only
+    /// looked at for its names.
+    pub(super) fn ignored(
+        &self,
+        binding: &Binding,
+        used: &BTreeSet<String>,
+        given: JsonRef<'_>,
+        meant: impl for<'a> Fn(&str, &[&'a str]) -> Option<&'a str>,
+    ) -> Option<String> {
+        let mut unused: BTreeSet<_> = (given.members()?)
+            .filter_map(|member| Some(member.name.as_str()?.into_owned()))
+            .collect();
+        let missing: Vec<_> = (used.iter().map(String::as_str))
+            .filter(|name| given.get(name).is_none())
+            .collect();
+        unused.retain(|name| !used.contains(name));
+        let member = match unused.len() {
+            0 => return None,
+            1 => "member",
+            _ => "members",
+        };
+        let declared = self.names(binding).unwrap_or_default();
+        let said = listed(&unused, |name| {
+            match meant(name, &missing).filter(|_| !declared.contains(name)) {
+                Some(meant) => format!("{} (did you mean {}?)", shown(name), shown(meant)),
+                None => shown(name),
+            }
+        });
+        Some(format!(
+            "binding {} does not use the input {member} {said}",
+            crate::text::visible(binding.key())
+        ))
     }
 }
 
-fn note(unused: &BTreeSet<String>) -> Option<String> {
-    let (member, it) = match unused.len() {
-        0 => return None,
-        1 => ("member", "it"),
-        _ => ("members", "them"),
-    };
-    let mut shown: Vec<_> = (unused.iter().take(3))
-        .map(|name| match name.char_indices().nth(64) {
-            Some((end, _)) => crate::text::quoted(&format!("{}...", &name[..end])),
-            None => crate::text::quoted(name),
-        })
-        .collect();
-    if unused.len() > shown.len() {
-        shown.push(format!("{} more", unused.len() - shown.len()));
+/// A name of somebody else's, never so long that it hides the rest.
+fn shown(name: &str) -> String {
+    match name.char_indices().nth(64) {
+        Some((end, _)) => crate::text::quoted(&format!("{}...", &name[..end])),
+        None => crate::text::quoted(name),
     }
-    Some(format!(
-        "the operation declares input {member} {}, and this binding does not use {it}. That can be intended",
-        crate::text::series(&shown, "and")
-    ))
+}
+fn listed(names: &BTreeSet<String>, say: impl Fn(&str) -> String) -> String {
+    let mut said: Vec<_> = names.iter().take(3).map(|name| say(name)).collect();
+    if names.len() > said.len() {
+        said.push(format!("{} more", names.len() - said.len()));
+    }
+    crate::text::series(&said, "and")
 }
 /// Whether two documents' bytes are one identity: the same borrowed bytes,
 /// or, where either is an owned copy with no identity of its own, equal bytes.
