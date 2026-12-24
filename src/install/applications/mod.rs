@@ -440,10 +440,15 @@ fn repairs(store: &Store, name: &str, unread: Unreadable) -> Vec<String> {
         // The record may be whole, and either would lose it.
         Unreadable::Io(_) => vec![],
         Unreadable::Missing | Unreadable::Invalid => {
-            let restore = bundled::named(name).filter(|_| !store.is_a_persons(name));
-            let restore = restore.map(|_| {
-                format!("ob runtime restore {name} brings back the one that comes with ob")
-            });
+            let does = match store.is_a_persons(name) {
+                Some(true) => None,
+                Some(false) => Some("brings back the one that comes with ob"),
+                None => Some(
+                    "puts the one that comes with ob in its place; ob cannot tell whose this one was",
+                ),
+            };
+            let restore = (does.filter(|_| bundled::named(name).is_some()))
+                .map(|does| format!("ob runtime restore {name} {does}"));
             let remove = format!("ob runtime remove {name} removes it");
             restore.into_iter().chain([remove]).collect()
         }

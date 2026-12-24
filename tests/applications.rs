@@ -1815,7 +1815,7 @@ fn an_application_that_comes_with_ob_is_an_ordinary_one() {
     let without = work.run(&["docs", "validate"], 2);
     assert_eq!(
         without.err,
-        "error: ob has no docs command. app:documents comes with ob and starts with one\nhint: ob runtime restore documents brings it back\n"
+        "error: ob has no docs command. The app:documents that comes with ob starts with one\nhint: ob runtime restore documents registers that one\n"
     );
     let restored = work.run(&RESTORE, 0);
     assert_eq!(restored.out, "app:documents\n");
@@ -2243,6 +2243,7 @@ fn a_restore_works_whichever_character_is_damaged() {
         }
         let restored = work.run(&RESTORE, 0);
         assert_eq!(others(work), before, "{what}");
+        assert!(!restored.err.contains(UNCLEAR), "{what}: {restored:?}");
         let now = format!("app:id:{}", id(work, "documents"));
         let kept = was.iter().any(|(key, _)| *key == now);
         let says = restored
@@ -2250,6 +2251,36 @@ fn a_restore_works_whichever_character_is_damaged() {
             .contains("a sign-in may have to be given again");
         assert_eq!(says, !kept, "{what}: {restored:?}");
     });
+}
+
+const UNCLEAR: &str = "ob could not tell whose it was, so it may have been your own";
+/// A record that no longer says whose it was gives way to a person who names it.
+/// The file stays, and ob claims to know nothing of it, before or after.
+#[test]
+fn a_restore_says_where_it_cannot_tell_whose_a_record_was() {
+    let work = Work::new();
+    foreign(&work);
+    let path = work.record("documents");
+    let whole = fs::read_to_string(&path).unwrap();
+    let cut = &whole[..whole.find("\"origin\"").unwrap()];
+    for (count, record) in (1..).zip(["", "broken", cut]) {
+        fs::write(&path, record).unwrap();
+        let shown = work.run(&["runtime", "show", "documents"], 2);
+        assert!(
+            shown.err.contains("ob cannot tell whose this one was"),
+            "{shown:?}"
+        );
+        let docs = work.run(&["docs", "check"], 2);
+        for refused in [&shown, &docs] {
+            assert_eq!(advised(refused), RESTORE);
+            assert!(!refused.err.contains("brings back"), "{refused:?}");
+        }
+        let restored = work.run(&RESTORE, 0);
+        let aside = work.path(&format!("config/applications/documents.damaged-{count}"));
+        let says = format!("kept the damaged file as {}. {UNCLEAR}", aside.display());
+        assert!(restored.err.contains(&says), "{restored:?}");
+        assert_eq!(fs::read_to_string(aside).unwrap(), record);
+    }
 }
 
 /// A document that a person registered under the name stays, wherever its record

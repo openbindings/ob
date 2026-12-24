@@ -210,14 +210,15 @@ impl Store {
     }
     /// Whether a damaged record is of a document that a person registered, as
     /// far as its origin can be read. One of ob's own says twice that it is, and
-    /// a person's never does, so one damaged place leaves no doubt. A file cut
-    /// off before its origin says nothing, and has no document to lose either.
-    pub fn is_a_persons(&self, name: &str) -> bool {
+    /// a person's never does, so one damaged place leaves no doubt. None where
+    /// it says neither, as one cut off before its origin does. What ob cannot
+    /// open counts as a person's.
+    pub fn is_a_persons(&self, name: &str) -> Option<bool> {
         let mut start = Vec::new();
         let read = (self.0.open(&self.path(name)).ok())
             .and_then(|file| file.ok()?.take(FACTS).read_to_end(&mut start).ok());
         if read.is_none() {
-            return true;
+            return Some(true);
         }
         let start: String = (String::from_utf8_lossy(&start).chars())
             .filter(|character| !character.is_whitespace())
@@ -228,8 +229,10 @@ impl Store {
         let end = after.iter().filter_map(|fact| start.find(fact)).min();
         let facts = &start[..end.unwrap_or(start.len())];
         let says = |any: &[&str]| any.iter().any(|part| facts.contains(part));
-        !says(&["\"type\":\"bundled\"", "\"distribution\":"])
-            && says(&["\"origin\":{", "\"type\":\"", "\"location\":\""])
+        if says(&["\"type\":\"bundled\"", "\"distribution\":"]) {
+            return Some(false);
+        }
+        says(&["\"origin\":{", "\"type\":\"", "\"location\":\""]).then_some(true)
     }
     /// The first line, without its end, and what follows it.
     fn line(&self, name: &str) -> Record<(Vec<u8>, BufReader<File>)> {

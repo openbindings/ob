@@ -117,13 +117,13 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     .any(|its| its.name == bundled.name && its.origin != bundled.origin())
             {
                 let mut message = format!(
-                    "ob has no {path} command. {} comes with ob and starts with one",
+                    "ob has no {path} command. The {} that comes with ob starts with one",
                     argument(bundled.name)
                 );
                 if let Some(Unread { why, .. }) = unread {
                     message.push_str(&format!(". Of those registered, {why}"));
                 }
-                let hint = format!("ob runtime restore {} brings it back", bundled.name);
+                let hint = format!("ob runtime restore {} registers that one", bundled.name);
                 let usage = refused(message, hint);
                 return Words::Refused { usage, invoke };
             }
@@ -326,7 +326,9 @@ fn applications() -> Applications {
                         let reason = why.reason(&store.path(&name));
                         let unread = unread.get_or_insert_with(|| Unread::of(String::new()));
                         unread.why = reason;
-                        if !matches!(why, Unreadable::Invalid) || store.is_a_persons(&name) {
+                        if !matches!(why, Unreadable::Invalid)
+                            || store.is_a_persons(&name) == Some(true)
+                        {
                             unread.left_alone.push(name);
                         }
                     }

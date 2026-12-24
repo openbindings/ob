@@ -472,6 +472,7 @@ pub(super) fn restored(
     };
     let damaged = whole.is_none() && !matches!(saved, Err(Unreadable::Missing));
     let lost = saved.is_err();
+    let mut whose = Some(false);
     let now = utc(SystemTime::now());
     let mut times = (now.clone(), None);
     // The ID is what finds a stored sign-in, so it stays where ob can read it.
@@ -514,7 +515,8 @@ pub(super) fn restored(
         }
         Err(Unreadable::Missing) => (None, vec![]),
         Err(Unreadable::Invalid) => {
-            if store.is_a_persons(name) {
+            whose = store.is_a_persons(name);
+            if whose == Some(true) {
                 let another = Problem::new(
                     Status::Refused,
                     CODE,
@@ -571,6 +573,9 @@ pub(super) fn restored(
     if damaged {
         let aside = store.set_aside(name)?;
         let mut said = format!("kept the damaged file as {}", folder::shown(&aside));
+        if whose.is_none() {
+            said.push_str(". ob could not tell whose it was, so it may have been your own");
+        }
         if lost {
             said.push_str(". Other commands it gave the application are not restored");
         }
