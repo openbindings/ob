@@ -259,6 +259,12 @@ $ cat response.json
 {"id":"t_3","title":"Oil the hinge"}
 ```
 
+The input check also finds a misspelled member. A call does not refuse one. It
+ignores each member that its binding does not use, and a warning names them, as
+for `title` above. A binding may leave out a member on purpose.
+`ob validate tasks.obi.json --kinds` shows an author which declared members a
+binding does not use.
+
 A failed output check cannot undo the request that was already sent. Without
 the input check, a bad value goes to the service, and the service has to refuse
 it:
