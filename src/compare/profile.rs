@@ -1,5 +1,6 @@
 //! Adapt SDK slot outcomes to the report. No schema is compared by ob.
 use super::*;
+use crate::install::applications;
 use ob_compat::dependency::Checked;
 use openbindings::{Dependency, JsonRef, ReferenceReport, ReferenceResolution};
 use openbindings_schema_comparison as sdk;
@@ -18,6 +19,8 @@ pub(crate) struct Side {
     pub(super) argument: String,
     /// The argument's placeholder in a copyable command (STYLE S6).
     pub(super) placeholder: &'static str,
+    /// How ob names the document before it runs one of its programs, if it asks.
+    pub(super) asked_about: Option<String>,
     /// Each `$ref` site the SDK locates statically in this document, and its
     /// target, read once when a cause is looked for.
     references: OnceCell<HashMap<String, String>>,
@@ -37,6 +40,7 @@ impl Side {
             name,
             argument,
             placeholder,
+            asked_about: None,
             references: OnceCell::new(),
         }
     }
@@ -48,14 +52,14 @@ impl Side {
         operand: Operand,
     ) -> Result<Self> {
         let arg = arg(args, side);
-        let (doc, name) = if crate::native::enabled(args) {
-            let (doc, _) = crate::native::proof(args, arg, side != "obi")
+        let (doc, name, origin) = if crate::native::enabled(args) {
+            let (doc, origin) = crate::native::proof(args, arg, side != "obi")
                 .map_err(|e| Error::Draft(side, Box::new(e)))?;
-            (doc, obi::name(arg).into())
+            (doc, obi::name(arg).into(), origin)
         } else {
             let loaded = read(reader, arg)?;
             let doc = proof(&loaded, arg, edit, operand)?;
-            (doc, loaded.name)
+            (doc, loaded.name, loaded.origin)
         };
         if edit && doc.uses_native_references() {
             return Err(Error::Draft(
@@ -66,7 +70,10 @@ impl Side {
                 ))),
             ));
         }
-        Ok(Self::new(doc, name, arg.into(), operand.placeholder))
+        Ok(Self {
+            asked_about: applications::asked_about(arg, origin.as_ref()),
+            ..Self::new(doc, name, arg.into(), operand.placeholder)
+        })
     }
     /// The pointer a `$ref` at `site` reaches in this document, when the
     /// SDK locates it statically (no dynamic scope, no other resource).

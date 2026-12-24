@@ -42,6 +42,7 @@ pub(super) fn run(
         .as_ref()
         .map(|from| from.kind.as_str())
         .or(arg(m, "kind"));
+    let asked_about = from.as_ref().and_then(|from| from.asked_about.clone());
     let registry = &installed(named.map(|kind| vec![kind.to_owned()]).as_deref())?;
     let rt = runtime()?;
     let provider = select(m, named, registry, &rt)?;
@@ -170,6 +171,7 @@ pub(super) fn run(
             provider,
             schema: desc.source_data(),
             noted,
+            asked_about,
             registry,
             explicit,
         },
@@ -203,6 +205,8 @@ struct Checked<'a> {
     schema: Option<JsonValue>,
     /// What reading a description for --from warns of.
     noted: Vec<Warning>,
+    /// As in [`from::Source`].
+    asked_about: Option<String>,
     /// The kinds this ob supports, which --pull pulls with.
     registry: &'a Registry,
     /// The --context given, which --pull pulls with too.
@@ -743,6 +747,12 @@ fn write_checked(
     // What will affect calls, which reading a description found, whatever
     // the add writes.
     result.warnings.append(&mut checked.noted);
+    if let Some(about) = &checked.asked_about {
+        let tense = crate::output::Tense::of(preview(m));
+        let [before, after] = [doc, &plan.doc].map(|doc| doc.value().view());
+        let brought = crate::programs::brought(path, about, before, after, tense);
+        result.warnings.extend(brought);
+    }
     // Kind data is outside conformance, and the Kind Descriptor does not
     // promise that what a check returns satisfies the schema the same
     // provider gives, so what it rejects gets a warning, never a refusal.

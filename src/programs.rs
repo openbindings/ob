@@ -1,8 +1,13 @@
 //! How ob runs the local tools that a call names: as programs on this computer,
 //! or inside itself where the tool is this ob by the host's own word.
-use crate::{kinds, run, service, text};
+use crate::{
+    kinds,
+    output::{Tense, Warning},
+    run, service, text,
+};
 use ob_tool::{Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start};
-use std::{cell::Cell, env, io, path::PathBuf};
+use openbindings::{JsonRef, JsonValue};
+use std::{cell::Cell, collections::BTreeMap, env, io, path::PathBuf};
 
 pub(crate) struct Local;
 
@@ -96,6 +101,90 @@ impl Deliver for Local {
         }
         ended
     }
+}
+
+/// A binding that runs a program on this computer.
+struct Running {
+    source: String,
+    /// The operation, the binding's data and the source's data.
+    parts: [Option<JsonValue>; 3],
+}
+impl Running {
+    /// The binding `key` of a document, if it is one.
+    fn of(document: JsonRef<'_>, key: &str) -> Option<Self> {
+        let binding = document.get("bindings")?.get(key)?;
+        let name = binding.get("source")?.as_str()?;
+        let source = document.get("sources")?.get(&name)?;
+        let parts = [
+            binding.get("operation"),
+            binding.get("data"),
+            source.get("data"),
+        ];
+        (source.get("kind")?.as_str()? == ob_usage::KIND).then(|| Self {
+            source: name.into_owned(),
+            parts: parts.map(|part| part.map(JsonRef::to_owned)),
+        })
+    }
+    fn same(&self, other: &Self) -> bool {
+        (self.parts.iter().zip(&other.parts)).all(|pair| match pair {
+            (Some(a), Some(b)) => a.semantic_eq(b) == Some(true),
+            (a, b) => a.is_none() && b.is_none(),
+        })
+    }
+}
+
+/// Says that a change brought bindings that run a program into the person's own
+/// document, `argument`, from the document that `about` names. ob asks about
+/// that one's programs, and never about those of the person's own document.
+pub(crate) fn brought(
+    argument: &str,
+    about: &str,
+    before: JsonRef<'_>,
+    after: JsonRef<'_>,
+    tense: Tense,
+) -> Option<Warning> {
+    let new: Vec<_> = (crate::names::keys(after, "bindings").into_iter())
+        .filter_map(|key| Some((key, Running::of(after, key)?)))
+        .filter(|(key, new)| !Running::of(before, key).is_some_and(|old| old.same(new)))
+        .map(|(_, new)| new)
+        .collect();
+    let count = new.len();
+    if count == 0 {
+        return None;
+    }
+    let sources: BTreeMap<_, _> = new.iter().map(|new| (&new.source, &new.parts[2])).collect();
+    // A file that ob cannot read runs nothing, and names no program.
+    let mut programs: Vec<_> = (sources.into_values())
+        .filter_map(|data| ob_usage::document(data.as_ref().map(JsonValue::view)).ok())
+        .filter_map(|file| ob_usage::read(file.as_bytes()).ok())
+        .map(|cli| text::visible(&cli.bin).into_owned())
+        .collect();
+    programs.sort();
+    programs.dedup();
+    let document = match argument {
+        "-" => "the document".into(),
+        path => text::name(path),
+    };
+    let has = match tense {
+        Tense::Done => "now has",
+        Tense::Would => "would have",
+    };
+    let (bindings, run) = match count {
+        1 => ("binding", "that runs a program"),
+        _ => ("bindings", "that run programs"),
+    };
+    let named = match programs.as_slice() {
+        [] => String::new(),
+        programs => format!(": {}", text::series(programs, "and")),
+    };
+    let mut warning = Warning::new(format!(
+        "{document} {has} {count} {bindings} of {about} {run} on this computer{named}"
+    ));
+    warning.detail(format!(
+        "ob will not ask before it runs {}, since {document} is your own",
+        if count == 1 { "it" } else { "them" }
+    ));
+    Some(warning)
 }
 
 /// How much of a word, of all the words and of an input the question shows.

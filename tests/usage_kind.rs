@@ -391,12 +391,20 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
     let record = "config/applications/fetched.obi";
     desk.write("copied.obi", &desk.read(record));
     for file in [record, "copied.obi"] {
-        for args in [
-            &["runtime", "register", "taken", file][..],
-            &["invoke", file, "addNote", "--input", NOTE],
+        for (args, so) in [
+            (
+                &["runtime", "register", "taken", file][..],
+                "it cannot be registered",
+            ),
+            (
+                &["invoke", file, "addNote", "--input", NOTE],
+                "nothing was sent",
+            ),
         ] {
-            let refused = desk.run(args);
-            assert!(!matches!(refused.code, Some(0)), "{args:?}: {refused:?}");
+            let refusal = format!(
+                "error: {file} is non-conformant (OBI-01), so {so} (ERR_DOCUMENT_NON_CONFORMANT)\n  {file}:2:1: OBI-01: the text is not JSON: unexpected content after the JSON value\nhint: ob validate {file} lists the findings\n"
+            );
+            desk.run(args).is(3, "", &refusal);
         }
     }
     assert_eq!(desk.starts(), 0);
@@ -419,6 +427,136 @@ fn the_application_that_comes_with_ob_answers_about_a_document() {
         assert_eq!(answered.code, Some(0), "{answered:?}");
         let answer: Value = serde_json::from_str(&answered.out).unwrap();
         assert_eq!(answer["conclusion"], conclusion, "{answer}");
+    }
+}
+
+/// What a merge or a copied source says of the programs it brings.
+fn brought(what: &str, them: &str) -> String {
+    format!(
+        "warning: {what}: notes\n  ob will not ask before it runs {them}, since mine.json is your own\n"
+    )
+}
+const EMPTY: &str = r#"{"openbindings":"0.2.0","operations":{}}"#;
+
+/// ob writes the merged file itself and knows where the program came from, so
+/// it says that it will not ask, and then does not.
+#[test]
+fn a_merge_says_that_a_fetched_program_will_run_without_a_question() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let done = |args: &[&str]| {
+        let done = desk.run(args);
+        assert_eq!(done.code, Some(0), "{args:?}: {done:?}");
+        done
+    };
+    done(&["runtime", "register", "fetched", &url]);
+    done(&["runtime", "register", "own", "notes.obi.json"]);
+    let both = |has: &str, about: &str| {
+        let what =
+            format!("mine.json {has} 2 bindings of {about} that run programs on this computer");
+        brought(&what, "them")
+    };
+    for (from, about) in [
+        (&*url, url.clone()),
+        ("app:fetched", format!("app:fetched from {url}")),
+    ] {
+        desk.write("mine.json", EMPTY);
+        let merge = ["merge", "mine.json", from];
+        let tried = done(&[&merge[..], &["--dry-run"]].concat());
+        assert!(tried.err.contains(&both("would have", &about)), "{tried:?}");
+        assert_eq!(desk.read("mine.json"), EMPTY);
+        let merged = done(&merge);
+        assert!(merged.err.contains(&both("now has", &about)), "{merged:?}");
+        // The file is the person's own now.
+        let before = desk.starts();
+        let call = ["invoke", "mine.json", "addNote", "--input", NOTE];
+        (desk.run(&call)).is(0, "\"added\"\n", "using binding addNote.notes\n");
+        assert_eq!(desk.starts(), before + 1);
+        // They were there before the second merge.
+        let again = done(&merge);
+        assert!(!again.err.contains("warning"), "{again:?}");
+
+        // Only the binding that changes counts, and a report has the warning.
+        let mut mine = obi();
+        mine["bindings"]["addNote.notes"]["data"]["input"] = json!({"args": {"title": "title"}});
+        desk.write("mine.json", &mine.to_string());
+        let theirs = done(&[&merge[..], &["--theirs", "-F", "json"]].concat());
+        let report: Value = serde_json::from_str(&theirs.out).unwrap();
+        let what =
+            format!("mine.json now has 1 binding of {about} that runs a program on this computer");
+        assert!(theirs.err.contains(&brought(&what, "it")), "{theirs:?}");
+        assert_eq!(
+            report["warnings"][0]["message"],
+            format!("{what}: notes"),
+            "{report}"
+        );
+    }
+
+    // What the person chose by its content, and what runs nothing here.
+    let mut web = obi();
+    web["sources"]["cli"] =
+        json!({"kind": "local.openapi-3.1.r3", "data": {"location": "https://a.test/api.json"}});
+    let web = serve(web.to_string());
+    for from in ["notes.obi.json", "app:own", &web] {
+        desk.write("mine.json", EMPTY);
+        let merged = done(&["merge", "mine.json", from]);
+        assert!(merged.err.contains("addNote"), "{merged:?}");
+        assert!(!merged.err.contains("on this computer"), "{merged:?}");
+    }
+    desk.write("mine.json", EMPTY);
+    let without = done(&["merge", "mine.json", &url, "--no-bindings"]);
+    assert!(!without.err.contains("on this computer"), "{without:?}");
+}
+
+/// A copied source changes what the bindings already there run.
+#[test]
+fn a_copied_source_says_the_same_of_the_bindings_that_use_it() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let registered = desk.run(&["runtime", "register", "fetched", &url]);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let mut mine = obi();
+    let other = USAGE.replace("bin \"notes\"", "bin \"other\"");
+    mine["sources"]["cli"]["data"]["document"] = json!(other);
+    let what = format!(
+        "mine.json now has 2 bindings of app:fetched from {url} that run programs on this computer"
+    );
+    for (from, warns) in [("app:fetched", true), ("notes.obi.json", false)] {
+        desk.write("mine.json", &mine.to_string());
+        let from = format!("{from}#/sources/cli");
+        let add = ["source", "add", "mine.json", "cli", "--from", &from];
+        let added = desk.run(&[&add[..], &["--replace"]].concat());
+        assert_eq!(added.code, Some(0), "{added:?}");
+        assert!(desk.read("mine.json").contains("bin \\\"notes\\\""));
+        assert_eq!(
+            added.err.contains(&brought(&what, "them")),
+            warns,
+            "{added:?}"
+        );
+        assert_eq!(added.err.contains("on this computer"), warns, "{added:?}");
+        // No binding uses a source that is new.
+        desk.write("mine.json", EMPTY);
+        let added = desk.run(&add);
+        assert_eq!(added.code, Some(0), "{added:?}");
+        assert!(!added.err.contains("on this computer"), "{added:?}");
+    }
+}
+
+/// The shell writes the file, as with curl, so it is the person's own.
+#[test]
+fn a_fetched_obi_that_a_person_saved_is_their_own() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let registered = desk.run(&["runtime", "register", "fetched", &url]);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    for from in ["app:fetched", &url] {
+        let shown = desk.run(&["show", from, "-F", "json"]);
+        assert_eq!(shown.code, Some(0), "{shown:?}");
+        desk.write("saved.json", &shown.out);
+        let before = desk.starts();
+        let call = ["invoke", "saved.json", "addNote", "--input", NOTE];
+        (desk.run(&call)).is(0, "\"added\"\n", "using binding addNote.notes\n");
+        assert_eq!(desk.starts(), before + 1);
     }
 }
 
