@@ -503,6 +503,56 @@ fn a_list_of_commands_offers_what_ob_can_call() {
     assert_eq!(desk.starts(), 0);
 }
 
+/// Whoever gives an application a key is told where that application came
+/// from, as its help tells them, and never what the address kept secret.
+#[test]
+fn a_question_for_a_key_says_where_the_application_came_from() {
+    let desk = Desk::new();
+    let api = json!({
+        "openapi": "3.1.0", "info": {"title": "Kettle", "version": "1"},
+        "servers": [{"url": "http://127.0.0.1:9"}],
+        "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}}},
+        "paths": {"/warm": {"get": {
+            "security": [{"key": []}], "responses": {"204": {"description": "Done"}}
+        }}}
+    });
+    let document = json!({
+        "openbindings": "0.2.0", "name": "Kettle", "operations": {"warm": {}},
+        "sources": {"api": {"kind": openbindings_openapi::KIND_31, "data": {"document": api}}},
+        "bindings": {"warm.http": {
+            "operation": "warm", "source": "api", "data": {"path": "/warm", "method": "get"}
+        }}
+    });
+    let url = serve(document.to_string());
+    let given = format!("{url}?token=SECRET");
+    let registered = desk.run(&["runtime", "register", "kettle", &given, "--at", "kettle"]);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let from = format!("app:kettle was registered from {url} (its query is left out)\n");
+
+    let typed = desk.terminal(
+        &["kettle", "warm"],
+        &[("not echoed):", "k-1"), ("[Y/n] ", "n")],
+    );
+    let lines = desk.run(&["kettle", "warm"]);
+    assert_eq!(lines.code, Some(3), "{lines:?}");
+    let stored = desk.terminal(
+        &["context", "set", "app:kettle", "api", "-"],
+        &[("<paste until EOF>", "{}")],
+    );
+    let list = desk.run(&["kettle", "--help"]);
+    let help = desk.run(&["kettle", "warm", "--help"]);
+    for said in [&typed.err, &lines.err, &stored.err, &list.out, &help.out] {
+        assert_eq!(said.matches(&from).count(), 1, "{said}");
+        assert!(!said.contains("SECRET"), "{said}");
+    }
+    let question = typed.err.find("not echoed):").unwrap();
+    assert!(typed.err.find(&from).unwrap() < question, "{typed:?}");
+    let report = desk.run(&["-F", "json", "kettle", "warm"]);
+    let report = report.out + &report.err;
+    assert!(report.contains(from.trim_end()), "{report}");
+    assert!(!report.contains("SECRET"), "{report}");
+}
+
 /// What a merge or a copied source says of the programs it brings.
 fn brought(what: &str, them: &str) -> String {
     format!(

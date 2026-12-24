@@ -215,6 +215,10 @@ fn an_application_is_called_as_its_file_is() {
         }
         found
     };
+    let from = format!(
+        "  app:tasks was registered from {}\n",
+        work.path("tasks.obi").display()
+    );
     let mut sent = 0;
     for (args, code) in [
         (&["open"][..], 0),
@@ -233,11 +237,16 @@ fn an_application_is_called_as_its_file_is() {
         let (file, from_file) = call("tasks.obi");
         let (application, from_application) = call("app:tasks");
         assert_eq!(application.out, file.out, "{args:?}");
+        // Where it came from is said only for an application, to whoever has to
+        // give a key.
+        let missing = file.err.contains("CONTEXT_REQUIRED");
         assert_eq!(
-            application.err.replace("app:tasks", "tasks.obi"),
-            file.err,
-            "{args:?}"
+            application.err.contains(&from),
+            missing,
+            "{args:?} {application:?}"
         );
+        let err = application.err.replace(&from, "");
+        assert_eq!(err.replace("app:tasks", "tasks.obi"), file.err, "{args:?}");
         assert_eq!(from_application, from_file, "{args:?}");
         sent += from_file.len();
     }
@@ -1225,8 +1234,12 @@ fn the_help_of_an_application_calls_nothing() {
     assert!(work.run(&["--help"], 0).out.starts_with(plain.trim_end()));
     let list = work.run(&["my", "tasks", "--help"], 0).out;
     assert_eq!(work.run(&["help", "my", "tasks"], 0).out, list);
+    let from = format!(
+        "app:tasks was registered from {}\n",
+        work.path("tasks.obi").display()
+    );
     assert!(
-        list.starts_with("The registered application tasks, which calls itself \"Tasks\"\n\nUsage: ob [ob's options] my tasks <command> [options]\n"),
+        list.starts_with(&format!("The registered application tasks, which calls itself \"Tasks\"\n{from}\nUsage: ob [ob's options] my tasks <command> [options]\n")),
         "{list}"
     );
     assert!(
@@ -1256,7 +1269,7 @@ fn the_help_of_an_application_calls_nothing() {
     ] {
         let page = work.run(args, 0).out;
         assert!(
-            page.starts_with(&format!("List the tasks.\n\nUsage: ob [ob's options] {shown} [options]\n\nIt calls \"listTasks\" of app:tasks.\n")),
+            page.starts_with(&format!("List the tasks.\n\nUsage: ob [ob's options] {shown} [options]\n\nIt calls \"listTasks\" of app:tasks.\n{from}")),
             "{page}"
         );
         assert!(

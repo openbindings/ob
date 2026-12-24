@@ -847,6 +847,12 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
         None => text::visible(&name).into_owned(),
     })
 }
+/// Where an application came from, for its help and for whoever is asked to
+/// trust it with something. It names no secret, since none is kept.
+pub(super) fn registered(registration: &Registration) -> String {
+    let application = argument(&registration.name);
+    format!("{application} was registered from {}", shown(registration))
+}
 fn shown(registration: &Registration) -> String {
     match &registration.origin {
         Origin::File { location } => text::visible(location).into_owned(),

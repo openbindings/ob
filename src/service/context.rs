@@ -30,11 +30,15 @@ fn object(value: JsonValue, label: &str) -> Result<Context> {
 }
 /// The context object `arg` gives, `-` or `@FILE`, as `option` (`--context`,
 /// or `<value>`). Pasted at a terminal it is not echoed, and one line says
-/// what is read (R10; choice 77, item 22).
-pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context> {
+/// what is read (R10; choice 77, item 22), after where `doc`, which gets it,
+/// was registered from.
+pub(crate) async fn supplied(arg: &str, option: &'static str, doc: &str) -> Result<Context> {
     let typed = arg == "-" && super::prompt::stdin_is_terminal();
     let _echo = prompt::hidden(typed)?;
     if typed {
+        if let Some(from) = applications::registered_from(doc) {
+            writeln!(crate::output::stderr(), "{from}")?;
+        }
         prompt::reading("the context object", ", not echoed")?;
     }
     let arg = arg.to_owned();
@@ -504,7 +508,7 @@ pub(super) fn run(
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","context set was interrupted while reading the value. Nothing was stored").hint("run ob context set again with @FILE")) },
-                    value = supplied(arg(m,"value"), "<value>") => value,
+                    value = supplied(arg(m,"value"), "<value>", doc) => value,
                 }
             })?;
             let dry_run = m.get_flag("dry-run");

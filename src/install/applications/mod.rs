@@ -90,6 +90,18 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
     }
 }
 
+/// What a person who is asked for a key should know of the registered
+/// application that gets it. None for any other document, whose argument says
+/// where it is.
+pub(crate) fn registered_from(argument: &str) -> Option<String> {
+    if !is_application(argument) || argument == RUNTIME {
+        return None;
+    }
+    let (store, name) = found(argument).ok()?;
+    let facts = store.facts(&name).ok()?;
+    Some(commands::registered(&facts.registration))
+}
+
 /// The context store's key for an `app:` argument.
 pub(crate) fn key(argument: &str) -> Result<String> {
     // Of an application named `id`, what [exactly] gives starts like a key.

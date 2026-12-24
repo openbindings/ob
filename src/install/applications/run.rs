@@ -6,7 +6,7 @@
 //! more than the document.
 use super::{
     Registration, Store, Unreadable, argument, bundled,
-    commands::leads,
+    commands::{leads, registered},
     exactly,
     exposure::{Address, Exposure as Exposed},
     key_of, names,
@@ -367,7 +367,6 @@ fn command(
     invoke: &Command,
     words: &[String],
 ) -> Result<Asked, Usage> {
-    let name = &facts.registration.name;
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
     let Some(document) = conformant(&facts.registration) else {
@@ -436,7 +435,7 @@ fn command(
             let command =
                 ob_expose::Command::new(&document, &key, &limits, |b| supported.binding(b))
                     .unwrap_or(command);
-            Ok(Asked::Page(page(name, &shown, &command)))
+            Ok(Asked::Page(page(&facts.registration, &shown, &command)))
         }
         Ok(Read::Call(key, input)) => {
             let inputs = match input {
@@ -545,7 +544,8 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         format!(", which calls itself {title}")
     });
     let mut page = format!(
-        "The registered application {name}{claimed}\n\nUsage: ob [ob's options] {path} <command> [options]\n"
+        "The registered application {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} <command> [options]\n",
+        registered(&facts.registration)
     );
     let (can, cannot): (Vec<_>, Vec<_>) =
         (exposure.entries().iter()).partition(|entry| entry.unavailable.is_none());
@@ -582,16 +582,17 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
     page
 }
 
-fn page(name: &str, shown: &str, command: &ob_expose::Command) -> String {
+fn page(registration: &Registration, shown: &str, command: &ob_expose::Command) -> String {
     let entry = &command.entry;
     let mut page = match line(entry.description.as_deref()) {
         described if described.is_empty() => text::visible(&entry.name).into_owned(),
         described => described,
     };
     page.push_str(&format!(
-        "\n\nUsage: ob [ob's options] {} [options]\n\nIt calls {}.\n",
+        "\n\nUsage: ob [ob's options] {} [options]\n\nIt calls {}.\n{}\n",
         text::visible(shown),
-        leads(Some(&entry.key), name)
+        leads(Some(&entry.key), &registration.name),
+        registered(registration)
     ));
     if entry.deprecated {
         page.push_str("\nIts author advises against using it.\n");
