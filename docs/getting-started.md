@@ -380,7 +380,8 @@ moved, its operation cannot be called until the binding has the new path.
 it yourself in the binding's `data`. `ob source pull tasks.obi.json --check`
 exits 1 while anything is left to update, and `ob help pulling-sources`
 describes the rest. Replacing a changed source also removes the credentials
-stored for it, and `ob` says so. Add `--keep-context` to keep them.
+stored for it, and `ob` says so. Add `--keep-context` to keep those that the new
+description uses as before.
 
 ## Give a document its own commands
 
@@ -506,8 +507,9 @@ app:tasks
 
 `ob` first says what the new version would change: for example a command that
 now does something else, an address it did not use before, or a key that you
-have to give again. The name and the commands stay, and so does the key unless
-the review says otherwise. `ob` keeps no earlier version, so keep your own file.
+have to give again. What comes first is a command that does something else and
+can still use a key you gave. The name and the commands stay, and so does the
+key unless the review says otherwise. `ob` keeps no earlier version, so keep your own file.
 A script gets the same review with exit status 3, and a digest that `--accept`
 takes to make that one change.
 

@@ -80,6 +80,10 @@ the kind stays the same and guarantees that new data cannot redirect a stored
 credential from its bound destination, ob asks at a terminal whether to keep
 the record. --keep-context says yes in a script.
 For example, the built-in OpenAPI kinds bind each credential to its origin.
+Each credential is kept by itself, and only for the use it had. One that would
+newly be sent in an address is not kept, and neither is one whose server or
+place to sign in is another now, or for which ob cannot tell. ob says why and
+gives the ob context set command that stores one for the new entry.
 
 On refresh, even in a dry run, ob compares preflights using stored choices.
 It asks no questions and only checks kinds whose preflight sends nothing,

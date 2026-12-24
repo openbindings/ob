@@ -23,8 +23,11 @@ and is not kept.
   for each member of its input. What is stored for an application belongs to that
   registration and goes with it. `ob runtime update` reads the document again,
   says what the new version changes and saves it after a yes to exactly that.
-  The name and the commands stay, and so do stored keys unless `ob` says
-  otherwise.
+  The name and the commands stay. Each stored key and chosen login goes on by
+  itself, and only for the use it had: never to another server or for another
+  place to sign in, and not where it would newly be sent in an address or `ob`
+  cannot tell. `ob source add --replace --keep-context` now keeps a key by the
+  same rule, and no longer all of the record.
   `ob runtime restore` brings back an
   application that comes inside `ob`, without a network. There is one, as an
   example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
