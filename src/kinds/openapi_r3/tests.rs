@@ -526,10 +526,15 @@ async fn a_required_parameter_makes_no_login_the_missing_one() {
         let said = format!("{required} {security} {context}");
         let (call, asked) = Asked::of(&api(required, security.clone()), context).await;
         let asked = asked.unwrap_or_else(|| panic!("{said}"));
+        let before = description::READS.get();
         let why = Exchange::observe(false, async {
             provider().explain(crate::kinds::CallEnd::Challenge(&asked), Some(&call))
         })
         .await;
+        // Only where a login may be left out is the whole description read again.
+        let read = description::READS.get() - before;
+        let is_left_out = !missing && required;
+        assert_eq!(read, usize::from(is_left_out), "{said}");
         let lacks = missing.then(|| "missing login for operation read: key (no credential)".into());
         assert_eq!(why.missing_login, lacks, "{said}");
         let first = why.open_choice.first().map(String::as_str);

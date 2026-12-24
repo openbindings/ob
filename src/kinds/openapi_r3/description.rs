@@ -622,6 +622,27 @@ pub(super) fn operation_beside_reference(
     bound_operation(binding).filter(|operation| operation.value().get("$ref").is_some())
 }
 
+/// How many logins the operation of `binding` lists, its own or the document's,
+/// where a description embedded as an object says so without a `$ref` to it.
+/// Reading the whole description again takes seconds for a large one.
+pub(super) fn listed_logins(binding: &openbindings::Binding) -> Option<usize> {
+    let data = binding.data()?;
+    let source = binding.source();
+    let document = source.value().at("/data/document")?;
+    let item = document.get("paths")?.get(&data.get("path")?.as_str()?)?;
+    let operation = match data.get("additionalMethod") {
+        Some(token) => item.get("additionalOperations")?.get(&token.as_str()?)?,
+        None => item.get(&data.get("method")?.as_str()?)?,
+    };
+    if item.get("$ref").or_else(|| operation.get("$ref")).is_some() {
+        return None;
+    }
+    let listed = operation
+        .get("security")
+        .or_else(|| document.get("security"))?;
+    Some(listed.elements()?.len())
+}
+
 /// The description of `binding`'s source, and the operation it names there.
 fn bound(binding: &openbindings::Binding) -> Option<(OpenApi, dynamic_openapi_client::Operation)> {
     let data = binding.data()?;

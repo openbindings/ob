@@ -810,6 +810,9 @@ fn needed(schema: JsonRef<'_>) -> Vec<Vec<String>> {
 /// leaves a parameter without a value that a credential of the others fills. The
 /// one that is offered is then no more chosen than any other.
 fn leaves_out(binding: &openbindings::Binding, offered: &[Offered<'_>]) -> bool {
+    if super::description::listed_logins(binding).is_some_and(|listed| listed <= offered.len()) {
+        return false;
+    }
     let Some(operation) = super::description::bound_operation(binding) else {
         return false;
     };
