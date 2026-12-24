@@ -584,7 +584,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_binding_notes(validation::notes)
             .with_media_note(description::forms::file_as_text)
             .with_preflight_note(|binding| {
-                reference_notice(&description::bound_operation(binding)?)
+                reference_notice(&description::operation_beside_reference(binding)?)
             })
             .with_binding_diagnostic(explanation::binding_diagnostic)
             .with_stored_challenge(

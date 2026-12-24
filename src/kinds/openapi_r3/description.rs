@@ -559,6 +559,12 @@ fn too_large(what: &str, size: Option<u64>, limit: usize) -> Error {
     )))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many descriptions this thread has read with [`parse`].
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The description read as the kind reads it (OA31-012): JSON as JSON, else
 /// one YAML document, each scalar mapping key as its text, so a status code
 /// written `200:` is the key "200", the tolerance the kind names (adoption
@@ -568,6 +574,8 @@ pub(super) fn parse(
     location: Option<&str>,
     options: &openbindings_openapi::Options,
 ) -> std::result::Result<OpenApi, Diagnostic> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     let input = match location {
         Some(uri) => ResourceInput::at(uri, bytes.to_vec())?,
         None => ResourceInput::anonymous(bytes.to_vec()),
@@ -590,6 +598,28 @@ pub(super) fn bound_operation(
     binding: &openbindings::Binding,
 ) -> Option<dynamic_openapi_client::Operation> {
     Some(bound(binding)?.1)
+}
+
+/// The operation `binding` names, where it holds a `$ref` itself. A preflight
+/// has already read the whole description once. In one embedded as an object,
+/// this looks only at the operation, and reads the rest again only for an
+/// operation that holds a `$ref` or whose Path Item does.
+pub(super) fn operation_beside_reference(
+    binding: &openbindings::Binding,
+) -> Option<dynamic_openapi_client::Operation> {
+    let data = binding.data()?;
+    let source = binding.source();
+    let paths = source.value().at("/data/document/paths");
+    if let Some(item) = paths.and_then(|paths| paths.get(&data.get("path")?.as_str()?))
+        && item.get("$ref").is_none()
+    {
+        let named = match data.get("additionalMethod") {
+            Some(token) => item.get("additionalOperations")?.get(&token.as_str()?)?,
+            None => item.get(&data.get("method")?.as_str()?)?,
+        };
+        named.get("$ref")?;
+    }
+    bound_operation(binding).filter(|operation| operation.value().get("$ref").is_some())
 }
 
 /// The description of `binding`'s source, and the operation it names there.

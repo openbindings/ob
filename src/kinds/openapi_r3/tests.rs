@@ -636,3 +636,52 @@ async fn a_call_and_a_review_read_the_same_servers() {
         assert_eq!(named(&found[0].said), expected, "the review: {api}");
     }
 }
+
+/// What a preflight adds of a `$ref` beside the operation costs no second reading
+/// of a description embedded as an object, and is still said wherever one is.
+#[test]
+fn a_preflight_reads_the_description_again_only_where_an_operation_may_hold_a_reference() {
+    let responses = json!({"204":{"description":"done"}});
+    let plain = json!({"responses":responses});
+    let held = json!({"$ref":"other.yaml#/get", "responses":responses});
+    let description = json!({
+        "openapi":"3.2.0", "info":{"title":"API","version":"1"},
+        "paths":{
+            "/a~b/{id}":{
+                "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],
+                "get":plain, "post":held, "additionalOperations":{"PURGE":plain,"COPY":held}
+            },
+            "/moved":{"$ref":"#/components/pathItems/moved"}
+        },
+        "components":{"pathItems":{"moved":{"get":held,"put":plain}}}
+    });
+    let provider = provider();
+    let source = json!(description.to_string());
+    // Whether the note is given, and the readings it takes of an object and of text.
+    for (path, member, method, given, object) in [
+        ("/a~b/{id}", "method", "get", false, 0),
+        ("/a~b/{id}", "method", "post", true, 1),
+        ("/a~b/{id}", "additionalMethod", "PURGE", false, 0),
+        ("/a~b/{id}", "additionalMethod", "COPY", true, 1),
+        ("/a~b/{id}", "method", "delete", false, 0),
+        ("/moved", "method", "get", true, 1),
+        ("/moved", "method", "put", false, 1),
+    ] {
+        for (document, readings) in [(&description, object), (&source, 1)] {
+            let doc = json!({
+                "openbindings":"0.2.0", "operations":{"call":{}},
+                "bindings":{"b":{"operation":"call","source":"s","data":{"path":path,(member):method}}},
+                "sources":{"s":{"kind":openbindings_openapi::KIND_32,"data":{"document":document}}}
+            });
+            let doc = openbindings::validate_document(doc.to_string())
+                .unwrap()
+                .conformant()
+                .unwrap();
+            let before = description::READS.get();
+            let note = provider.preflight_note(&doc.binding("b").unwrap());
+            let case = format!("{method} {path}, text: {}", document.is_string());
+            assert_eq!(note.is_some(), given, "{case}: {note:?}");
+            assert_eq!(description::READS.get() - before, readings, "{case}");
+        }
+    }
+}
