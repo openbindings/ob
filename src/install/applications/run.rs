@@ -69,7 +69,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     }
     let own = root.find_subcommand("invoke").expect("invoke command");
     let (options, mut named) = given.split_at(own_options(own, &given));
-    // ob help <path> is ob <path> --help, as it is for ob's own commands.
+    // ob help <command> is ob <command> --help, as it is for ob's own.
     let known = |word: &String| root.find_subcommand(word).is_some();
     let mut help = false;
     if let [first, rest @ ..] = named
@@ -169,12 +169,11 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     &format!("ob {path}"),
                 ))
             } else {
-                let after = if help {
-                    &["--help".to_owned()][..]
-                } else {
-                    after
-                };
-                command(facts, exposed, own, after).map(|asked| (asked, facts))
+                let mut after = after.to_vec();
+                if help {
+                    after.push("--help".into());
+                }
+                command(facts, exposed, own, &after).map(|asked| (asked, facts))
             }
         }
     };

@@ -1264,6 +1264,7 @@ fn the_help_of_an_application_calls_nothing() {
             &["my", "tasks", "listTasks", "--help"][..],
             "my tasks list-tasks",
         ),
+        (&["help", "my", "tasks", "all-tasks"], "my tasks list-tasks"),
         (&["list-tasks", "-h"], "list-tasks"),
         (&["help", "list-tasks"], "list-tasks"),
     ] {
@@ -1343,6 +1344,11 @@ fn a_command_ob_cannot_read_is_refused() {
             &["tasks", "--status", "open", "list-tasks"],
             "ob tasks takes no option before the command",
             "a command's own options follow it: ob tasks <command> ...",
+        ),
+        (
+            &["help", "tasks", "nope"],
+            "ob tasks: there is no command \"nope\"",
+            "ob tasks --help lists the commands",
         ),
         (
             &["list"],
