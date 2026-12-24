@@ -539,6 +539,16 @@ pub(super) fn run(
                     value = supplied(arg(m,"value"), "<value>", doc) => value,
                 }
             })?;
+            // Giving it may take long, and no call uses what is stored for a
+            // registration that is gone.
+            if document_name(doc)? != key.document {
+                let message = format!(
+                    "{} was registered again before the value was given. Nothing was stored",
+                    obi::label(doc)
+                );
+                return Err(Error::new(3, "ERR_REFUSED", message)
+                    .hint("run ob context set again to store it for the new registration"));
+            }
             let dry_run = m.get_flag("dry-run");
             if let Some(scope) = &scope {
                 only_choices(&value, choices, scope, doc, source)?;

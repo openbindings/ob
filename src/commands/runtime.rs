@@ -350,9 +350,12 @@ the application, or of any other, is damaged. It is an application like
 any other: that it comes with ob gives it no permission. ob comes with
 one, as an example: documents, below ob docs.
 
-What is stored for the application stays, and so do other commands you
-gave it. Where its record or its document is damaged, ob keeps that file
-beside the new one. If the saved document is whole and this ob comes with
+Where ob still has the record of the application, what is stored for the
+application stays, and so do other commands you gave it. Where the record
+is gone, or too damaged to say which one it was, this is a new
+registration: ob uses no sign-in stored before, and says so where one may
+be left. ob context set stores it again. ob keeps a damaged file beside
+the new one. If the saved document is whole and this ob comes with
 another version, ob says what differs and replaces it only after a yes.
 
 Every other application stays as it is. If one of them has the name or a

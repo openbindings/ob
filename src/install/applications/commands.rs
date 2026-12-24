@@ -580,8 +580,9 @@ pub(super) fn restored(
     };
     store.save(&facts, &document.as_bytes())?;
     // The ID said whose a stored sign-in is. Without it nobody can tell, so
-    // none is used, also where the file was deleted.
-    if !same && crate::service::store::may_hold_for(super::lost) {
+    // none is used, also where the file was deleted. An ID read from a damaged
+    // line may be another one, and then a sign-in is left behind too.
+    if lost && crate::service::store::may_hold_for(super::lost) {
         let application = argument(name);
         warnings.push(
             Warning::new(format!(

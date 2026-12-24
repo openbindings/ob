@@ -78,7 +78,10 @@ impl<'a> Options<'a> {
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
             doc: applications::called(arg(m, "obi")),
-            exact: applications::pinned(arg(m, "obi")),
+            exact: match Run::here().taken() {
+                Some(taken) => taken.argument().to_owned().into(),
+                None => arg(m, "obi").into(),
+            },
             operation: arg(m, "operation"),
             bindings: many("binding"),
             inputs: many("input"),
@@ -410,8 +413,8 @@ async fn call(
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
     let read = if let Some(args) = opts.draft {
-        let args = args.clone();
-        read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
+        let (args, document) = (args.clone(), opts.exact.to_string());
+        read_on_worker(move || Ok(crate::native::proof(&args, &document, false)?)).await
     } else {
         conformant(&opts.exact, deadline, warnings).await
     };
@@ -927,18 +930,6 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     };
     deadline.denied.set(Some(error));
     Err(refused())
-}
-
-/// The address of a document or its absolute path, for the host's record of what
-/// this ob is. None for one from standard input, and for a path with `..`, which
-/// a link before it can lead anywhere.
-fn document_place(doc: &str) -> Option<String> {
-    let mut parts = std::path::Path::new(doc).components();
-    let climbs = !obi::is_url(doc) && parts.any(|part| part == std::path::Component::ParentDir);
-    match climbs || doc == "-" {
-        true => None,
-        false => store::document_name(doc).ok(),
-    }
 }
 
 /// The program file of this ob, if it is the tool of the call's source.
@@ -1544,8 +1535,7 @@ async fn select<'a, 'ctx: 'a>(
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
-    let itself = document_place(&opts.exact)
-        .and_then(|document| crate::programs::itself(&document, &binding.source()));
+    let itself = crate::programs::itself(&opts.exact, &binding.source());
     deadline.itself.replace(itself);
     Ok(Call {
         opts,

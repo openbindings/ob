@@ -99,7 +99,7 @@ impl Unread {
 }
 
 /// Why a document was not judged, or a check of it was not made.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Problem {
     pub(crate) status: Status,
     /// The failure's code, an interface's or ob's for the class (spine,

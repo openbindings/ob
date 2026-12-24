@@ -22,7 +22,7 @@ use crate::{
 };
 pub(crate) use registration::Origin;
 use registration::Registration;
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 use store::{Facts, Store};
 
 type Result<T> = std::result::Result<T, Problem>;
@@ -48,40 +48,60 @@ fn trouble(message: String) -> Problem {
     Problem::new(Status::Trouble, CODE, message)
 }
 
-/// The document that the words of a command were read with, by its [exactly]
-/// argument. The [run](Run) that they become has it, in this process or as one
-/// of its own, so it does what was asked also where an update is accepted in
-/// between.
+/// The one read that a call makes of a registration: which one it is, with its
+/// document, or why ob could not read it. The [run](Run) of the call has it,
+/// and all that the call does is by this, also where an update is accepted
+/// since or the name goes to another registration.
 pub(crate) struct Taken {
+    /// How the call names the document from then on: as [exactly] does, or as
+    /// it was given where ob could not read it.
     argument: String,
-    bytes: Arc<[u8]>,
-    origin: Origin,
+    read: Result<(Registration, Arc<[u8]>)>,
 }
 impl Taken {
-    fn of(argument: String, read: Loaded) -> Option<Self> {
-        let (bytes, origin) = (read.text, read.origin?);
-        Some(Self {
-            argument,
-            bytes,
-            origin,
-        })
+    /// None for an argument that names no registration.
+    pub(crate) fn by(argument: &str) -> Option<Self> {
+        if !is_application(argument) || argument == RUNTIME {
+            return None;
+        }
+        let read = read(argument).map(|(its, bytes)| (its, bytes.into()));
+        let argument = match &read {
+            Ok((registration, _)) => exactly(registration),
+            Err(_) => argument.to_owned(),
+        };
+        Some(Self { argument, read })
     }
+    pub(crate) fn argument(&self) -> &str {
+        &self.argument
+    }
+    fn document(&self) -> Option<&[u8]> {
+        self.read.as_ref().ok().map(|(_, bytes)| &**bytes)
+    }
+}
+/// What the call of this thread read, where `argument` is how it names that.
+fn taken(argument: &str) -> Option<Result<(Registration, Arc<[u8]>)>> {
+    let run = Run::here();
+    let taken = run.taken().filter(|taken| taken.argument == argument)?;
+    Some(taken.read.clone())
+}
+fn read(argument: &str) -> Result<(Registration, Vec<u8>)> {
+    let (store, (facts, bytes)) = found(argument, Store::document, |(facts, _)| facts)?;
+    of_its_own(&store, &facts.registration)?;
+    Ok((facts.registration, bytes))
 }
 
 /// The document an `app:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
-    let run = Run::here();
-    if let Some(taken) = run.taken().filter(|taken| taken.argument == argument) {
-        return Ok((taken.bytes.to_vec(), taken.origin.clone()));
-    }
     if argument == RUNTIME {
         let runtime = &bundled::RUNTIME;
         return Ok((runtime.document.into(), runtime.origin()));
     }
-    let (store, (facts, bytes)) = found(argument, Store::document, |(facts, _)| facts)?;
-    of_its_own(&store, &facts.registration)?;
-    Ok((bytes, facts.registration.origin))
+    let (registration, bytes) = match taken(argument) {
+        Some(read) => read.map(|(its, bytes)| (its, bytes.to_vec()))?,
+        None => read(argument)?,
+    };
+    Ok((bytes, registration.origin))
 }
 
 /// How ob names a document whose programs it asks about before one starts;
@@ -124,8 +144,16 @@ pub(crate) fn registered_from(argument: &str) -> Option<String> {
     if !is_application(argument) || argument == RUNTIME {
         return None;
     }
-    let (_, facts) = found(argument, Store::facts, |facts| facts).ok()?;
-    Some(commands::registered(&facts.registration))
+    let registration = match taken(argument) {
+        Some(read) => read.ok()?.0,
+        None => {
+            found(argument, Store::facts, |facts| facts)
+                .ok()?
+                .1
+                .registration
+        }
+    };
+    Some(commands::registered(&registration))
 }
 
 /// The context store's key for an `app:` argument.
@@ -166,17 +194,6 @@ fn of_its_own(store: &Store, registration: &Registration) -> Result<()> {
 /// and its ID, so that a later one of the name is not taken for it.
 fn exactly(registration: &Registration) -> String {
     format!("{PREFIX}{}:{ID}{}", registration.name, registration.id)
-}
-/// An `app:` argument as [exactly] gives it for the registration that has the
-/// name now, so that each later read is of that one or of none. Any other
-/// argument stays as it is, as one does that ob cannot read.
-pub(crate) fn pinned(argument: &str) -> Cow<'_, str> {
-    let read = || {
-        let name = argument.strip_prefix(PREFIX)?;
-        let store = Store::read().ok()?.filter(|_| names::shaped(name))?;
-        Some(exactly(&store.facts(name).ok()?.registration))
-    };
-    read().map_or(argument.into(), Into::into)
 }
 fn exact(argument: &str) -> Option<(&str, &str)> {
     let (name, id) = argument.strip_prefix(PREFIX)?.split_once(':')?;
@@ -230,17 +247,16 @@ fn held(key: &str) -> std::result::Result<Option<(Store, Facts)>, ()> {
     if unread { Err(()) } else { Ok(None) }
 }
 
-/// Whether the tool of `source` is this ob, where `key` is the context store's
-/// key for the document that has it. It is for a document that this ob ships
-/// and nobody has changed since. No other document can say it.
-pub(crate) fn is_run_by_ob(key: &str, source: &openbindings::Source) -> bool {
-    if key == RUNTIME {
-        return bundled::RUNTIME.is_run_by(source);
-    }
-    let Ok(Some((_, facts))) = held(key) else {
-        return false;
+/// Whether the tool of `source` is this ob, where `argument` is how the call
+/// names the document that has it. It is for a document that this ob ships and
+/// nobody had changed when the call read it. No other document can say it.
+pub(crate) fn is_run_by_ob(argument: &str, source: &openbindings::Source) -> bool {
+    let shipped = match taken(argument) {
+        _ if argument == RUNTIME => Some(&bundled::RUNTIME),
+        Some(Ok((registration, _))) => bundled::shipped(&registration),
+        _ => None,
     };
-    bundled::shipped(&facts.registration).is_some_and(|bundled| bundled.is_run_by(source))
+    shipped.is_some_and(|bundled| bundled.is_run_by(source))
 }
 
 /// The store, and what `read` gives of the application an `app:` argument

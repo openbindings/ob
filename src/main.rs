@@ -60,7 +60,7 @@ mod warnings;
 use clap::error::ErrorKind;
 use command_id::CommandId;
 use exit::Status;
-use install::applications::run::Words;
+use install::applications::{Taken, run::Words};
 use run::Run;
 use std::{
     borrow::Cow,
@@ -389,7 +389,8 @@ struct Asked {
     id: CommandId,
     path: String,
     leaf: clap::ArgMatches,
-    taken: Option<install::applications::Taken>,
+    /// What a call read of the registration that it is of.
+    taken: Option<Taken>,
     #[cfg(all(unix, test))]
     words: Vec<OsString>,
 }
@@ -547,6 +548,10 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return Err(usage_error(usage, Some(&leaf)));
     }
+    let taken = taken.or_else(|| match id {
+        CommandId::Invoke => Taken::by(leaf.get_one::<String>("obi")?),
+        _ => None,
+    });
     Ok(Asked {
         id,
         path,

@@ -27,13 +27,20 @@ const DELIVERY: &str = "OB_MEASURE_DELIVERY";
 
 /// Counts a command that a call of ob enters, and does to it what the record
 /// asks: `hold` holds it for as long as it is there, and `crash`, `overflow` and
-/// `memory` end it.
+/// `memory` end it. The next call itself takes `hold-call`, once it has read its
+/// registration and before anything else, and is held while `held` is there.
 pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
         return;
     };
     // The call itself.
     if run.is_process() && env::var_os(ob_tool::DEPTH).is_none() {
+        let held = record.join("held");
+        if fs::rename(record.join("hold-call"), &held).is_ok() {
+            while held.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
         return;
     }
     let delivery = match run.is_process() {
@@ -804,8 +811,17 @@ cmd "meet" { output "json" framing="json"; }
     })
 }
 fn caller() -> Value {
-    let mut bindings = json!({});
-    let mut operations = json!({});
+    let mut operations = json!({"named.list": {}, "named.draft": {}});
+    // Not by a path, but as ob invoke with the name.
+    let named = |operation: &str, draft: bool| {
+        let args = json!({"obi": {"const": "app:one"}, "operation": {"const": "list"}});
+        let input = json!({"args": args, "flags": {"native-draft": {"const": draft}}});
+        json!({"operation": operation, "source": "ob", "data": {"command": "invoke", "input": input}})
+    };
+    let mut bindings = json!({
+        "named.list.ob": named("named.list", false),
+        "named.draft.ob": named("named.draft", true),
+    });
     // ob's own options go before the path.
     let options = [
         "-F --format <format>",
@@ -820,6 +836,9 @@ fn caller() -> Value {
         .map(|option| format!("flag \"{option}\"\n"))
         .concat();
     let mut usage = format!("name \"ob\"\nbin \"ob\"\n{options}");
+    usage.push_str(
+        "cmd \"invoke\" {\n  arg \"<obi>\"\n  arg \"<operation>\"\n  flag \"--native-draft\"\n  output \"json\" framing=\"json\"\n}\n",
+    );
     for at in ["one", "two", "circle", "round"] {
         usage.push_str(&format!("cmd \"{at}\" {{\n"));
         for name in ["list", "echo", "feed", "fails", "again"] {
@@ -1002,18 +1021,15 @@ fn a_registered_command_gives_the_same_either_way() {
 /// document with another registration's sign-in.
 #[test]
 fn a_registered_command_is_of_the_registration_it_began_with() {
-    for by in [By::Process, By::Itself] {
+    for (by, operation) in [By::Process, By::Itself]
+        .into_iter()
+        .flat_map(|by| ["one.list", "named.list", "named.draft"].map(|operation| (by, operation)))
+    {
         let desk = Desk::two();
-        // Not the held call's record.
-        let run = |words: &[&str], code: i32| {
-            let done = ends(desk.ob(By::Itself, words).spawn().unwrap());
-            let err = String::from_utf8(done.stderr).unwrap();
-            assert_eq!(done.status.code(), Some(code), "{words:?}: {err}");
-            err
-        };
+        let run = |words: &[&str], code: i32| desk.beside(words, code);
         let held = |changes: &dyn Fn()| {
             desk.write("record/hold", "");
-            let call = desk.command(by, CALLER, &["one.list"]).spawn().unwrap();
+            let call = desk.command(by, CALLER, &[operation]).spawn().unwrap();
             wait(|| desk.at("record/runs").exists());
             changes();
             fs::remove_file(desk.at("record/hold")).unwrap();
@@ -1031,13 +1047,7 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
         let mut newer = acme();
         newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
         desk.write("newer.obi.json", &newer.to_string());
-        let left = held(&|| {
-            let update = ["runtime", "update", "one", "newer.obi.json"];
-            let offered = run(&update, 3);
-            let digest = offered.split_once("--accept ").unwrap().1;
-            let digest = digest.split_whitespace().next().unwrap();
-            run(&[&update[..], &["--accept", digest]].concat(), 0);
-        });
+        let left = held(&|| desk.updates("one", "newer.obi.json"));
         assert_eq!(left.code, Some(0), "{left:?}");
         assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n");
         let next = desk.call(by, CALLER, &["one.list"]);
@@ -1058,6 +1068,98 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
         assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
         let next = desk.call(by, CALLER, &["one.list"]);
         assert!(next.err.contains("no such ACCOUNT-late"), "{next:?}");
+    }
+}
+
+impl Desk {
+    /// Runs ob while a call is held, whose record this leaves alone.
+    #[track_caller]
+    fn beside(&self, words: &[&str], code: i32) -> String {
+        let done = ends(self.ob(By::Itself, words).spawn().unwrap());
+        let err = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(done.status.code(), Some(code), "{words:?}: {err}");
+        err
+    }
+    /// Accepts the update of a registration to the document in `file`.
+    fn updates(&self, name: &str, file: &str) {
+        let update = ["runtime", "update", name, file];
+        let offered = self.beside(&update, 3);
+        let digest = offered.split_once("--accept ").unwrap().1;
+        let digest = digest.split_whitespace().next().unwrap();
+        self.beside(&[&update[..], &["--accept", digest]].concat(), 0);
+    }
+    /// A call that is held once it has read its registration, until `changes`
+    /// are made.
+    fn held(&self, words: &[&str], changes: impl Fn()) -> Left {
+        self.write("record/hold-call", "");
+        let call = self.ob(By::Itself, words).spawn().unwrap();
+        wait(|| self.at("record/held").exists());
+        changes();
+        fs::remove_file(self.at("record/held")).unwrap();
+        self.left(call)
+    }
+}
+
+/// The tool of the interface that ob ships is this ob for a call that read it as
+/// it is shipped, whatever becomes of the registration, and never the `ob` that
+/// is first in `PATH`, which would get what is stored for it.
+#[test]
+fn an_open_call_keeps_its_program() {
+    let mut desk = Desk::new();
+    desk.script(
+        "other/ob",
+        "cat > /dev/null; echo \"{\\\"other\\\":\\\"$TOKEN\\\"}\"",
+    );
+    desk.path = env::join_paths([desk.at("other"), desk.at("own"), "/bin".into()]).unwrap();
+    let context = desk.context(&json!({"environment": {"TOKEN": "k-1"}}));
+    let mut newer: Value = serde_json::from_str(include_str!(
+        "../../src/install/applications/bundled/documents.obi.json"
+    ))
+    .unwrap();
+    newer["version"] = json!("another");
+    desk.write("newer.obi.json", &newer.to_string());
+    let validate = ["--no-input", "docs", "validate", "--document", GOOD];
+    let given = [&["--context", &context][..], &validate].concat();
+    let by_this = |left: Left| {
+        assert_eq!(left.code, Some(0), "{left:?}");
+        assert!(
+            left.out.contains(r#""conclusion":"conformant""#),
+            "{left:?}"
+        );
+        let other = |file: &String| file == "other/ob";
+        assert!(!left.starts.iter().any(other), "{left:?}");
+    };
+
+    desk.does(&["runtime", "restore", "documents"]);
+    desk.does(&["context", "set", "app:documents", "ob", &context]);
+    by_this(desk.held(&validate, || desk.updates("documents", "newer.obi.json")));
+    // Nobody ships the new one, so the next call finds its program in PATH.
+    let next = desk.left(desk.ob(By::Itself, &validate).spawn().unwrap());
+    assert_eq!(next.out, "{\"other\":\"k-1\"}\n", "{next:?}");
+
+    desk.does(&["runtime", "remove", "documents"]);
+    desk.does(&["runtime", "restore", "documents"]);
+    let remove = || drop(desk.beside(&["runtime", "remove", "documents"], 0));
+    by_this(desk.held(&given, remove));
+}
+
+/// Where ob could not read the document, it could not read the words after the
+/// command either. The call ends with that, also once the record is repaired,
+/// and never runs without them.
+#[test]
+fn a_call_never_runs_without_the_words_it_was_given() {
+    let desk = Desk::two();
+    let record = desk.at("config/applications/one.obi");
+    let whole = fs::read(&record).unwrap();
+    for words in [
+        &["one", "list", "--word", "only-this"][..],
+        &["invoke", "app:one", "list"],
+    ] {
+        fs::write(&record, [&whole[..], b" "].concat()).unwrap();
+        let left = desk.held(words, || fs::write(&record, &whole).unwrap());
+        assert_eq!((left.code, &*left.out), (Some(2), ""), "{left:?}");
+        assert_eq!(left.starts, [""; 0], "{left:?}");
+        assert!(left.err.contains("cannot read app:one"), "{left:?}");
     }
 }
 

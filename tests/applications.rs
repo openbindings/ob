@@ -4183,6 +4183,58 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
     }
 }
 
+/// The line that has the ID is damaged, and so perhaps the ID. It looks like
+/// one still, and what is stored for the real one is left behind. ob says so.
+#[test]
+fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
+    let work = Work::new();
+    let id = earlier(&work);
+    let whole = fs::read_to_string(work.record("documents")).unwrap();
+    let another = id.replacen(&id[..1], if id.starts_with('0') { "1" } else { "0" }, 1);
+    let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents";
+    for (damaged, says) in [
+        (whole.replacen(&id, &another, 1), true),
+        // The ID itself is whole, so the sign-in is found.
+        (whole.replacen("bundled", "bundlex", 1), false),
+    ] {
+        assert_ne!(damaged, whole);
+        fs::write(work.record("documents"), damaged).unwrap();
+        let restored = work.run(&RESTORE, 0);
+        assert_eq!(restored.err.contains(notice), says, "{restored:?}");
+        let stored = [(format!("app:id:{id}"), json!(says))];
+        assert_eq!(work.stored(), stored);
+    }
+}
+
+/// The value is waited for, and meanwhile the name goes to another registration.
+/// No call would use what is stored then, so nothing is, and ob says so.
+#[cfg(unix)]
+#[test]
+fn nothing_is_stored_for_a_registration_that_is_gone() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let register = ["runtime", "register", "acme", "tasks.obi"];
+    work.run(&register, 0);
+    let pipe = work.path("value.json");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let mut set = work.ob(&["context", "set", "app:acme", "api", "@value.json"]);
+    set.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let set = set.spawn().unwrap();
+    // This opens only once ob reads the value.
+    let mut value = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+    work.run(&["runtime", "remove", "acme"], 0);
+    work.run(&register, 0);
+    value.write_all(b"{\"credentials\":{}}").unwrap();
+    drop(value);
+    let ended = Run::of(&["set"], set.wait_with_output().unwrap(), 3);
+    let says = "app:acme was registered again before the value was given. Nothing was stored";
+    assert!(ended.err.contains(says), "{ended:?}");
+    assert_eq!(work.stored(), []);
+}
+
 /// The connection of the next call, and what it asks for.
 fn next(service: &TcpListener) -> (std::net::TcpStream, String) {
     let start = Instant::now();
@@ -4454,11 +4506,14 @@ fn a_call_by_name_is_of_one_registration() {
         {"url": "http://127.0.0.1:7"},
     ]);
     let chosen = json!({"server": {"variables": {"p": "9"}}, "credentials": credentials});
-    is_of_one_registration(&several.to_string(), &chosen);
-    is_of_one_registration(&document(NOWHERE), &json!({"credentials": credentials}));
+    let alone = json!({"credentials": credentials});
+    for more in [&[][..], &["--native-draft"]] {
+        is_of_one_registration(&several.to_string(), &chosen, more);
+        is_of_one_registration(&document(NOWHERE), &alone, more);
+    }
 }
 #[cfg(unix)]
-fn is_of_one_registration(text: &str, key: &Value) {
+fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
     let work = Work::new();
     work.file("key.json", key.to_string());
     work.file("tasks.obi", text);
@@ -4481,7 +4536,7 @@ fn is_of_one_registration(text: &str, key: &Value) {
                 "-F",
                 "json",
             ];
-            let run = work.ob(&call).output().unwrap();
+            let run = work.ob(&call).args(more).output().unwrap();
             let said = [run.stdout, run.stderr].concat();
             let said = String::from_utf8_lossy(&said);
             let of = |binding: &str| said.contains(&format!(r#""binding":"{binding}""#));
