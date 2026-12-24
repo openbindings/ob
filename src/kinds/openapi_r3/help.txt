@@ -17,9 +17,10 @@ rejects the credentials, ob never sends another login's. It asks for them again
 at a terminal if it can ask for those alone, or returns the challenge.
 If a scheme the operation offers needs a resource ob lacks, supply it or set
 security to the exact keys of a fully resolved alternative with unambiguous
-scopes or roles. An empty set selects only a declared anonymous alternative. An administrator can store a security or server choice
-for every operation, or with --operation for one. Credentials stay in the
-source context, keyed by origin. For this example, place
+scopes or roles. An empty set selects only a declared anonymous alternative. An
+administrator can store a security or server choice for every operation, or
+with --operation for one. Credentials stay in the source context, keyed by
+origin. For this example, place
 {"security":["bearerAuth"]} in choice.json.
   ob context set tasks.obi.json httpApi --all-operations @choice.json
 Callers run plain ob invoke tasks.obi.json listTasks. See 'ob help invoking'.
