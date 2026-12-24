@@ -477,6 +477,88 @@ async fn the_login_that_a_call_lacks_is_named() {
     }
 }
 
+/// A required parameter that shares its place with a login chooses none. The one
+/// that the kind then offers alone is not said to be the one that is missing, and
+/// the review of a new version does not say that a call goes on without a login.
+#[tokio::test]
+async fn a_required_parameter_makes_no_login_the_missing_one() {
+    use crate::kinds::{DescriptionReader, KeptContext, Then};
+    let key = |place: &str, name: &str| json!({"type":"apiKey","in":place,"name":name});
+    let api = |required: bool, security: serde_json::Value| {
+        json!({"openapi":"3.1.0","info":{"title":"API","version":"1"},
+            "servers":[{"url":"https://api.test"}],"security":security,
+            "components":{"securitySchemes":
+                {"key":key("query", "api_key"),"user":key("header", "X-User")}},
+            "paths":{"/read":{"get":{"responses":{"204":{"description":"done"}},
+                "parameters":[{"in":"query","name":"api_key","required":required,
+                    "schema":{"type":"string"}}]}}}})
+    };
+    let (one, two) = (json!([{"key":[]}]), json!([{"user":[]},{"key":[]}]));
+    let optional = json!([{},{"key":[]}]);
+    let secret = "the-stored-value";
+    let held = json!({"credentials":{"https://api.test":{"key":secret}}});
+    for (required, security, context, missing, possible) in [
+        (true, &one, json!({}), true, None),
+        (true, &two, json!({"security":["key"]}), true, None),
+        (true, &two, json!({}), false, Some("key (no credential)")),
+        (
+            true,
+            &two,
+            held.clone(),
+            false,
+            Some("key (has a credential)"),
+        ),
+        (
+            true,
+            &optional,
+            json!({}),
+            false,
+            Some("key (no credential)"),
+        ),
+        (
+            false,
+            &two,
+            held,
+            false,
+            Some("user (no credential), key (has a credential)"),
+        ),
+    ] {
+        let said = format!("{required} {security} {context}");
+        let (call, asked) = Asked::of(&api(required, security.clone()), context).await;
+        let asked = asked.unwrap_or_else(|| panic!("{said}"));
+        let why = Exchange::observe(false, async {
+            provider().explain(crate::kinds::CallEnd::Challenge(&asked), Some(&call))
+        })
+        .await;
+        let lacks = missing.then(|| "missing login for operation read: key (no credential)".into());
+        assert_eq!(why.missing_login, lacks, "{said}");
+        let first = why.open_choice.first().map(String::as_str);
+        let possible = possible.map(|it| format!("possible logins for operation read: {it}"));
+        assert_eq!(first, possible.as_deref(), "{said}");
+        assert!(!format!("{why:?}").contains(secret), "{why:?}");
+    }
+
+    // Without the parameter's value a call needs the key, and else none.
+    let old = json!([{"user":[]}]);
+    for (required, then) in [(true, Then::Stops), (false, Then::NoLogin)] {
+        let (was, _) = Asked::of(&api(required, old.clone()), json!({})).await;
+        let (is, _) = Asked::of(&api(required, optional.clone()), json!({})).await;
+        let [was_source, is_source] = [&was, &is].map(|it| it.binding.source().data().unwrap());
+        let context = JsonValue::from_serializable(&json!({"security":["user"]})).unwrap();
+        let data = is.binding.data().unwrap();
+        for all in [false, true] {
+            let check = description::Reader.kept_context_check(was_source.view(), is_source.view());
+            let targets = [data.view()];
+            let found = check.unwrap()(KeptContext {
+                contexts: [context.view(); 2],
+                targets: (!all).then_some([&targets[..]; 2]),
+                own: false,
+            });
+            assert_eq!(found[0].then, then, "{required} {all}");
+        }
+    }
+}
+
 /// Wherever a description writes its servers, a call, the check of what a person
 /// chose and the review of a new version take the same ones. An empty list leaves
 /// it to the next.

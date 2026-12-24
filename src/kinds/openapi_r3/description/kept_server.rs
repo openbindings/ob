@@ -118,16 +118,16 @@ fn removed_login(asked: KeptContext<'_>, [was, is]: [Side<'_>; 2]) -> Option<Not
     let chosen = names?;
     let offers = |((description, _), targets): Side<'_>| logins(description, targets);
     // What a call does. None where the login is offered.
-    let then = |context: JsonRef<'_>, offered: &Logins| {
-        let without = !asked.own && without_login(context, offered);
+    let then = |context: JsonRef<'_>, offered: &Logins, side: Side<'_>| {
+        let without = !asked.own && without_login(context, offered) && can_be_anonymous(side);
         (!offered.contains(&chosen)).then_some(match without {
             true => Then::NoLogin,
             false => Then::Stops,
         })
     };
     let offered = offers(is)?;
-    let now = then(context, &offered)?;
-    let before = is_new(was.1) || offers(was).is_some_and(|it| then(held, &it) != Some(now));
+    let now = then(context, &offered, is)?;
+    let before = is_new(was.1) || offers(was).is_some_and(|it| then(held, &it, was) != Some(now));
     let login = |names: &BTreeSet<String>| match names.is_empty() {
         true => "no login".to_owned(),
         false => {
@@ -148,6 +148,23 @@ fn removed_login(asked: KeptContext<'_>, [was, is]: [Side<'_>; 2]) -> Option<Not
         before,
         then: now,
     })
+}
+/// Whether one of these operations takes a call without a login, as far as its
+/// parameters go. Not where a login can fill one that needs a value: whether the
+/// input does is for the call to see, and it stops at the lost choice before.
+fn can_be_anonymous(((description, _), targets): Side<'_>) -> bool {
+    let can = |(operation, data): (Operation, Option<JsonRef<'_>>)| {
+        super::super::keys::awaited(&operation, data).is_empty()
+            && logins_of(&operation).is_some_and(|it| it.contains(&BTreeSet::new()))
+    };
+    match targets {
+        Some(bindings) => (bindings.iter())
+            .filter_map(|data| Some((super::reach::called(description, *data)?, Some(*data))))
+            .any(can),
+        None => description
+            .operations()
+            .any(|operation| can((operation, None))),
+    }
 }
 /// Whether no call used the source before for what is asked about.
 fn is_new(targets: Option<&[JsonRef<'_>]>) -> bool {

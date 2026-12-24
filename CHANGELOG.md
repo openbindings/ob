@@ -55,7 +55,7 @@ and is not kept.
   macOS and Linux. [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
-- A binding of an OpenAPI 3.0 or 3.1 operation can give one output value for each
+- A binding of a Swagger 2.0, OpenAPI 3.0 or 3.1 operation can give one output value for each
   record of a JSON Lines, NDJSON or JSON text sequence response, or for each
   event of a `text/event-stream` one, as it arrives. Set `responseRecords` to
   `true` and name the type in `responseMedia`. `"output": "$json(data)"` gives
@@ -795,6 +795,13 @@ and is not kept.
 - Where an OpenAPI operation or path writes an empty `servers` list, the review
   of an update and the check of a stored server choice now take the servers that
   a call goes to, those of the next level. Before, they took the server `/`.
+- A required parameter that shares its field with a login, such as an API key in
+  the query, chooses no login and takes no credential of another login than the
+  chosen one. Give its value in the input, or choose the login that fills it.
+  Without either, `ob` sends nothing and names the parameter. It does not call the
+  one login that could fill it the missing one. The review of an update no longer
+  says that such a call goes on without a login. Where a call is refused although
+  the context chooses a login, and the operation has no such login, `ob` names it.
 - When the document of a login's scheme is missing, a call asks which login to
   use, for every OpenAPI 3 edition, also where only one can be used. It was
   refused.

@@ -2923,6 +2923,210 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
     }
 }
 
+/// A required parameter says that its field needs a value, and no more: it chooses
+/// no login, and takes no credential of another login than the chosen one. In
+/// Swagger 2.0 that is also `Authorization` beside a Basic login.
+#[test]
+#[ignore = "requires loopback to see what each call sends"]
+fn a_required_parameter_never_chooses_or_borrows_a_login() {
+    let (borrowed, chosen, given) = ("key-of-another-login", "key-of-this-login", "own-value");
+    let basic = json!({"username":"kiln","password":borrowed});
+    // The edition, the shared field, and whether a Basic login fills it.
+    for (edition, place, name, is_basic) in [
+        ("2.0", "query", "api_key", false),
+        ("2.0", "header", "X-Api-Key", false),
+        ("2.0", "header", "Authorization", true),
+        ("3.0.4", "query", "api_key", false),
+        ("3.0.4", "header", "X-Api-Key", false),
+        ("3.1.1", "query", "api_key", false),
+        ("3.1.1", "header", "X-Api-Key", false),
+        ("3.2.0", "query", "api_key", false),
+        ("3.2.0", "header", "X-Api-Key", false),
+    ] {
+        let case = format!("{edition} {place} {name}");
+        let mut j = Journey::new(format!("share a field with a login: {case}"), 1);
+        j.protect(&[borrowed, chosen, given]);
+        let host = &j.servers[0];
+        let key = |place: &str, name: &str| json!({"type":"apiKey","in":place,"name":name});
+        let shared = if is_basic {
+            json!({"type":"basic"})
+        } else {
+            key(place, name)
+        };
+        let schemes = json!({"shared":shared,"user":key("header", "X-User"),"other":key("header", "X-Other")});
+        let mut parameter = json!({"in":place,"name":name,"required":true});
+        let mut read = empty("read");
+        read["security"] = json!([{"user":[]},{"shared":[]}]);
+        // The other login is one that the API has and this operation does not.
+        let mut write = empty("write");
+        write["security"] = json!([{"other":[]}]);
+        let spec = if edition == "2.0" {
+            parameter["type"] = json!("string");
+            read["parameters"] = json!([parameter]);
+            json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+                "host":host.url.strip_prefix("http://").unwrap(),"schemes":["http"],
+                "securityDefinitions":schemes,
+                "paths":{"/read":{"get":read},"/write":{"get":write}}})
+        } else {
+            parameter["schema"] = json!({"type":"string"});
+            read["parameters"] = json!([parameter]);
+            let paths = json!({"/read":{"get":read},"/write":{"get":write}});
+            let mut spec = api(edition, &host.url, paths);
+            spec["components"] = json!({"securitySchemes":schemes});
+            spec
+        };
+        add(&j, &spec);
+        let secret = if is_basic {
+            basic.clone()
+        } else {
+            json!(borrowed)
+        };
+        let context = |security: Option<Value>, names: &[&str]| {
+            let of = |name: &&str| match *name {
+                "shared" => ("shared".to_owned(), secret.clone()),
+                name => (name.to_owned(), json!(chosen)),
+            };
+            let held: serde_json::Map<_, _> = names.iter().map(of).collect();
+            let mut context = json!({"credentials":{(&host.url):held}});
+            if let Some(security) = security {
+                context["security"] = security;
+            }
+            j.file("given.json", context.to_string());
+        };
+        let input = json!({(name):given}).to_string();
+        let (without, with) = (
+            ["--context", "@given.json"],
+            ["--context", "@given.json", "--input", &input],
+        );
+        let user = || Some(json!(["user"]));
+
+        // Another login is chosen, and only the shared one has a credential, or both.
+        for names in [&["shared"][..], &["shared", "user"]] {
+            context(user(), names);
+            let stopped = call(&j, "read", &without, 3);
+            stopped.says(&[name]);
+            assert!(!stopped.err.contains("possible logins"), "{}", stopped.err);
+            assert!(!host.has_received(), "{case} {names:?}");
+        }
+        // None is chosen. Having the only credential does not choose its login.
+        for (names, state) in [
+            (&["shared"][..], "has a credential"),
+            (&["user"], "no credential"),
+            (&["user", "shared"], "has a credential"),
+            (&[], "no credential"),
+        ] {
+            context(None, names);
+            let stopped = call(&j, "read", &without, 3);
+            let open = format!("possible logins for operation read: shared ({state})");
+            stopped.says(&["CONTEXT_REQUIRED", name, &open]);
+            assert!(!stopped.err.contains("missing login"), "{}", stopped.err);
+            assert!(!host.has_received(), "{case} {names:?}");
+        }
+        // A login that the operation does not offer is named, and none takes its place.
+        for names in [&["shared", "other"][..], &["other"]] {
+            context(Some(json!(["other"])), names);
+            for options in [&without[..], &with] {
+                let stopped = call(&j, "read", options, 3);
+                stopped.says(&["does not choose another in its place: [\"other\"]"]);
+                assert!(!host.has_received(), "{case} {names:?} {options:?}");
+            }
+        }
+        // The same choice stored for the whole source is set aside. What the call can
+        // take then is told for this input, which already gives the value.
+        let stored = json!({"security":["other"],"credentials":{(&host.url):{"other":chosen}}});
+        let set = ["context", "set", DOC, "kiln", "-"];
+        j.input(&set, Some(&stored.to_string()), 0);
+        let stopped = call(&j, "read", &with[2..], 3);
+        stopped.says(&[
+            "was not used",
+            "possible logins for operation read: user (no credential), shared (needs no credential)",
+        ]);
+        assert!(!host.has_received(), "{case}");
+        let remove = ["context", "remove", DOC, "kiln"];
+        j.run(&remove, 0);
+
+        // The chosen login goes with the parameter's own value, and with no other key.
+        let sent = |value: &str| {
+            let path = if place == "query" {
+                format!("/read?{name}={value}")
+            } else {
+                "/read".into()
+            };
+            let wire = Wire::new("GET", &path, "*/*");
+            if place == "header" {
+                wire.field(
+                    match name {
+                        "Authorization" => "authorization",
+                        _ => "x-api-key",
+                    },
+                    value,
+                )
+            } else {
+                wire
+            }
+        };
+        context(user(), &["shared", "user"]);
+        host.expect(sent(given).field("x-user", chosen), Reply::new(204, ""));
+        call(&j, "read", &with, 0);
+        // Its own credential fills the field once.
+        context(Some(json!(["shared"])), &["shared", "user"]);
+        let own = if is_basic {
+            // "kiln:key-of-another-login"
+            "Basic a2lsbjprZXktb2YtYW5vdGhlci1sb2dpbg==".into()
+        } else {
+            borrowed.to_owned()
+        };
+        host.expect(sent(&own), Reply::new(204, ""));
+        call(&j, "read", &without, 0);
+        j.finish();
+    }
+}
+
+/// Where no login that is left can give a required parameter its value, the call is
+/// refused, and not asked about. A chosen login that the operation does not have is
+/// named there too.
+#[test]
+#[ignore = "requires loopback to see that nothing is sent"]
+fn a_refusal_names_a_chosen_login_that_the_operation_does_not_have() {
+    let secret = "key-of-another-login";
+    let mut j = Journey::new("choose a login that the operation does not have", 1);
+    j.protect(&[secret]);
+    let host = &j.servers[0];
+    let key = |place: &str, name: &str| json!({"type":"apiKey","in":place,"name":name});
+    let mut read = empty("read");
+    // The login that shares the field also needs a certificate, which no call can give.
+    read["security"] = json!([{"user":[]},{"shared":[],"cert":[]}]);
+    read["parameters"] =
+        json!([{"in":"query","name":"api_key","required":true,"schema":{"type":"string"}}]);
+    let mut spec = api("3.1.1", &host.url, json!({"/read":{"get":read}}));
+    spec["components"] = json!({"securitySchemes":{"user":key("header", "X-User"),
+        "shared":key("query", "api_key"),"other":key("header", "X-Other"),
+        "cert":{"type":"mutualTLS"}}});
+    add(&j, &spec);
+    let unknown = "the context gives a security the binding does not accept";
+    let context = |login: &str| {
+        let context = json!({"security":[login],"credentials":{(&host.url):{(login):secret}}});
+        j.file("given.json", context.to_string());
+        call(&j, "read", &["--context", "@given.json"], 3)
+    };
+    context("other").says(&[
+        "parameter-required-absent",
+        &format!("{unknown}: [\"other\"]"),
+    ]);
+    // One that the description does not have can be a key in the wrong place.
+    let stray = context("stray-name");
+    stray.says(&[&format!(
+        "{unknown}: it names a login the API description does not declare"
+    )]);
+    assert!(!stray.err.contains("stray-name"), "{}", stray.err);
+    // The operation has this one, which leaves the parameter without a value.
+    let known = context("user");
+    known.says(&["parameter-required-absent", "api_key"]);
+    assert!(!known.err.contains(unknown), "{}", known.err);
+    assert!(!host.has_received());
+    j.finish();
+}
+
 /// Whatever else a description lists beside it, a call never goes to a server
 /// that has no use for the chosen variable: ob does not answer for a person that
 /// it may. This looks at the calls alone, and at no words.

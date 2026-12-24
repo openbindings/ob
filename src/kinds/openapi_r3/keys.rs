@@ -1,7 +1,7 @@
 //! Where the effective OpenAPI parameters supply an API key (OA31-098).
 use super::Exchange;
 use super::description;
-use dynamic_openapi_client::{ParameterLocation, inspect::Parameter};
+use dynamic_openapi_client::{Operation, ParameterLocation, inspect::Parameter};
 use openbindings::{Binding, JsonMember, JsonRef, JsonValue};
 
 pub(crate) fn fields(parameters: &[Parameter]) -> impl Iterator<Item = (&str, &str)> {
@@ -33,6 +33,22 @@ fn member<'a>(value: Option<JsonRef<'a>>, location: &str, name: &str) -> Option<
 
 pub(crate) fn parameters(binding: &Binding) -> Option<Vec<Parameter>> {
     description::bound_operation(binding)?.parameters().ok()
+}
+
+/// The parameters that need a value and share their field with a login, each by the
+/// schemes of those logins. Where the input gives none, only a credential of the
+/// chosen login does, so the kind offers no login without one of these schemes. A
+/// value that `data`, the binding's own, always gives is none to ask for.
+pub(crate) fn awaited(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<Vec<String>> {
+    let map = data.and_then(|data| data.get("input"));
+    let is_given = |one: &Parameter| {
+        (fields(std::slice::from_ref(one)).next())
+            .is_none_or(|field| supplied_values(field, map, None).is_some())
+    };
+    (operation.parameters().into_iter().flatten())
+        .filter(|one| one.required() && !is_given(one))
+        .map(|one| one.api_keys)
+        .collect()
 }
 
 pub(crate) fn supplied_values<'a>(
