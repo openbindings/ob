@@ -111,7 +111,12 @@ fn nothing_is_guessed_or_dropped() {
         with(&["--limit", "many"]),
         not("limit", Takes::Number, &[JsonKind::Number])
     );
-    assert_eq!(with(&["--draft", "false"]), Refusal::Stray(6));
+    let stray = |at, after_switch, fits: Option<&str>| Refusal::Stray {
+        at,
+        after_switch,
+        fits: fits.map(Into::into),
+    };
+    assert_eq!(with(&["--draft", "false"]), stray(6, true, None));
     assert_eq!(
         with(&["--draft=yes"]),
         not("draft", Takes::Boolean, &[JsonKind::Boolean])
@@ -134,7 +139,17 @@ fn nothing_is_guessed_or_dropped() {
         with(&["--input", "{}"]),
         Refusal::InputAlone("owner".into())
     );
-    assert_eq!(with(&["extra"]), Refusal::Stray(5));
+    assert_eq!(with(&["extra"]), stray(5, false, None));
+    // The one option that a word can only be the value of. Another word may name it already.
+    let title = &["--payload.title", "t"][..];
+    assert_eq!(
+        refused(&all, &[&["me"], title].concat()),
+        stray(1, false, Some("owner"))
+    );
+    assert_eq!(
+        refused(&all, &[&["me", "--owner", "o"], title].concat()),
+        stray(1, false, None)
+    );
     assert_eq!(
         refused(&all, &["--payload", "{}", "--payload.title", "t"]),
         overlap()

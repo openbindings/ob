@@ -1,5 +1,4 @@
 //! The private OpenAPI editions, over the adapter's shared SDK roles.
-mod coverage;
 mod description;
 mod explanation;
 mod findings;
@@ -580,7 +579,6 @@ pub fn operation_lookup(
 pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transport: T) {
     let api = Rc::new(adapter().with_transport(transport));
     let check = validation::rule();
-    let unused_input = coverage::rule();
     let reader = Rc::new(description::Reader);
     let base_url = options().caller_base_url;
     for (edition, kind) in EDITIONS {
@@ -627,7 +625,11 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_own_errors()
             .with_input_credentials(keys::protect)
             .with_elected_formats(elected_request_media, "media")
-            .with_unused_input(unused_input.clone())
+            .with_used_input(Rc::new(|binding| {
+                let takes = openbindings_openapi::input_members(binding.value().get("data")?)?;
+                let names = takes.names.into_iter().map(|name| name.into_owned());
+                (!takes.rest).then(|| names.collect())
+            }))
             .with_binding_check(check.clone())
             .with_invocation_binding_check(invocation_check)
             .with_binding_notes(validation::notes)

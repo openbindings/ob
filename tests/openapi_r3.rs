@@ -2334,10 +2334,33 @@ fn a_member_map_leaves_extra_input_that_the_operation_accepts() {
     doc["operations"]["read"]["input"] = json!({"type":"object"});
     work.file("call.obi.json", doc.to_string());
     let preflight = [INVOKE, &["--preflight"]].concat();
-    work.run(
-        &[&preflight[..], &["--input", r#"{"extra":12}"#]].concat(),
-        0,
-    );
+    let extra = &["--input", r#"{"extra":12}"#][..];
+    let warning = "warning: binding read.http does not use the input member";
+    let run = work.run(&[&preflight[..], extra].concat(), 0);
+    assert_eq!(notes(&run), format!("{warning} \"extra\"\n"));
+    // One that the operation declares is no misspelling of another.
+    doc["bindings"]["read.http"]["data"]["input"] = json!({"query":{"maxPrice":"maxPrice"}});
+    doc["sources"]["api"]["data"]["document"]["paths"]["/read"]["get"]["parameters"] =
+        json!([{"in":"query","name":"maxPrice","schema":{"type":"string"}}]);
+    for (properties, meant) in [
+        (json!({}), " (did you mean \"maxPrice\"?)"),
+        (json!({"maxprice":{}}), ""),
+    ] {
+        doc["operations"]["read"]["input"]["properties"] = properties;
+        work.file("call.obi.json", doc.to_string());
+        let near = ["--input", r#"{"maxprice":"1"}"#];
+        let run = work.run(&[&preflight[..], &near].concat(), 0);
+        assert_eq!(notes(&run), format!("{warning} \"maxprice\"{meant}\n"));
+    }
+    // Nothing is said of a body that takes the rest, or of an expression.
+    for input in [json!({"body":"*"}), json!("{}")] {
+        doc["bindings"]["read.http"]["data"]["input"] = input;
+        work.file("call.obi.json", doc.to_string());
+        let run = work.ob(&[&preflight[..], extra].concat()).output().unwrap();
+        assert!(!notes(&run).contains("does not use"), "{}", notes(&run));
+    }
+    doc["bindings"]["read.http"]["data"]["input"] = json!({});
+    work.file("call.obi.json", doc.to_string());
     let refused = work.run(&[INVOKE, &["--input", "12"]].concat(), 3);
     for fragment in ["input-not-object", "OA31-044"] {
         assert!(notes(&refused).contains(fragment), "{}", notes(&refused));

@@ -966,9 +966,8 @@ impl Exchange {
                     .last()
                     .is_some_and(|h| h.status.is_some() && h.bound.is_none() && h.failure.is_none())
             {
-                explanation.outcome = explanation.words.as_ref().map(|said| {
-                    format!("{}; the call did not succeed", said.trim_end_matches('.'))
-                });
+                let said = self.said_of(true);
+                explanation.outcome = said.map(|said| said.trim_end_matches('.').to_owned());
             }
         }
         if explanation.attempt_timed_out {
@@ -1232,6 +1231,11 @@ impl Exchange {
     /// named, and the `Retry-After` value of the response the call ended on
     /// follows its status.
     pub fn said(&self) -> Option<String> {
+        self.said_of(false)
+    }
+    /// The same, saying first that the call failed where the last status alone
+    /// made it fail.
+    fn said_of(&self, failed: bool) -> Option<String> {
         let last = self.hops.last()?;
         let mask = MessageMask::for_call(None);
         let origin = self.shown_origin(&last.origin, &mask);
@@ -1271,8 +1275,13 @@ impl Exchange {
             },
             Some(status) => {
                 let mut answer = format!(
-                    "{origin} answered with status {status}{}",
-                    self.retry_after()
+                    "{origin} answered with status {status}{}{}",
+                    self.retry_after(),
+                    if failed {
+                        ", so the call did not succeed"
+                    } else {
+                        ""
+                    }
                 );
                 if let Some(reason) = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref()) {
                     answer.push_str(": ");

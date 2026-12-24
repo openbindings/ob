@@ -3,7 +3,6 @@
 //! hands each run to the host's [`Programs`].
 use super::{
     BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry, Uncallable, Unchecked,
-    declared::Declared,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
 use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Refusal};
@@ -58,9 +57,8 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         read: RefCell::default(),
         allowance: RefCell::default(),
     });
-    let (check, unused) = (usage.clone(), usage.clone());
+    let (check, used) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
-    let declared = Declared::default();
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_invoker(usage, 0)
@@ -70,14 +68,13 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
                 Err(refusal) => problem("", refusal),
             }
         }))
-        .with_unused_input(Rc::new(move |binding| {
-            let note = |usage: &ob_usage::Binding<'_>| {
-                Ok(usage
-                    .placed()
-                    .and_then(|used| declared.unused(binding, &used)))
+        .with_used_input(Rc::new(move |binding| {
+            let placed = |usage: &ob_usage::Binding<'_>| {
+                let names = usage.placed()?.into_iter();
+                Some(names.map(str::to_owned).collect())
             };
-            let said = unused.with_binding(binding.document(), binding.key(), note);
-            said.ok().flatten()
+            let read = used.with_binding(binding.document(), binding.key(), |u| Ok(placed(u)));
+            read.ok().flatten()
         }))
         .with_plan(Rc::new(move |request, input| {
             let planned = plan.plan(request, input);

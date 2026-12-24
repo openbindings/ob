@@ -25,7 +25,7 @@ use clap::Command;
 use ob_expose::{Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
 use openbindings_invocation::{BindingRequest, CancellationToken};
-use std::ffi::OsString;
+use std::{collections::BTreeSet, ffi::OsString};
 
 /// What ob's words are, once those of an application are read.
 pub(crate) enum Words {
@@ -94,6 +94,17 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     let (all, unread) = applications();
     let asked = match find(&all, named) {
         Found::Nothing => {
+            let idle =
+                |facts: &&Facts| facts.registration.name == *first && facts.exposures.is_empty();
+            if !known(first) && !paths::kept(first) && all.iter().any(|facts| idle(&facts)) {
+                let usage = refused(
+                    format!("app:{first} is registered, but it has no commands"),
+                    format!(
+                        "ob runtime expose {first} --at {first} gives it one for each operation"
+                    ),
+                );
+                return Words::Refused { usage, invoke };
+            }
             let advised = |(words, _): &(&str, _)| words.split(' ').next() == Some(first);
             // Its record may be gone, or may never have been there.
             if !known(first)
@@ -443,7 +454,13 @@ fn command(
             let command =
                 ob_expose::Command::new(&document, &key, &limits, |b| supported.binding(b))
                     .unwrap_or(command);
-            Ok(Asked::Page(page(&facts.registration, &shown, &command)))
+            let used = supported.used(&document, &key);
+            Ok(Asked::Page(page(
+                &facts.registration,
+                &shown,
+                &command,
+                used.as_ref(),
+            )))
         }
         Ok(Read::Call(key, input)) => {
             let inputs = match input {
@@ -516,6 +533,19 @@ impl<'a> Supported<'a> {
             InvocationBindingCheck::Checked(BindingCheck::Met)
             | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
         }
+    }
+    /// The input members that some binding ob can call uses, or none where one
+    /// uses all of them, ob cannot tell, or there is no such binding.
+    fn used(&self, document: &ConformantDocument, key: &str) -> Option<BTreeSet<String>> {
+        let mut all: Option<BTreeSet<String>> = None;
+        for binding in document.operation(key)?.bindings() {
+            if self.binding(&binding).is_ok() {
+                let provider = self.kind(&binding.source().kind()).ok()??;
+                all.get_or_insert_default()
+                    .extend(provider.used_input(&binding)?);
+            }
+        }
+        all
     }
     /// Whether the program of a binding that runs one is there. This ob is,
     /// and context stored for the source may name another file.
@@ -601,7 +631,13 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
     page
 }
 
-fn page(registration: &Registration, shown: &str, command: &ob_expose::Command) -> String {
+/// `used` holds the input members that a call uses, if ob can tell.
+fn page(
+    registration: &Registration,
+    shown: &str,
+    command: &ob_expose::Command,
+    used: Option<&BTreeSet<String>>,
+) -> String {
     let entry = &command.entry;
     let mut page = match line(entry.description.as_deref()) {
         described if described.is_empty() => text::visible(&entry.name).into_owned(),
@@ -631,8 +667,9 @@ fn page(registration: &Registration, shown: &str, command: &ob_expose::Command) 
     let cut = members.cut || below.iter().any(|below| below.cut);
     without.extend(members.others);
     for (option, below) in members.options.iter().zip(&below) {
-        rows.push(row(option));
-        rows.extend(below.options.iter().map(row));
+        let unused = used.is_some_and(|used| !used.contains(&option.exact));
+        rows.push(row(option, unused));
+        rows.extend(below.options.iter().map(|below| row(below, unused)));
     }
     rows.push(vec![
         "      --input <value>".into(),
@@ -658,7 +695,7 @@ fn page(registration: &Registration, shown: &str, command: &ob_expose::Command) 
     page
 }
 
-fn row(option: &Opt) -> Vec<String> {
+fn row(option: &Opt, unused: bool) -> Vec<String> {
     let takes = match option.takes {
         Takes::Boolean if !option.many => "[=true|false]",
         Takes::Boolean => " <true|false>",
@@ -670,6 +707,9 @@ fn row(option: &Opt) -> Vec<String> {
     let mut notes = Vec::new();
     if option.required {
         notes.push("required".to_owned());
+    }
+    if unused {
+        notes.push("a call does not use it".into());
     }
     if option.deprecated {
         notes.push("deprecated".into());

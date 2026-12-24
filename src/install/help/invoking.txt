@@ -20,9 +20,9 @@ ob invoke does not evaluate operation input or output schemas. It does
 not fetch or require external schemas for those checks. A binding can
 still refuse values it cannot map or send. For example, an OpenAPI
 binding may require a path parameter. It may also use only a part of the
-input: see 'ob validate --kinds'. A successful call says nothing about
-whether the values satisfy the operation's schemas. Success means the
-invocation completed. HTTP 202 can end an invocation with work still pending.
+input: a warning then names the given members it does not use. A successful
+call says nothing about whether the values satisfy the operation's schemas.
+Success means the invocation completed. HTTP 202 can end it with work pending.
 
 To check a value explicitly, use the same document and operation:
 

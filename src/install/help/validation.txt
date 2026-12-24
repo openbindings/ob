@@ -47,8 +47,8 @@ binding's data against the schema its kind gives for it (what
 ob kind <kind> shows), for data written or edited by hand. The built-in
 OpenAPI kinds also check binding targets in embedded descriptions and
 warn when the operation's input and the binding's input share no JSON
-type. An input map must place each declared top-level member: plain
-validate warns when one is missing and --kinds exits 1. A target they could
+type. They and the command-line kind also warn of declared input members
+that a binding does not use, which can be intended. A target they could
 not check gets a warning. A local source that holds only a URL can get an
 ob source add --from hint to embed the description. Warnings appear in the
 binding's JSON warnings and leave its result alone. Data that fails is a

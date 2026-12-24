@@ -230,6 +230,7 @@ Without `payload`, the call is refused and nothing is sent.
 ```console
 $ ob invoke tasks.obi.json createTask --input '{"title":"Water the beds"}'
 using binding createTask.api
+warning: binding createTask.api does not use the input member "title"
 error: createTask.api refused the call: body-required-absent: The request body is required, and the request gives none (OA31-055). Correct the invocation input at /payload. (ERR_REFUSED)
   refusal class: cannotBeSent
 hint: correct /payload in the call input supplied with --input
@@ -258,6 +259,12 @@ $ cat response.json
 {"id":"t_3","title":"Oil the hinge"}
 ```
 
+The input check also finds a misspelled member. A call does not refuse one. It
+ignores each member that its binding does not use, and a warning names them, as
+for `title` above. A binding may leave out a member on purpose.
+`ob validate tasks.obi.json --kinds` shows an author which declared members a
+binding does not use.
+
 A failed output check cannot undo the request that was already sent. Without
 the input check, a bad value goes to the service, and the service has to refuse
 it:
@@ -266,7 +273,7 @@ it:
 $ ob invoke tasks.obi.json createTask --input '{"payload":{}}'
 using binding createTask.api
 sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
-error: POST /tasks: http://127.0.0.1:4010 answered with status 400: The final status 400 is not a 2xx (OA31-117). The service's response content may explain the status; the call did not succeed (openbindings.openapi.status)
+error: POST /tasks: http://127.0.0.1:4010 answered with status 400, so the call did not succeed: The final status 400 is not a 2xx (OA31-117). The service's response content may explain the status (openbindings.openapi.status)
   content: {"error": "send a JSON object with a title"}
 ```
 

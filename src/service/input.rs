@@ -130,6 +130,19 @@ async fn scan(path: &str, name: &str) -> Result<bool> {
         }
     }
 }
+/// The first value that the call would send, which it still sends.
+pub(super) async fn peek(inputs: &mut [Input]) -> Result<Option<JsonValue>> {
+    for input in inputs {
+        let value = match input {
+            Input::Inline(value) => Some(value.clone()),
+            Input::Stream(stream) => stream.peek().await?,
+        };
+        if value.is_some() {
+            return Ok(value);
+        }
+    }
+    Ok(None)
+}
 /// The input values that the call would send, but no more than `most`, for a
 /// preflight that shows what they make of it.
 pub(super) async fn first(inputs: &mut [Input], most: usize) -> Result<Vec<JsonValue>> {
@@ -221,8 +234,11 @@ impl Stream {
             name,
         }
     }
-    /// Read ahead through the first JSON value, preserving its bytes for dispatch.
     async fn has_value(&mut self) -> Result<bool> {
+        Ok(self.peek().await?.is_some())
+    }
+    /// Read ahead through the first JSON value, preserving its bytes for dispatch.
+    async fn peek(&mut self) -> Result<Option<JsonValue>> {
         let mut values = Splitter {
             offset: self.skipped,
             ..Splitter::default()
@@ -234,21 +250,21 @@ impl Stream {
                 None => self.read().await?,
             };
             let ended = bytes.is_empty();
-            let (complete, problem) = values.read(&bytes, &self.name);
+            let (mut complete, problem) = values.read(&bytes, &self.name);
             if values.frame.bytes.is_empty() && complete.is_empty() && problem.is_none() {
                 self.skipped = values.offset;
             } else {
                 self.ahead.push_back(bytes);
             }
             if !complete.is_empty() {
-                return Ok(true);
+                return Ok(Some(complete.swap_remove(0)));
             }
             // Worded as a file's (STYLE S4): nothing has been sent.
             if let Some(problem) = problem {
                 return Err(problem.into());
             }
             if ended {
-                return Ok(false);
+                return Ok(None);
             }
         }
     }

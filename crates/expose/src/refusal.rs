@@ -16,7 +16,14 @@ pub enum Refusal {
     /// `-`, `_` or `.`.
     Option(String, Vec<String>),
     /// A word that is neither an option nor the value of one, counted from the command's name.
-    Stray(usize),
+    Stray {
+        /// Which word.
+        at: usize,
+        /// Whether the option before it is one that takes no separate value.
+        after_switch: bool,
+        /// The one option that is not given, still wanted, and takes this word.
+        fits: Option<String>,
+    },
     /// The option has no value.
     NoValue(String),
     /// The option's value is not what it takes, or is JSON of a type the schema excludes.
@@ -84,12 +91,23 @@ impl fmt::Display for Refusal {
                 write!(f, "this command has no option {:?}", format!("--{name}"))?;
                 near(f, "--", names)
             }
-            Self::Stray(at) => write!(
+            Self::Stray {
+                at,
+                after_switch: true,
+                ..
+            } => write!(
                 f,
                 "word {at} after the command is not an option, and the option before it takes no \
                  separate value. A value that starts with a hyphen, and true or false, is \
                  attached: --name=value"
             ),
+            Self::Stray { at, fits, .. } => {
+                write!(f, "word {at} after the command is not an option")?;
+                match fits {
+                    Some(name) => write!(f, ". If it is the value of --{name}, use --{name}=value"),
+                    None => f.write_str(", and a value comes after its option: --name=value"),
+                }
+            }
             Self::NoValue(name) => write!(
                 f,
                 "--{name} needs a value. One that starts with a hyphen is attached: \

@@ -136,6 +136,10 @@ member of the operation's input.
   call.
 - A member the caller leaves out gives no word. If the program requires that
   argument or option, `ob` refuses the call and starts nothing.
+- A call ignores a member that the map does not name, and a warning says which.
+  `ob validate notes.obi.json --kinds` lists those that the operation declares,
+  and `ob validate notes.obi.json --operation addNote --input @note.json` checks
+  an input against the operation before a call.
 - The value of an argument or option must be text. For a number, and for
   anything else a map cannot say, make `input` a JSONata expression that gives
   an object with `args`, `flags` and `stdin`:
