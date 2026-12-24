@@ -201,7 +201,8 @@ impl Store {
     }
     /// Whether a damaged record is of a document that a person registered, as
     /// far as its origin can be read. One of ob's own says twice that it is, and
-    /// a person's never does, so one damaged place leaves no doubt.
+    /// a person's never does, so one damaged place leaves no doubt. A file cut
+    /// off before its origin says nothing, and has no document to lose either.
     pub fn is_a_persons(&self, name: &str) -> bool {
         let mut start = Vec::new();
         let read = (self.0.open(&self.path(name)).ok())
@@ -209,15 +210,14 @@ impl Store {
         if read.is_none() {
             return true;
         }
-        // The line may have lost its end. The digest comes after the origin.
-        let line = start
-            .split(|&byte| byte == b'\n')
-            .next()
-            .unwrap_or_default();
-        let line: String = (String::from_utf8_lossy(line).chars())
+        let start: String = (String::from_utf8_lossy(&start).chars())
             .filter(|character| !character.is_whitespace())
             .collect();
-        let facts = line.split("\"digest\":").next().unwrap_or_default();
+        // Damage can end the line early, or take the name of one of the two
+        // facts after the origin. What the document says is never asked.
+        let after = ["\"digest\":", "\"registered\":"];
+        let end = after.iter().filter_map(|fact| start.find(fact)).min();
+        let facts = &start[..end.unwrap_or(start.len())];
         let says = |any: &[&str]| any.iter().any(|part| facts.contains(part));
         !says(&["\"type\":\"bundled\"", "\"distribution\":"])
             && says(&["\"origin\":{", "\"type\":\"", "\"location\":\""])

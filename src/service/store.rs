@@ -2274,8 +2274,13 @@ impl Store {
     /// Puts it in place, or says why that cannot be.
     fn in_place(&self, document: &str, source: &str) -> Result<()> {
         match self.waiting(document, source) {
-            Some(bound) => (self.put_in_place(&record_id(&bound, source), true))
-                .map_err(|unread| unread.stored_for(document, source)),
+            Some(bound) => {
+                (self.put_in_place(&record_id(&bound, source), true))
+                    .map_err(|unread| unread.stored_for(document, source))?;
+                // One that is not empty stays.
+                let _ = fs::remove_dir(self.next().dir);
+                Ok(())
+            }
             None => Ok(()),
         }
     }

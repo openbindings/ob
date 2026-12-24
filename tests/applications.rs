@@ -33,7 +33,23 @@ fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
     let mut facts: Value = serde_json::from_str(facts).unwrap();
     let check = facts.as_object_mut().unwrap().remove("check").unwrap();
     change(&mut facts);
-    let line = facts.to_string();
+    // In the order in which ob writes them.
+    let names = [
+        "version",
+        "id",
+        "name",
+        "claims",
+        "origin",
+        "digest",
+        "registered",
+        "updated",
+        "exposures",
+    ];
+    let members: Vec<_> = (names.iter())
+        .filter_map(|name| Some(format!("\"{name}\":{}", facts.get(name)?)))
+        .collect();
+    assert_eq!(members.len(), facts.as_object().unwrap().len());
+    let line = format!("{{{}}}", members.join(","));
     assert_ne!(check, digest(&line));
     let checked = format!("{{\"check\":\"{}\",{}", digest(&line), &line[1..]);
     fs::write(work.record(name), format!("{checked}\n{document}")).unwrap();
@@ -708,10 +724,12 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         work.run(&["runtime", "register", name, "tasks.obi"], 0);
     }
     let whole = fs::read_to_string(work.record("odd")).unwrap();
+    rewrite(&work, "odd", |facts| facts["version"] = json!(2));
+    let newer = fs::read_to_string(work.record("odd")).unwrap();
     let shown = work.record("odd").display().to_string();
     for (bytes, why, hint) in [
         (
-            whole.replacen("\"version\":1", "\"version\":2", 1),
+            newer,
             "was written by a newer ob",
             "use the ob that wrote it, or update this one",
         ),
@@ -2118,30 +2136,38 @@ fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
     assert_eq!(fs::read_to_string(work.record("documents")).unwrap(), own);
 }
 
-/// Each byte of a record's first line and its end, one at a time, as another.
-/// `begin` makes the folder to damage, one for each thread.
-fn with_each_byte_damaged(
-    begin: impl Fn() -> Work + Sync,
-    part: impl Fn(&str) -> std::ops::Range<usize> + Sync,
-    then: impl Fn(&Work, &str) + Sync,
-) {
+/// Each byte of a record's first line and its end, one at a time, as another and
+/// as the end of a line. `begin` makes the folder to damage, one for each thread.
+fn with_each_byte_damaged(begin: impl Fn() -> Work + Sync, then: impl Fn(&Work, &str) + Sync) {
     const THREADS: usize = 8;
     thread::scope(|scope| {
         for thread in 0..THREADS {
-            let (begin, part, then) = (&begin, &part, &then);
+            let (begin, then) = (&begin, &then);
             scope.spawn(move || {
                 let work = begin();
-                let whole = kept(&work);
                 let path = work.record("documents");
                 let record = fs::read(&path).unwrap();
                 let end = record.iter().position(|&byte| byte == b'\n').unwrap();
-                let line = std::str::from_utf8(&record[..end]).unwrap();
-                for at in part(line).chain([end]).skip(thread).step_by(THREADS) {
+                let whole = kept(&work);
+                // A copy of the file is as closed to other users as the file.
+                let aside = work.path("aside");
+                fs::copy(&path, &aside).unwrap();
+                let damages = (0..=end).flat_map(|at| [(at, record[at] ^ 1), (at, b'\n')]);
+                let damages = damages.filter(|&(at, byte)| record[at] != byte);
+                for (at, byte) in damages.skip(thread).step_by(THREADS) {
+                    for (left, _) in kept(&work) {
+                        if whole.iter().all(|(path, _)| *path != left) {
+                            fs::remove_file(left).unwrap();
+                        }
+                    }
+                    if !path.exists() {
+                        fs::copy(&aside, &path).unwrap();
+                    }
                     for (path, bytes) in &whole {
                         fs::write(path, bytes).unwrap();
                     }
                     let mut damaged = record.clone();
-                    damaged[at] ^= 1;
+                    damaged[at] = byte;
                     fs::write(&path, &damaged).unwrap();
                     let what = String::from_utf8_lossy(&damaged[..=end]).into_owned();
                     then(&work, &what);
@@ -2183,30 +2209,26 @@ fn a_restore_works_whichever_character_is_damaged() {
     let others = |work: &Work| {
         let mut files = kept(work);
         files.retain(|(path, _)| path.file_stem().unwrap() != "documents");
-        (files, work.stored())
+        files
     };
-    with_each_byte_damaged(
-        begin,
-        |line| 0..line.len(),
-        |work, what| {
-            let (was, before) = (work.stored(), others(work));
-            for failed in [&["runtime", "show", "documents"][..], &["docs", "check"]] {
-                let command = advised(&work.run(failed, 2));
-                assert_eq!(command, RESTORE, "{what}");
-            }
-            let restored = work.run(&RESTORE, 0);
-            assert_eq!(others(work), before, "{what}");
-            let now = format!("app:id:{}", id(work, "documents"));
-            let kept = was.iter().any(|(key, _)| *key == now);
-            let says = restored
-                .err
-                .contains("a sign-in may have to be given again");
-            assert_eq!(says, !kept, "{what}: {restored:?}");
-        },
-    );
+    with_each_byte_damaged(begin, |work, what| {
+        let (was, before) = (work.stored(), others(work));
+        for failed in [&["runtime", "show", "documents"][..], &["docs", "check"]] {
+            let command = advised(&work.run(failed, 2));
+            assert_eq!(command, RESTORE, "{what}");
+        }
+        let restored = work.run(&RESTORE, 0);
+        assert_eq!(others(work), before, "{what}");
+        let now = format!("app:id:{}", id(work, "documents"));
+        let kept = was.iter().any(|(key, _)| *key == now);
+        let says = restored
+            .err
+            .contains("a sign-in may have to be given again");
+        assert_eq!(says, !kept, "{what}: {restored:?}");
+    });
 }
 
-/// A document that a person registered under the name stays, wherever the origin
+/// A document that a person registered under the name stays, wherever its record
 /// is damaged, and no failed call advises to restore over it.
 #[test]
 fn a_persons_own_is_never_restored_over() {
@@ -2215,18 +2237,19 @@ fn a_persons_own_is_never_restored_over() {
         foreign(&work);
         work
     };
+    // What the document says of itself is no word of ob's.
+    let bundled = "{\"x-made\":{\"type\":\"bundled\",\"distribution\":\"ob\"},";
     let from_a_pipe = || {
         let work = Work::new();
         work.piped(
             &["runtime", "register", "documents", "-"],
-            &document(NOWHERE),
+            &document(NOWHERE).replacen('{', bundled, 1),
             0,
         );
         work
     };
-    let origin = |line: &str| line.find("\"origin\"").unwrap()..line.find("\"digest\"").unwrap();
     for begin in [&from_a_file as &(dyn Fn() -> Work + Sync), &from_a_pipe] {
-        with_each_byte_damaged(begin, origin, |work, what| {
+        with_each_byte_damaged(begin, |work, what| {
             let before = kept(work);
             let docs = work.run(&["docs", "check"], 2);
             assert!(!docs.err.contains("runtime restore"), "{what}: {docs:?}");
@@ -2866,9 +2889,7 @@ fn an_update_keeps_when_it_was_registered() {
     let show = || work.json(&["runtime", "show", "acme"])["application"].clone();
     let (now, first) = (show(), "2020-01-02T03:04:05Z");
     assert_eq!(now["updated"], Value::Null);
-    let record = fs::read_to_string(work.record("acme")).unwrap();
-    let earlier = record.replacen(now["registered"].as_str().unwrap(), first, 1);
-    fs::write(work.record("acme"), earlier).unwrap();
+    rewrite(&work, "acme", |facts| facts["registered"] = json!(first));
     assert_eq!(show()["registered"], first);
 
     work.file("a.obi", document("2"));
