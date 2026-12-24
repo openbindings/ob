@@ -166,6 +166,9 @@ pub(crate) struct Keep {
     /// The operations whose own choices go on, each with its key now.
     pub choices: BTreeMap<String, String>,
     pub renewals: bool,
+    /// The operations of the version before whose own choices do not go on under
+    /// the same key ([Found::lost]).
+    pub lost: Vec<String>,
 }
 
 impl Keep {
@@ -180,6 +183,7 @@ impl Keep {
                 .filter(|at| self.renews(at))
                 .cloned()
                 .collect(),
+            lost: vec![],
         })
     }
     /// Whether what renews the credential at this place goes on.
@@ -384,10 +388,13 @@ impl Passage {
                 .chain(held.choices.iter().cloned())
                 .collect(),
         };
+        let stays = |was: &&String| choices.get(*was) != Some(*was);
+        let lost = stored.chosen.keys().filter(stays).cloned().collect();
         let keep = Keep {
             places,
             choices,
             renewals: self.renews,
+            lost,
         };
         (self.fate == Fate::Same || !keep.places.is_empty() || !keep.choices.is_empty())
             .then_some(keep)

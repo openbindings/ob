@@ -4195,7 +4195,10 @@ fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
     for (damaged, says) in [
         (whole.replacen(&id, &another, 1), true),
         // The ID itself is whole, so the sign-in is found.
-        (whole.replacen("bundled", "bundlex", 1), false),
+        (
+            whole.replacen("\"registered\":\"2", "\"registered\":\"1", 1),
+            false,
+        ),
     ] {
         assert_ne!(damaged, whole);
         fs::write(work.record("documents"), damaged).unwrap();

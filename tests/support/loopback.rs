@@ -1034,9 +1034,10 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
             changes();
             fs::remove_file(desk.at("record/hold")).unwrap();
             let left = desk.left(call);
+            // ob does the native draft in a process of its own.
             let delivery = match by {
-                By::Process => "process",
-                By::Itself => "memory",
+                By::Itself if operation != "named.draft" => "memory",
+                _ => "process",
             };
             assert_eq!(left.by(), [delivery], "{left:?}");
             left
@@ -1141,6 +1142,86 @@ fn an_open_call_keeps_its_program() {
     desk.does(&["runtime", "restore", "documents"]);
     let remove = || drop(desk.beside(&["runtime", "remove", "documents"], 0));
     by_this(desk.held(&given, remove));
+}
+
+/// An update keeps the sign-in for the new version of its source. A call that
+/// began with the old version finds it too, and goes by the old one. But where
+/// what was chosen for its operation stays behind, the call ends: with the rest
+/// alone it would go to a server that nobody chose.
+#[test]
+fn an_open_call_finds_its_sign_in_after_an_update() {
+    let desk = Desk::two();
+    let mut newer = acme();
+    let usage = newer["sources"]["tool"]["data"]["document"]
+        .as_str()
+        .unwrap();
+    let usage = format!("{usage}cmd \"more\" {{ output \"json\" framing=\"json\"; }}\n");
+    newer["sources"]["tool"]["data"]["document"] = json!(usage);
+    newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
+    desk.write("newer.obi.json", &newer.to_string());
+    let left = desk.held(&["one", "list"], || desk.updates("one", "newer.obi.json"));
+    assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n", "{left:?}");
+    let next = desk.left(desk.ob(By::Itself, &["one", "list"]).spawn().unwrap());
+    assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
+
+    // Two versions with the same servers and login, and another path.
+    let server = |port: u16| json!({"url": format!("http://127.0.0.1:{port}")});
+    let shop = |path: &str, operations: &[&str]| {
+        let mut obi = json!({"openbindings": "0.2.0", "operations": {}, "bindings": {}});
+        let mut paths = json!({});
+        for name in operations {
+            obi["operations"][name] = json!({});
+            obi["bindings"][format!("{name}.http")] = json!({
+                "operation": name, "source": "api",
+                "data": {"path": format!("{path}/{name}"), "method": "get"},
+            });
+            paths[format!("{path}/{name}")] =
+                json!({"get": {"responses": {"204": {"description": "done"}}}});
+        }
+        let scheme = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+        let api = json!({
+            "openapi": "3.1.1", "info": {"title": "Shop", "version": "1"},
+            "servers": [server(8), server(9)], "paths": paths, "security": [{"key": []}],
+            "components": {"securitySchemes": {"key": scheme}},
+        });
+        obi["sources"] =
+            json!({"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}});
+        obi.to_string()
+    };
+    let key = |port: u16| json!({"key": format!("k-{port}")});
+    let keys = json!({"credentials": {"http://127.0.0.1:8": key(8), "http://127.0.0.1:9": key(9)}});
+    let chosen = json!({"server": server(9)});
+    // With an update that leaves the choice for an operation behind, a call of
+    // that operation ends, and one of another goes on.
+    for (after, operation, goes_on) in [
+        (&["orders", "stock"][..], "orders", true),
+        (&["stock"], "stock", true),
+        (&["stock"], "orders", false),
+    ] {
+        let desk = Desk::new();
+        desk.write("shop.obi.json", &shop("", &["orders", "stock"]));
+        desk.write("newer.obi.json", &shop("/v2", after));
+        desk.does(&["runtime", "register", "shop", "shop.obi.json"]);
+        desk.does(&["context", "set", "app:shop", "api", &desk.context(&keys)]);
+        for operation in ["orders", "stock"] {
+            let set = [
+                "context",
+                "set",
+                "app:shop",
+                "api",
+                "--operation",
+                operation,
+            ];
+            desk.does(&[&set[..], &[&desk.context(&chosen)]].concat());
+        }
+        let call = |operation| ["invoke", "app:shop", operation, "--preflight", "--no-input"];
+        let left = desk.held(&call(operation), || desk.updates("shop", "newer.obi.json"));
+        assert_eq!(left.code, Some(if goes_on { 0 } else { 3 }), "{left:?}");
+        let says = "what was chosen for the operation is stored no longer";
+        assert_eq!(left.err.contains(says), !goes_on, "{left:?}");
+        let next = desk.left(desk.ob(By::Itself, &call("stock")).spawn().unwrap());
+        assert_eq!(next.code, Some(0), "{next:?}");
+    }
 }
 
 /// Where ob could not read the document, it could not read the words after the

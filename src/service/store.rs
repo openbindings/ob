@@ -33,6 +33,10 @@ struct Record {
     /// matches no entry.
     #[serde(default)]
     entry: Option<String>,
+    /// Where an update of a registered interface passed it on: what a call that
+    /// began with the version before goes by, and nothing else does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Before>,
     context: String,
     /// The choices a person made for each operation, by its key, among the
     /// alternatives the kind elects between per call ([Provider::choices]),
@@ -44,6 +48,13 @@ struct Record {
     /// Per credential, the digest of the value its last renewal replaced.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     renewed_from: BTreeMap<String, String>,
+}
+#[derive(Deserialize, Serialize)]
+struct Before {
+    /// The digest of the entry it was stored for.
+    entry: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lost: Vec<String>,
 }
 struct RecordWrite {
     record: Record,
@@ -58,6 +69,15 @@ impl RecordWrite {
 impl Record {
     fn fits(&self, limit: u64) -> Result<bool> {
         Ok(self.bytes()?.len() as u64 <= limit)
+    }
+    /// Gives up what only a call that is open needs, where the store has no room.
+    fn make_room(&mut self, limit: Option<u64>) -> Result<()> {
+        if let Some(limit) = limit
+            && !self.fits(limit)?
+        {
+            self.before = None;
+        }
+        Ok(())
     }
     fn bytes(&self) -> Result<Vec<u8>> {
         serde_json::to_vec(self).map_err(|e| {
@@ -74,6 +94,7 @@ impl Record {
             context: self.context(at)?,
             choices: self.choices(at)?,
             renewal_places: self.renewals.keys().cloned().collect(),
+            lost: vec![],
         })
     }
     fn context(&self, at: &Place) -> Read<Context> {
@@ -383,6 +404,14 @@ impl Key {
             && self.entry.is_some()
             && self.entry == record.entry
     }
+    /// The same for a call, which may have begun before the record was passed on.
+    fn before<'r>(&self, record: &'r Record) -> Option<&'r Before> {
+        let before = record.before.as_ref()?;
+        let same = self.document == record.document
+            && self.source == record.source
+            && self.entry.as_ref() == Some(&before.entry);
+        same.then_some(before)
+    }
     fn current(&self) -> bool {
         obi::is_url(&self.document)
             || matches!(
@@ -391,7 +420,10 @@ impl Key {
             )
     }
     fn found(&self, record: &Record, at: &Place) -> Result<Option<Found>> {
-        if !self.matches(record) {
+        self.found_if(self.matches(record), record, at)
+    }
+    fn found_if(&self, matches: bool, record: &Record, at: &Place) -> Result<Option<Found>> {
+        if !matches {
             return Ok(None);
         }
         record
@@ -411,10 +443,19 @@ pub(crate) struct Found {
     pub context: Context,
     pub choices: Choices,
     pub renewal_places: Vec<String>,
+    /// For a call that began before an update: the operations whose own choices
+    /// the update left behind. Without its choice such a call could go where
+    /// nobody chose, so it does not go on.
+    pub lost: Vec<String>,
 }
 impl Found {
     /// The source context with any choice stored specifically for this operation.
     pub fn for_operation(&self, operation: &str) -> Result<Context> {
+        if self.lost.iter().any(|lost| lost == operation) {
+            let message = "the interface was updated while this call began, and what was chosen for the operation is stored no longer. Nothing was sent";
+            return Err(Error::new(3, "ERR_REFUSED", message)
+                .hint("run the command again for the new version"));
+        }
         match self.choices.get(operation) {
             Some(choice) => super::context::merged(Some(&self.context), choice, &[]),
             None => Ok(self.context.clone()),
@@ -1003,7 +1044,7 @@ impl Store {
         };
         read_on_worker(move || {
             let _lock = lock;
-            let found = store.lookup_locked(&key)?;
+            let found = store.lookup_open(&key)?;
             if matches!(found, Lookup::OtherEntry)
                 && let Some(new) = store.replacement(&key)?
             {
@@ -1129,6 +1170,18 @@ impl Store {
         self.read(&record_id(document, source))
             .map_err(|unread| unread.stored_for(document, source))
     }
+    /// For a call, which goes on with the version that it read.
+    fn lookup_open(&self, key: &Key) -> Result<Lookup> {
+        let Some((record, at)) = self.read_for(&key.document, &key.source)? else {
+            return Ok(Lookup::Absent);
+        };
+        let before = key.before(&record);
+        let found = key.found_if(before.is_some() || key.matches(&record), &record, &at)?;
+        Ok(found.map_or(Lookup::OtherEntry, |mut found| {
+            found.lost = before.map_or(vec![], |before| before.lost.clone());
+            Lookup::Found(found)
+        }))
+    }
     fn lookup_locked(&self, key: &Key) -> Result<Lookup> {
         let Some((record, at)) = self.read_for(&key.document, &key.source)? else {
             return Ok(Lookup::Absent);
@@ -1225,6 +1278,7 @@ impl Store {
             .renewed_from
             .insert(place.clone(), credential_digest(&previous));
         record.renewals.insert(place.clone(), renewal);
+        record.make_room(at.backend.record_limit())?;
         if let Some(limit) = at.backend.record_limit()
             && !record.fits(limit)?
         {
@@ -1636,6 +1690,7 @@ impl Store {
             document: key.document.clone(),
             source: key.source.clone(),
             entry: key.entry.clone(),
+            before: None,
             context: value.value().value().text().into(),
             choices,
             renewals: Default::default(),
@@ -1655,6 +1710,7 @@ impl Store {
             record.renewed_from.retain(|at, _| unchanged(at));
         }
         update(&mut record);
+        record.make_room(backend.record_limit())?;
         if let Some(r) = &previous
             && r.renewals == record.renewals
             && r.renewed_from == record.renewed_from
@@ -1912,12 +1968,22 @@ impl Store {
                     Next::Acquired(value) => {
                         self.set_locked(key, value, None, |record| record.renewed_from.clear())?;
                     }
-                    Next::Checked(_, rule) => {
+                    Next::Checked(from, rule) => {
                         if let Some((found, (renewals, renewed_from))) = found.zip(renewals)
                             && let Some(keep) = rule(&found)
                         {
                             let kept = keep.of(&found)?;
+                            // A file's call starts again with the new version.
+                            let entry = from.entry.clone();
+                            let before =
+                                entry
+                                    .filter(|_| obi::read_only(&key.document))
+                                    .map(|entry| Before {
+                                        entry,
+                                        lost: keep.lost.clone(),
+                                    });
                             self.set_locked(key, &kept.context, Some(&kept.choices), |record| {
+                                record.before = before;
                                 let goes_on = |at: &String| keep.renews(at);
                                 record.renewals = renewals;
                                 record.renewals.retain(|at, _| goes_on(at));
@@ -2486,6 +2552,7 @@ mod records {
                     places: vec!["/a/y".into(), "/c".into()],
                     choices: BTreeMap::from([("list".into(), "items".into())]),
                     renewals,
+                    lost: vec!["list".into(), "gone".into()],
                 })
             }
         };
@@ -2513,6 +2580,11 @@ mod records {
             [(&"items".to_owned(), &r#"{"c":["l"]}"#.to_owned())]
         );
         assert_eq!(record.renewals.keys().collect::<Vec<_>>(), ["/a/y"]);
+        let Ok(Lookup::Found(open)) = store.lookup_open(&was) else {
+            panic!("a call that began before finds what goes on")
+        };
+        assert!(open.for_operation("other").is_ok());
+        assert!(open.for_operation("list").is_err() && open.for_operation("gone").is_err());
         assert!(publish(&is, false).renewals.is_empty());
     }
 
@@ -2545,8 +2617,14 @@ mod records {
         let file = store.dir.join(record_id(&was.document, &was.source));
         let before = fs::read(&file).unwrap();
         let moved = || {
-            let (record, _) = store.read_for("https://a.test/doc", "api").ok()??;
+            let (mut record, _) = store.read_for("https://a.test/doc", "api").ok()??;
             assert!(is.matches(&record) && !was.matches(&record));
+            // Only a call that is open still has the earlier key.
+            assert!(was.before(&record).is_some());
+            record.make_room(None).ok()?;
+            assert!(was.before(&record).is_some());
+            record.make_room(Some(1)).ok()?;
+            assert!(is.matches(&record) && was.before(&record).is_none());
             assert!(record.renewals.get("/access") == Some(&renewal));
             Some(())
         };
