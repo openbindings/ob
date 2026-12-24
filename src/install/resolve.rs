@@ -55,6 +55,13 @@ fn registrations(filter: Option<&str>) -> Result<Registrations> {
     }
     Ok(found)
 }
+/// Whether a delegate is registered for calls, or a registration that ob
+/// cannot read may be one.
+pub(super) fn may_invoke() -> bool {
+    registrations(Some("invoke")).map_or(true, |found| {
+        !found.rows.is_empty() || !found.unreadable.is_empty()
+    })
+}
 async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
     let adapter = Rc::new(Delegate::new(
         row.id.clone(),

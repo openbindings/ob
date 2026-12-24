@@ -467,6 +467,33 @@ fn a_list_of_commands_offers_what_ob_can_call() {
         why.contains("no program file is known for elsewhere"),
         "{why}"
     );
+    // A delegate for another job supports no call. One that takes calls may
+    // support any kind, and so may a registration that ob cannot read.
+    let delegates = desk.path("config/delegates");
+    fs::create_dir(&delegates).unwrap();
+    fs::set_permissions(&delegates, PermissionsExt::from_mode(0o700)).unwrap();
+    let whole = ["add-note", "archive", "find", "wait"].map(str::to_owned);
+    for (record, offered) in [
+        (r#"{"jobs":["pull"],"preferences":{}}"#, &can[..]),
+        (r#"{"jobs":["invoke"],"preferences":{}}"#, &whole[..]),
+        ("damaged", &whole[..]),
+    ] {
+        for (name, text) in [
+            ("sequence", "1"),
+            ("d_0001.obi", format!("{record}\n{EMPTY}").as_str()),
+        ] {
+            fs::write(delegates.join(name), text).unwrap();
+            let mode = PermissionsExt::from_mode(0o600);
+            fs::set_permissions(delegates.join(name), mode).unwrap();
+        }
+        let page = desk.run(&["mine", "--help"]);
+        let (_, rows) = page.out.split_once("\nCommands:\n").unwrap();
+        let rows: Vec<_> = (rows.lines().take_while(|row| !row.is_empty()))
+            .map(|row| row.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(rows, offered, "{record}: {page:?}");
+    }
+    fs::remove_dir_all(&delegates).unwrap();
     let page = desk.run(&["mine", "find", "--help"]);
     assert!(
         page.out

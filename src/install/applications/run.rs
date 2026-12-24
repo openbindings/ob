@@ -468,18 +468,16 @@ fn command(
 struct Supported<'a> {
     registration: &'a Registration,
     builtins: crate::kinds::Registry,
-    /// A registered delegate may support any kind, and only a call asks it.
+    /// A delegate that takes calls may support any kind, and only a call asks
+    /// it.
     delegates: bool,
 }
 impl<'a> Supported<'a> {
     fn new(registration: &'a Registration) -> Self {
-        let delegates = crate::install::store::Store::read()
-            .and_then(|store| store.scan(&mut Vec::new()))
-            .map_or(true, |delegates| !delegates.is_empty());
         Self {
             registration,
             builtins: installed_kinds::builtins(),
-            delegates,
+            delegates: crate::install::resolve::may_invoke(),
         }
     }
     /// ob's own support for a kind. None where a delegate may have it instead.
