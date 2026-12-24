@@ -27,11 +27,10 @@ and is not kept.
   itself, and only for the use it had: never to another server or for another
   address to sign in at, its query included, and not where it would newly be
   sent in an address or `ob` cannot tell. A source that is gone or has another
-  kind loses what was stored for it. `ob source add --replace --keep-context` now keeps a key by the
-  same rule, and no longer all of the record.
-  `ob runtime restore` brings back an
-  application that comes inside `ob`, without a network. There is one, as an
-  example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
+  kind loses what was stored for it. `ob source add --replace --keep-context`
+  now keeps a key by the same rule, and no longer all of the record.
+  `ob runtime restore` brings back an application that comes inside `ob`,
+  without a network. There is one, as an example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
   operations that register, list, remove and restore applications and check a
   document, for `ob invoke` to call. `ob` asks before it runs a program that a
   document registered by such a call names. A file whose name starts with `app:`
@@ -505,9 +504,7 @@ and is not kept.
   name kind changes and server changes the built-in OpenAPI kinds can compare.
 - Source help shows a CI drift check and explains partial pull reports and
   which changes to a relied-on operation plain `--apply` holds.
-- Invoke and preflight say when the kind narrows a stored security choice
-  for an operation. The context help explains how a stored choice and an explicit
-  choice apply.
+- The context help explains how a stored choice and an explicit choice apply.
 
 - Browser sign-in uses the command in `BROWSER`. A `%s` argument placeholder
   takes the URL. Without one, ob appends the URL. If the command fails, ob
@@ -768,7 +765,9 @@ and is not kept.
 - Invoke and preflight refuse a stored security choice the operation does
   not offer, also one stored for the whole source, and say so, including in
   JSON. No other login takes its place, even where only one is left and its
-  credential is stored: `ob` asks or stops, and sends nothing.
+  credential is stored: `ob` asks or stops, and sends nothing. Giving another
+  login's credential at a terminal chooses that login, for the operation or for
+  the source, as the person says.
 - A pull that could not read every place under an OpenAPI description's
   `paths` no longer counts as complete, so `--prune` keeps the bindings of the
   operations it may have missed and says which place to correct.
