@@ -4127,8 +4127,12 @@ fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
     ] {
         assert_ne!(damaged, whole);
         fs::write(work.record("documents"), damaged).unwrap();
-        let restored = work.run(&RESTORE, 0);
-        assert_eq!(restored.err.contains(notice), says, "{restored:?}");
+        let name = json!({"name": "documents"});
+        let restored = answer(&work, "restoreBundledApplication", name);
+        let warnings = restored["warnings"].to_string();
+        assert_eq!(warnings.contains(notice), says, "{restored}");
+        // Either way the line is damaged, so ob cannot say that it is the same.
+        assert_eq!(restored["sameRegistration"], false, "{restored}");
         assert_eq!(id(&work, "documents") != was, says);
         assert_eq!(work.stored()[0].0, format!("app:id:{was}"));
     }
