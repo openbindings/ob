@@ -3623,6 +3623,31 @@ fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
     );
     assert!(!r.err.contains("good"), "{}", r.err);
 }
+/// The first request was sent and rejected, and the second could not be sent.
+/// That is no end where nothing was sent, and nothing took effect.
+#[cfg(unix)]
+#[test]
+fn a_retry_that_could_not_be_sent_does_not_end_as_if_nothing_was_sent() {
+    let d = Dir::new();
+    d.echo("rejected-unsent", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"bad"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo", "-Fjson"],
+        &[("> ", "2"), ("not echoed):", "good"), ("[Y/n] ", "y")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (1, ""), "{}", r.err);
+    let report: serde_json::Value = serde_json::from_str(r.err.lines().last().unwrap()).unwrap();
+    let message = report["message"].as_str().unwrap();
+    assert!(message.contains("could not send the retry"), "{}", r.err);
+    assert!(
+        message.ends_with("; each attempt asked for no change or was rejected"),
+        "{}",
+        r.err
+    );
+    assert_eq!(report["mayHaveTakenEffect"], false, "{}", r.err);
+}
 /// A service that rejects every answer is asked at most three times in one
 /// call: then ob stops with the challenge and how to store what it asks
 /// for, rather than send a request for every answer without end.

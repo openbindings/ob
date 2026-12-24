@@ -582,7 +582,8 @@ impl BindingInvoker for Fixture {
                 }
                 // A server that answers 401 to any key but "good", so the
                 // kind asks for context again, as the OpenAPI kind does.
-                "rejected" => {
+                // Or, for one, a server that is gone by then.
+                "rejected" | "rejected-unsent" => {
                     let key = r.context.as_ref().and_then(|c| {
                         let key = c.value().value().get("apiKey")?;
                         key.as_str().map(Cow::into_owned)
@@ -593,6 +594,10 @@ impl BindingInvoker for Fixture {
                         &[]
                     };
                     if key.as_deref() == Some("good") {
+                        if mode == "rejected-unsent" {
+                            self.record(vec![hop("https://api.test", None, carried)]);
+                            return Err(InvocationError::execution_failed());
+                        }
                         self.record(vec![hop("https://api.test", Some(200), carried)]);
                         io.send(output(r#""ok""#)).await?;
                         return Ok(());
