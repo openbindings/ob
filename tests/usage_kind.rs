@@ -417,6 +417,92 @@ fn the_application_that_comes_with_ob_answers_about_a_document() {
     }
 }
 
+/// The list of an application's commands offers what a call could do. The
+/// kind is asked, nothing starts, and a call still says it in its own way.
+#[test]
+fn a_list_of_commands_offers_what_ob_can_call() {
+    let desk = Desk::new();
+    let mut document = obi();
+    document["operations"]["archive"] = json!({});
+    document["bindings"]["archive.notes"] =
+        json!({"operation": "archive", "source": "cli", "data": {"command": "archive"}});
+    let elsewhere = USAGE.replace("bin \"notes\"", "bin \"elsewhere\"");
+    document["operations"]["find"] = json!({"input": {"type": "object", "properties": {}}});
+    document["sources"]["other"] =
+        json!({"kind": "local.usage-7.7.r1", "data": {"document": elsewhere}});
+    document["bindings"]["find.other"] =
+        json!({"operation": "find", "source": "other", "data": {"command": "wait"}});
+    desk.write("notes.obi.json", &document.to_string());
+    let registered = desk.run(&[
+        "runtime",
+        "register",
+        "mine",
+        "notes.obi.json",
+        "--at",
+        "mine",
+    ]);
+    assert_eq!(registered.code, Some(0), "{registered:?}");
+    let parts = || {
+        let page = desk.run(&["mine", "--help"]);
+        assert_eq!(page.code, Some(0), "{page:?}");
+        let (_, commands) = page.out.split_once("\nCommands:\n").unwrap();
+        let (can, cannot) = commands.split_once("\nCommands ob cannot call:\n").unwrap();
+        let cannot = cannot.split("\n\n").next().unwrap();
+        let names = |rows: &str| -> Vec<String> {
+            let rows = rows
+                .lines()
+                .map(|row| row.split_whitespace().next().unwrap().to_owned());
+            rows.collect()
+        };
+        (names(can), names(cannot), cannot.to_owned())
+    };
+    let (can, cannot, why) = parts();
+    assert_eq!(can, ["add-note", "wait"], "{why}");
+    assert_eq!(cannot, ["archive", "find"], "{why}");
+    assert!(
+        why.contains("archive   notes has no command archive"),
+        "{why}"
+    );
+    assert!(
+        why.contains("no program file is known for elsewhere"),
+        "{why}"
+    );
+    let page = desk.run(&["mine", "find", "--help"]);
+    assert!(
+        page.out
+            .contains("\nob cannot call it: no program file is known for elsewhere\n"),
+        "{page:?}"
+    );
+    let exposed = desk.run(&["runtime", "expose", "mine", "find", "--at", "find"]);
+    assert!(
+        exposed
+            .err
+            .contains("ob cannot call \"find\": no program file is known for elsewhere"),
+        "{exposed:?}"
+    );
+
+    // The call is made all the same, with its input. Only it knows its context.
+    let file = desk.path("notes.obi.json");
+    desk.write("context", &json!({"program": file}).to_string());
+    let call = ["--context", "@context", "mine", "find", "--input", "{}"];
+    let end = desk.run(&call);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert!(end.err.contains("elsewhere did not start: "), "{end:?}");
+    assert_eq!(desk.starts(), 0);
+
+    // A file that stored context may name is not called missing.
+    let stored = desk.run(&["context", "set", "app:mine", "other", "@context"]);
+    assert_eq!(stored.code, Some(0), "{stored:?}");
+    assert_eq!(parts().0, ["add-note", "find", "wait"]);
+
+    // What comes with ob is run by this ob, which is not in the path here.
+    desk.run(&["runtime", "restore", "documents"]);
+    let page = desk.run(&["docs", "--help"]);
+    assert!(page.out.contains("\n  validate "), "{page:?}");
+    assert!(!page.out.contains("cannot call"), "{page:?}");
+    assert_eq!(desk.starts(), 0);
+}
+
 /// What a merge or a copied source says of the programs it brings.
 fn brought(what: &str, them: &str) -> String {
     format!(

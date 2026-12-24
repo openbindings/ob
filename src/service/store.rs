@@ -531,6 +531,16 @@ pub(super) fn document_name(name: &str) -> Result<String> {
     unicode_document_path(path)
 }
 
+/// Whether context may be stored for `source` of `document`. Nothing is
+/// asked of a person to find out, so it may where ob cannot tell.
+pub(crate) fn may_hold(document: &str, source: &Source) -> bool {
+    let read = || {
+        let key = Key::from_source(document, source).ok()?;
+        (Store::configured().ok()?).read_without_prompt(&key.document, &key.source)
+    };
+    !matches!(read(), Some(None))
+}
+
 fn unicode_document_path(path: PathBuf) -> Result<String> {
     path.into_os_string().into_string().map_err(|_| {
         Error::usage("the absolute document path is not UTF-8")

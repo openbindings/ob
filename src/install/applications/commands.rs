@@ -301,14 +301,15 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
     let operation = match args.get_one::<String>("operation") {
         None => None,
         Some(wanted) => {
-            let (key, unavailable) = run::operation(&bytes, wanted).ok_or_else(|| {
-                uncoded(format!(
-                    "{} has no operation {}",
-                    argument(name),
-                    text::visible(&crate::json::quoted(wanted))
-                ))
-                .hint(format!("ob show {} lists them", argument(name)))
-            })?;
+            let (key, unavailable) = run::operation(&facts.registration, &bytes, wanted)
+                .ok_or_else(|| {
+                    uncoded(format!(
+                        "{} has no operation {}",
+                        argument(name),
+                        text::visible(&crate::json::quoted(wanted))
+                    ))
+                    .hint(format!("ob show {} lists them", argument(name)))
+                })?;
             if let Some(reason) = unavailable {
                 warnings.push(Warning::new(format!(
                     "ob cannot call {}: {}",
