@@ -9,7 +9,7 @@
 //! realized role and ob's [limits](crate::limits), so no caller chooses
 //! them; this module only combines what the SDK returns.
 use crate::{limits, verdict};
-use openbindings::{Binding, ConformantDocument, Dependency};
+use openbindings::{Binding, ConformantDocument, Dependency, NeverCancelled, WorkControl};
 use openbindings_schema_comparison::{
     self as sdk, ComparisonContext, ComparisonFailure, ComparisonLimits, InterfaceComparison,
     OperationRole, Verdict,
@@ -118,13 +118,24 @@ pub fn check(
     dependency: &Dependency,
     candidate: &ConformantDocument,
 ) -> Result<Checked, ComparisonFailure> {
-    check_within(dependency, candidate, &limits())
+    check_with_control(dependency, candidate, &NeverCancelled)
+}
+
+/// [check], ended early once `control` is cancelled. What it then returns,
+/// a failure or operations left undecided, is no answer.
+pub fn check_with_control(
+    dependency: &Dependency,
+    candidate: &ConformantDocument,
+    control: &dyn WorkControl,
+) -> Result<Checked, ComparisonFailure> {
+    check_within(dependency, candidate, &limits(), control)
 }
 
 fn check_within(
     dependency: &Dependency,
     candidate: &ConformantDocument,
     limits: &ComparisonLimits,
+    control: &dyn WorkControl,
 ) -> Result<Checked, ComparisonFailure> {
     let declaring = dependency.document();
     let operation = dependency.operation_key().into_owned();
@@ -132,7 +143,7 @@ fn check_within(
         ComparisonContext::new(declaring.document().value().clone()),
         ComparisonContext::new(candidate.document().value().clone()),
     );
-    let interface = sdk::check_interface(
+    let interface = sdk::check_interface_with_control(
         declaring,
         candidate,
         &contexts.0,
@@ -140,6 +151,7 @@ fn check_within(
         &|op| op.key() == operation.as_str(),
         &|_, _| Some(OperationRole::Realized),
         limits,
+        control,
     )?;
     let mut candidates: Vec<CandidateOperation> = (interface.operations().iter())
         .filter_map(|checked| {
@@ -221,7 +233,7 @@ mod tests {
             assert!(work < 10_000_000, "no allowance was enough");
             let mut limits = limits();
             limits.max_work = Some(work);
-            match check_within(&dependency, &candidate, &limits) {
+            match check_within(&dependency, &candidate, &limits, &NeverCancelled) {
                 Err(failure) => {
                     let work_limit = ComparisonFailureKind::LimitExceeded("work");
                     assert_eq!(failure.kind(), work_limit);
@@ -237,6 +249,16 @@ mod tests {
             }
         }
         assert!(before > 0 && within > 0, "{before}, {within}");
+    }
+
+    /// A cancelled check compares nothing and says so.
+    #[test]
+    fn a_cancelled_check_gives_no_verdict() {
+        let (declaring, candidate) = (document(DECLARING), document(CANDIDATE));
+        let dependency = declaring.dependency("d").unwrap();
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let failure = check_with_control(&dependency, &candidate, &cancelled).unwrap_err();
+        assert_eq!(failure.kind(), ComparisonFailureKind::Cancelled);
     }
 
     /// The candidates follow the candidate's document order, not the SDK's
