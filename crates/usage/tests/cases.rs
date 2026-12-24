@@ -6,7 +6,6 @@ use ob_usage::{Binding, Class, Refusal, document, read, second_input};
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -327,6 +326,7 @@ async fn a_real_program_gives_the_same_ends() {
 
 #[cfg(unix)]
 async fn with_a_program(case: &JsonValue) -> Result<(), String> {
+    use std::collections::BTreeSet;
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path().canonicalize().unwrap();
     let here = |name: &str| folder.join(name);
