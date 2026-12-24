@@ -1010,10 +1010,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     result.says(&[&format!("ob context set {DOC} kiln -")]);
     assert!(!result.err.contains("--operation"));
     assert_eq!(report["diagnostic"]["origin"], offline);
-    assert_eq!(
-        report["diagnostic"]["clientCause"]["code"],
-        "TransportFailure"
-    );
+    assert_eq!(report["diagnostic"]["clientCause"]["code"], "NotSent");
     assert_eq!(
         report["diagnostic"]["clientCause"]["reason"],
         "connection-refused"

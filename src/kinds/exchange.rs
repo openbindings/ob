@@ -202,6 +202,14 @@ impl Dispatches {
     }
 }
 
+/// Whether an operation's call is under way and has handed no request to a
+/// transport yet, in this attempt or an earlier one.
+pub fn first_dispatch() -> bool {
+    DISPATCHES
+        .try_with(|state| state.count.get() == 0)
+        .unwrap_or(false)
+}
+
 /// Track a transport attempt. If ob drops the send, read the saved evidence
 /// after the future releases it.
 pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
@@ -1294,8 +1302,19 @@ impl Exchange {
                     }
                 );
                 if let Some(reason) = reason {
-                    answer.push_str(": ");
-                    answer.push_str(&reason.line());
+                    let line = reason.line();
+                    // A reason that starts with the same status and outcome only goes on.
+                    let outcome = ", so the call did not succeed";
+                    let same = format!("The server answered with status {status}{outcome}");
+                    if let Some(rest) = line.strip_prefix(&same) {
+                        if !failed {
+                            answer.push_str(outcome);
+                        }
+                        answer.push_str(rest);
+                    } else {
+                        answer.push_str(": ");
+                        answer.push_str(&line);
+                    }
                 }
                 with_failure(answer)
             }

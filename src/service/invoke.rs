@@ -468,6 +468,12 @@ async fn call(
                 warnings.warn(format!("binding {key} is deprecated"));
             }
         }
+        if opts.preflight
+            && announced.as_deref() != Some(call.binding.key())
+            && let Some(note) = call.provider.preflight_note(&call.binding)
+        {
+            warnings.warn(note);
+        }
         if (!opts.preflight || !call.passed_over.is_empty())
             && announced.as_deref() != Some(call.binding.key())
         {

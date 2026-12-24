@@ -404,6 +404,145 @@ fn a_pull_says_how_to_send_a_files_own_name() {
     }
 }
 
+/// A Swagger 2.0 description of one POST for each of `forms`: its name, its
+/// `consumes` and its formData parameters.
+fn swagger_forms(host: &str, forms: &[(&str, Value, Value)]) -> Value {
+    let paths: serde_json::Map<String, Value> = forms
+        .iter()
+        .map(|(id, consumes, fields)| {
+            let mut op = empty(id);
+            op["consumes"] = consumes.clone();
+            op["parameters"] = fields.clone();
+            (format!("/{id}"), json!({"post":op}))
+        })
+        .collect();
+    json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+        "host":host.strip_prefix("http://").unwrap(),"schemes":["http"],"paths":paths})
+}
+
+#[test]
+#[ignore = "requires a loopback socket for Swagger 2.0 forms"]
+fn swagger_forms_and_files_go_from_pull_to_call() {
+    let (url_encoded, multipart) = ("application/x-www-form-urlencoded", "multipart/form-data");
+    let j = Journey::new("send the forms and a file of a Swagger 2.0 service", 1);
+    let host = &j.servers[0];
+    let text = |name: &str| json!({"in":"formData","name":name,"type":"string","required":true});
+    let file = json!({"in":"formData","name":"report","type":"file","required":true});
+    let spec = swagger_forms(
+        &host.url,
+        &[
+            ("record", json!([url_encoded]), json!([text("glaze")])),
+            ("upload", json!([multipart]), json!([text("title"), file])),
+            (
+                "either",
+                json!([url_encoded, multipart]),
+                json!([text("glaze")]),
+            ),
+            (
+                "maybe",
+                json!([url_encoded, multipart]),
+                json!([{"in":"formData","name":"glaze","type":"string"}]),
+            ),
+        ],
+    );
+    let pulled = add(&j, &spec);
+    pulled.says(&[
+        r#"add the member "filename_report", a string, to the operation's input"#,
+        r#""filename": {"report": "filename_report"} beside "formData" in the binding's input"#,
+        "the binding's media must name one",
+        "write the operation and a binding whose data names its path, its method or additionalMethod, and in media the type the service expects",
+        "to send it, write media and the type the service expects in the binding's data, beside path and method",
+    ]);
+    validate(&j);
+    call(&j, "maybe", &["--input", r#"{"glaze":"ash"}"#], 3).says(&[
+        "set /bindings/maybe.kiln/data/media in the OBI document to the type the service expects",
+    ]);
+    let mut doc = j.obi();
+    assert!(doc["bindings"].get("either.kiln").is_none());
+
+    let expect_form = |path: &str, value: &str| {
+        host.expect(
+            Wire::new("POST", path, "*/*").form(&[("glaze", value)]),
+            Reply::new(204, ""),
+        );
+    };
+    expect_form("/record", "grès & clay");
+    call(&j, "record", &["--input", r#"{"glaze":"grès & clay"}"#], 0);
+
+    let expect_file = |name: &str| {
+        let part = format!(
+            "--{{boundary}}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nMay\r\n--{{boundary}}\r\nContent-Disposition: form-data; name=\"report\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\nCLAY\r\n--{{boundary}}--\r\n"
+        );
+        host.expect(
+            Wire::new("POST", "/upload", "*/*").multipart(&part),
+            Reply::new(204, ""),
+        );
+    };
+    let mut input = json!({"title":"May","report":"Q0xBWQ=="});
+    expect_file("blob");
+    call(&j, "upload", &["--input", &input.to_string()], 0);
+
+    // Only what the pull said: the file's name, and the open form's media.
+    doc["operations"]["upload"]["input"]["properties"]["filename_report"] =
+        json!({"type":"string"});
+    doc["bindings"]["upload.kiln"]["data"]["input"]["filename"] =
+        json!({"report":"filename_report"});
+    doc["bindings"]["maybe.kiln"]["data"]["media"] = json!(url_encoded);
+    doc["operations"]["either"] = json!({});
+    doc["bindings"]["either.kiln"] = json!({"operation":"either","source":"kiln",
+        "data":{"path":"/either","method":"post","media":url_encoded}});
+    j.file(DOC, doc.to_string());
+    j.run(
+        &[
+            "source",
+            "pull",
+            DOC,
+            "kiln",
+            "--apply=bindings/either.kiln",
+        ],
+        0,
+    );
+    validate(&j);
+    input["filename_report"] = json!("mai.csv");
+    expect_file("mai.csv");
+    call(&j, "upload", &["--input", &input.to_string()], 0);
+    expect_form("/either", "ash");
+    call(&j, "either", &["--input", r#"{"glaze":"ash"}"#], 0);
+    expect_form("/maybe", "ash");
+    call(&j, "maybe", &["--input", r#"{"glaze":"ash"}"#], 0);
+    j.finish();
+}
+
+/// An operation is called with what it declares itself. What its `$ref`
+/// points to is left out, which ob says at the pull, at preflight and once
+/// before the call sends.
+#[test]
+#[ignore = "requires a loopback socket for an operation beside a reference"]
+fn a_call_beside_a_reference_first_says_what_it_leaves_out() {
+    let j = Journey::new("call an operation that also holds a reference", 1);
+    let host = &j.servers[0];
+    let mut op = output("list", JSON, json!({"type":"array"}));
+    op["$ref"] = json!("https://reader:secret@docs.example.test/kilns.yaml#/list");
+    let plain = output("plain", JSON, json!({"type":"array"}));
+    let paths = json!({"/kilns":{"get":op},"/plain":{"get":plain}});
+    let said = "GET /kilns also points to https://docs.example.test/kilns.yaml with a \"$ref\", which a call does not follow: a parameter, body or login described only there is left out";
+    add(&j, &api("3.1.2", &host.url, paths)).says(&[
+        "operation-reference-ignored",
+        "ask the publisher to write it into the operation",
+    ]);
+    let preflight = call(&j, "list", &["--preflight"], 0);
+    preflight.says(&[said]);
+    host.expect(Wire::new("GET", "/kilns", JSON), json_reply(&json!([])));
+    let called = call(&j, "list", &[], 0);
+    assert_eq!(called.err.matches(said).count(), 1, "{}", called.err);
+    let other = call(&j, "plain", &["--preflight"], 0);
+    assert!(!other.err.contains("$ref"), "{}", other.err);
+    host.expect(Wire::new("GET", "/plain", JSON), json_reply(&json!([])));
+    let other = call(&j, "plain", &[], 0);
+    assert!(!other.err.contains("$ref"), "{}", other.err);
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires a loopback socket for a JSON-encoded multipart part"]
 fn multipart_object_part_needs_json_encoding() {

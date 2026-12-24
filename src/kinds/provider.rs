@@ -106,6 +106,7 @@ type Narrowed = Rc<
 >;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
+type PreflightNote = fn(&Binding) -> Option<String>;
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
@@ -418,6 +419,7 @@ pub struct Provider {
     declared: Rc<Declared>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
+    preflight_note: Option<PreflightNote>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
     plan: Option<Plan>,
@@ -560,6 +562,7 @@ impl Provider {
             declared: Rc::default(),
             invocation_binding_check: None,
             binding_notes: None,
+            preflight_note: None,
             binding_diagnostic: None,
             explain: None,
             plan: None,
@@ -822,6 +825,17 @@ impl Provider {
     pub fn with_binding_notes(mut self, notes: BindingNotes) -> Self {
         self.binding_notes = Some(notes);
         self
+    }
+
+    #[must_use]
+    pub(super) fn with_preflight_note(mut self, note: PreflightNote) -> Self {
+        self.preflight_note = Some(note);
+        self
+    }
+
+    /// What a call of `binding` would say before it sends, whatever its input.
+    pub fn preflight_note(&self, binding: &Binding) -> Option<String> {
+        self.preflight_note?(binding)
     }
 
     /// What an author may want to know of `binding`, whose data is `data`.

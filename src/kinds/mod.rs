@@ -53,8 +53,8 @@ pub use diagnosed::{
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
-    dispatch_started, field_display, may_ask, observe_attempt, observe_call, program_starting,
-    unconnected,
+    dispatch_started, field_display, first_dispatch, may_ask, observe_attempt, observe_call,
+    program_starting, unconnected,
 };
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
@@ -62,6 +62,7 @@ pub use input::{InputMismatch, Takes};
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;
 pub use openapi_r3::keys::protect_prepared;
 pub use openapi_r3::operation_lookup as openapi_operation_lookup;
+pub use openapi_r3::reference_notice as openapi_reference_notice;
 pub use openapi_r3::runtime_media_repair as openapi_runtime_media_repair;
 pub use openapi_r3::sending_notice as openapi_sending_notice;
 pub use openapi_r3::{EDITIONS as OPENAPI_EDITIONS, edition_names};

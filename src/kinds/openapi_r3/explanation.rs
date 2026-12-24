@@ -1633,7 +1633,11 @@ fn call_remedy(
                 || format!("binding data{target}"),
                 |b| format!("/bindings/{}/data{target}", pointer_key(b.key())),
             );
-            let step = format!("correct {pointer} in the OBI document");
+            let step = if code == "request-media-unchosen" {
+                format!("set {pointer} in the OBI document to the type the service expects")
+            } else {
+                format!("correct {pointer} in the OBI document")
+            };
             match part.as_deref().and_then(show) {
                 Some(command) => format!("{step}. {command} shows the binding"),
                 None => step,

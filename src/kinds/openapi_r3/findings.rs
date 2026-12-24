@@ -97,6 +97,14 @@ pub(super) fn explain(
             explained.sentence = Some("send a file without its own name".into());
         }
         SourceFinding::Loss {
+            code: "openbindings.openapi.operation-reference-ignored",
+            ..
+        } => {
+            explained.sentence =
+                Some("leave out what the operation points to with a \"$ref\"".into());
+            explained.hints.push("a parameter, body or login described only at that place is not part of a call; if a call needs it, ask the publisher to write it into the operation".into());
+        }
+        SourceFinding::Loss {
             code: "openbindings.openapi.response-given-whole",
             ..
         } => {
@@ -105,6 +113,7 @@ pub(super) fn explain(
         SourceFinding::Loss {
             code: "openbindings.openapi.relative-server-url",
             message,
+            ..
         } => {
             // This loss quotes the server as JSON. It has no separate URL member.
             let server = message.strip_prefix("The server URL ").and_then(|rest| {
@@ -122,6 +131,11 @@ pub(super) fn explain(
                 explained.hints.push(format!("if the URL lacks its scheme, store the service's base URL, for example {example}, with {}", hints.set_context()));
             }
         }
+        // The binding is written, and a call that needs the type is refused until it has one.
+        SourceFinding::Loss { members, .. } if members.contains("/media") => explained.hints.push(format!(
+            "to send it, write media and the type the service expects in the binding's data, beside path and method, as in \"media\":\"text/xml\". {} then proposes the input it needs, if any",
+            hints.pull(" --check")
+        )),
         SourceFinding::Loss { .. } => {}
         SourceFinding::BindingNotice(notice) => {
             if notice.code().as_str().as_deref()
@@ -181,6 +195,22 @@ pub(super) fn explain(
                 let apply = hints.pull(" --apply='bindings/<key>'");
                 explained.hints.push(format!(
                     "in your editor, write the operation and a binding naming its path, its method or additionalMethod, and in partMedia one concrete type for each member whose contentType is only a list or range. {check} proposes the input and output the description supplies. {apply} writes the proposal"
+                ));
+            }
+            // The type is the author's to choose, in a binding the pull does not write.
+            Some("openbindings.openapi.request-media-unchosen")
+                if loss.details().is_some_and(|details| {
+                    details
+                        .at("/remedy/target")
+                        .and_then(JsonRef::as_str)
+                        .as_deref()
+                        == Some("/media")
+                }) =>
+            {
+                let check = hints.pull(" --check");
+                let apply = hints.pull(" --apply='bindings/<key>'");
+                explained.hints.push(format!(
+                    "in your editor, write the operation and a binding whose data names its path, its method or additionalMethod, and in media the type the service expects, as in {{\"path\":\"/items\",\"method\":\"post\",\"media\":\"text/xml\"}}. {check} proposes the input and output the description supplies. {apply} writes the proposal"
                 ));
             }
             Some("openbindings.openapi.binding-key-occupied") => {

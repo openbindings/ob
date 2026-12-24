@@ -358,10 +358,10 @@ fn swagger_schemes_are_its_security_definitions() {
     assert!(!reader.may_require_credentials(parse(decoy).view()));
 }
 
-/// Without a member map, the 2.0 preview's target takes the native request
-/// without cookie or formData, which it does not support; 3.x words stay.
+/// Without a member map, a target takes the native request. Swagger 2.0 has
+/// formData and no cookie, and 3.x the reverse.
 #[test]
-fn the_swagger_native_request_names_no_cookie_or_form_data() {
+fn the_native_request_names_the_members_its_edition_has() {
     let mut registry = Registry::default();
     register(&mut registry, answer);
     let source = JsonValue::from_serializable(&json!({"document":{
@@ -386,13 +386,10 @@ fn the_swagger_native_request_names_no_cookie_or_form_data() {
             "the target takes an object as its input ({what}), but operation op's input is a string, so no input satisfies both"
         ))
     };
-    let swagger = warning(KIND_20);
     assert_eq!(
-        swagger,
-        said("the native HTTP request: path, query, header and body")
+        warning(KIND_20),
+        said("the native HTTP request: path, query, header, formData, filename and body")
     );
-    assert!(!swagger.as_deref().unwrap().contains("cookie"));
-    assert!(!swagger.as_deref().unwrap().contains("formData"));
     for kind in [KIND_30, KIND_31] {
         assert_eq!(
             warning(kind),

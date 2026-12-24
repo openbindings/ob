@@ -48,7 +48,17 @@ and is not kept.
   `true` and name the type in `responseMedia`. `"output": "$json(data)"` gives
   the JSON in an event's text. A pull that adds such a binding says how. Without
   `responseRecords`, the whole response stays one value.
-- A `multipart/form-data` upload in OpenAPI 3.x can carry the file's own name. The
+- Swagger 2.0 forms and files can be sent, URL-encoded or as
+  `multipart/form-data` as the description says. Each field is a member of the
+  operation's input, and a file is given as Base64. Bodies of other types than
+  JSON, such as XML, can be sent too. Where a description lists several types and
+  settles none, a pull writes no `media` and says which types the binding can name.
+- An operation that holds a `$ref`, which OpenAPI does not define there, can be
+  called with what it declares itself. A pull, `ob invoke --preflight` and each
+  call say first that what is behind the `$ref` is left out.
+- A call that fails after a redirect says that the earlier request was already
+  sent.
+- A `multipart/form-data` upload can carry the file's own name. The
   binding's input map takes it from the operation's input, as in
   `"filename": {"file": "fileName"}`. A pull that adds a binding says so for each
   file. Without a name, a call sends what it sent before.

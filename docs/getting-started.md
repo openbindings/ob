@@ -273,7 +273,7 @@ it:
 $ ob invoke tasks.obi.json createTask --input '{"payload":{}}'
 using binding createTask.api
 sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
-error: POST /tasks: http://127.0.0.1:4010 answered with status 400, so the call did not succeed: The final status 400 is not a 2xx (OA31-117). The service's response content may explain the status (openbindings.openapi.status)
+error: POST /tasks: http://127.0.0.1:4010 answered with status 400, so the call did not succeed (OA31-117). The service's response content may explain the status (openbindings.openapi.status)
   content: {"error": "send a JSON object with a title"}
 ```
 

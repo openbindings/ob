@@ -2373,7 +2373,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     assert!(stderr.starts_with(cause), "{stderr}");
     assert!(
         stderr.ends_with(
-            " answered with status 500: The final status 500 is not a 2xx (OA31-117). The service's response content may explain the status (openbindings.openapi.status)\n\
+            " answered with status 500, so the call did not succeed (OA31-117). The service's response content may explain the status (openbindings.openapi.status)\n\
              hint: ask the owner of d_0001 to check the service before you retry the command\n"
         ),
         "{stderr}"
@@ -2415,7 +2415,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
             stderr.ends_with(
-                " answered with status 500: The final status 500 is not a 2xx (OA31-117). The service's response content may explain the status (openbindings.openapi.status)\n\
+                " answered with status 500, so the call did not succeed (OA31-117). The service's response content may explain the status (openbindings.openapi.status)\n\
                  hint: ask the owner of d_0001 to check the service before you retry the command\n"
             ),
             "{stderr}"

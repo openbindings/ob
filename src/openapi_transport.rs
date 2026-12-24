@@ -165,6 +165,14 @@ impl Native {
         let method = request.method();
         let masked = masked_request(method.as_str(), path);
         if client.is_ok()
+            && request.ignored_reference()
+            && crate::kinds::first_dispatch()
+            && let Some(notice) = crate::kinds::openapi_reference_notice(&request.operation())
+        {
+            use std::io::Write;
+            let _ = writeln!(crate::output::stderr(), "warning: {notice}");
+        }
+        if client.is_ok()
             && let Some(line) =
                 crate::kinds::openapi_sending_notice(method.as_str(), &shown_origin).await
         {
@@ -1013,7 +1021,7 @@ mod tests {
         assert_eq!(
             exchange.words.as_deref(),
             Some(
-                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7: The final status 503 is not a 2xx (OA31-117). The service's response content may explain the status."
+                "GET /read?key=<masked>: https://api.test answered with status 503, Retry-After: 7, so the call did not succeed (OA31-117). The service's response content may explain the status."
             )
         );
         assert_eq!(
