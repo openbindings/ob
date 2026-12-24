@@ -470,17 +470,17 @@ pub(crate) type Passed = (openbindings::Source, openbindings::Source, carry::Pas
 
 /// Saves another version of the document that `document` is the store's key
 /// for. Of what is stored for the first source of each in `passed`, what passes
-/// the check is for the second from then on, and what is stored for those in
-/// `removed` is deleted. All of it is done before `save`, and undone where that
-/// fails.
+/// the check is for the second from then on. For each key in `empty`, nothing is
+/// stored any more, whichever earlier version of that source it was for. All of
+/// it is done before `save`, and undone where that fails.
 pub(crate) fn follow(
     document: &str,
     passed: &[Passed],
-    removed: &[openbindings::Source],
+    empty: &[openbindings::Source],
     save: impl FnOnce() -> std::result::Result<(), Problem>,
 ) -> std::result::Result<(), Problem> {
     use store::{Key, Next};
-    if passed.is_empty() && removed.is_empty() {
+    if passed.is_empty() && empty.is_empty() {
         return save();
     }
     let builtins = crate::installed_kinds::builtins();
@@ -494,8 +494,8 @@ pub(crate) fn follow(
             let is = Key::from_source(document, is)?;
             changes.push((is, Next::Checked(was, Box::new(rule))));
         }
-        for was in removed {
-            changes.push((Key::from_source(document, was)?, Next::Removed));
+        for source in empty {
+            changes.push((Key::from_source(document, source)?, Next::Nothing));
         }
         Ok(changes)
     };

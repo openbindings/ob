@@ -252,7 +252,8 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
     work.ob(&["runtime", "update", "tasks", "--accept", digest]);
 
     let after = offered();
-    assert_eq!(after.0, ["add-task", "find-tasks"]);
+    // The name before is an alias now, and stays a word of its own.
+    assert_eq!(after.0, ["add-task", "find-tasks", "listTasks"]);
     assert_eq!(after.1, ["open", "later"]);
     assert!(after.2.contains("list\t\"findTasks\" of app:tasks"));
     assert_eq!(

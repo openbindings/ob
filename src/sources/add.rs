@@ -902,6 +902,7 @@ fn write_checked(
                 goes_on,
                 left,
                 renewal,
+                scopes,
             }) => {
                 let whole = left.is_empty() && !renewal;
                 for (credential, why) in left {
@@ -925,6 +926,8 @@ fn write_checked(
                             ),
                         ]));
                 }
+                let scopes = scopes.iter().map(|scopes| Warning::new(scopes.said(key)));
+                result.warnings.extend(scopes);
                 if goes_on.is_some() && renewal {
                     result.warnings.push(Warning::new(format!(
                         "the renewal token stored for source {} is not kept: it is only for the entry it was given for",
@@ -1316,12 +1319,19 @@ fn kept_context_warnings(
             result.warnings.push(warning);
         }
     };
+    // One that was not offered before either is no change.
+    let check = |context: JsonRef<'_>, targets: Option<[&[JsonRef<'_>]; 2]>| {
+        (check(context, targets).into_iter())
+            .filter(|one| one.before)
+            .map(|one| one.said)
+            .collect()
+    };
     let context = record.context.value().value().view();
     warn(check(context, None), "", context);
     for (op, bindings) in targets {
         let context = record.choices[&*op].value().value().view();
         warn(
-            check(context, Some(&bindings)),
+            check(context, Some([&bindings; 2])),
             &format!(" --operation {}", text::shell(&op)),
             context,
         );
@@ -1341,6 +1351,8 @@ struct Kept {
     left: Vec<(Option<String>, String)>,
     /// Whether there was a renewal token, which stays behind in any case.
     renewal: bool,
+    /// Those that are kept and whose calls need other scopes.
+    scopes: Vec<crate::service::carry::Scopes>,
 }
 
 /// What the replacement of a source by one of the same kind keeps of its stored
@@ -1392,13 +1404,20 @@ fn kept(
     let mut passage = Passage::new(was, Some(is), follows);
     // A renewal stays bound to the entry it was given for.
     passage.renews = false;
-    let left = left(passage.fate, Some(&stored), &passage.credentials(&stored));
+    let credentials = passage.credentials(&stored);
+    let going = credentials.iter().filter(|one| one.not.is_none());
+    let scopes = match passage.fate.goes_on() {
+        true => passage.scopes(going.map(|one| &*one.name)),
+        false => vec![],
+    };
+    let left = left(passage.fate, Some(&stored), &credentials);
     let renewal = !stored.renews.is_empty();
     let Some(keep) = passage.keep(&stored) else {
         return Ok(Some(Kept {
             goes_on: None,
             left,
             renewal,
+            scopes: vec![],
         }));
     };
     let yes = flagged
@@ -1414,6 +1433,7 @@ fn kept(
             goes_on: Some((keep.of(&record)?, keep)),
             left,
             renewal,
+            scopes,
         }),
         false => None,
     })

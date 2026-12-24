@@ -478,6 +478,9 @@ pub(crate) type Rule<'a> = Box<dyn Fn(&Found) -> Option<Keep> + 'a>;
 pub(crate) enum Next<'a> {
     /// Nothing: the record goes with the entry.
     Removed,
+    /// Nothing, whichever entry of the source the record is for: an earlier
+    /// one can come back, and what was stored for it is not to be found then.
+    Nothing,
     /// This object, acquired for the entry; the choices stored for its
     /// operations, if any, stay.
     Acquired(Context),
@@ -1865,7 +1868,8 @@ impl Store {
             publish()?;
             return Ok(false);
         }
-        let creating = (changes.iter()).any(|(_, next)| !matches!(next, Next::Removed));
+        let creating =
+            (changes.iter()).any(|(_, next)| !matches!(next, Next::Removed | Next::Nothing));
         let Some(_lock) = self.lock(creating)? else {
             publish()?;
             return Ok(false);
@@ -1883,6 +1887,7 @@ impl Store {
                         .is_some_and(|(record, _)| entry.matches(record))
                 };
                 match next {
+                    Next::Nothing if old.is_none() => continue,
                     Next::Removed if !holds(key) => continue,
                     Next::Checked(from, _) if !holds(from) => continue,
                     _ => (),
@@ -1913,7 +1918,7 @@ impl Store {
                             })?;
                         }
                     }
-                    Next::Removed => {
+                    Next::Removed | Next::Nothing => {
                         removed |= self.remove_locked(&key.document, &key.source)?;
                     }
                 }
@@ -2418,6 +2423,34 @@ mod records {
         assert!(fs::read(file).unwrap() == before);
     }
 
+    /// What is left for an earlier entry of a source goes as well where the
+    /// source is to start with nothing, and is there again if that fails.
+    #[test]
+    fn a_source_that_starts_empty_leaves_no_earlier_record() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = |kind: &str| {
+            let key = Key::new("https://a.test/doc", "api", kind, None);
+            key.ok().unwrap()
+        };
+        let (first, later) = (key("first"), key("later"));
+        let set = store.set(&first, &context(r#"{"a":"1"}"#), false);
+        set.ok().unwrap();
+        let there = || matches!(store.lookup_locked(&first), Ok(Lookup::Found(_)));
+        // The entry alone takes only its own record along.
+        let published = store.publish(&[(later.clone(), Next::Removed)], || Ok(()));
+        assert!(published.is_ok() && there());
+        let changes = [(later, Next::Nothing)];
+        let failed = store.publish(&changes, || {
+            assert!(!there());
+            Err(io::Error::other("fixture publication failure").into())
+        });
+        assert!(failed.is_err() && there());
+        assert!(store.publish(&changes, || Ok(())).is_ok() && !there());
+        // There is nothing to delete now, and that is no failure.
+        assert!(store.publish(&changes, || Ok(())).is_ok());
+    }
+
     /// Only what the rule names goes on, and an operation's choice can have
     /// another key.
     #[test]
@@ -2665,6 +2698,7 @@ mod records {
                 ),
                 (Next::Acquired(given.clone()), "a replaced source"),
                 (Next::Removed, "a removed source"),
+                (Next::Nothing, "a source that starts empty"),
             ] {
                 let published = store.publish(&[(later.clone(), next)], || panic!("{what}"));
                 left(what, published.err().map(|e| e.message));
@@ -2675,7 +2709,7 @@ mod records {
             store.remove(&elsewhere.document, "s").ok().unwrap();
             let moved = store.relocate(&key, &elsewhere);
             left("a move of it", moved.err().map(|e| e.message));
-            assert_eq!(checked, 11);
+            assert_eq!(checked, 12);
         }
     }
 

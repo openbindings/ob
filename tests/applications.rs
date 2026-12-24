@@ -2536,8 +2536,8 @@ fn an_update_shows_what_it_would_change() {
     for part in [
         "error: app:acme would change, and nothing was changed (ERR_APPLICATION)",
         "new.obi, and not",
-        "ob acme list-tasks now calls \"list-tasks\", and not \"listTasks\". It can use a sign-in you gave",
-        "calls \"secret\" (ob acme secret) in another way: the binding \"secret.http\" has the \"data\" {",
+        "calls \"list-tasks\" now, and not \"listTasks\" (ob acme list-tasks). It can use a sign-in you gave",
+        "calls \"secret\" in another way: the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
         "calls an address it did not: \"http://127.0.0.1:8/\", for the source \"api\"\n",
         "the sign-in for the source \"api\" stays in use; ob will ask for one for http://127.0.0.1:8\n",
         "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
@@ -2713,9 +2713,8 @@ fn each_registration_has_its_own_sign_in() {
     let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
     let first = review.lines().nth(1).unwrap();
     assert!(
-        first.contains("\"secret\" (ob acme secret, ob more, ob tell)")
-            && first.contains("delete")
-            && first.ends_with(". It can use a sign-in you gave"),
+        first
+            == "  calls \"secret\" in another way: the binding \"secret.http\" has method \"delete\", and not \"get\" (ob acme secret, ob more, ob tell). It can use a sign-in you gave",
         "{review}"
     );
     assert!(
@@ -2808,7 +2807,7 @@ fn an_update_keeps_only_what_was_checked() {
         "  signs in at a place it did not: \"https://b.test/token\", for the source \"api\"\n"
             .into(),
         "  calls \"reveal\" with the login \"two\" that you chose\n".into(),
-        "  the kept login is \"one\", but the new description offers \"sign\" or \"two\"\n".into(),
+        "  the kept login is \"one\", but the new description offers \"sign\" or \"two\"; a call stops and asks for another choice: \"open\"\n".into(),
     ] {
         assert!(review.contains(&part), "{part}: {review}");
     }
@@ -2864,8 +2863,8 @@ fn an_update_says_what_a_program_runs_now() {
     let mut removes = tool("notes", "");
     removes["bindings"]["notes.cli"]["data"]["command"] = json!("remove");
     let said = review(removes);
-    let runs = "\"notes\" (ob acme notes) now runs \"notes remove\", and not \"notes list\": ";
-    assert!(said.lines().nth(1).unwrap().contains(runs), "{said}");
+    let runs = "  \"notes\" now runs \"notes remove\", and not \"notes list\": the binding \"notes.cli\" has command \"remove\", and not \"list\" (ob acme notes)";
+    assert!(said.lines().nth(1).unwrap().starts_with(runs), "{said}");
     assert!(said.contains(gives), "{said}");
     // Another command in the file changes no call of this one.
     let said = review(tool("notes", "cmd \"add\" effect=\"write\" { }\n"));
@@ -2875,7 +2874,7 @@ fn an_update_says_what_a_program_runs_now() {
     assert!(said.contains(stays), "{said}");
     // It is for the program that it was given for, and for no other.
     let said = review(tool("rm", ""));
-    let runs = "now runs \"rm list\", and not \"notes list\"\n";
+    let runs = "now runs \"rm list\", and not \"notes list\" (ob acme notes)\n";
     let not = "the sign-in for the source \"cli\" is not used: ob cannot tell whether it would go where it did, and nowhere else\n";
     assert!(said.contains(runs) && said.contains(not), "{said}");
     accept(&work, "acme", "new.obi");
@@ -3314,8 +3313,8 @@ fn a_document_cannot_bend_or_bury_its_review() {
     let kind = serde_json::to_string(&format!("foo{said}")).unwrap();
     for part in [
         format!("\"http://127.0.0.1:8/{{v}}\", with \"v\" as {quoted} or another value, for"),
-        format!("has the {member} \"nnn"),
-        "n\"... (300,000 characters)".into(),
+        format!("; {member} \"nnn"),
+        "n\"... (300,000 characters), and not nothing; ob show new.obi bindings/open.http shows it whole".into(),
         "and 2,991 more new operations\n".into(),
         format!("this ob does not support the kind {kind}\n"),
         format!("it calls itself \"Tasks\" {quoted}, and not \"Tasks\" \"4\"\n"),
@@ -3415,6 +3414,209 @@ fn a_digest_is_for_the_choices_that_were_shown() {
     }
 }
 
+/// A document as `ob source pull` writes it, with one path that has two methods
+/// and as many inputs in its binding as `inputs`, and a login `user` or `admin`.
+fn pulled(origin: &str, inputs: usize) -> Value {
+    let mut document: Value = serde_json::from_str(&document(origin)).unwrap();
+    let api = document.pointer_mut("/sources/api/data/document").unwrap();
+    let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+    api["components"]["securitySchemes"] = json!({"user": key, "admin": key});
+    let path = &mut api["paths"]["/secret"];
+    path["get"]["security"] = json!([{"user": []}, {"admin": []}]);
+    let query: Vec<_> = (0..inputs)
+        .map(|at| json!({"name": format!("parameter{at}"), "in": "query", "schema": {}}))
+        .collect();
+    path["get"]["parameters"] = json!(query);
+    path["delete"] = path["get"].clone();
+    path["delete"]["operationId"] = json!("remove");
+    let input: serde_json::Map<_, _> = (0..inputs)
+        .map(|at| (format!("parameter{at}"), json!(format!("parameter{at}"))))
+        .collect();
+    document["bindings"]["secret.http"]["data"]["input"] = json!({"query": input});
+    document
+}
+
+/// The three ways in which a review once hid that a command deletes now: behind
+/// a long input, behind long names, and under another key of the binding.
+#[test]
+fn a_review_always_shows_a_changed_method() {
+    let method = "method \"delete\", and not \"get\"";
+    let first = |work: &Work, new: &Value| {
+        work.file("new.obi", new.to_string());
+        let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+        let line = review.lines().find(|line| line.contains("\"secret\""));
+        line.unwrap_or_else(|| panic!("{review}")).to_owned()
+    };
+    let work = Work::new();
+    let mut old = pulled(NOWHERE, 12);
+    let long = |at: usize| json!(format!("{at}{}", "n".repeat(60)));
+    old["operations"]["secret"]["aliases"] = (0..12).map(long).collect();
+    work.file("tasks.obi", old.to_string());
+    let register = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
+    work.run(&register, 0);
+    let mut new = old.clone();
+    new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
+    let said = first(&work, &new);
+    let whole = format!(
+        "  calls \"secret\" in another way: the binding \"secret.http\" has {method} (ob acme"
+    );
+    assert!(said.starts_with(&whole), "{said}");
+    // A constant in the input, and what a document puts beside a method.
+    new["bindings"]["secret.http"]["data"]["input"]["query"]["parameter7"] = json!("parameter1");
+    new["bindings"]["secret.http"]["data"]["x-first"] = json!("x".repeat(3_000));
+    let said = first(&work, &new);
+    let input = "; input.query.parameter7 \"parameter1\", and not \"parameter7\"; x-first \"xxx";
+    assert!(said.contains(&format!("has {method}{input}")), "{said}");
+    // Another key, and the old one gone, or left to another operation.
+    for stays in [false, true] {
+        let mut new = old.clone();
+        let bindings = new["bindings"].as_object_mut().unwrap();
+        let mut binding = bindings["secret.http"].clone();
+        match stays {
+            true => bindings["secret.http"]["operation"] = json!("open"),
+            false => drop(bindings.remove("secret.http")),
+        }
+        binding["data"]["method"] = json!("delete");
+        bindings.insert("z".into(), binding);
+        let said = first(&work, &new);
+        let other = format!("the binding \"z\", in place of \"secret.http\", has {method}");
+        assert!(said.contains(&other), "{said}");
+    }
+}
+
+/// Holding a key is no choice of a login: where the one that a person chose is
+/// not offered any more, the call stops, and the review says so.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_login_that_an_update_takes_away_is_replaced_by_no_other() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let old = pulled(&origin, 0);
+    work.file("tasks.obi", old.to_string());
+    let register = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
+    work.run(&register, 0);
+    let keys = json!({(origin.clone()): {"user": "k-1", "admin": "k-2"}});
+    let set = |more: &[&str], context: Value| {
+        work.file("key.json", context.to_string());
+        let set = ["context", "set", "app:acme", "api", "@key.json"];
+        work.run(&[&set[..], more].concat(), 0);
+    };
+    set(&[], json!({"credentials": keys, "security": ["user"]}));
+    work.run(&["--no-input", "acme", "secret"], 0);
+    let (request, _) = arrived(&seen).pop().unwrap();
+    assert!(request.contains("k-1"), "{request}");
+    let mut new = old;
+    let get = "/sources/api/data/document/paths/~1secret/get/security";
+    *new.pointer_mut(get).unwrap() = json!([{"admin": []}]);
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let stops = "  the kept login is \"user\", but the new description offers \"admin\"; a call stops and asks for another choice: \"secret\"\n";
+    assert!(review.contains(stops), "{review}");
+    let kept = "  the sign-in for the source \"api\" is kept, with the login \"user\" that you chose, and no call uses it until you choose again\n";
+    assert!(review.contains(kept), "{review}");
+    assert!(!review.contains("It can use a sign-in"), "{review}");
+    accept(&work, "acme", "new.obi");
+    let stopped = work.run(&["--no-input", "acme", "secret"], 3).err;
+    assert!(stopped.contains("CONTEXT_REQUIRED"), "{stopped}");
+    assert!(arrived(&seen).is_empty());
+    // It goes on once a person chose.
+    set(&["--operation", "secret"], json!({"security": ["admin"]}));
+    work.run(&["--no-input", "acme", "secret"], 0);
+    let (request, _) = arrived(&seen).pop().unwrap();
+    assert!(request.contains("k-2"), "{request}");
+}
+
+/// A key that an update kept back does not come back with a later version, when
+/// its source was gone or of another kind in between.
+#[test]
+fn a_source_that_was_gone_comes_back_without_its_key() {
+    let first: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    let mut address = first.clone();
+    let scheme = "/sources/api/data/document/components/securitySchemes/key/in";
+    *address.pointer_mut(scheme).unwrap() = json!("query");
+    let mut without = first.clone();
+    for part in ["sources", "bindings"] {
+        without.as_object_mut().unwrap().remove(part);
+    }
+    let mut other = without.clone();
+    other["sources"] = json!({"api": {"kind": "a.kind"}});
+    for between in [without, other] {
+        for withheld in [true, false] {
+            let work = Work::new();
+            work.file("first.obi", first.to_string());
+            work.file("address.obi", address.to_string());
+            work.file("between.obi", between.to_string());
+            work.run(&["runtime", "register", "acme", "first.obi"], 0);
+            let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+            work.file("key.json", key.to_string());
+            work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+            let holds = || {
+                let held = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains("k-1");
+                kept(&work).iter().any(|(_, bytes)| held(bytes))
+            };
+            if withheld {
+                accept(&work, "acme", "address.obi");
+                assert!(holds());
+            }
+            let review = work
+                .run(&["runtime", "update", "acme", "between.obi"], 3)
+                .err;
+            assert!(review.contains("for the source \"api\"") && review.contains("is deleted: "));
+            accept(&work, "acme", "between.obi");
+            assert!(!holds());
+            let review = work.run(&["runtime", "update", "acme", "first.obi"], 3).err;
+            assert!(!review.contains("sign-in for the source"), "{review}");
+            accept(&work, "acme", "first.obi");
+            assert_eq!(work.stored(), []);
+            let secret = ["invoke", "app:acme", "secret", "--no-input"];
+            assert!(work.run(&secret, 3).err.contains("CONTEXT_REQUIRED"));
+        }
+    }
+}
+
+/// The place to sign in is its whole address. Its query can name another
+/// customer of one service, and what was given for the first is not for it.
+#[test]
+fn another_query_is_another_place_to_sign_in() {
+    let work = Work::new();
+    let of = |tenant: &str, scopes: &[&str]| {
+        let mut document: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+        let api = document.pointer_mut("/sources/api/data/document").unwrap();
+        let all = json!({"read": "", "write": ""});
+        let token = format!("https://id.test/token?tenant={tenant}");
+        api["components"]["securitySchemes"]["key"] = json!({"type": "oauth2", "flows":
+            {"clientCredentials": {"tokenUrl": token, "scopes": all}}});
+        api["paths"]["/secret"]["get"]["security"] = json!([{"key": scopes}]);
+        document.to_string()
+    };
+    work.file("tasks.obi", of("a", &["read"]));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let review = |new: String| {
+        work.file("new.obi", new);
+        work.run(&["runtime", "update", "acme", "new.obi"], 3).err
+    };
+    let said = review(of("b", &["read"]));
+    for part in [
+        "  signs in at a place it did not: \"https://id.test/token?tenant=<masked>\", for the source \"api\"\n",
+        "  the sign-in for the source \"api\" is not used: people sign in for it at another place now\n",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    // Other scopes keep nothing back, and are said.
+    let said = review(of("a", &["write"]));
+    for part in [
+        "  the sign-in for the source \"api\" stays in use\n",
+        "  calls with \"key\" of the source \"api\" need the scope \"write\" now, and no longer the scope \"read\"\n",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    accept(&work, "acme", "new.obi");
+    assert_eq!(work.stored()[0].1, json!(false));
+}
+
 /// Other spacing alone is said to be that, whatever is stored.
 #[test]
 fn an_update_says_when_only_the_spacing_differs() {
@@ -3430,6 +3632,17 @@ fn an_update_says_when_only_the_spacing_differs() {
     let lines =
         "  it says the same in other bytes\n  the sign-in for the source \"api\" stays as it is\n";
     assert!(review.contains(lines), "{review}");
+    // Other words that no call uses are something else.
+    let mut other: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    other["bindings"]["open.http"]["description"] = json!("Says more");
+    work.file("tasks.obi", other.to_string());
+    let review = work.run(&update, 3).err;
+    let lines = [
+        "  nothing that ob calls differs\n",
+        "  changes what no call uses: \"description\" of the binding \"open.http\"\n",
+    ];
+    assert!(lines.iter().all(|line| review.contains(line)), "{review}");
+    assert!(!review.contains("other bytes"), "{review}");
     // Where the file is gone, another one can be given.
     fs::remove_file(work.path("tasks.obi")).unwrap();
     let gone = work.run(&update, 2).err;

@@ -866,7 +866,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
     assert!(set.contains("counts a removed top-level member once."));
-    assert!(set.contains("is set aside where an operation does not offer it."));
+    assert!(set.contains("is replaced by no other: ob asks, or returns the challenge."));
 
     let compatibility = topic("compatibility").unwrap();
     assert!(!compatibility.contains("detail carries it verbatim"));

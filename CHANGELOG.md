@@ -25,8 +25,9 @@ and is not kept.
   says what the new version changes and saves it after a yes to exactly that.
   The name and the commands stay. Each stored key and chosen login goes on by
   itself, and only for the use it had: never to another server or for another
-  place to sign in, and not where it would newly be sent in an address or `ob`
-  cannot tell. `ob source add --replace --keep-context` now keeps a key by the
+  address to sign in at, its query included, and not where it would newly be
+  sent in an address or `ob` cannot tell. A source that is gone or has another
+  kind loses what was stored for it. `ob source add --replace --keep-context` now keeps a key by the
   same rule, and no longer all of the record.
   `ob runtime restore` brings back an
   application that comes inside `ob`, without a network. There is one, as an
@@ -765,9 +766,9 @@ and is not kept.
   no longer makes a retained recursive schema look stale.
 
 - Invoke and preflight refuse a stored security choice the operation does
-  not offer. They set aside one stored for the whole source and say so,
-  including in JSON. A choice set aside chooses no other login: where one is
-  still to be chosen, ob asks or stops, and sends nothing.
+  not offer, also one stored for the whole source, and say so, including in
+  JSON. No other login takes its place, even where only one is left and its
+  credential is stored: `ob` asks or stops, and sends nothing.
 - A pull that could not read every place under an OpenAPI description's
   `paths` no longer counts as complete, so `--prune` keeps the bindings of the
   operations it may have missed and says which place to correct.

@@ -2,6 +2,7 @@
 //! command takes an OBI, and the `ob runtime` commands.
 mod bundled;
 pub(super) mod commands;
+mod differences;
 mod exposure;
 mod names;
 pub(crate) mod paths;

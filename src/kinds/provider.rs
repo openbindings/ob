@@ -99,18 +99,6 @@ type Plan = Rc<
 >;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
-/// Given a binding's source data, the context an attempt carried and the
-/// answer ob gives the challenge after it, what the answer replaces.
-type Replaced = Rc<dyn Fn(Option<&JsonValue>, &JsonValue, &JsonValue) -> Option<String>>;
-type Narrowed = Rc<
-    dyn Fn(
-        Option<&JsonValue>,
-        &JsonValue,
-        &JsonValue,
-        &ContextChallenge,
-        Option<&JsonValue>,
-    ) -> Option<String>,
->;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
@@ -437,8 +425,6 @@ pub struct Provider {
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
     destination: Option<(&'static str, &'static str)>,
-    replaced: Option<Replaced>,
-    narrowed: Option<Narrowed>,
     choices: &'static [&'static str],
     login_choice: Option<&'static str>,
     unaccepted_choice: Option<UnacceptedChoice>,
@@ -582,8 +568,6 @@ impl Provider {
             carrier: None,
             unrouted: None,
             destination: None,
-            replaced: None,
-            narrowed: None,
             choices: &[],
             unaccepted_choice: None,
             show_choice: None,
@@ -1012,47 +996,6 @@ impl Provider {
 
     pub fn destination_pointer(&self) -> Option<&'static str> {
         self.destination.map(|(_, at)| at)
-    }
-
-    /// Attach what says, in a built-in kind's words, which choice of the
-    /// caller's an answer ob gives a challenge from what it holds replaces,
-    /// such as the security alternative the context elected. Context
-    /// members are the kind's, and no interface carries this either.
-    #[must_use]
-    pub fn with_replaced(mut self, replaced: Replaced) -> Self {
-        self.replaced = Some(replaced);
-        self
-    }
-
-    /// An explanation for an answer that narrows an election stored for the source.
-    #[must_use]
-    pub(super) fn with_narrowed(mut self, narrowed: Narrowed) -> Self {
-        self.narrowed = Some(narrowed);
-        self
-    }
-
-    pub fn narrowed(
-        &self,
-        source: Option<&JsonValue>,
-        carried: &JsonValue,
-        answer: &JsonValue,
-        challenge: &ContextChallenge,
-        operation_choice: Option<&JsonValue>,
-    ) -> Option<String> {
-        self.narrowed.as_ref()?(source, carried, answer, challenge, operation_choice)
-    }
-
-    /// The choice the context an attempt carried made, `carried`, that
-    /// `answer`, the next attempt's context, replaces, in the kind's words,
-    /// given the binding's `source` data; None when it replaces none the
-    /// kind names, or the provider has no hook.
-    pub fn replaced(
-        &self,
-        source: Option<&JsonValue>,
-        carried: &JsonValue,
-        answer: &JsonValue,
-    ) -> Option<String> {
-        self.replaced.as_ref()?(source, carried, answer)
     }
 
     /// Attach the context members through which a built-in kind elects,

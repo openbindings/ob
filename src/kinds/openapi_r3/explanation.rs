@@ -576,8 +576,9 @@ fn reask_security(
 }
 
 /// Ask the adapter what this operation needs without a stored, unoffered
-/// choice. Where it then needs nothing, only an operation with several
-/// alternatives says so here: a sole one is the answer to the challenge.
+/// choice. Where it then needs nothing and offers a call without a login, that
+/// is the call. Another login that a credential is there for is none that a
+/// person chose, so the challenge stays.
 pub(super) fn stored_challenge<T>(
     api: &OpenApi<T>,
     binding: &openbindings::Binding,
@@ -604,9 +605,14 @@ pub(super) fn stored_challenge<T>(
     request.context = Some(context.clone());
     match api.preflight_details(&request, control).ok()? {
         Preflight::Challenge(ch) => Some((Some(ch), context)),
-        Preflight::Ready => (challenge.schema().value().get("oneOf"))
-            .is_some()
-            .then_some((None, context)),
+        Preflight::Ready => {
+            let schema = challenge.schema();
+            let anonymous = branches(schema.value().view()).any(|branch| {
+                let login = branch.at("/properties/security");
+                login.is_some_and(|login| offered_schemes(login).next().is_none())
+            });
+            Some(((!anonymous).then(|| challenge.clone()), context))
+        }
         _ => None,
     }
 }

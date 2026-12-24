@@ -1,6 +1,9 @@
 //! Check whether a source replacement removed a stored choice of a server or login.
 use super::{OpenApi, Value, default_server_url, embedded};
-use crate::text;
+use crate::{
+    kinds::{NotOffered, Then},
+    text,
+};
 use openbindings::JsonRef;
 use std::collections::{BTreeSet, HashMap};
 
@@ -15,24 +18,27 @@ pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::Kep
         })
     });
     Box::new(move |context, targets| {
-        let mut warnings = Vec::new();
         if context.get("server").is_none() && context.get("security").is_none() {
-            return warnings;
+            return Vec::new();
         }
-        let Some(after) = after.as_ref() else {
-            return warnings;
+        let (Some(before), Some(after)) = (before.as_ref(), after.as_ref()) else {
+            return Vec::new();
         };
-        if let Some(note) = removed_server(context, targets, before.as_ref(), after) {
-            warnings.push(note);
-        }
-        if let Some(note) = removed_login(context, targets, before.as_ref(), after) {
-            warnings.push(note);
-        }
-        warnings
+        let [was, is] = targets.map_or([None; 2], |of| of.map(Some));
+        let sides = [(before, was), (after, is)];
+        [
+            removed_server(context, sides),
+            removed_login(context, sides),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     })
 }
 
 type Servers = (OpenApi, Option<reqwest::Url>);
+/// A version of the description, and the bindings that are of interest in it.
+type Side<'a> = (&'a Servers, Option<&'a [JsonRef<'a>]>);
 
 /// Fill supplied variables once. A variable left in the path does not
 /// prevent an absolute authority from identifying the credential origin.
@@ -59,24 +65,18 @@ pub(super) fn kept_url(server: JsonRef<'_>) -> Option<String> {
     Some(expanded)
 }
 
-/// A chosen login that no operation takes any more. ob asks again for one then,
-/// and never uses another in its place.
-fn removed_login(
-    context: JsonRef<'_>,
-    targets: Option<&[JsonRef<'_>]>,
-    before: Option<&Servers>,
-    after: &Servers,
-) -> Option<String> {
+/// A chosen login that is not offered. ob asks again for one then, and never
+/// uses another in its place.
+fn removed_login(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
     let names = context.get("security")?.elements()?;
     let names: Option<BTreeSet<_>> = names.map(|it| Some(it.as_str()?.into_owned())).collect();
     let chosen = names?;
-    if !logins(&before?.0, targets)?.contains(&chosen) {
-        return None;
-    }
-    let offered = logins(&after.0, targets)?;
+    let offers = |((description, _), targets): Side<'_>| logins(description, targets);
+    let offered = offers(is)?;
     if offered.contains(&chosen) {
         return None;
     }
+    let before = offers(was).is_some_and(|offered| offered.contains(&chosen));
     let login = |names: &BTreeSet<String>| match names.is_empty() {
         true => "no login".to_owned(),
         false => {
@@ -93,11 +93,18 @@ fn removed_login(
     if offered.len() > SOME {
         others.push(format!("{} more", text::grouped(offered.len() - SOME)));
     }
-    Some(format!(
-        "the kept login is {}, but the new description offers {}",
-        login(&chosen),
-        text::series(&others, "or")
-    ))
+    Some(NotOffered {
+        said: format!(
+            "the kept login is {}, but the new description offers {}",
+            login(&chosen),
+            text::series(&others, "or")
+        ),
+        before,
+        then: match offered.contains(&BTreeSet::new()) {
+            true => Then::NoLogin,
+            false => Then::Stops,
+        },
+    })
 }
 
 /// The logins that these bindings can choose among, or any operation.
@@ -132,17 +139,12 @@ fn logins(
     Some(found)
 }
 
-fn removed_server(
-    context: JsonRef<'_>,
-    targets: Option<&[JsonRef<'_>]>,
-    before: Option<&Servers>,
-    after: &Servers,
-) -> Option<String> {
+fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
     let server = context.get("server")?;
     let (field, held) = ["baseUrl", "url"]
         .into_iter()
         .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
-    let offers = |(description, base): &Servers| {
+    let offers = |((description, base), targets): Side<'_>| {
         let matches = |url: &str, vars: Option<&Value>| {
             if field == "url" {
                 Some(
@@ -157,20 +159,24 @@ fn removed_server(
             text::public_url(url).into_owned()
         })
     };
-    if !matches!(offers(before?)?, Offer::Matches) {
-        return None;
-    }
-    let Offer::Others(choices) = offers(after)? else {
+    let before = matches!(offers(was), Some(Offer::Matches));
+    let Offer::Others(choices) = offers(is)? else {
         return None;
     };
-    if choices.is_empty() {
+    // A base URL is the person's own, and no description needs to list it.
+    let own = field == "baseUrl";
+    if choices.is_empty() || own && !before {
         return None;
     }
-    Some(format!(
-        "the kept server.{field} is {}, but the new description offers {}",
-        text::public_url(&held),
-        choices.into_iter().collect::<Vec<_>>().join(" or ")
-    ))
+    Some(NotOffered {
+        said: format!(
+            "the kept server.{field} is {}, but the new description offers {}",
+            text::public_url(&held),
+            choices.into_iter().collect::<Vec<_>>().join(" or ")
+        ),
+        before,
+        then: if own { Then::Stays } else { Then::Stops },
+    })
 }
 
 enum Offer {
@@ -448,7 +454,8 @@ fn kept_server_warns_only_for_a_choice_the_replacement_removed() {
             .kept_context_check(before.view(), after.view())
             .unwrap()(context.view(), None)
         .into_iter()
-        .next()
+        .find(|note| note.before)
+        .map(|note| note.said)
     };
     let url = |value| json!({"url":value});
     let api = url("https://api.example/v1");
@@ -553,8 +560,15 @@ fn a_swagger_kept_choice_follows_each_operations_destination() {
         let targets: Vec<_> = binding.iter().map(JsonValue::view).collect();
         Reader.kept_context_check(old.view(), new.view()).unwrap()(
             context.view(),
-            binding.as_ref().map(|_| &targets[..]),
+            binding.as_ref().map(|_| [&targets[..]; 2]),
         )
+        .into_iter()
+        .map(|note| {
+            // The person's own address stays in use.
+            assert_eq!((note.before, note.then), (true, Then::Stays));
+            note.said
+        })
+        .collect::<Vec<_>>()
     };
     let before = data("a.example", "https");
     let server = json!({"server":{"baseUrl":"https://a.example/v1"}});
@@ -606,18 +620,24 @@ fn a_kept_login_that_is_not_offered_is_told() {
         let binding = binding.unwrap();
         let targets = [binding.view()];
         let check = Reader.kept_context_check(old.view(), new.view()).unwrap();
-        check(context.view(), (!all).then_some(&targets[..])).pop()
+        check(context.view(), (!all).then_some([&targets[..]; 2])).pop()
     };
-    let gone = "the kept login is \"user\", but the new description offers \"admin\"";
-    assert_eq!(note(&user, &admin, "user", true).as_deref(), Some(gone));
-    assert_eq!(note(&user, &admin, "user", false).as_deref(), Some(gone));
+    let gone = NotOffered {
+        said: "the kept login is \"user\", but the new description offers \"admin\"".into(),
+        before: true,
+        then: Then::Stops,
+    };
+    assert_eq!(note(&user, &admin, "user", true).as_ref(), Some(&gone));
+    assert_eq!(note(&user, &admin, "user", false).as_ref(), Some(&gone));
     // Another operation still takes this one.
     assert_eq!(note(&admin, &user, "admin", true), None);
     assert!(note(&admin, &user, "admin", false).is_some());
     let none = note(&user, &json!([{}]), "user", false).unwrap();
-    assert!(none.ends_with("offers no login"), "{none}");
-    // One that was not offered before is the person's own.
-    assert_eq!(note(&admin, &admin, "user", false), None);
+    assert!(none.said.ends_with("offers no login"), "{none:?}");
+    assert_eq!(none.then, Then::NoLogin);
+    // One that was not offered before is the person's own, and stops as well.
+    let own = note(&admin, &admin, "user", false).unwrap();
+    assert_eq!((own.before, own.then), (false, Then::Stops));
 }
 
 /// A Swagger 2.0 target the description lacks offers no servers to judge,

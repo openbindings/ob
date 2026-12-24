@@ -11,12 +11,12 @@ use super::{
     exposure::{Address, Exposure as Exposed},
     key_of, names,
     paths::{self, Path},
-    review::{Command as Called, Version},
+    review::{Command as Called, Unoffered, Use, Version},
     store::Facts,
 };
 use crate::{
     commands, document_limits, installed_kinds,
-    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider, Recalled, Registry},
+    kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider, Recalled, Registry, Then},
     programs,
     service::{self, carry::Stored, store as contexts},
     syntax::Usage,
@@ -27,6 +27,7 @@ use ob_expose::{Candidate, Exposure, Input, Opt, Read, Refusal, Takes};
 use openbindings::{Binding, ConformantDocument};
 use openbindings_invocation::{BindingRequest, CancellationToken};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
 };
@@ -580,7 +581,25 @@ pub(super) fn version(
 ) -> Version {
     let supported = Supported::new(registration);
     let limits = document_limits::preparation();
-    let commands = Exposure::new(document, limits, |binding| supported.binding(binding));
+    let callable = RefCell::new(BTreeMap::new());
+    let commands = Exposure::new(document, limits, |binding| {
+        let found = supported.binding(binding);
+        (callable.borrow_mut()).insert(binding.key().to_owned(), found.is_ok());
+        found
+    });
+    // As ob invoke takes one: the only binding, or the only one it can call.
+    let mut taken = BTreeMap::new();
+    for operation in document.operations() {
+        let bindings = operation.bindings();
+        let can = |binding: &&Binding| match callable.borrow().get(binding.key()) {
+            Some(can) => *can,
+            None => supported.binding(binding).is_ok(),
+        };
+        let mut can = bindings.iter().filter(can);
+        if let (Some(one), None) = (can.next(), can.next()) {
+            taken.insert(operation.key().to_owned(), one.key().to_owned());
+        }
+    }
     let (mut groups, mut single) = (vec![], vec![]);
     for exposed in exposures {
         let path = &exposed.address;
@@ -624,6 +643,7 @@ pub(super) fn version(
             .filter_map(|entry| Some((entry.key.clone(), entry.unavailable.clone()?)))
             .collect(),
         reach: used.into_iter().map(reach).collect(),
+        used: taken,
     }
 }
 
@@ -636,51 +656,93 @@ pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Op
     Some(found.map(|found| Stored::read(provider, &found)))
 }
 
-/// What a person chose for a source, or for one operation, that the later
-/// version does not offer, in the kind's words.
+/// Whether something can be stored for a source of the document with this key,
+/// whichever version of the source it is for.
+pub(super) fn left(document: &str, source: &openbindings::Source) -> bool {
+    contexts::may_hold(document, source)
+}
+
+/// What a person chose, and is stored for this source, that these uses of it do
+/// not have in the later version. A choice for one operation goes before the one
+/// for all of the source, as in a call.
 pub(super) fn not_offered(
     document: &str,
-    passed: &service::Passed,
-    new: &ConformantDocument,
-) -> Vec<String> {
-    let (was, is, passage) = passed;
-    let Some(Some(found)) = crate::service::store::stored(document, was) else {
+    (old, new): (&ConformantDocument, &ConformantDocument),
+    source: &openbindings::Source,
+    uses: &[Use],
+) -> Vec<Unoffered> {
+    let Some(Some(found)) = contexts::stored(document, source) else {
         return vec![];
     };
+    let (was, is) = (old.source(source.key()), new.source(source.key()));
+    let data = |of: &Option<openbindings::Source>| {
+        let data = of.as_ref().and_then(|of| of.value().get("data"));
+        data.map(|data| data.to_owned())
+    };
+    let (was, is) = (data(&was), data(&is));
     let builtins = installed_kinds::builtins();
-    let provider = builtins.for_invoke(&is.kind());
-    let (was, now) = (was.value().get("data"), is.value().get("data"));
-    let check = provider
+    let check = (builtins.for_invoke(&source.kind()))
         .and_then(Provider::description_reader)
-        .zip(was.zip(now))
-        .and_then(|(reader, (was, now))| reader.kept_context_check(was, now));
+        .zip(was.as_ref().zip(is.as_ref()))
+        .and_then(|(reader, (was, is))| reader.kept_context_check(was.view(), is.view()));
     let Some(check) = check else {
         return vec![];
     };
-    let mut said = check(found.context.value().value().view(), None);
-    for (operation, choice) in &found.choices {
-        let Some(operation) = passage.now(operation).and_then(|key| new.operation(key)) else {
+    let bindings = |document: &ConformantDocument, operation: Option<&str>| -> Vec<_> {
+        let operation = operation.and_then(|key| document.operation(key));
+        (operation.iter().flat_map(openbindings::Operation::bindings))
+            .filter(|binding| binding.source_key() == source.key())
+            .filter_map(|binding| binding.data())
+            .collect()
+    };
+    let mut all: Vec<Unoffered> = vec![];
+    for one in uses {
+        let stored = one.stored.as_deref().unwrap_or(&one.is);
+        let Ok(context) = found.for_operation(stored) else {
             continue;
         };
-        let bindings = operation.bindings().into_iter();
-        let targets: Vec<_> = bindings
-            .filter(|binding| binding.source_key() == is.key())
-            .filter_map(|binding| binding.data())
-            .collect();
-        let targets: Vec<_> = targets.iter().map(openbindings::JsonValue::view).collect();
-        said.extend(check(choice.value().value().view(), Some(&targets)));
+        let sides = [
+            bindings(old, one.was.as_deref()),
+            bindings(new, Some(&one.is)),
+        ];
+        let sides = sides.each_ref().map(|data| -> Vec<_> {
+            let data = data.iter();
+            data.map(openbindings::JsonValue::view).collect()
+        });
+        let of_its_own = (found.choices.get(stored))
+            .is_some_and(|own| own.value().value().get("security").is_some());
+        let sides = sides.each_ref().map(|data| &data[..]);
+        for not in check(context.value().value().view(), Some(sides)) {
+            let then = match not.then {
+                // One for the operation alone is never set aside.
+                Then::NoLogin if of_its_own => Then::Stops,
+                then => then,
+            };
+            let as_one = |it: &&mut Unoffered| {
+                (&it.said, it.then, it.before) == (&not.said, then, not.before)
+            };
+            match all.iter_mut().find(as_one) {
+                Some(it) => it.operations.push(one.is.clone()),
+                None => all.push(Unoffered {
+                    said: not.said,
+                    then,
+                    before: not.before,
+                    operations: vec![one.is.clone()],
+                }),
+            }
+        }
     }
-    said
+    all
 }
 
-/// What the kind of a binding says of its call, as it was and as it is. None
-/// where the two are not of one kind, and where the kind has no words for it.
+/// What the kind of a binding says of its call, as it was with the first of
+/// these keys and as it is with the second. None where the two are not of one kind, and where the kind has no words for it.
 pub(super) fn recalled(
     builtins: &Registry,
     (old, new): (&ConformantDocument, &ConformantDocument),
-    binding: &str,
+    (before, now): (&str, &str),
 ) -> Option<Recalled> {
-    let (was, is) = (old.binding(binding)?, new.binding(binding)?);
+    let (was, is) = (old.binding(before)?, new.binding(now)?);
     let (before, now) = (was.source(), is.source());
     if before.kind() != now.kind() {
         return None;

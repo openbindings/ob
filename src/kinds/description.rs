@@ -112,10 +112,31 @@ impl DescriptionError {
     }
 }
 
-/// Compare a stored context with the replacement. Targets are absent for
-/// the source context and present for a choice stored for an operation.
+/// Compare a stored context with the replacement. Targets are absent for all
+/// that a source describes, and present for one operation: the data of its
+/// bindings before and now.
 pub type KeptContextCheck<'a> =
-    Box<dyn Fn(JsonRef<'_>, Option<&[JsonRef<'_>]>) -> Vec<String> + 'a>;
+    Box<dyn Fn(JsonRef<'_>, Option<[&[JsonRef<'_>]; 2]>) -> Vec<NotOffered> + 'a>;
+
+/// A stored choice that the replacement does not offer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotOffered {
+    /// In words, what was chosen and what is offered.
+    pub said: String,
+    /// Whether it was offered before.
+    pub before: bool,
+    pub then: Then,
+}
+/// What a call does with a choice, stored for the source, that is not offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// It stops, and a person chooses again.
+    Stops,
+    /// It goes on without a login.
+    NoLogin,
+    /// It goes where the person said, whatever the description offers.
+    Stays,
+}
 
 /// A family can share one reader across its editions. The caller reads the
 /// input once. The reader returns None for a document outside its family.

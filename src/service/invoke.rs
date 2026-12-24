@@ -1514,8 +1514,6 @@ async fn select<'a, 'ctx: 'a>(
         stored_answer: Cell::new(false),
         choices: Default::default(),
         renewal_places: RefCell::default(),
-        replaced: Default::default(),
-        narrowed: Default::default(),
         asked: Default::default(),
         looked_elsewhere: Default::default(),
         copy_of: Default::default(),
@@ -2527,10 +2525,6 @@ struct Call<'a> {
     choices: std::cell::OnceCell<store::Choices>,
     /// Credential paths from this call's record, considered together for one renewal.
     renewal_places: RefCell<Vec<String>>,
-    /// ob has said that an answer it gave from what it holds replaced a
-    /// choice the context made.
-    replaced: Cell<bool>,
-    narrowed: Cell<bool>,
     /// How many times ob has asked a person for context in this call.
     asked: Cell<usize>,
     /// ob has looked for context stored for this source's entry under
@@ -2572,6 +2566,9 @@ struct Held {
     /// kind asked ob to set aside, each once, where the kind names one
     /// credential by several members ([prompt::acquire]). Never a value.
     withheld: Vec<String>,
+    /// Whether ob set aside a login that a person chose. The call then takes
+    /// no other one until a person chooses that.
+    withdrawn: bool,
 }
 
 struct SaveContext {
@@ -2643,19 +2640,14 @@ impl Held {
             members: provider.choices(),
             login: provider.login_choice(),
             carried: self.carried.last(),
+            withdrawn: self.withdrawn,
         }
     }
     /// What the call holds makes of the challenge unasked
     /// (panel-ob ruling 3): the one complete answer it and the schema make
     /// ([prompt::held]), unless an attempt carried exactly that already,
     /// which would only meet the same challenge again.
-    fn unasked(
-        &self,
-        ch: &ContextChallenge,
-        binding: &Binding,
-        provider: &Provider,
-        explicit: bool,
-    ) -> Unasked {
+    fn unasked(&self, ch: &ContextChallenge, binding: &Binding, provider: &Provider) -> Unasked {
         let held = self.values.as_ref();
         let choices = self.choices(provider);
         let Some(answer) = prompt::held(ch, held, binding.document(), choices) else {
@@ -2664,25 +2656,16 @@ impl Held {
         if self.carried(&answer.value) {
             return Unasked::Given;
         }
-        // An answer that gives another value where the caller gave one
-        // changes the caller's choice. ob keeps explicit context and
-        // replaces a stored choice only if the kind can name it.
-        if let Some(held) = &self.values
-            && let Some(place) = changed(
+        // An answer that gives another value where there is one changes what
+        // a person chose or gave, and only a person does that.
+        let place = held.and_then(|held| {
+            changed(
                 held.value().value().view(),
                 answer.value.value().value().view(),
             )
-        {
-            let source = binding.source().data();
-            let carried = held.value().value();
-            let answer_value = answer.value.value().value();
-            if explicit
-                || provider
-                    .replaced(source.as_ref(), carried, answer_value)
-                    .is_none()
-            {
-                return Unasked::Changes(place);
-            }
+        });
+        if let Some(place) = place {
+            return Unasked::Changes(place);
         }
         Unasked::Next(answer)
     }
@@ -2702,6 +2685,7 @@ impl Held {
     /// choice of a login, `login`, which is then no choice of this call.
     fn set_aside(&mut self, effective: &Context, login: Option<&str>) {
         self.values = Some(effective.clone());
+        self.withdrawn = true;
         let place = login.map(|login| format!("/{}", challenge::token(login)));
         self.source_choice = (self.source_choice.take())
             .and_then(|choice| context::without(&choice, place.as_slice()).ok());
@@ -2825,6 +2809,7 @@ impl Call<'_> {
             superseded: None,
             renewed: None,
             withheld: Vec::new(),
+            withdrawn: false,
         }
     }
     fn key(&self) -> Result<Option<store::Key>> {
@@ -3155,10 +3140,7 @@ impl Call<'_> {
                 let next = match self.moved(held).await? {
                     Some(moved) => Some(moved),
                     None => match self.unasked(ch, held) {
-                        Unasked::Next(answer) => {
-                            self.say_replaced(ch, held.values.as_ref(), &answer, false);
-                            Some(held.answered(answer)?)
-                        }
+                        Unasked::Next(answer) => Some(held.answered(answer)?),
                         Unasked::Changes(place) => {
                             unchosen = Some(changes(&place));
                             None
@@ -3560,7 +3542,7 @@ impl Call<'_> {
     }
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
         let explicit = self.opts.context.is_some();
-        let answer = held.unasked(ch, &self.binding, self.provider, explicit);
+        let answer = held.unasked(ch, &self.binding, self.provider);
         if matches!(answer, Unasked::Lacking)
             && let Some(place) = held
                 .values
@@ -3582,48 +3564,6 @@ impl Call<'_> {
             return Unasked::Changes(place);
         }
         answer
-    }
-    /// Say once when an answer ob gives without asking replaces a choice
-    /// in `carried`: what a rejected attempt carried, or else what the call
-    /// holds. The kind names the choice.
-    fn say_replaced(
-        &self,
-        challenge: &ContextChallenge,
-        carried: Option<&Context>,
-        answer: &prompt::Answer,
-        after_rejection: bool,
-    ) {
-        let said = if after_rejection {
-            &self.replaced
-        } else {
-            &self.narrowed
-        };
-        let Some(carried) = carried.filter(|_| !said.get()) else {
-            return;
-        };
-        let source = self.binding.source().data();
-        let (was, now) = (carried.value().value(), answer.value.value().value());
-        let words = if after_rejection {
-            self.provider.replaced(source.as_ref(), was, now)
-        } else {
-            self.stored.get().and_then(|_| {
-                self.provider.narrowed(
-                    source.as_ref(),
-                    was,
-                    now,
-                    challenge,
-                    self.stored_choice().map(|ctx| ctx.value().value()),
-                )
-            })
-        };
-        if let Some(words) = words {
-            said.set(true);
-            self.say_change(format!(
-                "ob answered the challenge of {} from the context it holds: {}",
-                text::visible(self.binding.key()),
-                text::visible(&words)
-            ));
-        }
     }
     /// On a live rejection, try one renewal before answering the challenge.
     async fn renew(
@@ -3791,13 +3731,6 @@ impl Call<'_> {
         };
         let (given, choice) = match unasked {
             Unasked::Next(answer) => {
-                let after_rejection = rejection || rejected.is_some();
-                let was = if after_rejection {
-                    context
-                } else {
-                    held.values.as_ref()
-                };
-                self.say_replaced(ch, was, &answer, after_rejection);
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
                 return held.answered(answer);
             }
@@ -4112,6 +4045,7 @@ pub(crate) async fn refresh_preflight(
         superseded: None,
         renewed: None,
         withheld: Vec::new(),
+        withdrawn: false,
     };
     let control = CancellationToken::new();
     loop {
@@ -4144,7 +4078,7 @@ pub(crate) async fn refresh_preflight(
         let refused = login.is_some_and(|login| {
             own.is_some_and(|own| prompt::not_offered(&challenge, own, login))
         });
-        match held.unasked(&challenge, binding, provider, false) {
+        match held.unasked(&challenge, binding, provider) {
             Unasked::Next(answer) if !refused => {
                 context = Some(held.answered(answer).ok()?);
             }

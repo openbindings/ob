@@ -42,9 +42,11 @@ pub(in crate::kinds::openapi_r3) fn reach(
         )
     };
     let to: Option<Vec<_>> = operations.iter().map(to).collect();
+    let (credentials, partial) = credentials(&operations, base.as_ref(), bindings.is_none());
     Reach {
         to: to.map(|to| to.into_iter().flatten().collect()),
-        credentials: credentials(&operations, base.as_ref()),
+        credentials,
+        partial,
         ..Reach::default()
     }
 }
@@ -179,17 +181,25 @@ fn origin(url: &str, base: Option<&reqwest::Url>) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+/// The credentials of these operations, and whether some operation is left out.
+/// One that cannot be read, such as for a scheme in a file that is not here,
+/// leaves all of it untold, or with `in_part` only its own.
 fn credentials(
     operations: &[Operation],
     base: Option<&reqwest::Url>,
-) -> Option<BTreeMap<String, Sent>> {
+    in_part: bool,
+) -> (Option<BTreeMap<String, Sent>>, bool) {
     let mut found: BTreeMap<String, Sent> = BTreeMap::new();
+    let mut partial = false;
     for operation in operations {
         let cancellation = Cancellation::default();
         let read = operation.describe_for_security_selection(&cancellation);
-        let (description, None) = read.ok()? else {
-            // One scheme needs a file that is not here.
-            return None;
+        let Ok((description, None)) = read else {
+            if !in_part {
+                return (None, false);
+            }
+            partial = true;
+            continue;
         };
         let servers = operation.servers().ok();
         let to = servers.and_then(|servers| {
@@ -204,9 +214,10 @@ fn credentials(
                 (Some(found), Some(to)) => Some(&found | to),
                 _ => None,
             };
+            sent.scopes.extend(needed.scopes.iter().cloned());
         }
     }
-    Some(found)
+    (Some(found), partial)
 }
 fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
     let (form, how, in_address) = match scheme {
@@ -258,9 +269,18 @@ fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
         in_address,
         to: Some(BTreeSet::new()),
         signs_in_at: (places.into_iter())
-            .map(|place| resolved(place, base))
+            .map(|place| place_of(place, base))
             .collect(),
+        scopes: BTreeSet::new(),
     }
+}
+/// A place to sign in is its whole address: a query can name another customer
+/// there. Its values can hold a secret, so only their names are shown.
+fn place_of(address: &str, base: Option<&reqwest::Url>) -> Address {
+    let resolved = reqwest::Url::options().base_url(base).parse(address);
+    let exact = resolved.map_or_else(|_| address.to_owned(), String::from);
+    let shown = text::address_excerpt(&text::resource_url(&exact));
+    Address { exact, shown }
 }
 
 #[cfg(test)]
@@ -320,6 +340,7 @@ mod tests {
             in_address,
             to: (!to.is_empty()).then(|| to.iter().map(|to| (*to).to_owned()).collect()),
             signs_in_at: BTreeSet::new(),
+            scopes: BTreeSet::new(),
         };
         let both = ["https://a.test", "https://docs.test"];
         let head = sent("in the header \"X-Key\"", "an API key", false, &both);
@@ -337,8 +358,21 @@ mod tests {
         // All that it describes counts where no binding is given.
         let source_value = JsonValue::from_serializable(&source).unwrap();
         let all = reach(Some(source_value.view()), None);
-        assert_eq!(all.to.unwrap().len(), 3);
-        assert_eq!(all.credentials.unwrap().len(), 3);
+        assert_eq!(all.to.as_ref().unwrap().len(), 3);
+        assert!(all.credentials.as_ref().unwrap().len() == 3 && !all.partial);
+        // An operation that cannot be read leaves out its own, and all of it
+        // is untold where a binding calls it.
+        let mut broken = source.clone();
+        let paths = &mut broken["document"]["paths"];
+        paths["/b"]["get"]["security"] = json!([{"gone": []}, {"query": []}]);
+        let schemes = &mut broken["document"]["components"]["securitySchemes"];
+        schemes["gone"] = json!({"$ref": "https://docs.test/gone.json#/x"});
+        let value = JsonValue::from_serializable(&broken).unwrap();
+        let rest = reach(Some(value.view()), None);
+        let names: Vec<_> = rest.credentials.as_ref().unwrap().keys().collect();
+        assert!(names == ["head", "token"] && rest.partial, "{rest:?}");
+        assert!(told(broken.clone(), &["/a"]).credentials.is_some());
+        assert!(told(broken, &["/b"]).credentials.is_none());
         let unread = json!({"document": "no description"});
         for (source, paths) in [(source, &["/a", "/gone"][..]), (unread, &["/a"][..])] {
             let told = told(source, paths);
@@ -401,19 +435,33 @@ mod tests {
                 "sign": {"type": "oauth2", "flows": {"authorizationCode": flow}},
                 "id": {"type": "openIdConnect", "openIdConnectUrl": "https://id.test/c?x=1"}
             }},
-            "security": [{"sign": []}, {"id": []}],
+            "security": [{"sign": ["read"]}, {"id": []}],
             "paths": {"/a": {"get": {"responses": ok}}}
         });
-        let source = json!({"location": "https://docs.test/x.json", "document": document});
-        let credentials = told(source, &["/a"]).credentials.unwrap();
-        let places = |name: &str| credentials[name].signs_in_at.iter().collect::<Vec<_>>();
+        let source =
+            |document| json!({"location": "https://docs.test/x.json", "document": document});
+        let credentials = told(source(&document), &["/a"]).credentials.unwrap();
+        let place = |exact: &str, shown: &str| Address {
+            exact: exact.into(),
+            shown: format!("{shown:?}"),
+        };
+        let same = |url: &str| place(url, url);
         let sign = [
-            "https://docs.test/r",
-            "https://login.test/a",
-            "https://login.test/t",
+            same("https://docs.test/r"),
+            same("https://login.test/a"),
+            same("https://login.test/t"),
         ];
-        assert_eq!(places("sign"), sign);
-        assert_eq!(places("id"), ["https://id.test/c"]);
+        assert_eq!(credentials["sign"].signs_in_at, sign.into());
+        assert_eq!(credentials["sign"].scopes, ["read".to_owned()].into());
+        // A query is a part of the place, and its values are not shown.
+        let shown = "https://id.test/c?x=<masked>";
+        let id = place("https://id.test/c?x=1", shown);
+        assert_eq!(credentials["id"].signs_in_at, [id].into());
+        let mut other = document.clone();
+        other["components"]["securitySchemes"]["id"]["openIdConnectUrl"] =
+            json!("https://id.test/c?x=2");
+        let other = told(source(&other), &["/a"]).credentials.unwrap();
+        assert_ne!(other["id"].signs_in_at, credentials["id"].signs_in_at);
     }
 
     /// Names and origins, and nothing of a credential.

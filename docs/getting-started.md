@@ -508,7 +508,8 @@ app:tasks
 `ob` first says what the new version would change: for example a command that
 now does something else, an address it did not use before, or a key that you
 have to give again. What comes first is a command that does something else and
-can still use a key you gave. The name and the commands stay, and so does the
+can still use a key you gave, with what is different, such as
+`method "delete", and not "get"`. The name and the commands stay, and so does the
 key unless the review says otherwise. `ob` keeps no earlier version, so keep
 your own file. A script gets the same review with exit status 3, and a digest that `--accept`
 takes to make that one change.

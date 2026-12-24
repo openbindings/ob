@@ -66,8 +66,7 @@ pub(super) fn registry() -> Registry {
                 }))
                 .with_choices(&["security", "server"])
                 .with_login_choice("security")
-                .with_choice_display(|_, value| Some(value.to_owned()))
-                .with_replaced(std::rc::Rc::new(reelected));
+                .with_choice_display(|_, value| Some(value.to_owned()));
         }
         if kind == "fixture.located" {
             provider = provider.with_destination("its host as the context member host", "/host");
@@ -166,13 +165,6 @@ impl BindingInvoker for Queue {
     }
 }
 
-/// The security set an answer elects in place of the one the context
-/// elected, in the fixture's words.
-fn reelected(_: Option<&JsonValue>, carried: &JsonValue, answer: &JsonValue) -> Option<String> {
-    let set = |context: &JsonValue| Some(context.get("security")?.text().into_owned());
-    let (was, now) = (set(carried)?, set(answer)?);
-    (was != now).then(|| format!("the security set {now} replaces {was}"))
-}
 struct Description(&'static str);
 impl KindDescriptor for Description {
     type Error = std::io::Error;

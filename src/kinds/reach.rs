@@ -15,6 +15,8 @@ pub struct Reach {
     /// The name of each credential that its bindings can use, and how it is
     /// sent. None where the kind cannot tell.
     pub credentials: Option<BTreeMap<String, Sent>>,
+    /// Whether calls that the kind cannot read are left out of this.
+    pub partial: bool,
 }
 
 /// How a credential is sent.
@@ -29,7 +31,9 @@ pub struct Sent {
     /// The origins it is sent to. None where the kind cannot tell.
     pub to: Option<BTreeSet<String>>,
     /// Where a person signs in to get one, and where it is renewed.
-    pub signs_in_at: BTreeSet<String>,
+    pub signs_in_at: BTreeSet<Address>,
+    /// The scopes or roles that some call needs, by their names.
+    pub scopes: BTreeSet<String>,
 }
 
 /// What stored context holds for the calls of a source.
@@ -90,5 +94,5 @@ pub enum Destination {
     /// The address, or template of addresses, of a server.
     Address(Address),
     /// The address of a place to sign in.
-    SignIn(String),
+    SignIn(Address),
 }

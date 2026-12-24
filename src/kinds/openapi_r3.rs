@@ -251,66 +251,6 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Sou
     warnings
 }
 
-/// The security alternative an answer elects in place of the one the
-/// context elected (OA31-100 step 1), as a set of scheme names: `the
-/// security alternative bearer replaces key, which the context elected`.
-/// None when the context elected none or the answer elects the same.
-/// The answer's names are ones the kind's challenge admits, which the
-/// description declares; the context's are named only when the
-/// description declares each, since context holds what the caller gave.
-fn reelected(
-    source: Option<&JsonValue>,
-    carried: &JsonValue,
-    answer: &JsonValue,
-    narrowing_only: bool,
-) -> Option<String> {
-    let set = |value: JsonRef<'_>| -> Option<BTreeSet<String>> {
-        (value.elements()?)
-            .map(|name| name.as_str().map(Cow::into_owned))
-            .collect()
-    };
-    let elected = carried.get("security")?;
-    let chosen = set(answer.get("security")?)?;
-    let elected = set(elected);
-    if elected.as_ref() == Some(&chosen)
-        || narrowing_only && !elected.as_ref().is_some_and(|was| chosen.is_subset(was))
-    {
-        return None;
-    }
-    let declared = source
-        .and_then(|s| declared_schemes(s.view()))
-        .unwrap_or_default();
-    let previous = elected
-        .filter(|set| set.is_subset(&declared))
-        .as_ref()
-        .map(names);
-    if narrowing_only {
-        let stored = previous.map(|was| format!(" ({was})")).unwrap_or_default();
-        return Some(format!(
-            "the stored security choice{stored} narrows to {}",
-            names(&chosen)
-        ));
-    }
-    let was = previous
-        .map(|name| format!("{name}, which the context elected"))
-        .unwrap_or_else(|| "the alternative the context elected".into());
-    let now = match chosen.is_empty() {
-        true => "the anonymous alternative".to_owned(),
-        false => format!("the security alternative {}", names(&chosen)),
-    };
-    Some(format!("{now} replaces {was}"))
-}
-
-/// A security alternative by its scheme names, or the anonymous one.
-fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
-    let names: Vec<&str> = schemes.iter().map(AsRef::as_ref).collect();
-    match names.split_last() {
-        None => "the anonymous alternative".to_owned(),
-        Some((last, [])) => (*last).to_owned(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// The security scheme names declared in the embedded object or text:
 /// Swagger 2.0 declares them in securityDefinitions.
 fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
@@ -650,27 +590,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_choices(&["security", "server"])
             .with_login_choice("security")
             .with_unaccepted_choice(unaccepted_server)
-            .with_choice_display(public_choice)
-            .with_replaced(Rc::new(|source, was, now| {
-                reelected(source, was, now, false)
-            }))
-            .with_narrowed(Rc::new(|source, was, now, challenge, operation_choice| {
-                // A single alternative is the whole schema. For an operation
-                // where only anonymous is usable, lending no credential is ordinary.
-                if operation_choice
-                    .and_then(|choice| choice.get("security"))
-                    .is_none()
-                    && challenge
-                        .schema()
-                        .value()
-                        .get("properties")
-                        .and_then(|p| p.get("security")?.get("const")?.elements())
-                        .is_some_and(|mut names| names.next().is_none())
-                {
-                    return None;
-                }
-                reelected(source, was, now, true).or_else(|| reelected(source, was, now, false))
-            }));
+            .with_choice_display(public_choice);
         registry.register(match base_url {
             true => provider.with_destination(BASE_URL, BASE_URL_AT),
             false => provider,

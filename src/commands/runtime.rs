@@ -409,6 +409,9 @@ from, commands that now do something else, programs and addresses it did
 not use, what happens to each sign-in, commands that come and go, and
 inputs and outputs that differ. It calls nothing.
 
+A command that is called in another way comes first, with each member of
+its binding that differs, before and now.
+
 At a terminal ob asks. Anywhere else it changes nothing, exits 3 and gives
 the digest of this one change, which --accept takes. It no longer fits if
 the document, the registration, a sign-in or a program changes in between, so
@@ -417,12 +420,13 @@ that the review would say something else.
 The name and the command paths stay. Of what is stored for a source, each
 key goes on where the new version sends it to the same server for the same
 sign-in. It is not used where it would newly be sent in an address, where
-people sign in for it at another place, or where ob cannot tell. The review
-says which, and you give that one again. A login you chose stays too, for
-the source or for one operation. For a source that is gone or has another
-kind all is deleted. A yes is no approval of a call: what a command asked
-before, it asks again. ob keeps no earlier version: ob show app:<name>
--F json prints the one you have.
+people sign in for it at another address, or where ob cannot tell. The
+review says which, and you give that one again. A login you chose stays
+too, for the source or for one operation. Where it is no longer offered, a
+call stops and asks, and no other login takes its place. For a source that
+is gone or has another kind all is deleted. A yes is no approval of a
+call: what a command asked before, it asks again. ob keeps no earlier
+version: ob show app:<name> -F json prints the one you have.
 
 Arguments:
   <name>    The registered interface's name, as ob runtime list shows it

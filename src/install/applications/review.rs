@@ -3,8 +3,8 @@
 //! its commands lead to and what each kind can tell of a source, and it words
 //! and saves the answer.
 use crate::{
-    kinds::{Destination, Held, Reach},
-    service::carry::{Credential, Fate, Passage, Side, Stored, same},
+    kinds::{Destination, Held, Reach, Then},
+    service::carry::{Credential, Fate, Passage, Scopes, Side, Stored, same},
 };
 use openbindings::{ConformantDocument, JsonRef, JsonValue, Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +18,9 @@ pub(crate) struct Version {
     pub unavailable: BTreeMap<String, String>,
     /// What the kind can tell of each source that a binding uses.
     pub reach: BTreeMap<String, Reach>,
+    /// The binding that a call of each operation uses. None is there where the
+    /// runtime has a choice of several, or has none that it can call.
+    pub used: BTreeMap<String, String>,
 }
 /// A name that a person calls, and the key of the operation it leads to. The
 /// runtime derives those of a group from the document, and a single one is the
@@ -37,6 +40,9 @@ pub(crate) struct Review {
     pub sign_ins: Vec<SignIn>,
     /// How what is stored for each source of the earlier version goes on.
     pub passages: BTreeMap<String, Passage>,
+    /// The sources that start with nothing, by their keys: those that are gone,
+    /// new or of another kind. What is left there from any version goes too.
+    pub empty: Vec<String>,
     /// The person's own commands for one operation, whose key is another now.
     pub followed: Vec<Followed>,
     /// The person's own commands for an operation that is gone.
@@ -50,6 +56,15 @@ pub(crate) struct Review {
     pub described: Vec<Named>,
     /// Other parts of the document that differ, by their member names.
     pub parts: Vec<String>,
+    /// What differs in its sources and bindings and is of no call.
+    pub aside: Vec<Aside>,
+}
+/// A source or a binding, or one member of it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Aside {
+    pub of: &'static str,
+    pub key: String,
+    pub member: Option<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Named {
@@ -68,14 +83,19 @@ pub(crate) struct Moved {
 pub(crate) struct Changed {
     pub is: Named,
     pub bindings: Vec<Binding>,
-    /// Its other bindings whose source is not what it was, by that source.
-    pub sources: BTreeMap<String, Vec<String>>,
+    /// The sources that are not what they were, each with the bindings that use
+    /// it and are not among those, by their keys before and now.
+    pub sources: BTreeMap<String, Vec<Keys>>,
 }
-/// A binding's own source and data, before and now. None where there is no
-/// such binding.
+/// The key of a binding before, and now.
+pub(crate) type Keys = (String, String);
+/// A binding, before and now. None where there is no such binding.
 #[derive(Debug)]
 pub(crate) struct Binding {
     pub key: String,
+    /// The key of the one that a call used before, where this is another that
+    /// a call uses now.
+    pub before: Option<String>,
     pub was: Option<JsonValue>,
     pub is: Option<JsonValue>,
 }
@@ -103,6 +123,30 @@ pub(crate) struct SignIn {
     pub chosen: Vec<Chosen>,
     /// Those of its credentials that go on and are now sent in another way.
     pub resent: Vec<Resent>,
+    /// Those that go on and whose calls need other scopes.
+    pub scopes: Vec<Scopes>,
+    /// What a person chose and the later version does not offer.
+    pub unoffered: Vec<Unoffered>,
+    /// Set where no call of the source uses the sign-in for that reason.
+    pub idle: bool,
+}
+/// One stored choice that calls of these operations do not have any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unoffered {
+    /// The choice, and what there is, in the kind's words.
+    pub said: String,
+    pub then: Then,
+    /// Whether they had it before, so that this is a change.
+    pub before: bool,
+    pub operations: Vec<String>,
+}
+/// An operation whose calls use a source now.
+pub(crate) struct Use {
+    /// Its key before, where a call of it used the source then.
+    pub was: Option<String>,
+    /// The one that a choice for it is stored with, if one is.
+    pub stored: Option<String>,
+    pub is: String,
 }
 /// What a person chose for one operation.
 #[derive(Debug, PartialEq, Eq)]
@@ -165,9 +209,21 @@ impl SignIn {
             open: false,
             chosen,
             resent: vec![],
+            scopes: vec![],
+            unoffered: vec![],
+            idle: false,
             credentials: vec![],
             stored: None,
         };
+        if passage.fate.goes_on() {
+            // Where it is not known what is stored, any of them can be.
+            let all = (is.credentials.iter()).flat_map(BTreeMap::keys);
+            let all: Vec<_> = match &stored {
+                Some(_) => going.iter().map(|one| &*one.name).collect(),
+                None => all.map(String::as_str).collect(),
+            };
+            sign_in.scopes = passage.scopes(all);
+        }
         if passage.fate != Fate::Same {
             let elsewhere = (stored.as_ref().and_then(|stored| stored.held.as_ref()))
                 .is_some_and(|held| held.server.is_some());
@@ -193,6 +249,13 @@ impl SignIn {
                 }
                 false => self.credentials.iter().any(|one| one.not.is_none()),
             }
+    }
+
+    /// Whether a call of this operation uses nothing of it, since it stops for
+    /// another choice or goes on without a login.
+    pub fn sends_none(&self, operation: &str) -> bool {
+        (self.unoffered.iter())
+            .any(|one| one.then != Then::Stays && one.operations.iter().any(|it| it == operation))
     }
 
     /// What a person chose for the calls of an operation: for itself first, and
@@ -261,6 +324,11 @@ fn asks(was: &Reach, is: &Reach, going: &[&Credential]) -> (BTreeSet<String>, bo
     (asks, open)
 }
 
+/// Whether two documents say the same, in whatever bytes.
+pub(crate) fn same_value(was: &ConformantDocument, is: &ConformantDocument) -> bool {
+    same(Some(was.value()), Some(is.value()))
+}
+
 /// The names of the members of either value that are not the same in both.
 pub(crate) fn differing(was: JsonRef<'_>, is: JsonRef<'_>) -> BTreeSet<String> {
     (was.members().into_iter().flatten())
@@ -281,7 +349,7 @@ impl Version {
                 .to_owned(),
         )
     }
-    fn bindings(&self, operation: &str) -> BTreeMap<String, openbindings::Binding> {
+    fn bindings(&self, operation: &str) -> Bindings {
         let bindings = (self.document.operation(operation)).map(|it| it.bindings());
         (bindings.into_iter().flatten())
             .map(|binding| (binding.key().to_owned(), binding))
@@ -290,6 +358,30 @@ impl Version {
     /// Whether a call of this operation uses this source.
     fn calls(&self, operation: &str, source: &str) -> bool {
         (self.bindings(operation).values()).any(|binding| binding.source_key() == source)
+    }
+    /// The operations whose calls use a source, each with its key in the
+    /// version before.
+    fn uses(&self, source: &str, passage: &Passage) -> Vec<Use> {
+        let before = |is: &str| {
+            let mut follows = passage.follows.iter();
+            let found = follows.find(|(_, now)| now.as_deref() == Some(is));
+            found.map(|(was, _)| was.clone())
+        };
+        (self.document.operations().iter())
+            .map(openbindings::Operation::key)
+            .filter(|operation| self.calls(operation, source))
+            .map(|operation| {
+                let was = before(operation);
+                Use {
+                    stored: match passage.fate {
+                        Fate::Again => Some(operation.to_owned()),
+                        _ => was.clone(),
+                    },
+                    was,
+                    is: operation.to_owned(),
+                }
+            })
+            .collect()
     }
     fn named(&self, operation: &str, signs_in: &SignsIn<'_>) -> Named {
         let commands: BTreeSet<_> = (self.groups.iter().chain(&self.single))
@@ -302,6 +394,7 @@ impl Version {
             .collect();
         let of_use: Vec<_> = (sources.iter())
             .filter_map(|source| signs_in.get(&**source))
+            .filter(|sign_in| !sign_in.sends_none(operation))
             .collect();
         let chosen: BTreeSet<_> = (of_use.iter())
             .flat_map(|sign_in| sign_in.chosen_for(operation))
@@ -313,6 +406,9 @@ impl Version {
         }
     }
 }
+
+/// The bindings of one operation, by their keys.
+type Bindings = BTreeMap<String, openbindings::Binding>;
 
 /// The sign-ins that go on and are of use, by their sources.
 type SignsIn<'a> = BTreeMap<&'a str, &'a SignIn>;
@@ -364,47 +460,54 @@ fn passage(
 }
 
 /// Compares two versions. `stored` says what is stored for a source of
-/// either, as far as the runtime can tell.
+/// either, as far as the runtime can tell, and `left` whether something can be
+/// that is for some earlier version of that source. `unoffered` says which
+/// choices stored for a source these uses of it do not have.
 pub(crate) fn review(
     old: &Version,
     new: &Version,
     stored: impl Fn(&Source) -> Option<Option<Stored>>,
+    left: impl Fn(&Source) -> bool,
+    unoffered: impl Fn(&Source, &[Use]) -> Vec<Unoffered>,
 ) -> Review {
-    let (mut passages, mut sign_ins) = (BTreeMap::new(), vec![]);
+    let (mut passages, mut sign_ins, mut empty) = (BTreeMap::new(), vec![], vec![]);
     let reach = |version: &Version, key: &str| version.reach.get(key).cloned().unwrap_or_default();
     for source in old.document.sources().into_iter().flatten() {
         let key = source.key();
         let sides = (&reach(old, key), &reach(new, key));
         let mut passage = passage(old, new, &source, sides);
-        let mut found = stored(&source);
+        let (mut found, mut holds) = (stored(&source), source.clone());
         if found == Some(None)
-            && passage.fate != Fate::Same
+            && !matches!(passage.fate, Fate::Same | Fate::OtherKind)
             && let Some(is) = new.document.source(key)
         {
             found = stored(&is);
-            passage.fate = match found {
-                Some(None) => passage.fate,
-                _ => Fate::Again,
-            };
+            if found != Some(None) {
+                (passage.fate, holds) = (Fate::Again, is);
+            }
+        }
+        let ends = matches!(passage.fate, Fate::OtherKind | Fate::NoSource);
+        if ends {
+            empty.push(key.to_owned());
+        }
+        if found == Some(None) && ends && left(&source) {
+            found = None;
         }
         if let Some(stored) = found.map_or(Some(None), |found| found.map(Some)) {
-            sign_ins.push(SignIn::new(key, sides, &passage, stored));
+            let mut sign_in = SignIn::new(key, sides, &passage, stored);
+            if passage.fate.goes_on() {
+                let uses = new.uses(key, &passage);
+                sign_in.unoffered = unoffered(&holds, &uses);
+                sign_in.idle = !uses.is_empty() && uses.iter().all(|it| sign_in.sends_none(&it.is));
+            }
+            sign_ins.push(sign_in);
         }
         passages.insert(key.to_owned(), passage);
     }
-    for source in new.document.sources().into_iter().flatten() {
-        let key = source.key();
-        if passages.contains_key(key) {
-            continue;
-        }
-        let Some(stored) = stored(&source).map_or(Some(None), |found| found.map(Some)) else {
-            continue;
-        };
-        let sides = (&Reach::default(), &reach(new, key));
-        let mut passage = passage(new, new, &source, sides);
-        passage.fate = Fate::Again;
-        sign_ins.push(SignIn::new(key, sides, &passage, stored));
-    }
+    let new_ones = (new.document.sources().into_iter().flatten())
+        .map(|source| source.key().to_owned())
+        .filter(|key| !passages.contains_key(key));
+    empty.extend(new_ones);
     let same_source = |key: &str| passages.get(key).is_some_and(|it| it.fate == Fate::Same);
     let signs_in: SignsIn<'_> = (sign_ins.iter())
         .filter(|sign_in| sign_in.is_of_use(&reach(new, &sign_in.source)))
@@ -418,6 +521,8 @@ pub(crate) fn review(
             .into_iter()
             .filter(|part| !matches!(&**part, "operations" | "sources" | "bindings"))
             .collect(),
+        aside: aside(old, new),
+        empty,
         ..Review::default()
     };
     for command in &old.single {
@@ -455,8 +560,12 @@ pub(crate) fn review(
         if !same(Some(was.value()), Some(operation.value())) {
             review.described.push(new.named(key, &signs_in));
         }
-        let (bindings, sources) =
-            rebound(&old.bindings(was.key()), &new.bindings(key), same_source);
+        let used = old.used.get(was.key()).zip(new.used.get(key));
+        let (bindings, sources) = rebound(
+            (&old.bindings(was.key()), &new.bindings(key)),
+            used,
+            same_source,
+        );
         if !bindings.is_empty() || !sources.is_empty() {
             review.changed.push(Changed {
                 is: new.named(key, &signs_in),
@@ -510,36 +619,95 @@ fn moved(old: &Version, new: &Version, signs_in: &SignsIn<'_>) -> Vec<Moved> {
         .collect()
 }
 
-/// The bindings of one operation that are new, gone or changed, and the
-/// changed sources of those that are not.
+/// The bindings of one operation that are new, gone or changed, and its changed
+/// sources. `used` is what a call used and uses: where that is another binding,
+/// the two are compared, whatever else has one of their keys.
 fn rebound(
-    before: &BTreeMap<String, openbindings::Binding>,
-    now: &BTreeMap<String, openbindings::Binding>,
+    (before, now): (&Bindings, &Bindings),
+    used: Option<(&String, &String)>,
     same_source: impl Fn(&str) -> bool,
-) -> (Vec<Binding>, BTreeMap<String, Vec<String>>) {
+) -> (Vec<Binding>, BTreeMap<String, Vec<Keys>>) {
     let (mut bindings, mut sources) = (vec![], BTreeMap::<_, Vec<_>>::new());
-    for key in before.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
-        let (was, is) = (before.get(key), now.get(key));
-        if let (Some(was), Some(is)) = (was, is) {
-            // The operation it is for may only have another key.
-            let of_no_call = |part: &String| matches!(&**part, "operation" | "description");
-            if (differing(was.value(), is.value()).iter()).all(of_no_call) {
-                let source = is.source_key();
-                if !same_source(&source) {
-                    let using = sources.entry(source.into_owned()).or_default();
-                    using.push(key.clone());
-                }
-                continue;
-            }
-        }
-        let value = |it: Option<&openbindings::Binding>| it.map(|it| it.value().to_owned());
+    let value = |it: Option<&openbindings::Binding>| it.map(|it| it.value().to_owned());
+    let changed = |of: Option<&openbindings::Binding>| {
+        let source = of?.source_key().into_owned();
+        (!same_source(&source)).then_some(source)
+    };
+    let other = used.filter(|(was, is)| was != is);
+    if let Some((was, is)) = other {
         bindings.push(Binding {
-            key: key.clone(),
-            was: value(was),
-            is: value(is),
+            key: is.clone(),
+            before: Some(was.clone()),
+            was: value(before.get(was)),
+            is: value(now.get(is)),
         });
+        sources.extend(changed(now.get(is)).map(|source| (source, vec![])));
+    }
+    let told = |key: &String| {
+        other.is_some_and(|(was, is)| key == is || key == was && !now.contains_key(key))
+    };
+    let keys: BTreeSet<_> = before.keys().chain(now.keys()).collect();
+    for key in keys.into_iter().filter(|key| !told(key)) {
+        let (was, is) = (before.get(key), now.get(key));
+        // The operation it is for may only have another key.
+        let of_no_call = |part: &String| matches!(&**part, "operation" | "description");
+        let as_before = was
+            .zip(is)
+            .is_some_and(|(was, is)| (differing(was.value(), is.value()).iter()).all(of_no_call));
+        if let Some(source) = changed(is.filter(|_| was.is_some())) {
+            let using = sources.entry(source).or_default();
+            using.extend(as_before.then(|| (key.clone(), key.clone())));
+        }
+        if !as_before {
+            bindings.push(Binding {
+                key: key.clone(),
+                before: None,
+                was: value(was),
+                is: value(is),
+            });
+        }
     }
     (bindings, sources)
+}
+
+/// What differs in the sources and bindings and is of no call: sources that no
+/// binding uses, and members that say something to a reader only.
+fn aside(old: &Version, new: &Version) -> Vec<Aside> {
+    let member = |of, key: &str, member: Option<String>| Aside {
+        of,
+        key: key.to_owned(),
+        member,
+    };
+    let keys = |version: &Version| -> BTreeSet<String> {
+        (version.document.sources().into_iter().flatten())
+            .map(|source| source.key().to_owned())
+            .collect()
+    };
+    let mut found = vec![];
+    for key in &keys(old) | &keys(new) {
+        let (was, is) = (old.document.source(&key), new.document.source(&key));
+        let used = [old, new].iter().any(|it| it.reach.contains_key(&key));
+        let members = match (&was, &is) {
+            (Some(was), Some(is)) => differing(was.value(), is.value()),
+            // One that is used is told with the bindings that use it.
+            _ if used => continue,
+            _ => ["data".to_owned()].into(),
+        };
+        let of_call = |name: &String| matches!(&**name, "kind" | "data");
+        if !used && members.iter().any(of_call) {
+            found.push(member("source", &key, None));
+            continue;
+        }
+        let others = members.into_iter().filter(|name| !of_call(name));
+        found.extend(others.map(|name| member("source", &key, Some(name))));
+    }
+    for is in new.document.bindings().into_iter().flatten() {
+        let was = old.document.binding(is.key());
+        if was.is_some_and(|was| differing(was.value(), is.value()).contains("description")) {
+            found.push(member("binding", is.key(), Some("description".into())));
+        }
+    }
+    found
 }
 
 /// Where calls can go, or a person signs in, that was not so before.
@@ -593,9 +761,12 @@ mod tests {
     fn set(origins: &[&str]) -> BTreeSet<String> {
         origins.iter().map(|it| (*it).to_owned()).collect()
     }
+    fn place(at: &str) -> Address {
+        let (exact, shown) = (at.to_owned(), at.to_owned());
+        Address { exact, shown }
+    }
     fn address(to: &str) -> Destination {
-        let (exact, shown) = (to.to_owned(), to.to_owned());
-        Destination::Address(Address { exact, shown })
+        Destination::Address(place(to))
     }
     fn reach(to: &[&str], credentials: &[(&str, bool)]) -> Reach {
         let named = |(name, in_address): &(&str, bool)| {
@@ -605,6 +776,7 @@ mod tests {
                 in_address: *in_address,
                 to: Some(set(to)),
                 signs_in_at: BTreeSet::new(),
+                scopes: BTreeSet::new(),
             };
             ((*name).to_owned(), sent)
         };
@@ -612,6 +784,7 @@ mod tests {
             to: Some(to.iter().map(|to| address(to)).collect()),
             bound: true,
             credentials: Some(credentials.iter().map(named).collect()),
+            partial: false,
         }
     }
     /// Credentials with these names, each given for `https://a.test`.
@@ -628,6 +801,14 @@ mod tests {
             }),
             ..Stored::default()
         }
+    }
+    /// With nothing left from a version before these.
+    fn review(
+        old: &Version,
+        new: &Version,
+        stored: impl Fn(&Source) -> Option<Option<Stored>>,
+    ) -> Review {
+        super::review(old, new, stored, |_| false, |_, _| vec![])
     }
     /// As ob derives it, for a group at `ob acme` and one command, `ob tasks`,
     /// for `listTasks`.
@@ -650,16 +831,27 @@ mod tests {
             name: "ob tasks".into(),
             operation: "listTasks".into(),
         }];
-        let sources = document.sources().into_iter().flatten();
+        let bindings = || document.bindings().into_iter().flatten();
+        let sources = bindings().map(|binding| binding.source_key().into_owned());
+        let sources = sources.collect::<BTreeSet<_>>().into_iter();
         let reach = sources.map(|source| {
             let reach = reach(&["https://a.test"], &[("key", false)]);
-            (source.key().to_owned(), reach)
+            (source, reach)
         });
+        // A call asks which one where there are two.
+        let used = document.operations().iter().filter_map(|operation| {
+            let [binding] = &operation.bindings()[..] else {
+                return None;
+            };
+            Some((operation.key().to_owned(), binding.key().to_owned()))
+        });
+        let used = used.collect();
         Version {
             groups,
             single,
             unavailable: BTreeMap::new(),
             reach: reach.collect(),
+            used,
             document,
         }
     }
@@ -791,24 +983,50 @@ mod tests {
             (&*list.is.operation, &list.sources),
             (
                 "listTasks",
-                &BTreeMap::from([("api".into(), vec!["list".into()])])
+                &BTreeMap::from([("api".into(), vec![("list".into(), "list".into())])])
             )
         );
         assert!(list.is.signs_in.is_some() && list.bindings.is_empty());
         assert_eq!((&*add.is.operation, &add.is.signs_in), ("addTask", &None));
         assert_eq!(add.bindings.len(), 1);
-        // One of two is gone, and one is new.
+        // A call uses one with another key, and that is compared with the one
+        // that it used, also where that key is still there.
+        let again = |stays: bool, kept: bool| {
+            of(|new| {
+                let bindings = new["bindings"].as_object_mut().unwrap();
+                let mut list = bindings["list"].clone();
+                match stays {
+                    true => bindings["list"]["operation"] = "addTask".into(),
+                    false => drop(bindings.remove("list")),
+                }
+                if !kept {
+                    list["data"] = json!({"delete": "/tasks"});
+                }
+                bindings.insert("again".into(), list);
+            })
+        };
+        for (stays, kept) in [(false, true), (false, false), (true, false)] {
+            let review = again(stays, kept);
+            let is = |changed: &&Changed| changed.is.operation == "listTasks";
+            let changed = review.changed.iter().find(is).unwrap();
+            let [binding] = &changed.bindings[..] else {
+                panic!("{:?}", review.changed);
+            };
+            assert_eq!(
+                (&*binding.key, binding.before.as_deref()),
+                ("again", Some("list"))
+            );
+            assert_eq!(data(&binding.was), r#"{"get":"/tasks"}"#);
+            assert_eq!(data(&binding.is) == r#"{"get":"/tasks"}"#, kept);
+        }
+        // One that a call can use as well is new, and the first is as it was.
         let review = of(|new| {
-            let bindings = new["bindings"].as_object_mut().unwrap();
-            let list = bindings.remove("list").unwrap();
-            bindings.insert("again".into(), list);
+            new["bindings"]["wipe"] = json!({"operation": "listTasks", "source": "api"});
         });
-        let [changed] = &review.changed[..] else {
+        let [added] = &review.changed[0].bindings[..] else {
             panic!("{:?}", review.changed);
         };
-        let ends = |binding: &Binding| (binding.was.is_some(), binding.is.is_some());
-        let ends: Vec<_> = changed.bindings.iter().map(ends).collect();
-        assert_eq!(ends, [(false, true), (true, false)]);
+        assert!(added.key == "wipe" && added.before.is_none() && added.was.is_none());
     }
 
     #[test]
@@ -887,7 +1105,7 @@ mod tests {
         sources.insert("api".into(), value);
         let mut new = version(&new);
         new.reach.insert("api".into(), reach);
-        let mut review = review(&version(&first()), &new, |_| Some(Some(stored.clone())));
+        let mut review = self::review(&version(&first()), &new, |_| Some(Some(stored.clone())));
         review.sign_ins.remove(0)
     }
     fn other() -> Value {
@@ -942,9 +1160,9 @@ mod tests {
         assert_eq!(review.sign_ins[0].fate, Fate::NoSource);
         assert!((review.changed.iter()).all(|changed| changed.is.signs_in.is_none()));
         // Nothing is said of a source for which nothing is stored.
-        let none = super::review(&version(&first()), &version(&first()), |_| Some(None));
+        let none = review(&version(&first()), &version(&first()), |_| Some(None));
         assert!(none.sign_ins.is_empty());
-        let untold = super::review(&version(&first()), &version(&first()), |_| None);
+        let untold = review(&version(&first()), &version(&first()), |_| None);
         assert!(untold.sign_ins[0].stored.is_none());
     }
 
@@ -958,7 +1176,7 @@ mod tests {
         };
         assert_eq!(not(sent(false)), None);
         assert_eq!(not(sent(true)), Some(Why::InAddress));
-        let place = |sent: &mut Sent| sent.signs_in_at = ["https://login.test".into()].into();
+        let place = |sent: &mut Sent| sent.signs_in_at = [place("https://login.test")].into();
         assert_eq!(not(now(place)), Some(Why::OtherSignIn));
         let form = |sent: &mut Sent| sent.form = "a token";
         assert_eq!(not(now(form)), Some(Why::OtherForm("a token")));
@@ -1052,7 +1270,7 @@ mod tests {
         new["bindings"]["list"]["operation"] = "tasks".into();
         new["sources"]["other"] = json!({"kind": "a.http", "data": {"v": 9}});
         new["bindings"]["add"]["source"] = "other".into();
-        let review = review(&version(&first()), &version(&new), |source| {
+        let review = self::review(&version(&first()), &version(&new), |source| {
             Some((source.key() == "api").then(|| stored.clone()))
         });
         let sign_in = &review.sign_ins[0];
@@ -1091,13 +1309,140 @@ mod tests {
         assert_eq!(found.sign_ins[0].resent[0].is, "other header");
         assert!((found.changed.iter()).all(|changed| changed.is.signs_in.is_some()));
         assert!(!found.passages["api"].touches(found.sign_ins[0].stored.as_ref()));
-        // The version before did not have the source at all.
-        let mut before = first();
-        before["sources"].as_object_mut().unwrap().remove("api");
-        before["bindings"] = json!({});
-        let found = review(&version(&before), &later, stored);
-        assert_eq!(found.sign_ins[0].fate, Fate::Again);
-        assert!(!found.passages.contains_key("api"));
+    }
+
+    /// A source that is gone, new or of another kind starts with nothing, and
+    /// what an earlier version left there is told and deleted.
+    #[test]
+    fn nothing_waits_for_a_source_to_come_back() {
+        let mut other = first();
+        other["sources"]["api"]["kind"] = "a.tool".into();
+        let mut without = first();
+        without["sources"] = json!({"api2": {"kind": "a.http"}});
+        without["bindings"] = json!({});
+        for (is, empty) in [(&other, &["api"][..]), (&without, &["api", "api2"])] {
+            // For what the source is now nothing is stored, or something is for
+            // what it becomes, and either way something can be left.
+            for there in [false, true] {
+                let stored = |source: &Source| {
+                    Some((there && source.kind() == "a.tool").then(|| given(&["key"])))
+                };
+                let (old, new) = (version(&first()), version(is));
+                let found = super::review(&old, &new, stored, |_| true, |_, _| vec![]);
+                assert_eq!(found.empty, empty);
+                let [left] = &found.sign_ins[..] else {
+                    panic!("{:?}", found.sign_ins);
+                };
+                assert!(!left.fate.goes_on() && left.stored.is_none());
+            }
+            let none = review(&version(&first()), &version(is), |_| Some(None));
+            assert!(none.sign_ins.is_empty() && none.empty == empty);
+        }
+        // It is the same one, and all stays.
+        assert!(of(|_| ()).empty.is_empty());
+    }
+
+    /// A call that stops for a choice uses no sign-in, nor does one that goes on
+    /// without a login, and where that is each of them, it is of no use.
+    #[test]
+    fn a_choice_that_is_not_offered_stops_its_calls() {
+        let mut new = first();
+        new["operations"]["wipe"] = json!({});
+        new["bindings"]["wipe"] = json!({"operation": "wipe", "source": "api"});
+        new["sources"]["api"]["data"]["v"] = 2.into();
+        let (old, new) = (version(&first()), version(&new));
+        let found = |then: Then, of: &[&str]| {
+            let unoffered = |source: &Source, uses: &[Use]| {
+                assert_eq!(source.key(), "api");
+                let uses = uses.iter().map(|it| (it.was.as_deref(), &*it.is));
+                let was = [
+                    (Some("addTask"), "addTask"),
+                    (Some("listTasks"), "listTasks"),
+                    (None, "wipe"),
+                ];
+                assert_eq!(uses.collect::<BTreeSet<_>>(), was.into());
+                vec![Unoffered {
+                    said: String::new(),
+                    then,
+                    before: true,
+                    operations: of.iter().map(|it| (*it).to_owned()).collect(),
+                }]
+            };
+            let stored = |_: &Source| Some(Some(given(&["key"])));
+            let found = super::review(&old, &new, stored, |_| false, unoffered);
+            let all = (found.changed.iter().map(|it| &it.is)).chain(&found.added);
+            let signs_in: BTreeSet<_> = all
+                .filter(|named| named.signs_in.is_some())
+                .map(|named| named.operation.clone())
+                .collect();
+            (
+                found.sign_ins[0].idle,
+                signs_in.into_iter().collect::<Vec<_>>(),
+            )
+        };
+        let all = ["addTask", "listTasks", "wipe"];
+        assert_eq!(found(Then::Stops, &all), (true, vec![]));
+        let rest = vec!["addTask".to_owned()];
+        assert_eq!(found(Then::Stops, &all[1..]), (false, rest));
+        assert_eq!(found(Then::NoLogin, &all), (true, vec![]));
+        assert!(!found(Then::Stays, &all).0 && found(Then::Stays, &all).1.len() == 3);
+    }
+
+    /// Other scopes keep no credential back, and are told.
+    #[test]
+    fn other_scopes_are_told() {
+        let with = |scopes: &[&str]| {
+            now(|sent| sent.scopes = scopes.iter().map(|it| (*it).to_owned()).collect())
+        };
+        let change = |stored: Option<Stored>, value: Value| {
+            let mut old = version(&first());
+            old.reach.insert("api".into(), with(&["read", "write"]));
+            let mut new = first();
+            new["sources"]["api"] = value;
+            let mut new = version(&new);
+            new.reach.insert("api".into(), with(&["admin", "read"]));
+            review(&old, &new, |_| Some(stored.clone()))
+                .sign_ins
+                .remove(0)
+        };
+        let scopes = Scopes {
+            credential: "key".into(),
+            more: vec!["admin".into()],
+            fewer: vec!["write".into()],
+        };
+        for value in [other(), first()["sources"]["api"].clone()] {
+            let found = change(Some(given(&["key"])), value.clone());
+            assert!(found.credentials[0].not.is_none());
+            assert_eq!(found.scopes, std::slice::from_ref(&scopes));
+            assert!(change(Some(given(&["more"])), value).scopes.is_empty());
+        }
+        let said = "calls with \"key\" of the source \"api\" need the scope \"admin\" now, and no longer the scope \"write\"";
+        assert_eq!(scopes.said("api"), said);
+    }
+
+    /// What no call uses is told apart from what one does.
+    #[test]
+    fn what_differs_beside_the_calls_is_told() {
+        let aside = |of, key: &str, member: Option<&str>| Aside {
+            of,
+            key: key.into(),
+            member: member.map(str::to_owned),
+        };
+        let found = of(|new| {
+            new["sources"]["api"]["x-note"] = 1.into();
+            new["sources"]["b"] = json!({"kind": "a.http"});
+            new["bindings"]["add"]["description"] = "Says more".into();
+        });
+        assert!(found.changed.is_empty() && found.parts.is_empty());
+        let expected = [
+            aside("source", "api", Some("x-note")),
+            aside("source", "b", None),
+            aside("binding", "add", Some("description")),
+        ];
+        assert_eq!(found.aside, expected);
+        // A changed source that is used is told where it is used.
+        let found = of(|new| new["sources"]["api"]["data"]["v"] = 2.into());
+        assert!(found.aside.is_empty() && !found.changed.is_empty());
     }
 
     /// Where the kind cannot tell all that is stored, none of it goes on.
@@ -1106,7 +1451,7 @@ mod tests {
         let mut new = first();
         new["sources"]["api"]["data"]["v"] = 2.into();
         let unknown = Stored::default();
-        let review = review(&version(&first()), &version(&new), |source| {
+        let review = self::review(&version(&first()), &version(&new), |source| {
             Some((source.key() == "api").then(|| unknown.clone()))
         });
         let sign_in = &review.sign_ins[0];
@@ -1132,13 +1477,13 @@ mod tests {
             let mut found = version(&first());
             let mut reach = sent(false);
             let key = reach.credentials.as_mut().unwrap().get_mut("key").unwrap();
-            key.signs_in_at.insert(place.into());
+            key.signs_in_at.insert(self::place(place));
             found.reach.insert("api".into(), reach);
             found
         };
         let (old, new) = (at("https://login.test/t"), at("https://other.test/t"));
         let found = review(&old, &new, |_| Some(None)).destinations;
-        let place = Destination::SignIn("https://other.test/t".into());
+        let place = Destination::SignIn(place("https://other.test/t"));
         assert_eq!(found[0].new, [place]);
         assert!(review(&old, &old, |_| Some(None)).destinations.is_empty());
     }

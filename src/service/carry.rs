@@ -116,6 +116,32 @@ impl Credential {
     }
 }
 
+/// The scopes that calls with a credential need now and did not, or no longer do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Scopes {
+    pub credential: String,
+    pub more: Vec<String>,
+    pub fewer: Vec<String>,
+}
+impl Scopes {
+    /// In words. Each scope is named, since any of them can be the one that
+    /// matters.
+    pub fn said(&self, source: &str) -> String {
+        let of = |names: &[String]| {
+            let shown: Vec<_> = names.iter().map(|name| text::excerpt(name)).collect();
+            let one = if names.len() == 1 { "scope" } else { "scopes" };
+            format!("the {one} {}", text::series(&shown, "and"))
+        };
+        let what = match (&self.more[..], &self.fewer[..]) {
+            (more, []) => format!("need {} now", of(more)),
+            ([], fewer) => format!("no longer need {}", of(fewer)),
+            (more, fewer) => format!("need {} now, and no longer {}", of(more), of(fewer)),
+        };
+        let (credential, source) = (text::excerpt(&self.credential), text::excerpt(source));
+        format!("calls with {credential} of the source {source} {what}")
+    }
+}
+
 /// What is stored for the new entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Keep {
@@ -255,7 +281,10 @@ impl Passage {
             return (was.is_none() && is.is_some_and(|is| is.in_address)).then_some(Why::InAddress);
         }
         let Some(is) = is else {
-            return Some(Why::Unasked);
+            return Some(match self.is.partial {
+                true => Why::Untold,
+                false => Why::Unasked,
+            });
         };
         if is.in_address && !was.as_ref().is_some_and(|was| was.in_address) {
             return Some(Why::InAddress);
@@ -283,6 +312,26 @@ impl Passage {
             // A kind that does not bind it can send it anywhere.
             _ => Some(Why::Untold),
         }
+    }
+
+    /// The credentials of these names whose calls need other scopes now. That
+    /// keeps none of them back: the service decides what a token is good for.
+    pub fn scopes<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<Scopes> {
+        let of = |reach: &Reach, name: &str| {
+            let sent = reach.credentials.as_ref()?.get(name)?;
+            Some(sent.scopes.clone())
+        };
+        let names: BTreeSet<_> = names.into_iter().collect();
+        (names.into_iter())
+            .filter_map(|name| {
+                let (was, is) = (of(&self.was, name)?, of(&self.is, name)?);
+                (was != is).then(|| Scopes {
+                    credential: name.to_owned(),
+                    more: is.difference(&was).cloned().collect(),
+                    fewer: was.difference(&is).cloned().collect(),
+                })
+            })
+            .collect()
     }
 
     /// What goes on to the new entry. None where that is nothing, and where the
