@@ -188,6 +188,8 @@ def exercise(binary, stack, scenario):
                     child.kill()
         assert all(s not in out + err for s in protected), "token in output"
         assert child.returncode == code, (args, err.decode())
+        if code < 0:
+            return "", ""  # Killed: the next one finds nothing that it left.
         for path in Path(".").rglob("*"):
             credential = path.resolve().parent == config / "contexts" and len(path.name) == 64
             if path.is_file() and not credential:
@@ -398,6 +400,19 @@ def exercise(binary, stack, scenario):
         state.saw("Bearer access-three")
         ob(*invoke, "--no-input")
         state.saw("Bearer access-two")
+
+        # A renewal that is killed as it writes leaves no token behind.
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted, state.expected = "access-two", state.first
+        state.response = (200, {"access_token": "access-two"})
+        for at in (1, 2):
+            (folder / "stop-at").write_text(str(at))
+            ob(*invoke, "--no-input", code=-signal.SIGABRT, record=folder)
+            (folder / "stop-at").unlink()
+            assert list((config / "contexts").glob(".ob-*"))
+            ob("context", "list")
+            state.events.clear()
 
         # What a person removes is neither used nor written again: before the
         # call sends anything, while its request is out, and while ob asks.

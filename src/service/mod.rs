@@ -442,22 +442,34 @@ pub(crate) fn ask(question: &str) -> std::result::Result<bool, Problem> {
     answer.map_err(|error| Problem::new(Status::Trouble, "", error.message))
 }
 
-/// Remove what is stored under a document, for its `sources` and for any
-/// other, and count them. `document` is the store's key for it. What an ob
-/// that was stopped left of any record goes too.
-pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<usize, Problem> {
-    let forget = || -> Result<usize> {
-        let store = store::Store::configured()?;
-        store.sweep()?;
-        let mut removed = 0;
-        let mut sources = sources.to_vec();
-        sources.extend(store.sources_of(document)?);
-        for source in &sources {
-            removed += usize::from(store.remove(document, source)?);
-        }
-        Ok(removed)
-    };
-    forget().map_err(told)
+/// Removes a registered interface by `save` and what is stored for it, for its
+/// `sources` and for any other: how many records that were, and why some are
+/// left. `document` is the store's key for it.
+pub(crate) fn forget(
+    document: &str,
+    sources: Vec<String>,
+    save: impl FnOnce() -> std::result::Result<(), Problem>,
+) -> std::result::Result<(usize, Option<Problem>), Problem> {
+    let store = store::Store::configured().map_err(told)?;
+    let mut sources: std::collections::BTreeSet<_> = sources.into_iter().collect();
+    sources.extend(store.sources_of(document).map_err(told)?);
+    let (count, left) = saving(save, |save| store.leave(document, &sources, save))?;
+    Ok((count, left.err().map(told)))
+}
+/// Does `change` with a `save` whose own problem is the answer where it fails.
+fn saving<T>(
+    save: impl FnOnce() -> std::result::Result<(), Problem>,
+    change: impl FnOnce(Box<dyn FnOnce() -> crate::error::Result<()> + '_>) -> Result<T>,
+) -> std::result::Result<T, Problem> {
+    let mut unsaved = None;
+    let changed = change(Box::new(|| {
+        save().map_err(|problem| {
+            let message = problem.message.clone();
+            unsaved = Some(problem);
+            crate::error::Error::Command(Status::Trouble, message)
+        })
+    }));
+    changed.map_err(|error| unsaved.unwrap_or_else(|| told(error)))
 }
 fn told(error: Error) -> Problem {
     let mut problem = Problem::new(Status::Trouble, "", error.message);
@@ -504,15 +516,7 @@ pub(crate) fn follow(
     };
     let changes = changes().map_err(told)?;
     let store = store::Store::configured().map_err(told)?;
-    let mut unsaved = None;
-    let passed = store.pass_on(version, &changes, || {
-        save().map_err(|problem| {
-            let message = problem.message.clone();
-            unsaved = Some(problem);
-            crate::error::Error::Command(Status::Trouble, message)
-        })
-    });
-    passed.map_err(|error| unsaved.unwrap_or_else(|| told(error)))
+    saving(save, |save| store.pass_on(version, &changes, save))
 }
 
 /// Read on a worker outside the Tokio blocking pool. Dropping a pending

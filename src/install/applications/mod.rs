@@ -292,15 +292,20 @@ pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
 }
 
-/// Whether `version`, a [mark], is the one registered under a context store key.
+/// Whether `version`, a fingerprint, is the one registered under a context store key.
 /// None where ob cannot tell.
 pub(crate) fn is_version(key: &str, version: &str) -> Option<bool> {
     let held = held(key).ok()?;
-    Some(held.is_some_and(|(_, facts)| mark(&facts.registration.digest) == version))
+    Some(match held {
+        Some((_, facts)) => facts.registration.digest == version,
+        None => version == REMOVED,
+    })
 }
-/// What tells one version of a document from another, of a fingerprint.
-pub(crate) fn mark(digest: &str) -> &str {
-    &digest[digest.len().saturating_sub(8)..]
+/// In place of the version of a registration that a person removed.
+pub(crate) const REMOVED: &str = "removed";
+/// The fingerprint of the version that is registered under such a key.
+pub(crate) fn version(key: &str) -> Option<String> {
+    Some(held(key).ok()??.1.registration.digest)
 }
 
 /// Whether a context store key is that of an application ob does not find, as

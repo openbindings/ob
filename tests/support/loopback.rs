@@ -1283,6 +1283,35 @@ impl Shop {
     fn got(&self) -> Vec<String> {
         std::mem::take(&mut *self.got.lock().unwrap())
     }
+    /// The files of the context store that hold a key or a choice, or could.
+    fn stored(&self) -> Vec<String> {
+        let store = self.desk.at("config/contexts");
+        let names = |dir: PathBuf| -> Vec<String> {
+            let files = fs::read_dir(dir).into_iter().flatten();
+            files
+                .map(|file| file.unwrap())
+                .filter(|file| file.file_type().unwrap().is_file())
+                .map(|file| file.file_name().into_string().unwrap())
+                .collect()
+        };
+        let mut names = [names(store.clone()), names(store.join("next"))].concat();
+        names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
+        names
+    }
+    /// Runs ob, killed before a write, and says how it ended.
+    fn killed(&self, at: usize, words: &[&str]) -> Left {
+        let desk = &self.desk;
+        desk.write("record/stop-at", &at.to_string());
+        let left = desk.left(desk.ob(By::Itself, words).spawn().unwrap());
+        fs::remove_file(desk.at("record/stop-at")).unwrap();
+        left
+    }
+    /// The digest that accepts the document of a file.
+    fn offered(&self, file: &str) -> String {
+        let offered = self.desk.beside(&["runtime", "update", "shop", file], 3);
+        let digest = offered.split_once("--accept ").unwrap().1;
+        digest.split_whitespace().next().unwrap().to_owned()
+    }
     fn orders(&self) -> (Option<i32>, Vec<String>) {
         let left = self
             .desk
@@ -1364,12 +1393,175 @@ fn an_open_call_goes_where_a_person_chose() {
         let gone = "no application is registered as app:shop";
         assert!(left.err.contains(gone), "{left:?}");
     }
+    // All of it, or the choice alone. A new choice in its place is used.
+    let all = ["context", "remove", "app:shop", "api"];
+    for login in [false, true] {
+        for remove in [&all[..], &[&all[..], &["--operation", "orders"]].concat()] {
+            let shop = Shop::new(login);
+            let left = shop
+                .desk
+                .held(&ORDERS, || drop(shop.desk.beside(remove, 0)));
+            assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
+            let says = "what was stored for source api was removed while this call began, so nothing was sent";
+            assert!(left.err.contains(says), "{left:?}");
+        }
+    }
+    let shop = Shop::new(false);
+    let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
+    let set = ["context", "set", "app:shop", "api", "--operation", "orders"];
+    let port = shop.desk.context(&port);
+    let set = [&set[..], &[&port]].concat();
+    let left = shop.desk.held(&ORDERS, || drop(shop.desk.beside(&set, 0)));
+    assert_eq!(
+        (left.code, shop.got()),
+        (Some(0), vec!["default /orders".to_owned()]),
+        "{left:?}"
+    );
+}
+
+/// What an ob that was killed left of a write goes with the next use of the
+/// store, whichever document that is for.
+#[test]
+fn nothing_that_a_killed_ob_left_stays() {
     let shop = Shop::new(true);
-    let remove = ["context", "remove", "app:shop", "api"];
-    let left = shop
+    let before = shop.stored();
+    let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+    let keys = shop
         .desk
-        .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
-    assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
+        .context(&json!({"credentials": {at: {"key": "k-2"}}}));
+    let left = shop.killed(1, &["context", "set", "app:shop", "api", &keys]);
+    assert_eq!(
+        (left.code, shop.stored().len()),
+        (None, before.len() + 1),
+        "{left:?}"
+    );
+    shop.desk.beside(&["context", "list"], 0);
+    assert_eq!(shop.stored(), before);
+
+    // An update that was killed as it wrote, and then the removal.
+    shop.version("newer.obi.json", true, described_otherwise);
+    let digest = shop.offered("newer.obi.json");
+    let update = [
+        "runtime",
+        "update",
+        "shop",
+        "newer.obi.json",
+        "--accept",
+        &digest,
+    ];
+    let left = shop.killed(1, &update);
+    assert_eq!(
+        (left.code, shop.stored().len()),
+        (None, before.len() + 1),
+        "{left:?}"
+    );
+    let remove = ["runtime", "remove", "shop"];
+    shop.desk.beside(&remove, 0);
+    assert_eq!(shop.stored(), [""; 0]);
+
+    // A removal itself, once the registration is gone. Repeated, it finishes.
+    let shop = Shop::new(true);
+    assert_eq!(shop.killed(3, &remove).code, None);
+    assert!(!shop.stored().is_empty());
+    let again = shop.desk.beside(&remove, 0);
+    let says =
+        "already absent: application shop. The context that a stopped removal had left is removed";
+    assert_eq!(again.trim_end(), says);
+    assert_eq!(shop.stored(), [""; 0]);
+    assert_eq!(
+        shop.desk.beside(&remove, 0).trim_end(),
+        "already absent: application shop"
+    );
+
+    // Of a file that was deleted by hand ob knows less. What it names works.
+    let shop = Shop::new(true);
+    fs::remove_file(shop.desk.at("config/applications/shop.obi")).unwrap();
+    let again = shop.desk.beside(&remove, 0);
+    assert!(
+        again.contains("context is stored for a registration that is gone"),
+        "{again}"
+    );
+    let named = again.split_once("hint: ob ").unwrap().1;
+    let named = named.split_once(" removes it").unwrap().0;
+    shop.desk.beside(&named.split(' ').collect::<Vec<_>>(), 0);
+    assert_eq!(shop.stored(), [""; 0]);
+}
+
+/// What an update wrote and ob cannot read concerns its own source alone. ob
+/// says so there and in a list, and deletes nothing by itself.
+#[test]
+fn an_unreadable_record_concerns_its_own_source_alone() {
+    let newer = r#"{"version":2,"document":"","source":"api"}"#;
+    for (text, removes) in [("{broken", true), (newer, false)] {
+        let shop = Shop::new(false);
+        let desk = &shop.desk;
+        desk.does(&["runtime", "register", "other", SHOP]);
+        let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
+        let port = desk.context(&port);
+        let set = |of: &str| {
+            let set = ["context", "set", of, "api", "--operation", "orders", &port];
+            desk.beside(&set, 0);
+        };
+        set("app:other");
+        shop.version("newer.obi.json", false, described_at_other_paths);
+        let digest = shop.offered("newer.obi.json");
+        let update = [
+            "runtime",
+            "update",
+            "shop",
+            "newer.obi.json",
+            "--accept",
+            &digest,
+        ];
+        // The document is saved, and what goes with it is not in place yet.
+        assert_eq!(shop.killed(3, &update).code, None);
+        let next = fs::read_dir(desk.at("config/contexts/next")).unwrap();
+        let next: Vec<_> = (next.map(|file| file.unwrap().path()))
+            .filter(|path| path.file_name().unwrap().len() == 64)
+            .collect();
+        let [record] = &next[..] else {
+            panic!("{next:?}")
+        };
+        fs::write(record, text).unwrap();
+
+        let left = desk.left(desk.ob(By::Itself, &ORDERS).spawn().unwrap());
+        assert!(left.code != Some(0) && shop.got().is_empty(), "{left:?}");
+        assert!(
+            left.err
+                .contains("cannot read the context stored for app:shop api"),
+            "{left:?}"
+        );
+        // Everything else goes on, and one that began before an update too.
+        let others = ["invoke", "app:other", "orders", "--no-input", "--"];
+        let chosen = |left: Left| {
+            assert_eq!(
+                (left.code, shop.got()),
+                (Some(0), vec!["chosen /orders".to_owned()]),
+                "{left:?}"
+            );
+        };
+        chosen(desk.left(desk.ob(By::Itself, &others).spawn().unwrap()));
+        chosen(desk.held(&others, || desk.updates("other", "newer.obi.json")));
+        set(SHOP);
+        let list = desk.beside(&["context", "list"], 0);
+        assert_eq!(list.matches("cannot read").count(), 1, "{list}");
+        assert!(record.exists());
+        if removes {
+            assert!(
+                left.err
+                    .contains("ob context remove app:shop api removes it"),
+                "{left:?}"
+            );
+            desk.beside(&["context", "remove", "app:shop", "api"], 0);
+            assert_eq!(
+                shop.orders(),
+                (Some(0), vec!["default /v2/orders".to_owned()])
+            );
+            assert!(!record.exists());
+        } else {
+            assert!(left.err.contains("use the ob that wrote it"), "{left:?}");
+        }
+    }
 }
 
 /// An update between the two things that a call reads as it begins, and the call
@@ -1432,9 +1624,7 @@ fn a_change_that_is_killed_has_happened_or_has_not() {
             let desk = &shop.desk;
             let digest = changes.map(|changes| {
                 shop.version("newer.obi.json", false, changes);
-                let offered = desk.beside(&["runtime", "update", "shop", "newer.obi.json"], 3);
-                let digest = offered.split_once("--accept ").unwrap().1;
-                digest.split_whitespace().next().unwrap().to_owned()
+                shop.offered("newer.obi.json")
             });
             let words = match &digest {
                 Some(digest) => vec![
@@ -1447,11 +1637,17 @@ fn a_change_that_is_killed_has_happened_or_has_not() {
                 ],
                 None => vec!["runtime", "remove", "shop"],
             };
-            desk.write("record/stop-at", &at.to_string());
-            let left = desk.left(desk.ob(By::Itself, &words).spawn().unwrap());
-            fs::remove_file(desk.at("record/stop-at")).unwrap();
+            let left = shop.killed(at, &words);
             let now = shop.orders();
             assert_eq!(shop.orders(), now);
+            // The next use of the store finishes it.
+            desk.beside(&["context", "list"], 0);
+            let stored = shop.stored();
+            assert!(stored.iter().all(|file| file.len() == 64), "{stored:?}");
+            assert!(!desk.at("config/contexts/next").exists());
+            if changes.is_none() && now == new {
+                assert_eq!(stored, [""; 0], "killed before write {at}");
+            }
             if left.code == Some(0) {
                 assert_eq!(now, new);
                 break;
@@ -1468,10 +1664,7 @@ fn a_change_that_is_killed_has_happened_or_has_not() {
                 assert_eq!(shop.orders(), sent("default /orders"));
             }
         }
-        assert!(
-            before > 0 && (after > 0 || changes.is_none()),
-            "{before} {after}"
-        );
+        assert!(before > 0 && after > 0, "{before} {after}");
     }
 }
 

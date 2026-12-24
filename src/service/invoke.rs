@@ -525,7 +525,7 @@ async fn call(
             call.lookup_key = context.key_for_lookup(&call.binding).await?;
         }
         let stored = if let Some(key) = &call.lookup_key {
-            match context.lookup(key).await {
+            match context.lookup(key, &call.operation).await {
                 Ok(_) => context
                     .stored
                     .remove(&key.source)
@@ -1069,8 +1069,8 @@ struct Deadline {
     runs: Cell<bool>,
     /// The program file of this ob, if it is the tool of the binding's source.
     itself: RefCell<Option<std::path::PathBuf>>,
-    /// The key of what the call uses of the store.
-    uses: RefCell<Option<store::Key>>,
+    /// What the call uses of the store.
+    uses: RefCell<Option<Uses>>,
     /// What [`delivered`] was told of the attempt's run, once there is one.
     delivery: RefCell<Option<std::result::Result<bool, String>>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
@@ -1084,17 +1084,15 @@ struct Deadline {
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
+/// The key, the operation that is called, and what was found.
+type Uses = (store::Key, String, store::Found);
 impl Deadline {
     /// After a question: a person who removed what the call uses of the store
     /// while it waited means that nothing uses it any more.
     fn still_stored(&self, so: &str) -> Result<()> {
         match &*self.uses.borrow() {
-            Some(key) if store::removed(key) => {
-                let source = text::visible(&key.source);
-                let message = format!(
-                    "what was stored for source {source} was removed while ob asked, so {so}"
-                );
-                Err(Error::new(3, "ERR_REFUSED", message).hint("run the command again"))
+            Some((key, operation, found)) if store::removed(key, operation, found) => {
+                Err(store::was_removed(&key.source, "ob asked", so))
             }
             _ => Ok(()),
         }
@@ -1383,13 +1381,26 @@ impl<'a> StartingContext<'a> {
         Ok(None)
     }
 
-    async fn lookup(&mut self, key: &store::Key) -> SelectionResult<&store::Lookup> {
+    async fn lookup(
+        &mut self,
+        key: &store::Key,
+        operation: &str,
+    ) -> SelectionResult<&store::Lookup> {
         Ok(match self.stored.entry(key.source.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                match store::Store::lookup_for_call(key.clone(), &self.deadline.waiting_for_lock)
-                    .await?
+            Entry::Occupied(entry) => {
+                // The call can have waited for its input since.
+                if let store::Lookup::Found(found) = entry.get()
+                    && store::removed(key, operation, found)
                 {
+                    let (since, so) = ("this call began", "nothing was sent");
+                    return Err(store::was_removed(&key.source, since, so).into());
+                }
+                entry.into_mut()
+            }
+            Entry::Vacant(entry) => {
+                let waiting = &self.deadline.waiting_for_lock;
+                let operation = operation.to_owned();
+                match store::Store::lookup_for_call(key.clone(), operation, waiting).await? {
                     store::CallLookup::Current(lookup) => entry.insert(lookup),
                     store::CallLookup::Replaced(new) => {
                         return Err(SelectionError::Replaced(Box::new(new)));
@@ -1430,7 +1441,7 @@ impl<'a> StartingContext<'a> {
                     }
                     Some(self.supplied(arg).await?.clone())
                 } else if let Some(key) = self.key_for_lookup(binding).await? {
-                    match self.lookup(&key).await? {
+                    match self.lookup(&key, &binding.operation_key()).await? {
                         store::Lookup::Found(found) => {
                             Some(found.for_operation(&binding.operation_key())?)
                         }
@@ -2958,8 +2969,10 @@ impl Call<'_> {
     /// source's. A choice stored for another operation is that one's alone.
     fn using(&self, found: store::Found) -> Result<Context> {
         let context = found.for_operation(&self.operation)?;
+        let uses =
+            (self.lookup_key.clone()).map(|key| (key, self.operation.clone(), found.clone()));
+        self.deadline.uses.replace(uses);
         self.renewal_places.replace(found.renewal_places);
-        self.deadline.uses.replace(self.lookup_key.clone());
         let _ = self.stored.set(found.context);
         let _ = self.choices.set(found.choices);
         Ok(context)
