@@ -496,6 +496,35 @@ fn a_record_that_was_changed_uses_no_sign_in() {
     }
 }
 
+/// The words of a path lead to the registration with its ID, and that reads
+/// like a finished key where the name is `id`.
+#[test]
+fn a_command_of_one_named_id_uses_its_sign_in() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let register = ["runtime", "register", "id", "tasks.obi", "--at", "notes"];
+    work.run(&register, 0);
+    let calls = [
+        &["invoke", "app:id", "secret", "--preflight", "--no-input"][..],
+        &["--preflight", "--no-input", "notes", "secret"],
+    ];
+    for call in calls {
+        work.run(call, 3);
+    }
+    work.run(&["context", "set", "app:id", "api", "@key.json"], 0);
+    for call in calls {
+        work.run(call, 0);
+    }
+    let removed = work.run(&["runtime", "remove", "id"], 0);
+    assert_eq!(
+        removed.err,
+        "removed application id and the context stored for it\n"
+    );
+    assert!(work.stored().is_empty());
+}
+
 /// With its document damaged an application can still give up a path and be
 /// removed with what is stored for it, since neither needs the document.
 #[test]
@@ -1594,17 +1623,14 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     work.run(&more, 0);
     let others = || {
         let mut files = kept(&work);
-        files.retain(|(path, _)| !path.ends_with("documents.obi"));
+        files.retain(|(path, _)| path.file_stem().unwrap() != "documents");
         files
     };
     let before = others();
     // The document alone is damaged.
     let record = fs::read_to_string(work.record("documents")).unwrap();
-    fs::write(
-        work.record("documents"),
-        record.replacen("openbindings", "damaged", 1),
-    )
-    .unwrap();
+    let damaged = record.replacen("openbindings", "damaged", 1);
+    fs::write(work.record("documents"), &damaged).unwrap();
     let read = work.run(&["validate", "app:documents"], 2);
     assert!(
         read.err
@@ -1614,6 +1640,10 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     let restored = work.run(&RESTORE, 0);
     let version = "this ob comes with another document than the saved one: version 1 and not 4";
     assert!(restored.err.contains(version), "{restored:?}");
+    let aside = work.path("config/applications/documents.damaged-1");
+    let copy = format!("warning: kept the damaged file as {}\n", aside.display());
+    assert!(restored.err.contains(&copy), "{restored:?}");
+    assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
     assert_eq!(id(&work, "documents"), was);
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
@@ -1636,6 +1666,39 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     assert_eq!(id(&work, "documents"), was);
 }
 
+/// A file ob cannot open may be whole, and a person's own. ob leaves it, and
+/// advises nothing that would lose it.
+#[cfg(unix)]
+#[test]
+fn a_record_ob_cannot_open_is_not_replaced_or_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new();
+    foreign(&work);
+    let before = kept(&work);
+    let mode = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(work.record("documents"), mode).unwrap();
+    };
+    mode(0o000);
+    let cause = format!("cannot read {}: ", work.record("documents").display());
+    for (args, code) in [
+        (&RESTORE[..], 2),
+        (&["runtime", "restore", "documents", "--yes"], 2),
+        (&["runtime", "remove", "documents"], 2),
+        (&["show", "app:documents"], 2),
+        (&["docs", "validate"], 2),
+        (&["runtime", "list"], 0),
+    ] {
+        let run = work.run(args, code);
+        assert!(run.err.contains(&cause), "{args:?}: {run:?}");
+        for advice in ["ob runtime restore", "ob runtime remove"] {
+            assert!(!run.err.contains(advice), "{args:?}: {run:?}");
+        }
+    }
+    mode(0o600);
+    assert_eq!(kept(&work), before);
+}
+
 #[test]
 fn a_restore_without_the_id_takes_no_sign_in() {
     let work = Work::new();
@@ -1646,7 +1709,7 @@ fn a_restore_without_the_id_takes_no_sign_in() {
     let aside = work.path("config/applications/documents.damaged-1");
     assert!(
         restored.err.contains(&format!(
-            "warning: kept the file ob could not read as {}",
+            "warning: kept the damaged file as {}. Other commands",
             aside.display()
         )),
         "{restored:?}"

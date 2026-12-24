@@ -62,7 +62,7 @@ pub(in crate::install) fn register(
             random_id()?,
             name.to_owned(),
             &document,
-            origin(given, &loaded),
+            origin(given, &loaded)?,
             utc(SystemTime::now()),
         ),
         exposures,
@@ -359,12 +359,14 @@ fn restored(
     let digest = fingerprint(&document.as_bytes());
     let store = Store::write()?;
     let mut warnings = Vec::new();
-    let mut damaged = false;
     let (whole, saved) = match store.document(name) {
         Ok((facts, text)) => (Some(text), Ok(facts)),
-        Err(Unreadable::Missing) => (None, Err(Unreadable::Missing)),
-        Err(_) => (None, store.facts(name)),
+        // The document alone may be damaged.
+        Err(Unreadable::Invalid) => (None, store.facts(name)),
+        Err(unread) => (None, Err(unread)),
     };
+    let damaged = whole.is_none() && !matches!(saved, Err(Unreadable::Missing));
+    let lost = saved.is_err();
     // The ID is what finds a stored sign-in, so it stays where ob can read it.
     let (id, kept) = match saved {
         Ok(facts) if facts.registration.origin != bundled.origin() => {
@@ -401,8 +403,7 @@ fn restored(
             (facts.registration.id, facts.exposures)
         }
         Err(Unreadable::Missing) => (random_id()?, vec![]),
-        Err(Unreadable::Invalid | Unreadable::Io(_)) => {
-            damaged = true;
+        Err(Unreadable::Invalid) => {
             let id = match store.identity(name) {
                 Ok(Some((id, Some(origin)))) if origin == bundled.origin() => {
                     store.twin(name, &id)?.is_none().then_some(id)
@@ -419,6 +420,7 @@ fn restored(
                     )
                     .hint(format!("ob runtime remove {name} removes it")));
                 }
+                Err(unread @ Unreadable::Io(_)) => return Err(unreadable(&store, name, unread)),
                 _ => None,
             };
             (id.map_or_else(random_id, Ok)?, vec![])
@@ -446,15 +448,15 @@ fn restored(
     warnings.extend(accepted);
     if damaged {
         let aside = store.set_aside(name)?;
-        warnings.push(
-            Warning::new(format!(
-                "kept the file ob could not read as {}. Other commands it gave the application are not restored",
-                folder::shown(&aside)
-            ))
-            .hints(vec![
+        let mut said = format!("kept the damaged file as {}", folder::shown(&aside));
+        let mut hints = vec![];
+        if lost {
+            said.push_str(". Other commands it gave the application are not restored");
+            hints.push(
                 "ob context list shows what is stored, also for a registration that is gone".into(),
-            ]),
-        );
+            );
+        }
+        warnings.push(Warning::new(said).hints(hints));
     }
     exposures.extend(kept);
     let facts = Facts {
@@ -656,9 +658,11 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = match store.id(name) {
         Ok(id) => id,
         Err(Unreadable::Missing) => return nothing(),
-        // Closing the file is all it needs, and then ob can tell what is
+        // The file may be whole. Once it can be opened, ob can tell what is
         // stored for the application.
-        Err(unread @ Unreadable::Exposed(_)) => return Err(unreadable(&store, name, unread)),
+        Err(unread @ (Unreadable::Exposed(_) | Unreadable::Io(_))) => {
+            return Err(unreadable(&store, name, unread));
+        }
         Err(_) => None,
     };
     let twin = match &id {
@@ -668,7 +672,11 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     let key = id.filter(|_| twin.is_none()).map(|id| super::key_of(&id));
     // A record in the context store that ob cannot read may not say its
     // source, and the document does.
-    let sources = (store.document(name)).map_or(vec![], |(_, document)| source_keys(&document));
+    let sources = match store.document(name) {
+        Ok((_, document)) => source_keys(&document),
+        Err(unread @ Unreadable::Io(_)) => return Err(unreadable(&store, name, unread)),
+        Err(_) => vec![],
+    };
     let forget = || match &key {
         Some(key) => crate::service::forget(key, &sources),
         None => Ok(0),
@@ -758,7 +766,6 @@ fn shown(registration: &Registration) -> String {
             format!("{from}, as {}", text::visible(name))
         }
         Origin::Piped => "a pipe".into(),
-        Origin::Supplied => "a call to app:runtime".into(),
     }
 }
 fn report(facts: &Facts) -> Json {
@@ -794,7 +801,6 @@ fn report(facts: &Facts) -> Json {
             ("current", Json::Bool(bundled::current(registration))),
         ],
         Origin::Piped => vec![("type", Json::string("piped"))],
-        Origin::Supplied => vec![("type", Json::string("supplied"))],
     };
     Json::Object(vec![
         ("name", Json::string(&registration.name)),

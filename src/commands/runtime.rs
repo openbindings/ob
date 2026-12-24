@@ -224,7 +224,7 @@ Examples:
 
 Exit status:
   0    removed, or already absent
-  2    bad arguments, or something could not be removed
+  2    bad arguments, or something could not be read or removed
   See 'ob help exit-codes'."####;
 
 fn cmd_expose() -> Command {
@@ -344,7 +344,7 @@ any other: that it comes with ob gives it no permission. ob comes with
 one, as an example: documents, below ob docs.
 
 What is stored for the application stays, and so do other commands you
-gave it. Where ob cannot read its record at all, it keeps the damaged file
+gave it. Where its record or its document is damaged, ob keeps that file
 beside the new one. If the saved document is whole and this ob comes with
 another version, ob says what differs and replaces it only after a yes.
 
@@ -372,8 +372,8 @@ Examples:
 
 Exit status:
   0    restored
-  2    bad arguments, no such application comes with ob, or ob cannot use
-       its directory of applications
+  2    bad arguments, no such application comes with ob, or ob cannot open
+       or read a file it needs, and then nothing is changed
   3    refused, nothing changed: its name or a command it starts with
        belongs to another application, or the saved document is whole and
        another version (ERR_APPLICATION)

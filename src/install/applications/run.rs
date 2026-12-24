@@ -5,7 +5,7 @@
 //! statuses is that command's. Help and refusals are given here, and need no
 //! more than the document.
 use super::{
-    Registration, Store, argument, bundled,
+    Registration, Store, Unreadable, argument, bundled,
     commands::leads,
     exactly,
     exposure::{Address, Exposure as Exposed},
@@ -35,7 +35,18 @@ pub(crate) fn words(root: &Command, args: Vec<OsString>) -> Words {
     among(root, args, applications)
 }
 /// What ob can read of the applications, and why it cannot read another.
-type Applications = (Vec<Facts>, Option<String>);
+type Applications = (Vec<Facts>, Option<Unread>);
+struct Unread {
+    why: String,
+    /// The names whose records gave a read error, and so may be whole.
+    unopened: Vec<String>,
+}
+impl Unread {
+    fn of(why: String) -> Self {
+        let unopened = vec![];
+        Self { why, unopened }
+    }
+}
 fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications) -> Words {
     let given: Vec<String> = (args.iter().skip(1))
         .map(|word| word.to_string_lossy().into_owned())
@@ -43,7 +54,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     let short = given == ["-h"];
     if short || given.is_empty() || given == ["--help"] || given == ["help"] {
         let (all, unread) = applications();
-        return match root_page(root, short, &all, unread) {
+        return match root_page(root, short, &all, unread.map(|unread| unread.why)) {
             Some(page) => Words::Page(page),
             None => Words::Ob(args),
         };
@@ -79,13 +90,15 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
             // Its record may be gone, or may never have been there.
             if !known(first)
                 && let Some((bundled, path)) = bundled::leading(named)
+                && !(unread.iter().flat_map(|unread| &unread.unopened))
+                    .any(|name| name == bundled.name)
             {
                 let mut message = format!(
                     "ob has no {path} command. {} comes with ob and starts with one",
                     argument(bundled.name)
                 );
-                if let Some(unread) = unread {
-                    message.push_str(&format!(". Of those registered, {unread}"));
+                if let Some(Unread { why, .. }) = unread {
+                    message.push_str(&format!(". Of those registered, {why}"));
                 }
                 let hint = format!("ob runtime restore {} brings it back", bundled.name);
                 let usage = refused(message, hint);
@@ -93,11 +106,13 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
             }
             return match unread {
                 // A command ob gained since may be an application's here.
-                Some(unread) if !paths::kept(first) && !crate::REMOVED.iter().any(advised) => {
+                Some(Unread { why, .. })
+                    if !paths::kept(first) && !crate::REMOVED.iter().any(advised) =>
+                {
                     let message = if known(first) {
-                        format!("ob {first} may be the command of an application: {unread}")
+                        format!("ob {first} may be the command of an application: {why}")
                     } else {
-                        format!("ob has no {first} command that it can read: {unread}")
+                        format!("ob has no {first} command that it can read: {why}")
                     };
                     let hint = "ob runtime list shows each application and what is wrong".into();
                     let usage = refused(message, hint);
@@ -177,16 +192,23 @@ fn applications() -> Applications {
     let store = match Store::read() {
         Ok(Some(store)) => store,
         Ok(None) => return (vec![], None),
-        Err(problem) => return (vec![], Some(problem.message)),
+        Err(problem) => return (vec![], Some(Unread::of(problem.message))),
     };
     let (mut all, mut unread) = (vec![], None);
     match store.all(|_| ()) {
-        Err(problem) => unread = Some(problem.message),
+        Err(problem) => unread = Some(Unread::of(problem.message)),
         Ok(found) => {
             for (name, facts) in found {
                 match facts {
                     Ok(facts) => all.push(facts),
-                    Err(why) => unread = Some(why.reason(&store.path(&name))),
+                    Err(why) => {
+                        let reason = why.reason(&store.path(&name));
+                        let unread = unread.get_or_insert_with(|| Unread::of(String::new()));
+                        unread.why = reason;
+                        if matches!(why, Unreadable::Io(_)) {
+                            unread.unopened.push(name);
+                        }
+                    }
                 }
             }
         }
@@ -663,7 +685,7 @@ mod tests {
     /// thing, and the list of commands says that it is not whole.
     #[test]
     fn a_command_ob_gains_is_not_taken_for_one_it_cannot_read() {
-        let unread = || (vec![], Some("mine.obi is damaged".to_owned()));
+        let unread = || (vec![], Some(Unread::of("mine.obi is damaged".to_owned())));
         let later = commands::root()
             .subcommand(Command::new("trace"))
             .subcommand(Command::new("login"));

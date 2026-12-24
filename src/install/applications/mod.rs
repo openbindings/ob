@@ -83,7 +83,9 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
 
 /// The context store's key for an `app:` argument.
 pub(crate) fn key(argument: &str) -> Result<String> {
-    if (argument.strip_prefix(PREFIX)).is_some_and(|rest| rest.starts_with(ID)) {
+    // Of an application named `id`, what [exactly] gives starts like a key.
+    let its_key = |rest: &str| rest.starts_with(ID) && exact(argument).is_none();
+    if argument.strip_prefix(PREFIX).is_some_and(its_key) {
         return Ok(argument.to_owned());
     }
     let (store, name) = found(argument)?;
@@ -214,7 +216,9 @@ fn repairs(name: &str, unread: Unreadable) -> Vec<String> {
     match unread {
         Unreadable::Exposed(problem) => problem.hints,
         Unreadable::Newer => vec![crate::storage::NEWER_HINT.to_owned()],
-        _ => {
+        // The record may be whole, and either would lose it.
+        Unreadable::Io(_) => vec![],
+        Unreadable::Missing | Unreadable::Invalid => {
             let restore = bundled::named(name).map(|_| {
                 format!("ob runtime restore {name} brings back the one that comes with ob")
             });
@@ -238,27 +242,28 @@ pub(crate) fn served(asked: &str, last: Option<&str>) -> Origin {
 
 /// Where the document a command read came from. A saved one keeps the origin
 /// it was registered with, so it is still a fetched one if it was then.
-pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Origin {
+pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Result<Origin> {
     if let Some(origin) = &loaded.origin {
-        return origin.clone();
+        return Ok(origin.clone());
     }
     if obi::is_url(argument) {
-        return served(argument, None);
+        return Ok(served(argument, None));
     }
-    // Every read of an application gives its origin. If one did not, no person
-    // would have vouched for the document.
+    // Every read of an application gives its origin. If one did not, nobody
+    // could say who vouches for the document.
     if is_application(argument) {
-        return Origin::Supplied;
+        let argument = called(argument);
+        return Err(trouble(format!("cannot tell where {argument} came from")));
     }
     // A pipe or a device, such as the /dev/fd path a shell gives a command's
     // output, says nothing of where its bytes came from.
     if argument == "-" || std::fs::metadata(argument).is_ok_and(|meta| !meta.is_file()) {
-        return Origin::Piped;
+        return Ok(Origin::Piped);
     }
     let path = std::path::absolute(argument).unwrap_or_else(|_| argument.into());
-    Origin::File {
+    Ok(Origin::File {
         location: path.to_string_lossy().into_owned(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -278,7 +283,8 @@ mod tests {
                 .loaded(argument)
                 .unwrap_or_else(|_| panic!("{argument}"));
             assert!(loaded.origin.is_none());
-            assert_eq!(origin(argument, &loaded).asks_first(), asks, "{argument}");
+            let asked = origin(argument, &loaded).map_or(true, |origin| origin.asks_first());
+            assert_eq!(asked, asks, "{argument}");
         }
     }
 }
