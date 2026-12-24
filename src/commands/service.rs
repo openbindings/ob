@@ -259,13 +259,12 @@ credentials alone, or returns the challenge. A choice that an operation does
 not offer is replaced by no other: ob asks, or returns the challenge. The
 same goes for a choice in --context, which ob uses whole.
 
-The last challenge's schema names the members to supply. ob invoke
---preflight prints it, ob source add and ob source pull print it
-when they stop for want of context, and ob invoke, when it stops, gives
-the --preflight command if that gives the same challenge, and names what
-the stored object lacks. ob does not check the object against that schema
-here: the kind consumes it on the next attempt and challenges again if
-something is missing.
+The last challenge's schema names the members to supply. ob invoke --preflight
+prints it, ob source add and ob source pull print it when they stop for want of
+context, and ob invoke, when it stops, gives the --preflight command if that
+gives the same challenge, and names what the stored object lacks. ob does not
+check the object against that schema here: the kind consumes it on the next
+attempt and challenges again if something is missing.
 
 With --operation, the object holds the choices for one operation of
 <source>, named by its key or an alias: the members its kind elects per

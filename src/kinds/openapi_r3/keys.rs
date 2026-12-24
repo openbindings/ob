@@ -46,7 +46,8 @@ pub(crate) fn awaited(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<V
 }
 
 /// Whether the value that a refusal asks for at `target`, as the adapter points to
-/// it, is one of those parameters.
+/// it, is one of those parameters. No, where it points to the whole input or to an
+/// expression that makes it: which parameter lacks its value is not known then.
 pub(crate) fn is_awaited(operation: &Operation, data: Option<JsonRef<'_>>, target: &str) -> bool {
     let map = data.and_then(|data| data.get("input"));
     let token = super::explanation::pointer_key;
