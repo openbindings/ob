@@ -9,18 +9,19 @@ use super::{
     names,
     paths::Path,
     store::Facts,
+    trouble,
 };
 use crate::{
     exit::Status,
     install::{Answer, Result, arg, uncoded},
     json::{self, Json},
-    obi::{self, Problem, Versioned},
+    obi::{self, Loaded, Problem, Versioned},
     output::Warning,
     text,
 };
 use clap::ArgMatches;
-use openbindings::{Conformance, ConformantDocument, JsonValue};
-use std::{cell::OnceCell, io};
+use openbindings::{Conformance, ConformantDocument, ExternalSchemas, JsonValue, ValueOutcome};
+use std::io;
 
 type Answered = std::result::Result<Json, Stopped>;
 type Operation = fn(&Input) -> Answered;
@@ -38,14 +39,14 @@ const OPERATIONS: [(&str, Operation); 6] = [
 
 pub(in crate::install) fn call(args: &ArgMatches) -> Result<Answer> {
     let name = arg(args, "operation")?;
-    let (_, operation) = (OPERATIONS.iter().find(|(key, _)| *key == name)).ok_or_else(|| {
+    let (key, operation) = (OPERATIONS.iter().find(|(key, _)| *key == name)).ok_or_else(|| {
         uncoded(format!(
             "ob runtime call answers no operation {}",
             text::visible(&json::quoted(name))
         ))
         .hint("ob show app:runtime lists the operations".into())
     })?;
-    let answer = match operation(&Input::default()) {
+    let answer = match operation(&Input::read(key)?) {
         Ok(answer) => answer,
         Err(Stopped::Failed(problem)) => return Err(problem),
         Err(Stopped::Refused(reasons)) => Json::Object(vec![
@@ -59,35 +60,40 @@ pub(in crate::install) fn call(args: &ArgMatches) -> Result<Answer> {
     Ok(Answer::text(json::member_text(&answer, 0) + "\n"))
 }
 
-/// The input on standard input, read once an operation asks for a member.
-#[derive(Default)]
-struct Input(OnceCell<JsonValue>);
+/// The input of a call, which satisfies the operation's own schema. None for
+/// an operation that takes no input.
+struct Input(Option<JsonValue>);
 impl Input {
-    fn text(&self, member: &str) -> Result<String> {
-        let missing = || unusable(format!("the input needs {member}, a text"));
-        self.given(member)?.ok_or_else(missing)
-    }
-    /// A member that may be missing.
-    fn given(&self, member: &str) -> Result<Option<String>> {
-        let input = match self.0.get() {
-            Some(input) => input,
-            None => {
-                let read = obi::admitted(io::stdin().lock())
-                    .map_err(|e| unusable(format!("standard input: {}", obi::reason(&e))))?;
-                let value = crate::document_limits::value(read)
-                    .map_err(|e| unusable(format!("standard input is not one JSON value: {e}")))?;
-                self.0.get_or_init(|| value)
-            }
+    fn read(operation: &str) -> Result<Self> {
+        let unusable = |message: String| {
+            let hint = format!("ob show app:runtime {operation} describes its input");
+            uncoded(message).hint(hint)
         };
-        let Some(value) = input.get(member) else {
-            return Ok(None);
-        };
-        let text = value.as_str().map(|text| Some(text.into_owned()));
-        text.ok_or_else(|| unusable(format!("{member} in the input must be a text")))
+        let runtime = bundled::RUNTIME.document();
+        let schema = runtime.operation(operation).and_then(|key| key.input());
+        if schema.is_none() {
+            return Ok(Self(None));
+        }
+        let read = obi::admitted(io::stdin().lock())
+            .map_err(|e| unusable(format!("standard input: {}", obi::reason(&e))))?;
+        let value = crate::document_limits::value(read)
+            .map_err(|e| unusable(format!("standard input is not one JSON value: {e}")))?;
+        let prepared = ob_validate::verdict::prepare(schema, &ExternalSchemas::default());
+        let fits = matches!(&prepared, Some(Ok(schema))
+            if matches!(schema.evaluate(&value), ValueOutcome::Satisfies));
+        if !fits {
+            return Err(unusable(format!("the input is not what {operation} takes")));
+        }
+        Ok(Self(Some(value)))
     }
-}
-fn unusable(message: String) -> Problem {
-    uncoded(message).hint("ob show app:runtime <operation> describes its input".into())
+    /// A member that the schema requires, as every other one a text.
+    fn text(&self, member: &str) -> String {
+        self.given(member).expect("the schema requires it")
+    }
+    fn given(&self, member: &str) -> Option<String> {
+        let value = self.0.as_ref()?.get(member)?;
+        value.as_str().map(|text| text.into_owned())
+    }
 }
 
 fn list(_: &Input) -> Answered {
@@ -110,7 +116,7 @@ fn list(_: &Input) -> Answered {
 }
 
 fn register(input: &Input) -> Answered {
-    let (name, given) = (input.text("name")?, input.text("document")?);
+    let (name, given) = (input.text("name"), input.text("document"));
     let refused = |code, message: String| {
         let problem = Problem::new(Status::Refused, super::CODE, message);
         Stopped::Refused(vec![Reason::of(code, problem)])
@@ -122,8 +128,8 @@ fn register(input: &Input) -> Answered {
             None => Ok(()),
         },
     };
-    let read = accepted(&name, given).map_err(|why| refused("document-not-accepted", why));
-    let (document, warning) = match (named, read) {
+    let read = accepted(given).map_err(|why| refused("document-not-accepted", why));
+    let (document, loaded) = match (named, read) {
         (Ok(()), Ok(read)) => read,
         (Err(Stopped::Refused(mut all)), Err(Stopped::Refused(more))) => {
             all.extend(more);
@@ -131,8 +137,11 @@ fn register(input: &Input) -> Answered {
         }
         (Err(stopped), _) | (_, Err(stopped)) => return Err(stopped),
     };
+    let command = format!("ob validate {}", super::argument(&name));
+    let kind_data = crate::validate::kind_data_warning("-", &document, &loaded, &command)
+        .map_err(|e| trouble(obi::reason(&e)))?;
     let (facts, mut warnings) = keep(&name, &document, Origin::Supplied, vec![])?;
-    warnings.extend(warning);
+    warnings.extend(kind_data.map(Warning::new));
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     Ok(Json::Object(vec![
         ("outcome", Json::string("registered")),
@@ -140,12 +149,8 @@ fn register(input: &Input) -> Answered {
         ("warnings", said(&warnings)),
     ]))
 }
-/// A document that may be registered, and what its kinds do not accept in it;
-/// or why it may not be.
-fn accepted(
-    name: &str,
-    text: String,
-) -> std::result::Result<(ConformantDocument, Option<Warning>), String> {
+/// A document that may be registered, or why it may not be.
+fn accepted(text: String) -> std::result::Result<(ConformantDocument, Loaded), String> {
     const DOCUMENT: &str = "the document";
     let read = Versioned::from_bytes(text.into_bytes());
     let loaded = match &read.validation {
@@ -161,14 +166,11 @@ fn accepted(
             "{DOCUMENT} {is} to OpenBindings; validateDocument gives the findings"
         ));
     };
-    let command = format!("ob validate {}", super::argument(name));
-    let warning = crate::validate::kind_data_warning("-", &document, &loaded, &command)
-        .map_err(|e| obi::reason(&e))?;
-    Ok((document, warning.map(Warning::new)))
+    Ok((document, loaded))
 }
 
 fn remove(input: &Input) -> Answered {
-    Ok(Json::Object(match removed(&input.text("name")?)? {
+    Ok(Json::Object(match removed(&input.text("name"))? {
         None => vec![("outcome", Json::string("absent"))],
         Some((_, warnings)) => vec![
             ("outcome", Json::string("removed")),
@@ -183,7 +185,7 @@ fn list_bundled(_: &Input) -> Answered {
 }
 
 fn get_bundled(input: &Input) -> Answered {
-    Ok(match bundled::named(&input.text("name")?) {
+    Ok(match bundled::named(&input.text("name")) {
         None => Json::Exact(JsonValue::parse("null").expect("null is JSON")),
         Some(bundled) => Json::Object(vec![
             ("application", shipped(bundled)),
@@ -193,7 +195,7 @@ fn get_bundled(input: &Input) -> Answered {
 }
 
 fn restore(input: &Input) -> Answered {
-    let (name, replacing) = (input.text("name")?, input.given("replacing")?);
+    let (name, replacing) = (input.text("name"), input.given("replacing"));
     let refused = |code, message: String| {
         let problem = Problem::new(Status::Refused, super::CODE, message);
         Err(Stopped::by(code, &name, problem))

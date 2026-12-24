@@ -2114,6 +2114,13 @@ fn a_program_restores_through_the_runtime() {
         );
         assert_eq!(kept(&work), before);
     }
+    // The schema has no such member, so nothing is guessed from the others.
+    let misspelt = json!({"name": "documents", "replacng": digest("another")}).to_string();
+    let call = ["runtime", "call", "restoreBundledApplication"];
+    let refused = work.piped(&call, &misspelt, 2);
+    let said = "error: the input is not what restoreBundledApplication takes\n";
+    assert!(refused.err.starts_with(said), "{refused:?}");
+    assert_eq!(kept(&work), before);
     let list = answer(&work, "listApplications", json!(null));
     let saved = &list["applications"][0]["digest"];
     let input = json!({"name": "documents", "replacing": saved});

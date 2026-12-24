@@ -59,7 +59,7 @@
       }
     },
     "registerApplication": {
-      "description": "Keep an interface document under a name, so that its operations can be called here. The exact text is kept. This gives the application no address and no permission. Nobody vouches for a document that comes in a call, so the runtime asks a person before it starts a program that one names. Refused with name-taken, name-not-allowed or document-not-accepted, the last for a document that does not conform.",
+      "description": "Keep an interface document under a name, so that its operations can be called here. The exact text is kept. This gives the application no address and no permission. Nobody vouches for a document that comes in a call, so the runtime asks a person before it starts a program that one names. Refused with name-taken, name-not-allowed or document-not-accepted, the last for a document that does not conform, whose conformance could not be decided, or that declares a version of OpenBindings not read here.",
       "input": {
         "type": "object",
         "properties": {
@@ -294,7 +294,7 @@
       }
     },
     "restoreBundledApplication": {
-      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the application already has is left out, with a warning. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
       "input": {
         "type": "object",
         "properties": {
