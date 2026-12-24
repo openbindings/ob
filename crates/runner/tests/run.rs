@@ -246,7 +246,8 @@ fn a_given_environment_is_all_the_program_sees() {
         let given = [("ONLY", "this = one"), ("EMPTY", "")];
         let given = given.map(|(name, value)| (name.to_owned(), value.to_owned()));
         let mut own: Vec<_> = std::env::vars_os().collect();
-        // macOS takes these away from its own programs.
+        // macOS takes these away from its own programs, but not where its
+        // protection is off, as on GitHub's machines. Cargo sets one.
         own.retain(|(name, _)| !name.to_string_lossy().starts_with("DYLD_"));
         let mut marked = own.clone();
         marked.push(("EMPTY".into(), "mark".into()));
@@ -276,6 +277,7 @@ fn a_given_environment_is_all_the_program_sees() {
             };
             let ended = run(&program, &Limits::default()).await.unwrap();
             let mut seen: Vec<_> = ended.stdout.split_inclusive(|&byte| byte == 0).collect();
+            seen.retain(|line| !line.starts_with(b"DYLD_"));
             seen.sort_unstable();
             assert!(seen.concat() == expected, "{environment:?}");
         }
