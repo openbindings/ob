@@ -1788,6 +1788,7 @@ async fn execute(
                             e.report.diagnostic = explanation.diagnostic;
                             if !e.report.terminal_eof {
                                 e.report.text_details.extend(explanation.text_details);
+                                e.report.text_details.extend(explanation.missing_login);
                                 e.report.text_details.extend(explanation.open_choice);
                                 e.report.text_details.extend(
                                     opts.context_note(explanation.context_note.as_ref())
@@ -3285,6 +3286,7 @@ impl Call<'_> {
                                             error.report.diagnostic = why.diagnostic;
                                             if !error.report.terminal_eof {
                                                 error.report.text_details.extend(why.text_details);
+                                                error.report.text_details.extend(why.missing_login);
                                                 error.report.text_details.extend(why.open_choice);
                                                 error.report.text_details.extend(
                                                     self.opts
@@ -3324,6 +3326,7 @@ impl Call<'_> {
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
                     err.report.text_details = why.text_details;
+                    err.report.text_details.extend(why.missing_login);
                     err.report.text_details.extend(match why.open_choice {
                         open if open.is_empty() => others,
                         open => open,
@@ -3725,8 +3728,14 @@ impl Call<'_> {
         if matches!(answer, Unasked::Lacking)
             && explicit
             && !self.opts.may_ask()
-            && let Some(place) = (held.values.as_ref())
-                .and_then(|given| prompt::unoffered(ch, given, self.provider.choices()))
+            && let Some(place) = held.values.as_ref().and_then(|given| {
+                // Where one login is offered there is no choice of several.
+                let login = self.provider.login_choice();
+                prompt::unoffered(ch, given, self.provider.choices()).or_else(|| {
+                    let login = login.filter(|login| prompt::not_offered(ch, given, login));
+                    login.map(str::to_owned)
+                })
+            })
         {
             return Unasked::Changes(place);
         }
@@ -4098,7 +4107,15 @@ impl Call<'_> {
                 };
                 let store = format!("Store this{with} for {whose} in {destination}{when}");
                 match yes {
-                    None => prompt::keep(&format!("{store}:"), &self.operation).await?,
+                    None => {
+                        let before = self.source_choice();
+                        let replaces =
+                            (choice.iter()).flat_map(context::members).any(|(name, _)| {
+                                (before.as_ref())
+                                    .is_some_and(|it| it.value().value().get(&name).is_some())
+                            });
+                        prompt::keep(&format!("{store}:"), &self.operation, replaces).await?
+                    }
                     Some(yes) => {
                         let question = format!("{store}? [Y/n] ");
                         if prompt::confirm(&question, true, prompt::CONTEXT_HINT).await? {

@@ -792,14 +792,19 @@ and is not kept.
   operations it may have missed and says which place to correct.
 - In a mapping expression, `$$` is the whole input for an empty array too. An
   OpenAPI `output` expression that reads an event can call `$json(text)`.
+- Where an OpenAPI operation or path writes an empty `servers` list, the review
+  of an update and the check of a stored server choice now take the servers that
+  a call goes to, those of the next level. Before, they took the server `/`.
 - When the document of a login's scheme is missing, a call asks which login to
   use, for every OpenAPI 3 edition, also where only one can be used. It was
   refused.
 - Input that ends in an error cancels the call. Only its proper end finishes it.
 - Holding a credential does not choose between logins. Where an operation
   offers several and nobody chose, ob asks, or stops with the challenge
-  (exit 3). The error names each login and whether ob has its credential,
-  and gives the commands that store a choice. When a service rejects a login, ob never sends another one it
+  (exit 3). The error names the operation, each login and whether ob has its
+  credential, and gives the commands that store a choice. Where only one login
+  is left, such as the chosen one, it names that one, with the command that
+  stores its credential. When a service rejects a login, ob never sends another one it
   holds credentials for, whether the choice was stored for the operation or
   for the whole source.
 - Browser sign-in and renewal refuse unsupported OAuth token types. Bearer

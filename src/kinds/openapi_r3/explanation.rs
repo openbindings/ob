@@ -150,6 +150,8 @@ pub(super) fn explain<T: Transport>(
                     let origin = anonymous.then(|| exchange.shown_origin(&hop.origin, &mask));
                     explain_unauthorized(&mut explanation, &mut exchange);
                     if let Some(origin) = origin {
+                        (explanation.missing_login, explanation.open_choice) =
+                            logins(&challenge, hints, true, &mask);
                         if let Some(context) = hints.and_then(CallHints::context)
                             && explicitly_anonymous(context)
                         {
@@ -163,12 +165,9 @@ pub(super) fn explain<T: Transport>(
                         "rejected"
                     }
                 } else {
-                    explanation.open_choice = open_logins(
-                        &challenge,
-                        hints.and_then(CallHints::context),
-                        !exchange.hops.is_empty(),
-                        &mask,
-                    );
+                    let sent = !exchange.hops.is_empty();
+                    (explanation.missing_login, explanation.open_choice) =
+                        logins(&challenge, hints, sent, &mask);
                     challenge_reason(
                         &challenge,
                         hints.and_then(CallHints::context),
@@ -212,13 +211,10 @@ pub(super) fn explain<T: Transport>(
             explanation
         }
         CallEnd::Challenge(challenge) => {
+            let (missing_login, open_choice) = logins(challenge, hints, false, &mask);
             let mut explanation = Explanation {
-                open_choice: open_logins(
-                    challenge,
-                    hints.and_then(CallHints::context),
-                    false,
-                    &mask,
-                ),
+                missing_login,
+                open_choice,
                 ..Explanation::default()
             };
             let reason = challenge_reason(
@@ -271,6 +267,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.missing_login)
         .chain(&mut explained.open_choice)
         .chain(&mut explained.context_note)
         .chain(&mut explained.json_details)
@@ -690,64 +687,122 @@ pub(super) fn stored_entries(
     entries
 }
 
-/// The logins a challenge leaves open, by name, and which of them the
-/// context has credentials for: never a value. Empty where the context
-/// chose one, or where the challenge offers no more than one.
-fn open_logins(
-    challenge: &openbindings_context::ContextChallenge,
-    context: Option<&JsonValue>,
+/// A login that a challenge offers, by the names of its schemes.
+struct Offered<'a> {
+    names: BTreeSet<Cow<'a, str>>,
+    /// What it still needs, by the schema: a credential for one of the schemes in
+    /// each group. A value in the input can stand for one, and then none is needed.
+    lacks: Vec<Vec<String>>,
+    /// Whether the context has a credential for one of its schemes.
+    held: bool,
+}
+impl<'a> Offered<'a> {
+    fn of(branch: JsonRef<'a>, credentials: Option<JsonRef<'_>>) -> Option<Self> {
+        let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
+        let origin = branch
+            .at("/properties/credentials/required/0")
+            .and_then(JsonRef::as_str);
+        let entry = (origin.as_ref()).and_then(|origin| credentials?.get(origin));
+        let is_held = |name: &str| entry.is_some_and(|entry| entry.get(name).is_some());
+        let needs = (origin.as_ref())
+            .and_then(|origin| branch.at("/properties/credentials/properties")?.get(origin));
+        let mut lacks = needs.map(needed).unwrap_or_default();
+        lacks.retain(|group| !group.iter().any(|name| is_held(name)));
+        Some(Self {
+            held: names.iter().any(|name| is_held(name)),
+            names,
+            lacks,
+        })
+    }
+    /// Its names and what it lacks, and never a value.
+    fn said(&self, mask: &MessageMask) -> String {
+        let shown = |names: Vec<&str>, word| {
+            let names: Vec<_> = (names.into_iter())
+                .map(|name| super::public_scheme(name, mask))
+                .collect();
+            crate::text::series(&names, word)
+        };
+        let lacks = |name: &str| self.lacks.iter().flatten().any(|lacked| lacked == name);
+        let of = || {
+            let each = |group: &Vec<_>| shown(group.iter().map(String::as_str).collect(), "or");
+            crate::text::series(&self.lacks.iter().map(each).collect::<Vec<_>>(), "and")
+        };
+        let state = match (self.lacks.is_empty(), self.names.is_empty()) {
+            (true, true) => return "no login".into(),
+            (true, false) if self.held => "has a credential".into(),
+            (true, false) => "needs no credential".into(),
+            (false, false) if self.names.iter().all(|name| lacks(name)) => "no credential".into(),
+            (false, _) => format!("no credential for {}", of()),
+        };
+        let names = match self.names.is_empty() {
+            true => "no login".into(),
+            false => shown(self.names.iter().map(|name| &**name).collect(), "and"),
+        };
+        format!("{names} ({state})")
+    }
+}
+/// The credentials that a schema of one origin requires. Of a group, any one does.
+fn needed(schema: JsonRef<'_>) -> Vec<Vec<String>> {
+    fn required<'a>(of: JsonRef<'a>) -> impl Iterator<Item = String> + 'a {
+        let names = of.get("required").and_then(JsonRef::elements);
+        (names.into_iter().flatten()).filter_map(|name| Some(name.as_str()?.into_owned()))
+    }
+    let shared = schema.get("allOf").and_then(JsonRef::elements);
+    let shared = (shared.into_iter().flatten())
+        .filter_map(|one| one.get("anyOf")?.elements())
+        .map(|each| each.flat_map(required).collect());
+    required(schema)
+        .map(|name| vec![name])
+        .chain(shared)
+        .collect()
+}
+
+/// In words, the login that a call lacks a credential for, where it can take only
+/// that one, or else each login that it can take, in the order of the
+/// description, and which of them the context has credentials for: never a value.
+/// None of several is said to be the better one.
+fn logins(
+    challenge: &ContextChallenge,
+    hints: Option<&dyn CallHints>,
     sent: bool,
     mask: &MessageMask,
-) -> Vec<String> {
+) -> (Option<String>, Vec<String>) {
+    let context = hints.and_then(CallHints::context);
+    let operation = (hints.and_then(CallHints::binding))
+        .map(|binding| format!(" for operation {}", binding.operation_key()))
+        .unwrap_or_default();
     let schema = challenge.schema();
-    let root = schema.value().view();
-    if context.is_some_and(|c| c.get("security").is_some()) {
-        return Vec::new();
-    }
     let credentials = context.and_then(|c| c.get("credentials"));
-    let mut held = false;
-    let logins: Vec<_> = branches(root)
-        .filter_map(|branch| {
-            let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
-            if names.is_empty() {
-                return Some("no login".to_owned());
-            }
-            let entry = branch
-                .at("/properties/credentials/required/0")
-                .and_then(JsonRef::as_str)
-                .and_then(|origin| credentials?.get(&origin));
-            let shown = |names: &BTreeSet<_>| {
-                let names: Vec<_> = (names.iter())
-                    .map(|name: &Cow<'_, str>| super::public_scheme(name, mask))
-                    .collect();
-                crate::text::series(&names, "and")
-            };
-            let missing: BTreeSet<_> = (names.iter())
-                .filter(|name| entry.and_then(|e| e.get(name)).is_none())
-                .cloned()
-                .collect();
-            let state = if missing.is_empty() {
-                held = true;
-                "has a credential".to_owned()
-            } else if missing.len() == names.len() {
-                "no credential".to_owned()
-            } else {
-                format!("no credential for {}", shown(&missing))
-            };
-            Some(format!("{} ({state})", shown(&names)))
-        })
+    let mut offered: Vec<_> = branches(schema.value().view())
+        .filter_map(|branch| Offered::of(branch, credentials))
         .collect();
+    // A service that refused the call without a login refused that choice.
+    let chosen = context
+        .filter(|c| c.get("security").is_some())
+        .filter(|c| !(sent && explicitly_anonymous(c)));
+    if let Some(context) = chosen {
+        let chosen = elected(context);
+        offered.retain(|login| Some(&login.names) == chosen.as_ref());
+    }
+    let held = (offered.iter()).any(|login| login.held && login.lacks.is_empty());
+    if let [login] = &offered[..]
+        && !login.lacks.is_empty()
+    {
+        let said = login.said(mask);
+        return (Some(format!("missing login{operation}: {said}")), vec![]);
+    }
     // The only login offered is open too where its credential is held and
     // the kind still asked before any request.
-    if logins.len() < 2 && (sent || !held) {
-        return Vec::new();
+    if chosen.is_some() || offered.len() < 2 && (sent || !held) {
+        return (None, vec![]);
     }
-    let mut lines = vec![format!("possible logins: {}", logins.join(", "))];
+    let each: Vec<_> = offered.iter().map(|login| login.said(mask)).collect();
+    let mut lines = vec![format!("possible logins{operation}: {}", each.join(", "))];
     if held && !sent {
         lines
             .push("nothing was sent, because having a credential does not choose the login".into());
     }
-    lines
+    (None, lines)
 }
 
 /// What a person can choose in place of a login that is not offered, as the

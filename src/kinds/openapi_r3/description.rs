@@ -36,6 +36,7 @@ mod reach;
 pub(super) use kept_server::{left_out, logins_of, unused_choice, without_login};
 pub(super) use reach::{held, reach};
 mod review;
+mod servers;
 
 impl crate::kinds::Provider {
     /// Options to add to a file refresh command for this source's description.
@@ -612,6 +613,19 @@ pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)
         )),
         _ => None,
     }
+}
+
+/// The method and path of a binding's request, such as `GET /orders`. A path
+/// that could pass for words of this ob, since it has a space, is in quotes.
+pub(super) fn call_name(data: JsonRef<'_>) -> Option<String> {
+    let path = data.get("path")?.as_str()?;
+    let (_, method) = binding_method(data)?;
+    let is_plain = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | '\\');
+    let path = match path.chars().all(is_plain) {
+        true => text::cut(&path),
+        false => text::excerpt(&path),
+    };
+    Some(format!("{} {path}", text::cut(method.as_str())))
 }
 
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
@@ -1225,9 +1239,9 @@ fn needs_base(description: &OpenApi) -> bool {
     let swagger = swagger(description);
     description
         .operations()
-        .any(|operation| match operation.servers() {
-            Ok(servers) => servers.iter().all(relative_server),
-            Err(_) => swagger,
+        .any(|operation| match servers::of(description, &operation) {
+            Some(servers) => servers.iter().all(relative_server),
+            None => swagger,
         })
 }
 
@@ -1235,9 +1249,8 @@ fn needs_base(description: &OpenApi) -> bool {
 /// its location is the base of (OA31-090).
 fn offers_relative(description: &OpenApi) -> bool {
     description.operations().any(|operation| {
-        operation
-            .servers()
-            .is_ok_and(|servers| servers.iter().any(relative_server))
+        servers::of(description, &operation)
+            .is_some_and(|servers| servers.iter().any(relative_server))
     })
 }
 

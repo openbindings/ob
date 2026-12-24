@@ -353,3 +353,204 @@ fn the_native_request_names_the_members_its_edition_has() {
         said("the native HTTP request: path, query, querystring, header, cookie and body")
     );
 }
+
+/// One call of `read`, whose description is `api` with a path `/read`.
+struct Asked {
+    binding: openbindings::Binding,
+    context: JsonValue,
+}
+impl crate::kinds::CallHints for Asked {
+    fn binding(&self) -> Option<&openbindings::Binding> {
+        Some(&self.binding)
+    }
+    fn context(&self) -> Option<&JsonValue> {
+        Some(&self.context)
+    }
+    fn destination(&self) -> Option<String> {
+        None
+    }
+    fn supplied_destination(&self) -> Option<String> {
+        None
+    }
+    fn check_source(&self) -> String {
+        String::new()
+    }
+    fn add_source(&self) -> Option<String> {
+        None
+    }
+    fn readd_source(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn apply_binding(&self) -> String {
+        String::new()
+    }
+    fn source_location(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+impl Asked {
+    /// The call, and what the adapter still asks for before it sends anything.
+    async fn of(
+        api: &serde_json::Value,
+        context: serde_json::Value,
+    ) -> (Self, Option<openbindings_context::ContextChallenge>) {
+        use openbindings_invocation::BindingInvoker;
+        let doc = json!({
+            "openbindings":"0.2.0", "operations":{"read":{}},
+            "bindings":{"b":{"operation":"read","source":"s","data":{"method":"get","path":"/read"}}},
+            "sources":{"s":{"kind":KIND_31,"data":{
+                "location":"https://docs.test/api.json","document":api}}}
+        });
+        let doc = openbindings::validate_document(doc.to_string()).unwrap();
+        let doc = doc.conformant().unwrap();
+        let context = JsonValue::from_serializable(&context).unwrap();
+        let mut request = BindingRequest::new(doc.clone(), "b");
+        request.context = Some(openbindings_context::Context::try_from(context.clone()).unwrap());
+        let provider = provider();
+        let asked = (provider.invoker().unwrap())
+            .handle_preflight(request, CancellationToken::new())
+            .await
+            .unwrap();
+        let binding = doc.bindings().into_iter().flatten().next().unwrap();
+        (Self { binding, context }, asked)
+    }
+}
+
+/// The text names the login that a call lacks, and the operation. Of several, it
+/// names each in the order of the description, and none as the better one.
+#[tokio::test]
+async fn the_login_that_a_call_lacks_is_named() {
+    let key = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+    let api = |security: serde_json::Value| {
+        json!({"openapi":"3.1.0","info":{"title":"API","version":"1"},
+            "servers":[{"url":"https://api.test"}],"security":security,
+            "components":{"securitySchemes":
+                {"zeta":key("X-Zeta"),"alpha":key("X-Alpha"),"mid":key("X-Mid")}},
+            "paths":{"/read":{"get":{"responses":{"204":{"description":"done"}}}}}})
+    };
+    let one = json!([{"zeta":[]}]);
+    let several = json!([{"zeta":[]},{"mid":[],"alpha":[]},{"alpha":[]}]);
+    let secret = "the-stored-value";
+    let held = |mut context: serde_json::Value, name: &str| {
+        context["credentials"] = json!({"https://api.test":{(name):secret}});
+        context
+    };
+    let none = "zeta (no credential), alpha and mid (no credential), alpha (no credential)";
+    let some =
+        "zeta (no credential), alpha and mid (no credential for alpha), alpha (no credential)";
+    let chosen = |names: &[&str]| json!({"security":names});
+    for (security, context, missing, possible) in [
+        (&one, json!({}), Some("zeta (no credential)"), None),
+        (&one, chosen(&["zeta"]), Some("zeta (no credential)"), None),
+        (&several, json!({}), None, Some(none)),
+        (&several, held(json!({}), "mid"), None, Some(some)),
+        (
+            &several,
+            chosen(&["zeta"]),
+            Some("zeta (no credential)"),
+            None,
+        ),
+        (
+            &several,
+            held(chosen(&["zeta"]), "alpha"),
+            Some("zeta (no credential)"),
+            None,
+        ),
+        (
+            &several,
+            held(chosen(&["alpha", "mid"]), "alpha"),
+            Some("alpha and mid (no credential for mid)"),
+            None,
+        ),
+    ] {
+        let (call, asked) = Asked::of(&api(security.clone()), context.clone()).await;
+        let asked = asked.unwrap_or_else(|| panic!("{context}"));
+        let why = Exchange::observe(false, async {
+            provider().explain(crate::kinds::CallEnd::Challenge(&asked), Some(&call))
+        })
+        .await;
+        let missing = missing.map(|it| format!("missing login for operation read: {it}"));
+        assert_eq!(why.missing_login, missing, "{context}");
+        let possible = possible.map(|it| format!("possible logins for operation read: {it}"));
+        assert_eq!(why.open_choice, Vec::from_iter(possible), "{context}");
+        assert!(!format!("{why:?}").contains(secret), "{why:?}");
+    }
+}
+
+/// Wherever a description writes its servers, a call, the check of what a person
+/// chose and the review of a new version take the same ones. An empty list leaves
+/// it to the next.
+#[tokio::test]
+async fn a_call_and_a_review_read_the_same_servers() {
+    use crate::kinds::{DescriptionReader, KeptContext};
+    const LEVELS: [&str; 3] = ["own", "item", "root"];
+    let list = |level: &str| {
+        let of = |name: &str| json!({(name):{"default":"a"}});
+        json!([{"url":format!("https://{level}.test/{{p}}"),"variables":of("p")},
+            {"url":format!("https://{level}.test/fixed"),"variables":of("q")}])
+    };
+    for (case, referred) in (0..27).flat_map(|case| [(case, false), (case, true)]) {
+        let written = [case % 3, case / 3 % 3, case / 9];
+        let mut parts = [
+            json!({"responses":{"204":{"description":"done"}}}),
+            json!({}),
+            json!({"openapi":"3.1.0","info":{"title":"API","version":"1"}}),
+        ];
+        for ((part, how), level) in parts.iter_mut().zip(written).zip(LEVELS) {
+            match how {
+                0 => {}
+                1 => part["servers"] = json!([]),
+                _ => part["servers"] = list(level),
+            }
+        }
+        let [own, mut item, mut api] = parts;
+        item["get"] = own;
+        if referred {
+            api["components"] = json!({"pathItems":{"it":item}});
+            item = json!({"$ref":"#/components/pathItems/it"});
+        }
+        api["paths"] = json!({"/read":item});
+        let level =
+            (LEVELS.into_iter().zip(written)).find_map(|(it, how)| (how == 2).then_some(it));
+        let named = |text: &str| -> Vec<&str> {
+            let of = |it: &&str| text.contains(&format!("https://{it}.test/fixed"));
+            LEVELS.into_iter().filter(of).collect()
+        };
+        let expected = Vec::from_iter(level);
+
+        // The adapter asks which server to use, and lists them.
+        let (call, asked) = Asked::of(&api, json!({})).await;
+        let asked = asked.map(|it| it.value().value().text().into_owned());
+        assert_eq!(
+            named(&asked.unwrap_or_default()),
+            expected,
+            "the call: {api}"
+        );
+
+        let source = call.binding.source().data().unwrap();
+        let data = call.binding.data().unwrap();
+        let bindings = [data.view()];
+        let reach = description::reach(Some(source.view()), Some(&bindings));
+        let to = format!("{:?}", reach.to.unwrap());
+        assert_eq!(named(&to), expected, "where it leads: {api}");
+        assert_eq!(to.contains("https://docs.test/"), level.is_none(), "{to}");
+
+        let context = |server| JsonValue::from_serializable(&json!({"server":server})).unwrap();
+        let idle = context(json!({"variables":{"q":"b"}}));
+        let idle = description::unused_choice(&call.binding, &idle);
+        assert_eq!(
+            idle.is_some(),
+            level.is_some(),
+            "a choice without effect: {api}"
+        );
+
+        let elsewhere = context(json!({"url":"https://elsewhere.test"}));
+        let check = description::Reader.kept_context_check(source.view(), source.view());
+        let found = check.unwrap()(KeptContext {
+            contexts: [elsewhere.view(); 2],
+            targets: Some([&bindings; 2]),
+            own: false,
+        });
+        assert_eq!(named(&found[0].said), expected, "the review: {api}");
+    }
+}

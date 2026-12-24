@@ -86,6 +86,8 @@ pub trait CallHints {
 type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, Option<&[JsonRef<'_>]>) -> super::Reach>;
 /// One call as it was, and as it is.
 type Recall = Rc<dyn Fn(super::CallData<'_>, super::CallData<'_>) -> super::Recalled>;
+/// What the data of a binding calls, in few words of the kind.
+type CallName = fn(JsonRef<'_>) -> Option<String>;
 /// The kind's context, as stored. None where it is not the kind's.
 type HeldBy = fn(JsonRef<'_>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
@@ -223,6 +225,9 @@ pub struct Explanation {
     /// already says what they say. With [Self::unoffered_choice], what a person can
     /// choose instead.
     pub open_choice: Vec<String>,
+    /// A text line that names the one login a call can take, and what it lacks.
+    /// A terminal's question already names it.
+    pub missing_login: Option<String>,
     /// A text detail the host prints only once across context questions.
     pub context_note: Option<String>,
     pub hints: Vec<String>,
@@ -442,6 +447,7 @@ pub struct Provider {
     context_warnings: Option<ContextWarnings>,
     unused_choice: Option<UnusedChoice>,
     left_out: Option<LeftOut>,
+    call_name: Option<CallName>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
@@ -589,6 +595,7 @@ impl Provider {
             context_warnings: None,
             unused_choice: None,
             left_out: None,
+            call_name: None,
             context_summary_group: None,
             protect_input: None,
             elected_formats: None,
@@ -943,6 +950,20 @@ impl Provider {
     pub(super) fn with_recall(mut self, recall: Recall) -> Self {
         self.recall = Some(recall);
         self
+    }
+
+    /// Attach the kind's name for the call that a binding makes.
+    #[must_use]
+    pub(super) fn with_call_name(mut self, name: CallName) -> Self {
+        self.call_name = Some(name);
+        self
+    }
+
+    /// The call that a binding with this data makes, in the kind's words, such
+    /// as `GET /orders`. What the document's author wrote is escaped and cut,
+    /// so two calls can have one name. None where the kind has none for it.
+    pub fn call_name(&self, data: JsonRef<'_>) -> Option<String> {
+        self.call_name.filter(|_| self.origin == "built-in")?(data)
     }
 
     /// What became of a call when its source or binding changed. It calls

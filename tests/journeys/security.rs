@@ -2408,6 +2408,49 @@ fn replacement_checks_kept_source_and_operation_servers() {
     j.finish();
 }
 
+/// A login that one operation still offers is lost to the other all the same.
+#[test]
+#[ignore = "replays source replacement with a private context store"]
+fn replacement_names_the_operations_that_lose_a_kept_login() {
+    let j = Journey::new("replace a source with a login that some calls lose", 1);
+    let mut seal = empty("seal");
+    seal["security"] = json!([{"user":[]}]);
+    let mut open = seal.clone();
+    open["operationId"] = json!("open");
+    let host = &j.servers[0];
+    let paths = json!({"/seal":{"get":seal},"/open":{"get":open}});
+    let mut spec = api("3.1.1", &host.url, paths);
+    let scheme = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+    spec["components"] =
+        json!({"securitySchemes":{"user":scheme("X-User"),"admin":scheme("X-Admin")}});
+    add(&j, &spec);
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&json!({"security":["user"]}).to_string()), 0);
+    spec["paths"]["/seal"]["get"]["security"] = json!([{"admin":[]}]);
+    j.file("next.json", spec.to_string());
+    let replace = [
+        "source",
+        "add",
+        DOC,
+        "kiln",
+        "--from",
+        "next.json",
+        "--replace",
+        "--keep-context",
+        "--dry-run",
+        "-Fjson",
+    ];
+    let report = j.run(&replace, 0).json();
+    let warnings = report["keptContextWarnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let said = "the kept login is \"user\", but the new description offers \"admin\": \"seal\"";
+    assert_eq!(warnings[0]["message"], said);
+    let hint = warnings[0]["hint"].as_str().unwrap();
+    let ends = " kiln --operation seal - stores another choice for this operation";
+    assert!(hint.ends_with(ends), "{hint}");
+    j.finish();
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "requires a terminal and loopback OpenID discovery"]
@@ -2572,7 +2615,7 @@ fn the_choice_error_names_each_login_and_no_value() {
         Some(&held.to_string()),
         0,
     );
-    let logins = "possible logins: one (has a credential), two (has a credential), three (no credential), four and one (no credential for four), no login";
+    let logins = "possible logins for operation read: one (has a credential), two (has a credential), three (no credential), four and one (no credential for four), no login";
     for options in [&[][..], &["--preflight"]] {
         let refused = call(&j, "read", options, 3);
         refused.says(&[
@@ -2590,14 +2633,23 @@ fn the_choice_error_names_each_login_and_no_value() {
         report["diagnostic"]["reason"],
         "openbindings.openapi.security-choice"
     );
-    // A choice made leaves nothing open to name.
+    // A choice made leaves nothing open, so only the login that is lacking is named,
+    // with the one command that stores its credential.
     j.input(
         &["context", "set", DOC, "kiln", "--all-operations", "-"],
         Some(r#"{"security":["three"]}"#),
         0,
     );
-    let refused = call(&j, "read", &[], 3);
-    assert!(!refused.err.contains("possible logins"), "{}", refused.err);
+    for options in [&[][..], &["--preflight"]] {
+        let refused = call(&j, "read", options, 3);
+        let store = format!("ob context set {DOC} kiln -");
+        let missing = "missing login for operation read: three (no credential)\n";
+        refused.says(&[missing, &store]);
+        assert!(!refused.err.contains("possible logins"), "{}", refused.err);
+        for once in [missing, "ob context set "] {
+            assert_eq!(refused.err.matches(once).count(), 1, "{}", refused.err);
+        }
+    }
     j.finish();
 }
 
@@ -2624,7 +2676,7 @@ fn one_stored_credential_does_not_choose_between_two_logins() {
         );
         for options in [&["--preflight"][..], &[]] {
             call(&j, "read", options, 3).says(&[
-                "possible logins: one (has a credential), two (no credential)",
+                "possible logins for operation read: one (has a credential), two (no credential)",
                 "nothing was sent",
                 "CONTEXT_REQUIRED",
             ]);
@@ -2784,6 +2836,15 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
             says_what_it_can_take(&stopped, offered);
             assert!(!host.has_received(), "{edition} {offered}");
         }
+        // The only other one is no answer for it, and what was given is named.
+        let given = json!({"security":["user"],"credentials":{(&host.url):{"user":user}}});
+        j.file("given.json", given.to_string());
+        let only = json!([{"admin":[]}]);
+        pull(&only);
+        let stopped = call(&j, "open", &["--context", "@given.json"], 3);
+        stopped.says(&["in its place: [\"user\"]", "given.json"]);
+        says_what_it_can_take(&stopped, &only);
+        assert!(!host.has_received(), "{edition}");
         // One for this operation stops it too, also where no login is needed.
         // What it says is enough to go on.
         let own = |login: &Value| {
@@ -2845,7 +2906,10 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
             host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
             let menu = [("> ", "1"), ("> ", "2")];
             j.terminal(&["invoke", DOC, "open"], &menu, 0)
-                .says(&["No credentials", "only for open"]);
+                .says(&[
+                    "No credentials",
+                    "1) for every operation of this API, in place of the choice stored now   2) only for open",
+                ]);
             // It is stored for this operation, and for no other one.
             host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
             assert!(!call(&j, "open", &[], 0).err.contains(note));

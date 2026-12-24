@@ -286,7 +286,7 @@ fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     );
     assert_eq!(r.value()["origin"], "https://own.test", "{}", r.err);
     assert!(
-        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers.\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts once used:\n  1) for every operation of this API   2) only for call   3) do not store\n> 2\ncall needs more context;"),
+        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers.\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts once used:\n  1) for every operation of this API, in place of the choice stored now   2) only for call   3) do not store\n> 2\ncall needs more context;"),
         "{}",
         r.err
     );

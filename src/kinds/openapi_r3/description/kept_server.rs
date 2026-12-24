@@ -8,17 +8,11 @@ use dynamic_openapi_client::{Operation, inspect::ServerDescription};
 use openbindings::JsonRef;
 #[cfg(test)]
 use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn check<'a>(old: JsonRef<'a>, new: JsonRef<'a>) -> crate::kinds::KeptContextCheck<'a> {
     let [before, after] = [old, new].map(|data| {
-        std::cell::LazyCell::new(move || {
-            let base = data
-                .get("location")
-                .and_then(JsonRef::as_str)
-                .and_then(|s| reqwest::Url::parse(&s).ok());
-            Some((embedded(data)?, base))
-        })
+        std::cell::LazyCell::new(move || Some((embedded(data)?, super::servers::base(data))))
     });
     Box::new(move |asked| {
         let context = asked.contexts[1];
@@ -216,7 +210,8 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
     let (field, held) = ["baseUrl", "url"]
         .into_iter()
         .find_map(|field| Some((field, server.get(field)?.as_str()?)))?;
-    let offers = |((description, base), targets): Side<'_>| {
+    let offers = |side: Side<'_>| {
+        let base = &side.0.1;
         let matches = |url: &str, vars: Option<&Value>| {
             if field == "url" {
                 Some(
@@ -227,9 +222,7 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
                 matches_base(url, vars, base.as_ref(), &held)
             }
         };
-        server_offers(description, targets, matches, |url, _| {
-            text::public_url(url).into_owned()
-        })
+        server_offers(side, matches, |url, _| text::public_url(url).into_owned())
     };
     let before = is_new(was.1) || matches!(offers(was), Some(Offer::Matches));
     let Offer::Others(choices) = offers(is)? else {
@@ -240,12 +233,23 @@ fn removed_server(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotO
     if choices.is_empty() || own && !before {
         return None;
     }
-    Some(NotOffered {
-        said: format!(
+    // The address is still there, so what is gone is a value for it.
+    let chosen = (server.get("variables").and_then(variables)).filter(|all| !all.is_empty());
+    let of_value = chosen.filter(|_| field == "url").and_then(|chosen| {
+        let now = listed(is)?;
+        let now = now.iter().flat_map(|it| &it.0);
+        let same: Vec<_> = now.filter(|server| server.url == *held).collect();
+        (!same.is_empty()).then(|| none_takes(&same, &chosen))
+    });
+    let said = of_value.unwrap_or_else(|| {
+        format!(
             "the kept server.{field} is {}, but the new description offers {}",
             text::public_url(&held),
             choices.into_iter().collect::<Vec<_>>().join(" or ")
-        ),
+        )
+    });
+    Some(NotOffered {
+        said,
         before,
         then: if own { Then::Stays } else { Then::Stops },
     })
@@ -275,7 +279,15 @@ fn filled(servers: &Listed<'_>, chosen: &[(String, String)]) -> Filled {
 }
 /// The servers of an operation, and the address that a relative one is read from.
 struct Listed<'a>(Vec<ServerDescription>, Option<&'a reqwest::Url>);
-impl Listed<'_> {
+impl<'a> Listed<'a> {
+    /// There is no other way to list them, for a call as for a review.
+    fn of(
+        description: &OpenApi,
+        operation: &Operation,
+        base: Option<&'a reqwest::Url>,
+    ) -> Option<Self> {
+        Some(Self(super::servers::of(description, operation)?, base))
+    }
     /// Those that a call can use with these variables, each address once.
     fn taking(&self, chosen: &[(String, String)]) -> Vec<&ServerDescription> {
         let mut found: Vec<&ServerDescription> = vec![];
@@ -340,13 +352,9 @@ pub(in crate::kinds::openapi_r3) fn unused_choice(
     context: &openbindings::JsonValue,
 ) -> Option<String> {
     let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
-    let data = binding.source();
-    let base =
-        (data.data()).and_then(|data| reqwest::Url::parse(&data.get("location")?.as_str()?).ok());
-    let servers = Listed(
-        super::bound_operation(binding)?.servers().ok()?,
-        base.as_ref(),
-    );
+    let base = super::servers::base(binding.source().data()?.view());
+    let (description, operation) = super::bound(binding)?;
+    let servers = Listed::of(&description, &operation, base.as_ref())?;
     let first = servers.0.first()?;
     let to = match servers.0.iter().all(|other| other.url == first.url) {
         true => first,
@@ -397,62 +405,73 @@ fn takes(server: &ServerDescription, name: &str, value: &str) -> Option<bool> {
     Some((values.elements()).is_some_and(|mut all| all.any(|one| one.as_str() == Some(value))))
 }
 
+/// The servers of each operation of interest.
+fn listed<'a>(((description, base), targets): Side<'a>) -> Option<Vec<Listed<'a>>> {
+    let of = |operation: Operation| Listed::of(description, &operation, base.as_ref());
+    operations(description, targets)?
+        .into_iter()
+        .map(of)
+        .collect()
+}
+/// The chosen variables, and what there is in place of one that none of these
+/// servers takes.
+fn none_takes(servers: &[&ServerDescription], chosen: &[(String, String)]) -> String {
+    let taken = |(name, value): &&(String, String)| {
+        !(servers.iter()).any(|server| takes(server, name, value) == Some(true))
+    };
+    let ends = match chosen.iter().find(taken) {
+        None => "but the new description has no server that a call can use with that".into(),
+        Some((name, _)) => {
+            let offered: BTreeSet<_> = (servers.iter())
+                .filter_map(|server| server.variables.as_ref()?.get(name)?.get("enum"))
+                .flat_map(|values| {
+                    let values = values.elements().into_iter().flatten();
+                    values
+                        .filter_map(|value| value.as_str().map(text::excerpt))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let name = text::excerpt(name);
+            match offered.is_empty() {
+                true => format!("but the new description has no server variable {name}"),
+                false => {
+                    let offered = some_of(offered.into_iter());
+                    format!("but the new description offers {offered} for {name}")
+                }
+            }
+        }
+    };
+    format!("the kept choice is {}, {ends}", said_variables(chosen))
+}
+
 /// Server variables that are chosen without a URL, where a call does something
 /// else with them than to fill them in.
 fn removed_variables(context: JsonRef<'_>, [was, is]: [Side<'_>; 2]) -> Option<NotOffered> {
     let chosen = kept_variables(context.get("server")?).filter(|all| !all.is_empty())?;
-    fn servers<'a>(((description, base), targets): Side<'a>) -> Option<Vec<Listed<'a>>> {
-        let of = |operation: Operation| Some(Listed(operation.servers().ok()?, base.as_ref()));
-        operations(description, targets)?
-            .into_iter()
-            .map(of)
-            .collect()
-    }
-    let now = servers(is)?;
+    let now = listed(is)?;
     let all: Vec<_> = now.iter().map(|it| filled(it, &chosen)).collect();
     if all.contains(&Filled::Goes) {
         return None;
     }
     let found = *all.first()?;
     let before = is_new(was.1)
-        || servers(was).is_some_and(|was| !was.iter().any(|it| filled(it, &chosen) == found));
+        || listed(was).is_some_and(|was| !was.iter().any(|it| filled(it, &chosen) == found));
     let now: Vec<_> = now.iter().flat_map(|it| &it.0).collect();
-    let ends = match found {
+    let kept = said_variables(&chosen);
+    let said = match found {
         Filled::Goes => return None,
-        Filled::Asks => "and several servers of the new description take that".to_owned(),
-        Filled::Unused => "but the server of the new description does not use all of that".into(),
-        Filled::Refused => {
-            let taken = |(name, value): &&(String, String)| {
-                !(now.iter()).any(|server| takes(server, name, value) == Some(true))
-            };
-            match chosen.iter().find(taken) {
-                None => {
-                    "but the new description has no server that a call can use with that".into()
-                }
-                Some((name, _)) => {
-                    let offered: BTreeSet<_> = (now.iter())
-                        .filter_map(|server| server.variables.as_ref()?.get(name)?.get("enum"))
-                        .flat_map(|values| {
-                            let values = values.elements().into_iter().flatten();
-                            values
-                                .filter_map(|value| value.as_str().map(text::excerpt))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect();
-                    let name = text::excerpt(name);
-                    match offered.is_empty() {
-                        true => format!("but the new description has no server variable {name}"),
-                        false => {
-                            let offered = some_of(offered.into_iter());
-                            format!("but the new description offers {offered} for {name}")
-                        }
-                    }
-                }
-            }
+        Filled::Asks => {
+            format!(
+                "the kept choice is {kept}, and several servers of the new description take that"
+            )
         }
+        Filled::Unused => format!(
+            "the kept choice is {kept}, but the server of the new description does not use all of that"
+        ),
+        Filled::Refused => none_takes(&now, &chosen),
     };
     Some(NotOffered {
-        said: format!("the kept choice is {}, {ends}", said_variables(&chosen)),
+        said,
         before,
         then: Then::Stops,
     })
@@ -474,107 +493,39 @@ enum Offer {
 }
 
 /// Return the displayed alternatives when none matches. Unknown declarations
-/// cannot establish that the replacement removed a choice.
+/// cannot establish that the replacement removed a choice. Only the targeted
+/// operations count, and of one that is not found nothing is known.
 fn server_offers(
-    description: &OpenApi,
-    targets: Option<&[JsonRef<'_>]>,
-    matches: impl Fn(&str, Option<&Value>) -> Option<bool>,
-    display: impl Fn(&str, Option<&Value>) -> String,
-) -> Option<Offer> {
-    if super::swagger(description) {
-        return effective_offers(description, targets, matches, display);
-    }
-    let root = description.root();
-    let inherited = |op: dynamic_openapi_client::Operation| {
-        let servers = op.inspect().servers;
-        if servers
-            .as_ref()
-            .is_some_and(|list| list.elements().is_some_and(|items| items.len() == 0))
-        {
-            // Empty lists defer to the Path Item, then the description.
-            let item = root.get("paths")?.get(op.path())?.get("servers");
-            item.filter(|list| list.elements().is_none_or(|items| items.len() != 0))
-                .or_else(|| root.get("servers"))
-        } else {
-            servers
-        }
-    };
-    let mut lists: Vec<_> = match targets {
-        Some(bindings) => bindings
-            .iter()
-            .filter_map(|binding| {
-                let path = binding.get("path")?.as_str()?;
-                let method = super::binding_method(*binding)?.1;
-                Some(inherited(description.operation(&path, method).ok()?))
-            })
-            .collect(),
-        None => description.operations().map(inherited).collect(),
-    };
-    if targets.is_none() && lists.is_empty() {
-        lists.push(description.root().get("servers"));
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut alternatives = BTreeSet::new();
-    for list in lists {
-        // Operations often inherit the same list. Read and match it once.
-        if !seen.insert(
-            list.as_ref()
-                .map(|v| (v.source_context().id, v.location().start)),
-        ) {
-            continue;
-        }
-        let servers = match list.as_ref() {
-            Some(list) => Some(list.elements()?),
-            None => None,
-        };
-        if servers.as_ref().is_none_or(|items| items.len() == 0) {
-            if matches("/", None)? {
-                return Some(Offer::Matches);
-            }
-            alternatives.insert(display("/", None));
-        }
-        for server in servers.into_iter().flatten() {
-            let url = server.get("url")?;
-            let url = url.as_str()?;
-            let variables = server.get("variables");
-            if matches(url, variables.as_ref())? {
-                return Some(Offer::Matches);
-            }
-            alternatives.insert(display(url, variables.as_ref()));
-        }
-    }
-    Some(Offer::Others(alternatives))
-}
-
-/// A Swagger 2.0 operation's servers as the client derives them, each from
-/// that operation's own schemes or the document's, host and basePath. Only
-/// the targeted operations count, and one the client cannot place leaves
-/// the replacement unjudged. So does finding no server at all, such as when
-/// the description has none of the targets: that is not a removed choice.
-fn effective_offers(
-    description: &OpenApi,
-    targets: Option<&[JsonRef<'_>]>,
+    ((description, base), targets): Side<'_>,
     matches: impl Fn(&str, Option<&Value>) -> Option<bool>,
     display: impl Fn(&str, Option<&Value>) -> String,
 ) -> Option<Offer> {
     let operations: Vec<_> = match targets {
-        Some(bindings) => bindings
-            .iter()
-            .filter_map(|binding| {
-                let path = binding.get("path")?.as_str()?;
-                let method = super::binding_method(*binding)?.1;
-                description.operation(&path, method).ok()
-            })
+        Some(bindings) => (bindings.iter())
+            .filter_map(|binding| super::reach::called(description, *binding))
             .collect(),
         None => description.operations().collect(),
     };
+    let mut lists: Vec<_> = (operations.iter())
+        .map(|operation| Some(Listed::of(description, operation, base.as_ref())?.0))
+        .collect::<Option<_>>()?;
+    // A description without operations still says where its calls would go.
+    if targets.is_none() && operations.is_empty() {
+        lists.push(super::servers::of_document(description)?);
+    }
+    let mut seen = HashSet::new();
     let mut alternatives = BTreeSet::new();
-    for operation in operations {
-        for server in operation.servers().ok()? {
-            if matches(&server.url, None)? {
+    for servers in lists {
+        for server in servers {
+            // Operations often inherit the same list. Match each server once.
+            let variables = server.variables.as_ref();
+            if !seen.insert((server.url.clone(), variables.map(|it| it.raw().to_owned()))) {
+                continue;
+            }
+            if matches(&server.url, variables)? {
                 return Some(Offer::Matches);
             }
-            alternatives.insert(display(&server.url, None));
+            alternatives.insert(display(&server.url, variables));
         }
     }
     (!alternatives.is_empty()).then_some(Offer::Others(alternatives))
@@ -804,6 +755,19 @@ fn kept_server_warns_only_for_a_choice_the_replacement_removed() {
         )
         .is_some()
     );
+    // Where only the value is gone, it says so, and not one address twice.
+    let new = json!({"url":"https://{region}.example", "variables":{"region":{"default":"us","enum":["us"]}}});
+    assert_eq!(
+        note(
+            json!({"url":"https://{region}.example", "variables":{"region":{"default":"us","enum":["us","eu"]}}}),
+            new,
+            json!({"url":"https://{region}.example","variables":{"region":"eu"}})
+        )
+        .as_deref(),
+        Some(
+            "the kept choice is the server variable \"region\" as \"eu\", but the new description offers \"us\" for \"region\""
+        )
+    );
     let repeated = json!({"url":"/{name}/{name}", "variables":{"name":{"default":"uk"}}});
     assert!(
         note(
@@ -1024,12 +988,11 @@ fn a_swagger_target_the_description_lacks_is_unjudged() {
             "paths":{"/read":{"get":{"responses":{"200":{"description":"ok"}}}}}}
     }))
     .unwrap();
-    let description = embedded(data.view()).unwrap();
+    let described = (embedded(data.view()).unwrap(), None);
     let offers = |path: &str| {
         let binding = JsonValue::from_serializable(&json!({"path":path,"method":"get"})).unwrap();
         server_offers(
-            &description,
-            Some(&[binding.view()][..]),
+            (&described, Some(&[binding.view()][..])),
             |_, _| Some(false),
             |url, _| url.to_owned(),
         )
@@ -1037,8 +1000,7 @@ fn a_swagger_target_the_description_lacks_is_unjudged() {
     assert!(matches!(offers("/read"), Some(Offer::Others(choices)) if !choices.is_empty()));
     assert!(offers("/gone").is_none());
     let none = server_offers(
-        &description,
-        Some(&[][..]),
+        (&described, Some(&[][..])),
         |_, _| Some(false),
         |url, _| url.to_owned(),
     );
