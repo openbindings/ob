@@ -132,24 +132,35 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
         ),
         0,
     );
-    for (key, content) in [
-        (HEADER, format!("rejected {HEADER}")),
-        (next, format!("rejected {HEADER} and {next}")),
-    ] {
-        service.expect(
-            Wire::new("GET", "/read", "*/*").field("x-kiln-key", key),
-            Reply::new(401, content),
-        );
-    }
     let ask = "tag (not echoed):";
-    let result = j.terminal(
-        &["invoke", DOC, "read"],
-        &[(ask, next), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
-        3,
-    );
-    result.says(&["content: rejected <masked> and <masked>"]);
-    // The other login's credential is held, and neither asked for nor sent.
-    assert!(!result.err.contains("bear (not echoed)"), "{}", result.err);
+    for options in [&[][..], &["-Fjson", "--frames"][..]] {
+        for (key, content) in [
+            (HEADER, format!("rejected {HEADER}")),
+            (next, format!("rejected {HEADER} and {next}")),
+        ] {
+            service.expect(
+                Wire::new("GET", "/read", "*/*").field("x-kiln-key", key),
+                Reply::new(401, content),
+            );
+        }
+        let result = j.terminal(
+            &[&["invoke", DOC, "read"][..], options].concat(),
+            &[(ask, next), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
+            3,
+        );
+        result.says(&["content: rejected <masked> and <masked>"]);
+        // The other login's credential is held, and neither asked for nor sent.
+        assert!(!result.err.contains("bear (not echoed)"), "{}", result.err);
+        if !options.is_empty() {
+            let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                report["diagnostic"]["content"],
+                "rejected <masked> and <masked>"
+            );
+            let frame: Value = serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
+            assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
+        }
+    }
     j.finish();
 }
 
@@ -2558,6 +2569,49 @@ fn the_choice_error_names_each_login_and_no_value() {
     let refused = call(&j, "read", &[], 3);
     assert!(!refused.err.contains("possible logins"), "{}", refused.err);
     j.finish();
+}
+
+/// Of two logins, the one with a stored credential is not thereby chosen: the
+/// call ends without a request until a choice is stored.
+#[test]
+#[ignore = "requires loopback to check that nothing is sent"]
+fn one_stored_credential_does_not_choose_between_two_logins() {
+    for edition in ["3.0.4", "3.1.1", "3.2.0"] {
+        let mut j = Journey::new(format!("hold one of two logins under {edition}"), 1);
+        let credential = "only-stored-credential";
+        j.protect(&[credential]);
+        let host = &j.servers[0];
+        let mut spec = api(edition, &host.url, json!({"/read":{"get":empty("read")}}));
+        spec["components"] = json!({"securitySchemes":{
+            "one":{"type":"apiKey","in":"header","name":"X-One"},
+            "two":{"type":"apiKey","in":"header","name":"X-Two"}}});
+        spec["security"] = json!([{"one":[]},{"two":[]}]);
+        add(&j, &spec);
+        j.input(
+            &["context", "set", DOC, "kiln", "-"],
+            Some(&json!({"credentials":{(&host.url):{"one":credential}}}).to_string()),
+            0,
+        );
+        for options in [&["--preflight"][..], &[]] {
+            call(&j, "read", options, 3).says(&[
+                "possible logins: one (has a credential), two (no credential)",
+                "nothing was sent",
+                "CONTEXT_REQUIRED",
+            ]);
+        }
+        assert!(!host.has_received(), "{edition}");
+        j.input(
+            &["context", "set", DOC, "kiln", "--operation", "read", "-"],
+            Some(r#"{"security":["one"]}"#),
+            0,
+        );
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("x-one", credential),
+            Reply::new(204, ""),
+        );
+        call(&j, "read", &[], 0);
+        j.finish();
+    }
 }
 
 /// A login chosen for every operation is set aside where an operation does
