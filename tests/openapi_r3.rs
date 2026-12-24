@@ -4686,16 +4686,19 @@ fn add_patch_source(work: &Work, spec: &Value) -> Value {
     written(work, PATCH_DOC)
 }
 
-/// The keys of the bindings whose data names `method`, in any case.
+/// The keys of the bindings whose data names `method`, in any case, or as an
+/// additional method.
 fn bound_by(doc: &Value, method: &str) -> Vec<String> {
     doc["bindings"]
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(_, binding)| {
-            binding["data"]["method"]
+            let data = &binding["data"];
+            (data["method"]
                 .as_str()
-                .is_some_and(|named| named.eq_ignore_ascii_case(method))
+                .or(data["additionalMethod"].as_str()))
+            .is_some_and(|named| named.eq_ignore_ascii_case(method))
         })
         .map(|(key, _)| key.clone())
         .collect()
@@ -4920,18 +4923,25 @@ fn patch_body_schema(media: &str) -> Value {
 /// not, takes a body in each media type of `content` in that order, beside a
 /// GET of the same item that takes none.
 fn patch_api(version: &str, origin: &str, content: &[&str], required: bool) -> String {
+    body_api(version, origin, "patch", content, required)
+}
+
+/// The same with `method`, one an OpenAPI 3.2 Path Item takes under
+/// `additionalOperations` when it is in capitals.
+fn body_api(version: &str, origin: &str, method: &str, content: &[&str], required: bool) -> String {
     let id = json!({"name":"id","in":"path","required":true,"schema":{"type":"string"}});
-    let spec = api(
-        version,
-        origin,
-        json!({"/items/{id}":{
-            "get":{"operationId":"readItem","parameters":[id.clone()],
-                "responses":{"204":{"description":"Done"}}},
-            "patch":{"operationId":"patchItem","parameters":[id],
-                "requestBody":{"required":required,"content":{}},
-                "responses":{"204":{"description":"Done"}}}
-        }}),
-    );
+    let operation = json!({"operationId":"patchItem","parameters":[id],
+        "requestBody":{"required":required,"content":{}},
+        "responses":{"204":{"description":"Done"}}});
+    let mut item = json!({
+        "get":{"operationId":"readItem","parameters":[id],
+            "responses":{"204":{"description":"Done"}}}});
+    if method == method.to_ascii_uppercase() {
+        item["additionalOperations"] = json!({(method):operation});
+    } else {
+        item[method] = operation;
+    }
+    let spec = api(version, origin, json!({"/items/{id}":item}));
     // Written out by hand, since a Value need not keep the declaration order.
     let content: Vec<String> = content
         .iter()
@@ -4970,9 +4980,18 @@ fn refresh_patch_api(work: &Work, text: &str, pull: bool) -> Output {
 
 /// The author's own binding of the PATCH, choosing `media` where given.
 fn author_patch(work: &Work, media: Option<&str>) {
+    author_body(work, "patch", media);
+}
+
+/// The author's own binding of the operation under `method`.
+fn author_body(work: &Work, method: &str, media: Option<&str>) {
     let mut obi = written(work, PATCH_DOC);
     obi["operations"]["changeItem"] = json!({});
-    let mut data = json!({"path":"/items/{id}","method":"patch"});
+    let named = match method == method.to_ascii_uppercase() {
+        true => "additionalMethod",
+        false => "method",
+    };
+    let mut data = json!({"path":"/items/{id}",(named):method});
     if let Some(media) = media {
         data["media"] = json!(media);
     }
@@ -5050,6 +5069,91 @@ fn a_3x_patch_body_left_open_needs_the_bindings_media_before_any_request() {
             refused_unsent(&work, MERGE_INPUT);
             author_patch(&work, Some(chosen));
             work.run(&[CHANGE, &["--preflight"]].concat(), 0);
+        }
+    }
+}
+
+/// The same choice under another method: a patch document type beside another
+/// type under POST and PUT, and in 3.2 every body of a QUERY or an additional
+/// method whose type the description leaves open. A sole type, and types that
+/// leave the effect of an ordinary method alone, need no media.
+#[test]
+fn a_body_whose_type_decides_its_effect_needs_the_bindings_media_under_other_methods() {
+    let beside: &[&[&str]] = &[
+        &[JSON_PATCH, "text/plain"],
+        &["text/plain", JSON_PATCH],
+        &["application/json", MERGE_PATCH],
+        &["application/xml-patch+xml", "application/json"],
+    ];
+    let open: &[&[&str]] = &[
+        &["*/*"],
+        &["application/*"],
+        &["application/json", "text/plain"],
+    ];
+    let settled: &[&[&str]] = &[&["application/json"], &[JSON_PATCH]];
+    let ordinary: &[&[&str]] = &[&["application/json", "text/plain"]];
+    for (_, version) in patch_editions() {
+        let mut cases = vec![];
+        let methods: &[&str] = match version.starts_with("3.1") {
+            true => &["post", "put"],
+            false => &["post"],
+        };
+        for &method in methods {
+            cases.extend(beside.iter().map(|content| (method, *content, true)));
+            let sent = settled.iter().chain(ordinary);
+            cases.extend(sent.map(|content| (method, *content, false)));
+        }
+        if version.starts_with("3.2") {
+            for method in ["query", "COPY"] {
+                let chosen = beside.iter().chain(open);
+                cases.extend(chosen.map(|content| (method, *content, true)));
+                cases.extend(settled.iter().map(|content| (method, *content, false)));
+            }
+        }
+        for (method, content, chooses) in cases {
+            let case = format!("{version} {method} {content:?}");
+            let work = Work::new();
+            let text = body_api(version, PATCH_ORIGIN, method, content, true);
+            let obi = add_patch_api(&work, &text);
+            let pulled = bound_by(&obi, method);
+            let preflight = [CHANGE, &["--preflight"]].concat();
+            if !chooses {
+                assert_eq!(pulled, ["patchItem.api"], "{case}: {obi}");
+                author_body(&work, method, None);
+                work.run(&preflight, 0);
+                continue;
+            }
+            assert!(pulled.is_empty(), "{case}: {obi}");
+            let check = work.run(
+                &["source", "pull", PATCH_DOC, "api", "--check", "-F", "json"],
+                0,
+            );
+            let said = String::from_utf8(check.stdout).unwrap();
+            assert!(
+                said.contains("patchItem") && said.contains("media"),
+                "{case}: {said}"
+            );
+            // Preflight sees a required body coming.
+            author_body(&work, method, None);
+            let refused = work.run(&preflight, 3);
+            let said = notes(&refused);
+            assert!(said.contains("media"), "{case}: {said}");
+            refused_unsent(&work, MERGE_INPUT);
+            // A call can leave an optional body out.
+            let text = body_api(version, PATCH_ORIGIN, method, content, false);
+            refresh_patch_api(&work, &text, false);
+            // A QUERY always has one.
+            work.run(&preflight, if method == "query" { 3 } else { 0 });
+            refused_unsent(&work, MERGE_INPUT);
+            let named = if content[0].contains('*') {
+                "application/json"
+            } else {
+                content[0]
+            };
+            author_body(&work, method, Some(named));
+            if !named.contains("xml") {
+                work.run(&preflight, 0);
+            }
         }
     }
 }
@@ -5464,6 +5568,32 @@ fn a_refresh_that_leaves_an_optional_automatic_patch_format_open_names_the_bindi
                     "{case}: {}",
                     notes(&back)
                 );
+            }
+        }
+    }
+}
+
+/// The same under another method, where a refresh declares a second type
+/// beside a patch document type.
+#[test]
+fn a_refresh_that_leaves_another_methods_format_open_names_the_binding() {
+    for (_, version) in patch_editions() {
+        for method in ["post"] {
+            for required in [false, true] {
+                let work = Work::new();
+                let case = format!("{version} {method} required {required}");
+                let described =
+                    |content: &[&str]| body_api(version, PATCH_ORIGIN, method, content, required);
+                add_patch_api(&work, &described(&[JSON_PATCH]));
+                author_body(&work, method, None);
+                let open = described(&[JSON_PATCH, "text/plain"]);
+                let refreshed = refresh_patch_api(&work, &open, false);
+                assert!(
+                    names_format_change(&refreshed, "changeItem.author", JSON_PATCH, LEFT_OPEN),
+                    "{case}: {}",
+                    notes(&refreshed)
+                );
+                refused_unsent(&work, PATCH_INPUT);
             }
         }
     }

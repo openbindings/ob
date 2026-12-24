@@ -1379,8 +1379,9 @@ fn combined_credentials() {
         "set server.baseUrl to its new base URL",
         "Credentials in context are specific to that origin",
     ]);
-    // A return to the original grant is allowed by the client. The adapter
-    // stops it because the chain already left that origin (OA31-115).
+    // Back at the origin the key was given for, the service's own Location is
+    // followed as written. The chain has left that origin, so ob adds no
+    // credential of its own again (OA31-113, OA31-115).
     api_host.expect(
         start(),
         Reply::new(302, "").field("Location", format!("{}/away", archive.url)),
@@ -1389,12 +1390,11 @@ fn combined_credentials() {
         Wire::new("GET", "/away", "*/*"),
         Reply::new(302, "").field("Location", format!("{}/back?serial={QUERY}", api_host.url)),
     );
-    let returned = call(&j, "press", &["-Fjson"], 1);
-    returned.says(&["if the publisher confirms the service moved there"]);
-    let error: serde_json::Value =
-        serde_json::from_str(returned.err.lines().last().unwrap()).unwrap();
-    assert_eq!(error["diagnostic"]["redirectOrigin"], api_host.url);
-    assert!(error["diagnostic"].get("clientCause").is_none());
+    api_host.expect(
+        Wire::new("GET", format!("/back?serial={QUERY}"), "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "press", &["-Fjson"], 0);
     api_host.expect(
         start(),
         Reply::new(307, "").field("Location", "mailto:user@example.com"),

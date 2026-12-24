@@ -78,11 +78,11 @@ and querystring (3.2). Pull maps the request body to payload.
 To use a required object payload's own members as the operation's input,
 write "body": "*" in the binding's input map. Pull keeps this authored map.
 POST and PUT default to JSON for objects under a sole */*. Set media in the
-binding to choose another allowed type or resolve ambiguous text, bytes or
-PATCH formats. An omitted optional body needs no choice. Pull --check shows
-request and response choices separately and proposes input and output.
-Set partMedia to send a range-only part. Pull can omit an optional part
-when another is sendable.
+binding to choose another type or settle ambiguous text or bytes. Set it too
+for several types or a range in a PATCH, 3.2 QUERY or additional method, and
+for a patch document type beside another. An omitted optional body needs none.
+Pull --check shows these choices and response choices separately. partMedia
+sends a range-only part. Pull can omit an optional part if another is sendable.
 
 The built-in kinds use the loopback, proxy and TLS rules in
 'ob help documents'. A redirect that resends a body to another origin

@@ -302,6 +302,20 @@ and is not kept.
   the binding and its operation. The refusal names each proposal. Add
   `--apply=<entry>` for each one you accept. Other writes go ahead.
 
+- A binding must name `media` where a patch document type, such as
+  `application/json-patch+json`, stands beside another declared type, under any
+  method. In OpenAPI 3.2 a QUERY and a method under `additionalOperations`
+  follow the rule for PATCH. A stored binding of such an operation is refused,
+  before any request, until it names `media`: `ob` used to send one of the
+  types, such as JSON Patch for a POST that also declares `text/plain`, or JSON
+  for a sole `*/*` under QUERY. Pull offers no binding for a required body of
+  this kind and explains the choice. See
+  [docs/patch-media.md](docs/patch-media.md).
+
+- In OpenAPI 3.2, `deepObject` takes an object alone and `partMedia` no longer
+  chooses the type of a whole query's member. `Accept` names
+  `text/event-stream` wherever a response declares it.
+
 - The built-in OpenAPI kinds follow one rule for a PATCH body's media type in Swagger 2.0 and OpenAPI 3.0, 3.1 and 3.2. Where the description leaves the body open, the binding names the type in `media`. This covers a sole `*/*` or `application/*` without an established format, JSON Patch beside `text/plain`, and JSON Patch beside JSON Merge Patch. Pull writes no binding for such an operation and explains the choice. A call that supplies the body without a choice, or with a type a refresh withdrew, is refused before any request. A refresh keeps the chosen type. When it withdraws the type of a required body, the refresh, `ob validate --kinds` and preflight each report the binding. For an optional body, `ob source pull --check` reports the binding, which still works for calls that leave the body out. An omitted optional body is sent without `Content-Type`. A binding that relied on a wildcard body read as JSON needs `"media": "application/json"`. See [docs/patch-media.md](docs/patch-media.md).
 
 - The OpenAPI previews now interpret typed empty responses by media type.
@@ -659,6 +673,14 @@ and is not kept.
 
 ### Fixed
 
+- In OpenAPI 3.2, an empty line in an NDJSON response is skipped instead of
+  ending the call, and `failure` gets the events of an error's event stream as
+  one array.
+- A JSON response is accepted when its `charset` is not the one that
+  `responseMedia` names, or when it names none. JSON is read as UTF-8 either way.
+- `ob invoke` follows a redirect that returns to the API's own origin with the
+  query key the service wrote into its `Location`. It used to stop there. `ob`
+  still adds no credential itself once a call has left that origin.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,

@@ -21,10 +21,17 @@ For a successful 2xx response in a sequence media type, r4 gives one output valu
 - An `output` mapping can suppress a record by giving no value for it.
 - In an `output` member map, `"*"` places the members of a record that is an object. Any other record fails the call.
 - An empty sequence gives no value.
+- An empty line in an NDJSON response is no record and is skipped. A blank line in JSON Lines fails the call.
 
-A complete `application/json` array is one value. The `failure` mapping, in either form (map or JSONata), sees the complete representation of a non-2xx response.
+A complete `application/json` array is one value. The `failure` mapping, in either form (map or JSONata), sees the complete representation of a non-2xx response. For a sequence or an event stream, that is one array of its records or events.
 
 `ob invoke` prints each value on its own line as it arrives, and `--frames` prints one output frame per value. A malformed record, or an `output` mapping error, after some values were given ends the call unsuccessfully. The values already printed remain. The exit status and the final error describe the whole call, as for any call that ends with an error. A printed value shows what the service sent, not that the service finished its work.
+
+## What OpenAPI 3.2 requests need
+
+- A QUERY, and a method under `additionalOperations`, follows the rule for a PATCH body. Where the description declares several types or a range, the binding names the type in `media`. [patch-media.md](patch-media.md) explains it.
+- `deepObject` takes an object. A string, a number or an array under it is refused, and a pull leaves such a parameter out. OpenAPI 3.0 and 3.1 still send a string or a number.
+- `partMedia` chooses the type of a body's part, not of a member of a whole query (`in: querystring`). A member whose `contentType` is a range, or a list of different kinds of type, cannot be sent. Leave it out where it is optional.
 
 ## Combining records yourself
 
