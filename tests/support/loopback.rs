@@ -1087,7 +1087,8 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
             run(&["context", "set", "app:one", "tool", &context], 0);
         });
         assert!(left.code != Some(0) && !ran(&left), "{left:?}");
-        let gone = "no application is registered as app:one";
+        let gone =
+            "app:one was removed after this call began, and another registration has the name now";
         assert!(left.err.contains(gone), "{left:?}");
         assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
         let next = desk.call(by, CALLER, &["one.list"]);

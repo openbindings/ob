@@ -381,7 +381,7 @@ fn found<T>(
     let (store, name, id) = place.ok_or_else(gone)?;
     let read = read(&store, &name).map_err(|unread| unreadable(&store, &name, unread))?;
     if id.is_some_and(|id| id != facts(&read).registration.id) {
-        return Err(gone());
+        return Err(another(called(argument)));
     }
     Ok((store, read))
 }
@@ -401,6 +401,16 @@ fn absent(argument: &str) -> Problem {
     problem.hint("ob runtime list shows the registered applications".into())
 }
 
+/// The one that a call began with is gone, and its name leads to another.
+fn another(argument: &str) -> Problem {
+    let message = format!(
+        "{} was removed after this call began, and another registration has the name now",
+        text::name(argument)
+    );
+    obi::unread(obi::Unread::NotFound, None, message)
+        .hint("run the command again to call that one".into())
+}
+
 fn unreadable(store: &Store, name: &str, unread: Unreadable) -> Problem {
     let argument = argument(name);
     if matches!(unread, Unreadable::Missing) {
@@ -411,18 +421,19 @@ fn unreadable(store: &Store, name: &str, unread: Unreadable) -> Problem {
         unread.reason(&store.path(name))
     );
     let mut problem = obi::unread(obi::Unread::NotReadable, None, message);
-    problem.hints = repairs(name, unread);
+    problem.hints = repairs(store, name, unread);
     problem
 }
 /// What to do about a registration ob cannot read.
-fn repairs(name: &str, unread: Unreadable) -> Vec<String> {
+fn repairs(store: &Store, name: &str, unread: Unreadable) -> Vec<String> {
     match unread {
         Unreadable::Exposed(problem) => problem.hints,
         Unreadable::Newer => vec![crate::storage::NEWER_HINT.to_owned()],
         // The record may be whole, and either would lose it.
         Unreadable::Io(_) => vec![],
         Unreadable::Missing | Unreadable::Invalid => {
-            let restore = bundled::named(name).map(|_| {
+            let restore = bundled::named(name).filter(|_| !store.is_a_persons(name));
+            let restore = restore.map(|_| {
                 format!("ob runtime restore {name} brings back the one that comes with ob")
             });
             let remove = format!("ob runtime remove {name} removes it");

@@ -55,13 +55,14 @@ pub(crate) fn words(root: &Command, args: Vec<OsString>) -> Words {
 type Applications = (Vec<Facts>, Option<Unread>);
 struct Unread {
     why: String,
-    /// The names whose records gave a read error, and so may be whole.
-    unopened: Vec<String>,
+    /// The names whose records a restore leaves alone: one that ob cannot open
+    /// may be whole, and one may be a person's own.
+    left_alone: Vec<String>,
 }
 impl Unread {
     fn of(why: String) -> Self {
-        let unopened = vec![];
-        Self { why, unopened }
+        let left_alone = vec![];
+        Self { why, left_alone }
     }
 }
 fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications) -> Words {
@@ -110,8 +111,10 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
             // Its record may be gone, or may never have been there.
             if !known(first)
                 && let Some((bundled, path)) = bundled::leading(named)
-                && !(unread.iter().flat_map(|unread| &unread.unopened))
+                && !(unread.iter().flat_map(|unread| &unread.left_alone))
                     .any(|name| name == bundled.name)
+                && !(all.iter().map(|facts| &facts.registration))
+                    .any(|its| its.name == bundled.name && its.origin != bundled.origin())
             {
                 let mut message = format!(
                     "ob has no {path} command. {} comes with ob and starts with one",
@@ -323,8 +326,8 @@ fn applications() -> Applications {
                         let reason = why.reason(&store.path(&name));
                         let unread = unread.get_or_insert_with(|| Unread::of(String::new()));
                         unread.why = reason;
-                        if matches!(why, Unreadable::Io(_)) {
-                            unread.unopened.push(name);
+                        if !matches!(why, Unreadable::Invalid) || store.is_a_persons(&name) {
+                            unread.left_alone.push(name);
                         }
                     }
                 }

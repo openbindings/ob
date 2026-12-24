@@ -65,6 +65,18 @@ fn checked(line: &[u8]) -> Option<Vec<u8>> {
     (fingerprint(&facts).as_bytes() == &rest[..end]).then_some(facts)
 }
 
+/// Whether a newer ob wrote this first line. One whose check holds for this
+/// ob's own version is this ob's, with damage to the version.
+fn newer(line: &[u8]) -> bool {
+    let its_own = || {
+        let line = std::str::from_utf8(line).ok()?;
+        let (before, rest) = line.split_once("\"version\":")?;
+        let (_, after) = rest.split_once(',')?;
+        checked(format!("{before}\"version\":1,{after}").as_bytes())
+    };
+    crate::storage::newer(line) && its_own().is_none()
+}
+
 pub(super) struct Store(Folder);
 /// The store, held against every other writer.
 pub(super) struct Writing {
@@ -187,6 +199,29 @@ impl Store {
             )),
         )
     }
+    /// Whether a damaged record is of a document that a person registered, as
+    /// far as its origin can be read. One of ob's own says twice that it is, and
+    /// a person's never does, so one damaged place leaves no doubt.
+    pub fn is_a_persons(&self, name: &str) -> bool {
+        let mut start = Vec::new();
+        let read = (self.0.open(&self.path(name)).ok())
+            .and_then(|file| file.ok()?.take(FACTS).read_to_end(&mut start).ok());
+        if read.is_none() {
+            return true;
+        }
+        // The line may have lost its end. The digest comes after the origin.
+        let line = start
+            .split(|&byte| byte == b'\n')
+            .next()
+            .unwrap_or_default();
+        let line: String = (String::from_utf8_lossy(line).chars())
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        let facts = line.split("\"digest\":").next().unwrap_or_default();
+        let says = |any: &[&str]| any.iter().any(|part| facts.contains(part));
+        !says(&["\"type\":\"bundled\"", "\"distribution\":"])
+            && says(&["\"origin\":{", "\"type\":\"", "\"location\":\""])
+    }
     /// The first line, without its end, and what follows it.
     fn line(&self, name: &str) -> Record<(Vec<u8>, BufReader<File>)> {
         let exposed = |problem| Unreadable::Exposed(self.misplaced(name).unwrap_or(problem));
@@ -209,7 +244,7 @@ impl Store {
     }
     fn opened(&self, name: &str) -> Record<(Facts, BufReader<File>)> {
         let (line, file) = self.line(name)?;
-        if crate::storage::newer(&line) {
+        if newer(&line) {
             return Err(Unreadable::Newer);
         }
         checked(&line)

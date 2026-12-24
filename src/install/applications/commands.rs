@@ -226,7 +226,7 @@ fn accepted(
                     "cannot tell whether application {name} has the same command: {}",
                     unread.reason(&store.path(&name))
                 ))
-                .hints(repairs(&name, unread)),
+                .hints(repairs(store, &name, unread)),
             ),
             Err(_) => {}
         }
@@ -514,22 +514,21 @@ pub(super) fn restored(
         }
         Err(Unreadable::Missing) => (None, vec![]),
         Err(Unreadable::Invalid) => {
+            if store.is_a_persons(name) {
+                let another = Problem::new(
+                    Status::Refused,
+                    CODE,
+                    format!(
+                        "{} is another application, and its registration is damaged",
+                        argument(name)
+                    ),
+                )
+                .hint(format!("ob runtime remove {name} removes it"));
+                return Err(Stopped::by("name-taken", name, another));
+            }
             let id = match store.identity(name) {
                 Ok(Some((id, Some(origin)))) if origin == bundled.origin() => {
                     store.twin(name, &id)?.is_none().then_some(id)
-                }
-                // As far as it can be read it is a person's own.
-                Ok(Some((_, Some(_)))) => {
-                    let another = Problem::new(
-                        Status::Refused,
-                        CODE,
-                        format!(
-                            "{} is another application, and its registration is damaged",
-                            argument(name)
-                        ),
-                    )
-                    .hint(format!("ob runtime remove {name} removes it"));
-                    return Err(Stopped::by("name-taken", name, another));
                 }
                 Err(unread @ Unreadable::Io(_)) => {
                     return Err(Stopped::unusable(&store, name, unread));
@@ -717,7 +716,7 @@ pub(in crate::install) fn list(json: bool) -> Result<Answer> {
                         "skipped application {name}: {}",
                         unread.reason(&store.path(&name))
                     ))
-                    .hints(repairs(&name, unread)),
+                    .hints(repairs(&store, &name, unread)),
                 ),
             }
         }

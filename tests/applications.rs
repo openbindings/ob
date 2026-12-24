@@ -467,7 +467,7 @@ fn a_record_that_was_changed_uses_no_sign_in() {
     call(&format!("app:tasks:id:{id}"), 0);
     let other = call(&format!("app:tasks:id:{}", "0".repeat(32)), 2);
     assert!(
-        (other.err).starts_with("error: no application is registered as app:tasks ("),
+        (other.err).starts_with("error: app:tasks was removed after this call began, and another registration has the name now ("),
         "{other:?}"
     );
 
@@ -2116,6 +2116,128 @@ fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
         "{refused:?}"
     );
     assert_eq!(fs::read_to_string(work.record("documents")).unwrap(), own);
+}
+
+/// Each byte of a record's first line and its end, one at a time, as another.
+/// `begin` makes the folder to damage, one for each thread.
+fn with_each_byte_damaged(
+    begin: impl Fn() -> Work + Sync,
+    part: impl Fn(&str) -> std::ops::Range<usize> + Sync,
+    then: impl Fn(&Work, &str) + Sync,
+) {
+    const THREADS: usize = 8;
+    thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let (begin, part, then) = (&begin, &part, &then);
+            scope.spawn(move || {
+                let work = begin();
+                let whole = kept(&work);
+                let path = work.record("documents");
+                let record = fs::read(&path).unwrap();
+                let end = record.iter().position(|&byte| byte == b'\n').unwrap();
+                let line = std::str::from_utf8(&record[..end]).unwrap();
+                for at in part(line).chain([end]).skip(thread).step_by(THREADS) {
+                    for (path, bytes) in &whole {
+                        fs::write(path, bytes).unwrap();
+                    }
+                    let mut damaged = record.clone();
+                    damaged[at] ^= 1;
+                    fs::write(&path, &damaged).unwrap();
+                    let what = String::from_utf8_lossy(&damaged[..=end]).into_owned();
+                    then(&work, &what);
+                }
+            });
+        }
+    });
+}
+/// The command that the first hint of a failed one names, up to what it does.
+fn advised(run: &Run) -> Vec<String> {
+    let hint = run
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("hint: ob "));
+    let words = hint.unwrap_or_else(|| panic!("{run:?}")).split(' ');
+    words.take(3).map(str::to_owned).collect()
+}
+
+/// What a failed call advises works, whichever character of the record is
+/// damaged, and touches nothing else. Where a stored sign-in is left behind, it
+/// says so.
+#[test]
+fn a_restore_works_whichever_character_is_damaged() {
+    let begin = || {
+        let work = Work::new();
+        earlier(&work);
+        let copy = [
+            "runtime",
+            "register",
+            "mine",
+            "app:documents",
+            "--at",
+            "mine",
+        ];
+        work.run(&copy, 0);
+        work.run(&["context", "set", "app:mine", "api", "@key.json"], 0);
+        work
+    };
+    let others = |work: &Work| {
+        let mut files = kept(work);
+        files.retain(|(path, _)| path.file_stem().unwrap() != "documents");
+        (files, work.stored())
+    };
+    with_each_byte_damaged(
+        begin,
+        |line| 0..line.len(),
+        |work, what| {
+            let (was, before) = (work.stored(), others(work));
+            for failed in [&["runtime", "show", "documents"][..], &["docs", "check"]] {
+                let command = advised(&work.run(failed, 2));
+                assert_eq!(command, RESTORE, "{what}");
+            }
+            let restored = work.run(&RESTORE, 0);
+            assert_eq!(others(work), before, "{what}");
+            let now = format!("app:id:{}", id(work, "documents"));
+            let kept = was.iter().any(|(key, _)| *key == now);
+            let says = restored
+                .err
+                .contains("a sign-in may have to be given again");
+            assert_eq!(says, !kept, "{what}: {restored:?}");
+        },
+    );
+}
+
+/// A document that a person registered under the name stays, wherever the origin
+/// is damaged, and no failed call advises to restore over it.
+#[test]
+fn a_persons_own_is_never_restored_over() {
+    let from_a_file = || {
+        let work = Work::new();
+        foreign(&work);
+        work
+    };
+    let from_a_pipe = || {
+        let work = Work::new();
+        work.piped(
+            &["runtime", "register", "documents", "-"],
+            &document(NOWHERE),
+            0,
+        );
+        work
+    };
+    let origin = |line: &str| line.find("\"origin\"").unwrap()..line.find("\"digest\"").unwrap();
+    for begin in [&from_a_file as &(dyn Fn() -> Work + Sync), &from_a_pipe] {
+        with_each_byte_damaged(begin, origin, |work, what| {
+            let before = kept(work);
+            let docs = work.run(&["docs", "check"], 2);
+            assert!(!docs.err.contains("runtime restore"), "{what}: {docs:?}");
+            work.run(&RESTORE, 3);
+            assert_eq!(kept(work), before, "{what}");
+            let command = advised(&work.run(&["runtime", "show", "documents"], 2));
+            assert_eq!(command, ["runtime", "remove", "documents"], "{what}");
+            let command: Vec<_> = command.iter().map(String::as_str).collect();
+            work.run(&command, 0);
+        });
+    }
 }
 
 /// An application that has a command above or below one it starts with keeps
@@ -4601,7 +4723,7 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
                     continue;
                 }
                 _ => {
-                    let gone = "no application is registered as app:acme";
+                    let gone = "app:acme was removed after this call began, and another";
                     assert!(said.contains(gone), "{said}");
                     continue;
                 }
