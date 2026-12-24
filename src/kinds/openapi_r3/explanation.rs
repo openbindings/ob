@@ -157,6 +157,12 @@ pub(super) fn explain<T: Transport>(
                         "rejected"
                     }
                 } else {
+                    explanation.open_choice = open_logins(
+                        &challenge,
+                        hints.and_then(CallHints::context),
+                        !exchange.hops.is_empty(),
+                        &mask,
+                    );
                     challenge_reason(
                         &challenge,
                         hints.and_then(CallHints::context),
@@ -200,7 +206,15 @@ pub(super) fn explain<T: Transport>(
             explanation
         }
         CallEnd::Challenge(challenge) => {
-            let mut explanation = Explanation::default();
+            let mut explanation = Explanation {
+                open_choice: open_logins(
+                    challenge,
+                    hints.and_then(CallHints::context),
+                    false,
+                    &mask,
+                ),
+                ..Explanation::default()
+            };
             let reason = challenge_reason(
                 challenge,
                 hints.and_then(CallHints::context),
@@ -246,6 +260,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.open_choice)
         .chain(&mut explained.context_note)
         .chain(&mut explained.json_details)
         .chain(&mut explained.details)
@@ -609,6 +624,64 @@ pub(super) fn stored_entries(
     entries
 }
 
+/// The logins a challenge leaves open, by name, and which of them the
+/// context has credentials for: never a value. Empty where the context
+/// chose one, or where the challenge offers no more than one.
+fn open_logins(
+    challenge: &openbindings_context::ContextChallenge,
+    context: Option<&JsonValue>,
+    sent: bool,
+    mask: &MessageMask,
+) -> Vec<String> {
+    let schema = challenge.schema();
+    let root = schema.value().view();
+    if context.is_some_and(|c| c.get("security").is_some()) {
+        return Vec::new();
+    }
+    let credentials = context.and_then(|c| c.get("credentials"));
+    let mut held = false;
+    let logins: Vec<_> = branches(root)
+        .filter_map(|branch| {
+            let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
+            if names.is_empty() {
+                return Some("no login".to_owned());
+            }
+            let entry = branch
+                .at("/properties/credentials/required/0")
+                .and_then(JsonRef::as_str)
+                .and_then(|origin| credentials?.get(&origin));
+            let shown = |names: &BTreeSet<_>| {
+                let names: Vec<_> = (names.iter())
+                    .map(|name: &Cow<'_, str>| super::public_scheme(name, mask))
+                    .collect();
+                crate::text::series(&names, "and")
+            };
+            let missing: BTreeSet<_> = (names.iter())
+                .filter(|name| entry.and_then(|e| e.get(name)).is_none())
+                .cloned()
+                .collect();
+            let state = if missing.is_empty() {
+                held = true;
+                "has a credential".to_owned()
+            } else if missing.len() == names.len() {
+                "no credential".to_owned()
+            } else {
+                format!("no credential for {}", shown(&missing))
+            };
+            Some(format!("{} ({state})", shown(&names)))
+        })
+        .collect();
+    if logins.len() < 2 {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("possible logins: {}", logins.join(", "))];
+    if held && !sent {
+        lines
+            .push("nothing was sent, because having a credential does not choose the login".into());
+    }
+    lines
+}
+
 /// The pinned adapter offers either a server or usable security sets. Its
 /// credential schemas key the required schemes by the elected origin.
 fn challenge_reason(
@@ -642,7 +715,7 @@ fn challenge_reason(
         .and_then(JsonRef::elements)
         .map(|names| names.filter_map(JsonRef::as_str).collect::<BTreeSet<_>>());
     let credentials = context.get("credentials");
-    let mut offered = false;
+    let mut offered = 0;
     let mut satisfied = 0;
     let mut missing_schemes = BTreeSet::new();
     for branch in branches(root) {
@@ -656,7 +729,7 @@ fn challenge_reason(
         if selected.as_ref().is_some_and(|choice| choice != &names) {
             continue;
         }
-        offered = true;
+        offered += 1;
         let Some(origin) = props
             .get("credentials")
             .and_then(|c| c.get("required"))
@@ -676,10 +749,11 @@ fn challenge_reason(
             missing_schemes.extend(missing.map(|name| (origin.clone(), name)));
         }
     }
-    if selected.is_some() && !offered {
+    if selected.is_some() && offered == 0 {
         explanation.unoffered_choice = Some(("security", "unrecognized alternative".into()));
         "security-not-offered"
-    } else if satisfied > 1 {
+    } else if satisfied > 0 && offered > 1 {
+        // Credentials for one of several do not choose it.
         "security-choice"
     } else {
         let mut lines = Vec::new();

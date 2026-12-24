@@ -126,7 +126,7 @@ openbindings.openapi.response-media-mismatch and
 openbindings.openapi.response-media-undeclared.
 On CONTEXT_REQUIRED, reason has the prefix openbindings.openapi. followed by
 missing (credentials needed), credential-origin (a needed credential was given
-under another origin), security-choice (choose among satisfied alternatives),
+under another origin), security-choice (choose among the alternatives),
 security-not-offered (the supplied set is unavailable), server-choice (choose
 a server or its variables), server-base-url (supply a base URL), rejected
 (the service refused credentials) or anonymous-unauthorized (an anonymous 401).

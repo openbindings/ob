@@ -219,6 +219,9 @@ pub struct Explanation {
     pub json_details: Vec<String>,
     /// Detail lines for the text report. The kind supplies their machine form in `diagnostic`.
     pub text_details: Vec<String>,
+    /// Text lines for an error that leaves a choice open. A terminal's menu
+    /// already says what they say.
+    pub open_choice: Vec<String>,
     /// A text detail the host prints only once across context questions.
     pub context_note: Option<String>,
     pub hints: Vec<String>,

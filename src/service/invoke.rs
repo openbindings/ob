@@ -1679,6 +1679,7 @@ async fn execute(
                             e.report.diagnostic = explanation.diagnostic;
                             if !e.report.terminal_eof {
                                 e.report.text_details.extend(explanation.text_details);
+                                e.report.text_details.extend(explanation.open_choice);
                                 e.report.text_details.extend(
                                     opts.context_note(explanation.context_note.as_ref())
                                         .cloned(),
@@ -3106,6 +3107,7 @@ impl Call<'_> {
                                             error.report.diagnostic = why.diagnostic;
                                             if !error.report.terminal_eof {
                                                 error.report.text_details.extend(why.text_details);
+                                                error.report.text_details.extend(why.open_choice);
                                                 error.report.text_details.extend(
                                                     self.opts
                                                         .context_note(why.context_note.as_ref())
@@ -3144,6 +3146,7 @@ impl Call<'_> {
                     err.report.challenge = Some(ch.value().value().clone());
                     err.report.diagnostic = why.diagnostic;
                     err.report.text_details = why.text_details;
+                    err.report.text_details.extend(why.open_choice);
                     err.report
                         .text_details
                         .extend(self.opts.context_note(why.context_note.as_ref()).cloned());

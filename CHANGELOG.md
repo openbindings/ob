@@ -674,7 +674,8 @@ and is not kept.
   says so, including in JSON.
 - Holding a credential does not choose between logins. Where an operation
   offers several and nobody chose, ob asks, or stops with the challenge
-  (exit 3). When a service rejects a login, ob never sends another one it
+  (exit 3). The error names each login and whether ob has its credential,
+  and gives the commands that store a choice. When a service rejects a login, ob never sends another one it
   holds credentials for, whether the choice was stored for the operation or
   for the whole source.
 - Browser sign-in and renewal refuse unsupported OAuth token types. Bearer

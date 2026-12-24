@@ -2509,6 +2509,57 @@ fn a_choice_for_siblings_sends_nothing_until_it_is_made_for_every_operation() {
     j.finish();
 }
 
+/// The error for an open choice names each login and which of them has a
+/// credential, says that nothing was sent, and gives both commands that
+/// store a choice. It never shows a value.
+#[test]
+#[ignore = "requires loopback to check that nothing is sent"]
+fn the_choice_error_names_each_login_and_no_value() {
+    let mut j = Journey::new("say which logins an operation offers", 1);
+    let (one, two) = ("named-first-credential", "named-second-credential");
+    j.protect(&[one, two]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let key = |header: &str| json!({"type":"apiKey","in":"header","name":header});
+    spec["components"] = json!({"securitySchemes":{
+        "one":key("X-One"),"two":key("X-Two"),"three":key("X-Three"),"four":key("X-Four")}});
+    spec["security"] = json!([{"one":[]},{"two":[]},{"three":[]},{"four":[],"one":[]},{}]);
+    add(&j, &spec);
+    let held = json!({"credentials":{(&host.url):{"one":one,"two":two}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&held.to_string()),
+        0,
+    );
+    let logins = "possible logins: one (has a credential), two (has a credential), three (no credential), four and one (no credential for four), no login";
+    for options in [&[][..], &["--preflight"]] {
+        let refused = call(&j, "read", options, 3);
+        refused.says(&[
+            logins,
+            "nothing was sent, because having a credential does not choose the login",
+            &format!("ob context set {DOC} kiln --operation read - stores the choice for this operation"),
+            &format!("ob context set {DOC} kiln --all-operations - stores it for every operation of source kiln"),
+        ]);
+        assert_eq!(refused.err.matches(logins).count(), 1, "{}", refused.err);
+    }
+    let report = call(&j, "read", &["-Fjson"], 3);
+    let report: Value = serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "CONTEXT_REQUIRED");
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "openbindings.openapi.security-choice"
+    );
+    // A choice made leaves nothing open to name.
+    j.input(
+        &["context", "set", DOC, "kiln", "--all-operations", "-"],
+        Some(r#"{"security":["three"]}"#),
+        0,
+    );
+    let refused = call(&j, "read", &[], 3);
+    assert!(!refused.err.contains("possible logins"), "{}", refused.err);
+    j.finish();
+}
+
 /// A login chosen for every operation is set aside where an operation does
 /// not offer it and needs none: the call carries no credential, and ob
 /// says that it did not use the choice.
