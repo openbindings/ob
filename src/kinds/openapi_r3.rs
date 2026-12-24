@@ -251,6 +251,16 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Sou
     warnings
 }
 
+/// A security alternative by its scheme names, or the anonymous one.
+fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
+    let names: Vec<&str> = schemes.iter().map(AsRef::as_ref).collect();
+    match names.split_last() {
+        None => "the anonymous alternative".to_owned(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The security scheme names declared in the embedded object or text:
 /// Swagger 2.0 declares them in securityDefinitions.
 fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
