@@ -499,7 +499,7 @@ update it:
 $ ob runtime update tasks
 app:tasks would change:
   it calls itself "Tasks" "2", and not "Tasks"
-  the sign-in for the source "api" stays as it is
+  the sign-in for the source "api" stays as it is, with the login "bearerAuth" that you chose
 Update app:tasks? [y/N] y
 updated tasks to what /home/sam/ob-practice/tasks.obi.json had
 app:tasks
