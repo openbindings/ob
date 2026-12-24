@@ -441,10 +441,12 @@ pub(crate) fn ask(question: &str) -> std::result::Result<bool, Problem> {
 }
 
 /// Remove what is stored under a document, for its `sources` and for any
-/// other, and count them. `document` is the store's key for it.
+/// other, and count them. `document` is the store's key for it. What an ob
+/// that was stopped left of any record goes too.
 pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<usize, Problem> {
     let forget = || -> Result<usize> {
         let store = store::Store::configured()?;
+        store.sweep()?;
         let mut removed = 0;
         let mut sources = sources.to_vec();
         sources.extend(store.sources_of(document)?);

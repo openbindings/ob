@@ -2910,3 +2910,22 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
     let record = fs::read_to_string(work.record("acme")).unwrap();
     assert!(record.ends_with(&new));
 }
+
+/// An ob that was stopped while it wrote a key leaves it in a file of no
+/// record, and removing the application deletes that too.
+#[test]
+fn removing_an_application_deletes_what_a_stopped_ob_left() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "remove", "app:acme", "api"], 0);
+    work.file("config/contexts/.ob-a1b2c3", key.to_string());
+    fs::create_dir(work.path("config/contexts/.ob-folder")).unwrap();
+    work.run(&["runtime", "remove", "acme"], 0);
+    let left = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains("k-1");
+    assert!(!kept(&work).iter().any(|(_, bytes)| left(bytes)));
+    assert!(work.path("config/contexts/.ob-folder").is_dir());
+}

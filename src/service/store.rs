@@ -1953,6 +1953,24 @@ impl Store {
         Ok(removed)
     }
 
+    /// Delete the temporary files of an ob that was stopped while it wrote a
+    /// record, which can hold a key. Each is written under the lock, so none
+    /// found under it is in use.
+    pub fn sweep(&self) -> Result<()> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(());
+        };
+        let read = || failed(&self.dir, READ);
+        for item in fs::read_dir(&self.dir).map_err(read())? {
+            let item = item.map_err(read())?;
+            let left = item.file_name().to_string_lossy().starts_with(".ob-");
+            // A link or a folder of that name is not ob's.
+            if left && item.file_type().map_err(read())?.is_file() {
+                fs::remove_file(item.path()).map_err(failed(&self.dir, WRITE))?;
+            }
+        }
+        Ok(())
+    }
     pub fn remove(&self, doc: &str, source: &str) -> Result<bool> {
         let document = document_name(doc)?;
         let Some(_lock) = self.lock(false)? else {
