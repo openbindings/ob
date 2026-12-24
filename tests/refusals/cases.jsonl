@@ -706,6 +706,10 @@
 {"name": "application-absent", "args": ["show", "app:acme"], "files": {}}
 {"name": "application-damaged", "args": ["show", "app:acme"], "files": {"config/applications/acme.obi": "store-corrupt/config/delegates/d_0001.obi"}}
 {"name": "runtime-restore-unknown", "args": ["runtime", "restore", "acme"], "files": {}}
+{"name": "runtime-call-unknown", "args": ["runtime", "call", "nothing"], "files": {}}
+{"name": "runtime-call-not-json", "args": ["runtime", "call", "removeApplication"], "stdin": "{", "files": {}}
+{"name": "runtime-call-missing", "args": ["runtime", "call", "removeApplication"], "stdin": "{}", "files": {}}
+{"name": "runtime-call-no-text", "args": ["runtime", "call", "removeApplication"], "stdin": "{\"name\":1}", "files": {}}
 {"name": "runtime-restore-taken", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/documents.obi"}}
 {"name": "runtime-restore-overlap", "args": ["runtime", "restore", "documents"], "files": {"config/applications/mine.obi": "runtime-restore/mine.obi"}}
 {"name": "runtime-restore-differs", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/earlier.obi"}}

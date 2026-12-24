@@ -95,6 +95,9 @@ pub(crate) enum Origin {
     /// Given as bytes by the person who registered it, from a pipe or a
     /// device.
     Piped,
+    /// The text of a call to the runtime. Whoever made the call may be an
+    /// application, so no person has vouched for it.
+    Supplied,
 }
 impl Origin {
     /// Whether the runtime fetched the document from an address. Saving it

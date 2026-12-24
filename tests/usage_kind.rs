@@ -251,7 +251,7 @@ fn calls_in_a_circle_come_to_an_end() {
 }
 
 /// A registered copy is asked about as its original is, whatever its name and
-/// path.
+/// path, and one that a call registered is asked about too.
 #[test]
 fn a_saved_obi_keeps_whether_ob_asks() {
     let desk = Desk::new();
@@ -269,11 +269,16 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     );
     let done = desk.run(&["runtime", "register", "moved", &moved]);
     assert_eq!(done.code, Some(0), "{done:?}");
+    let given = json!({"name": "called", "document": obi().to_string()}).to_string();
+    let register = ["invoke", "app:runtime", "registerApplication", "--input"];
+    let done = desk.run(&[&register[..], &[&given]].concat());
+    assert_eq!(done.code, Some(0), "{done:?}");
     let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
     for (name, about) in [
         ("fetched", format!("app:fetched from {url}")),
         ("again", format!("app:again from {url}")),
         ("moved", format!("app:moved from {moved}, served by {url},")),
+        ("called", "app:called, which a call registered,".to_owned()),
     ] {
         let app = format!("app:{name}");
         let call = ["invoke", &app, "addNote", "--input", NOTE];

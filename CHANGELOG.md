@@ -23,8 +23,11 @@ and is not kept.
   for each member of its input. What is stored for an application belongs to that
   registration and goes with it. `ob runtime restore` brings back an
   application that comes inside `ob`, without a network. There is one, as an
-  example: `documents`. A file whose name starts with `app:` is now
-  written `./app:<name>`.
+  example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
+  operations that register, list, remove and restore applications and check a
+  document, for `ob invoke` to call. `ob` asks before it runs a program that a
+  document registered by such a call names. A file whose name starts with `app:`
+  is now written `./app:<name>`.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.

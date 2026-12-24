@@ -19,6 +19,7 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_expose())
     .subcommand(cmd_unexpose())
     .subcommand(cmd_restore())
+    .subcommand(cmd_call())
     .subcommand(cmd_validate_document())
 }
 const PAGE_RUNTIME: &str = r####"Register applications by name (preview)
@@ -39,6 +40,10 @@ ob keeps an exact copy of the document. What you store for app:<name>
 with ob context set, or at a prompt during a call, belongs to that
 registration alone. Commands that change a document refuse app:<name>.
 A file whose own name starts with app: is ./app:<name>.
+
+app:runtime is an OBI for programs that do this: its operations register,
+list, remove and restore applications, and check a document. ob invoke
+calls them, and ob show app:runtime lists them.
 
 These commands, and the app: form, are a preview and may change before
 the next release.
@@ -377,6 +382,49 @@ Exit status:
   3    refused, nothing changed: its name or a command it starts with
        belongs to another application, or the saved document is whole and
        another version (ERR_APPLICATION)
+  See 'ob help exit-codes'."####;
+
+/// For the bindings of app:runtime, so no list names it.
+fn cmd_call() -> Command {
+    page(
+        "call",
+        "Answer an operation of app:runtime, for a program",
+        PAGE_CALL,
+        "ob runtime call <operation>",
+    )
+    .arg(positional("operation", true, false))
+    .hide(true)
+}
+const PAGE_CALL: &str = r####"Answer an operation of app:runtime, for a program
+
+Usage: ob runtime call <operation>
+
+app:runtime is the OBI of ob's own applications. It is part of ob, and is
+there whatever has happened to ob's files. ob invoke calls its operations,
+and each call runs this command, which reads the operation's input from
+standard input and prints its output, each as one JSON value.
+
+A change that ob refuses is an output too: its outcome is refused, and
+problems says why. ob show app:runtime lists the operations, and
+ob show app:runtime <operation> describes one.
+
+Arguments:
+  <operation>    The operation's name, as app:runtime has it
+
+Options:
+  -h, --help    Print help (see a summary with '-h')
+
+Examples:
+  # The registered applications
+  ob runtime call listApplications
+
+  # The same operation through its OBI
+  ob invoke app:runtime listApplications
+
+Exit status:
+  0    answered, also when the answer is that nothing was changed
+  2    bad arguments, input the operation cannot take, or ob cannot use its
+       directory of applications
   See 'ob help exit-codes'."####;
 
 /// For programs, and for bindings above all: a person has ob validate, so no

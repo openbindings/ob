@@ -1,0 +1,855 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Application runtime",
+  "version": "0.0-draft",
+  "description": "Provisional. What an application runtime offers for managing the applications registered with it, and the document tools those applications can build on. A runtime offers the operations it has, and its own copy of this document says which.\n\nWhat an operation's description says can happen is an output value, a refusal included. Anything else, such as an unreadable store, a missing permission or a stopped call, ends the invocation as unsuccessful.\n\nWhose applications these are follows from who calls, never from the input. Being allowed to manage applications is a permission of its own, which registering an application does not give it.",
+  "operations": {
+    "listApplications": {
+      "description": "List the applications registered here. One whose record cannot be read is named in unreadable, and the others are still listed. Calls no application.",
+      "output": {
+        "type": "object",
+        "properties": {
+          "applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Application"
+            }
+          },
+          "unreadable": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name the application is registered under here."
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "message"
+              ]
+            },
+            "description": "Registered, but the runtime cannot read the record. Restoring or removing it may still work."
+          }
+        },
+        "required": [
+          "applications",
+          "unreadable"
+        ]
+      },
+      "examples": {
+        "one": {
+          "output": {
+            "applications": [
+              {
+                "name": "acme",
+                "title": "Tasks",
+                "digest": "sha256:b7cb19366b813dde6144f02efa99341c614cc400916cb39d9b1885b306fcdb0b",
+                "registered": "2026-12-23T18:00:00Z",
+                "exposures": []
+              }
+            ],
+            "unreadable": []
+          }
+        }
+      }
+    },
+    "registerApplication": {
+      "description": "Keep an interface document under a name, so that its operations can be called here. The exact text is kept. This gives the application no address and no permission. Nobody vouches for a document that comes in a call, so the runtime asks a person before it starts a program that one names. Refused with name-taken, name-not-allowed or document-not-accepted, the last for a document that does not conform.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the application is registered under here."
+          },
+          "document": {
+            "$ref": "#/schemas/DocumentText"
+          }
+        },
+        "required": [
+          "name",
+          "document"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "enum": [
+              "registered",
+              "refused"
+            ],
+            "description": "refused means that nothing changed. The members beside problems are present exactly when this is registered."
+          },
+          "application": {
+            "$ref": "#/schemas/Application"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Problem"
+            },
+            "description": "Every reason found. Present exactly when outcome is refused."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Warning"
+            },
+            "description": "What a person should know, such as source data that its kind does not accept."
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "examples": {
+        "registered": {
+          "input": {
+            "name": "acme",
+            "document": "{\"openbindings\":\"0.2.0\",\"name\":\"Tasks\",\"operations\":{\"listTasks\":{}}}"
+          },
+          "output": {
+            "outcome": "registered",
+            "application": {
+              "name": "acme",
+              "title": "Tasks",
+              "digest": "sha256:b7cb19366b813dde6144f02efa99341c614cc400916cb39d9b1885b306fcdb0b",
+              "registered": "2026-12-23T18:00:00Z",
+              "exposures": []
+            },
+            "warnings": []
+          }
+        },
+        "taken": {
+          "output": {
+            "outcome": "refused",
+            "problems": [
+              {
+                "code": "name-taken",
+                "message": "acme is registered already",
+                "application": "acme"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "removeApplication": {
+      "description": "Remove an application, every address that leads to it and every sign-in stored for it. Other applications keep theirs. Works for a damaged record, and warns if a sign-in may be left. Removing one that is not there succeeds and says absent. Refused with record-not-usable for a record that the runtime cannot open, or that others could have written.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the application is registered under here."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "enum": [
+              "removed",
+              "absent",
+              "refused"
+            ],
+            "description": "refused means that nothing changed."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Warning"
+            },
+            "description": "What a person should know, such as a sign-in that may be left. Present exactly when outcome is removed."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Problem"
+            },
+            "description": "Every reason found. Present exactly when outcome is refused."
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "examples": {
+        "removed": {
+          "input": {
+            "name": "acme"
+          },
+          "output": {
+            "outcome": "removed",
+            "warnings": []
+          }
+        }
+      }
+    },
+    "listBundledApplications": {
+      "description": "List the applications that this build carries, whether or not they are registered. Needs nothing that was saved here and no network. A runtime that carries none answers with an empty list.",
+      "output": {
+        "type": "object",
+        "properties": {
+          "applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/BundledApplication"
+            }
+          }
+        },
+        "required": [
+          "applications"
+        ]
+      },
+      "examples": {
+        "one": {
+          "output": {
+            "applications": [
+              {
+                "name": "documents",
+                "title": "Documents",
+                "digest": "sha256:287739b0aee2086d944b47dba1e65453f758fc83bf0b4282ce3bf9648d1d74b9",
+                "exposures": [
+                  {
+                    "address": "docs"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "getBundledApplication": {
+      "description": "Give the document of one bundled application as it was shipped, or null when this build carries none of that name. Needs nothing that was saved here and no network. Changes nothing, so a caller can edit the text and register it under another name.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of an application that this build carries."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "application": {
+            "$ref": "#/schemas/BundledApplication"
+          },
+          "document": {
+            "$ref": "#/schemas/DocumentText"
+          }
+        },
+        "required": [
+          "application",
+          "document"
+        ]
+      },
+      "examples": {
+        "shipped": {
+          "input": {
+            "name": "documents"
+          },
+          "output": {
+            "application": {
+              "name": "documents",
+              "title": "Documents",
+              "digest": "sha256:287739b0aee2086d944b47dba1e65453f758fc83bf0b4282ce3bf9648d1d74b9",
+              "exposures": [
+                {
+                  "address": "docs"
+                }
+              ]
+            },
+            "document": "{\"openbindings\":\"0.2.0\",\"name\":\"Documents\",\"operations\":{\"validate\":{}}}"
+          }
+        },
+        "none": {
+          "input": {
+            "name": "nothing"
+          },
+          "output": null
+        }
+      }
+    },
+    "restoreBundledApplication": {
+      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of an application that this build carries."
+          },
+          "replacing": {
+            "$ref": "#/schemas/Digest",
+            "description": "The digest of the saved document that may give way to another version. Whoever sends it has decided that it may."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "enum": [
+              "restored",
+              "refused"
+            ],
+            "description": "refused means that nothing changed. The members beside problems are present exactly when this is restored."
+          },
+          "application": {
+            "$ref": "#/schemas/Application"
+          },
+          "sameRegistration": {
+            "type": "boolean",
+            "description": "Whether this is still the registration that was there before. A sign-in stored for it then still applies, unless the shipped document has another source."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Warning"
+            },
+            "description": "What a person should know, such as another record that cannot be read and might claim the same address."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Problem"
+            },
+            "description": "Every reason found. Present exactly when outcome is refused."
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "examples": {
+        "restored": {
+          "input": {
+            "name": "documents"
+          },
+          "output": {
+            "outcome": "restored",
+            "application": {
+              "name": "documents",
+              "title": "Documents",
+              "digest": "sha256:287739b0aee2086d944b47dba1e65453f758fc83bf0b4282ce3bf9648d1d74b9",
+              "exposures": [
+                {
+                  "address": "docs"
+                }
+              ],
+              "registered": "2026-12-23T18:00:00Z",
+              "bundled": "documents"
+            },
+            "sameRegistration": true,
+            "warnings": []
+          }
+        },
+        "addressTaken": {
+          "input": {
+            "name": "documents"
+          },
+          "output": {
+            "outcome": "refused",
+            "problems": [
+              {
+                "code": "address-taken",
+                "message": "docs leads to mine",
+                "application": "mine",
+                "address": "docs"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "validateDocument": {
+      "description": "Check one interface document against the OpenBindings specification. Every conclusion is an answer: that it does not conform, that this could not be decided, and that it declares a version not checked here, reported as not-checked with unsupported-version. Text that is no JSON does not conform. Reads nothing but its input.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "$ref": "#/schemas/DocumentText"
+          }
+        },
+        "required": [
+          "document"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "$ref": "#/schemas/Validation"
+      },
+      "examples": {
+        "nonConformant": {
+          "description": "The runtime applied one revision of the specification and found one rule violated. Rules left out here for brevity are listed in a real answer.",
+          "input": {
+            "document": "{\"openbindings\":\"0.2.0\"}"
+          },
+          "output": {
+            "conclusion": "non-conformant",
+            "specification": {
+              "release": "0.2.0",
+              "revision": "7f9d9b6980325d4ad90e7696ff857af7a2d15cf2"
+            },
+            "rules": {
+              "OBI-01": "met",
+              "OBI-02": "violated"
+            },
+            "findings": [
+              {
+                "rule": "OBI-02",
+                "status": "violated",
+                "code": "schema-mismatch",
+                "message": "the document needs the field \"operations\"",
+                "location": {
+                  "pointer": "",
+                  "line": 1,
+                  "column": 1,
+                  "offset": 0
+                }
+              }
+            ],
+            "findingsTruncated": false
+          }
+        },
+        "notChecked": {
+          "input": {
+            "document": "{\"openbindings\":\"9.0.0\",\"operations\":{}}"
+          },
+          "output": {
+            "conclusion": "not-checked",
+            "problems": [
+              {
+                "code": "unsupported-version",
+                "message": "OpenBindings 9.0.0 is not a version checked here",
+                "input": "document"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "DocumentText": {
+      "type": "string",
+      "description": "An interface document as its exact text. Text keeps what a parsed value loses: the bytes a digest covers, the place of a finding, a repeated member, and whether it is JSON at all."
+    },
+    "Digest": {
+      "type": "string",
+      "description": "SHA-256 of the document's UTF-8 text, written sha256: and 64 hexadecimal digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "What is wrong, for a program. Each operation names the codes it uses. A runtime may use others, and a reader treats one it does not know as the refusal it is."
+        },
+        "message": {
+          "type": "string",
+          "description": "The same for a person."
+        },
+        "input": {
+          "type": "string",
+          "description": "The member of the input it concerns."
+        },
+        "application": {
+          "type": "string",
+          "description": "The application involved, such as the one that has the address. It can be the one that the call is about."
+        },
+        "address": {
+          "type": "string",
+          "description": "The address involved."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "Exposure": {
+      "type": "object",
+      "description": "One address that leads to an application. It gives no permission, and an operation without one is not protected by that.",
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "Where callers reach it, in this runtime's own written form. A command line might write docs validate, an HTTP server GET /tasks/{id}. Only this runtime can say which addresses it accepts and which of them overlap."
+        },
+        "operation": {
+          "type": "string",
+          "description": "The operation's exact key. Absent when the address leads to every operation of the application, each at an address below it."
+        }
+      },
+      "required": [
+        "address"
+      ]
+    },
+    "Application": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name the application is registered under here."
+        },
+        "title": {
+          "type": "string",
+          "description": "What the document calls itself. Nobody has confirmed it."
+        },
+        "version": {
+          "type": "string",
+          "description": "The document's own version label. Nobody has confirmed it."
+        },
+        "digest": {
+          "$ref": "#/schemas/Digest"
+        },
+        "registered": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When this document was accepted."
+        },
+        "origin": {
+          "type": "object",
+          "description": "Where the runtime read the document. Absent when it was given the text, since the runtime then knows nothing of it.",
+          "properties": {
+            "location": {
+              "type": "string",
+              "description": "The file or address, without the parts that can hold a secret."
+            },
+            "fetched": {
+              "type": "boolean",
+              "description": "Whether the runtime fetched the document from this address."
+            }
+          },
+          "required": [
+            "location",
+            "fetched"
+          ]
+        },
+        "bundled": {
+          "type": "string",
+          "description": "The bundled application its document came from. Absent for any other. It may be registered under another name."
+        },
+        "exposures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/Exposure"
+          },
+          "description": "Empty when no address leads to it."
+        }
+      },
+      "required": [
+        "name",
+        "digest",
+        "registered",
+        "exposures"
+      ]
+    },
+    "BundledApplication": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name of an application that this build carries."
+        },
+        "title": {
+          "type": "string",
+          "description": "What the document calls itself."
+        },
+        "digest": {
+          "$ref": "#/schemas/Digest"
+        },
+        "exposures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/Exposure"
+          },
+          "description": "The addresses that a restore gives it."
+        }
+      },
+      "required": [
+        "name",
+        "digest",
+        "exposures"
+      ]
+    },
+    "Place": {
+      "type": "object",
+      "description": "A place in the document's text.",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "In characters."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bytes before it."
+        },
+        "pointer": {
+          "type": "string",
+          "description": "A JSON Pointer to the value."
+        }
+      },
+      "required": [
+        "line",
+        "offset"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "description": "The rule of the specification, such as OBI-02. Absent where several are involved."
+        },
+        "status": {
+          "enum": [
+            "violated",
+            "inconclusive"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "description": "A stable name for the cause."
+        },
+        "message": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/schemas/Place"
+        }
+      },
+      "required": [
+        "status",
+        "code",
+        "message"
+      ]
+    },
+    "Validation": {
+      "type": "object",
+      "properties": {
+        "conclusion": {
+          "enum": [
+            "conformant",
+            "non-conformant",
+            "undetermined",
+            "not-checked"
+          ],
+          "description": "not-checked means that the document declares a version of OpenBindings that this runtime does not check. The other three come with specification, rules, findings and findingsTruncated."
+        },
+        "specification": {
+          "type": "object",
+          "properties": {
+            "release": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "release",
+            "revision"
+          ]
+        },
+        "rules": {
+          "type": "object",
+          "description": "What was found of each rule.",
+          "additionalProperties": {
+            "enum": [
+              "met",
+              "violated",
+              "inconclusive",
+              "not-applicable"
+            ]
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/Finding"
+          }
+        },
+        "findingsTruncated": {
+          "type": "boolean"
+        },
+        "failingExampleValues": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "For a conformant document: how many example values fail their schemas."
+        },
+        "externalSchemas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "references": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/schemas/Place"
+                }
+              }
+            },
+            "required": [
+              "uri",
+              "references"
+            ]
+          },
+          "description": "For a conformant document: the schemas it references and does not contain. Absent if the search was stopped."
+        },
+        "failingKindData": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "For a conformant document: how many sources and bindings hold data that fails the check of a kind this runtime knows. Absent when it checks none."
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/schemas/Problem"
+          },
+          "description": "Every reason found. Present exactly when conclusion is not-checked."
+        }
+      },
+      "required": [
+        "conclusion"
+      ]
+    },
+    "Warning": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    }
+  },
+  "sources": {
+    "ob": {
+      "kind": "local.usage-7.7.r1",
+      "data": {
+        "document": "name \"ob\"\nbin \"ob\"\ncmd \"runtime\" {\n  cmd \"call\" {\n    arg \"<operation>\"\n    output \"json\" framing=\"json\"\n  }\n  cmd \"validate-document\" {\n    output \"json\" framing=\"json\"\n  }\n}\n"
+      }
+    }
+  },
+  "bindings": {
+    "listApplications.ob": {
+      "operation": "listApplications",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "input": {
+          "args": {
+            "operation": {
+              "const": "listApplications"
+            }
+          }
+        }
+      }
+    },
+    "registerApplication.ob": {
+      "operation": "registerApplication",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"registerApplication\"}, \"stdin\": $}"
+      }
+    },
+    "removeApplication.ob": {
+      "operation": "removeApplication",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"removeApplication\"}, \"stdin\": $}"
+      }
+    },
+    "listBundledApplications.ob": {
+      "operation": "listBundledApplications",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "input": {
+          "args": {
+            "operation": {
+              "const": "listBundledApplications"
+            }
+          }
+        }
+      }
+    },
+    "getBundledApplication.ob": {
+      "operation": "getBundledApplication",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"getBundledApplication\"}, \"stdin\": $}"
+      }
+    },
+    "restoreBundledApplication.ob": {
+      "operation": "restoreBundledApplication",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"restoreBundledApplication\"}, \"stdin\": $}"
+      }
+    },
+    "validateDocument.ob": {
+      "operation": "validateDocument",
+      "source": "ob",
+      "data": {
+        "command": "runtime validate-document",
+        "input": {
+          "stdin": "document"
+        },
+        "failure": [
+          1,
+          3,
+          4
+        ]
+      }
+    }
+  }
+}
