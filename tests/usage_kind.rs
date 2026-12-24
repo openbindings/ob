@@ -1353,18 +1353,33 @@ fn a_deadline_or_a_signal_stops_the_program_before_ob_ends() {
 /// it hears of the stop late, as on a busy computer.
 #[test]
 fn a_program_of_an_ob_inside_another_is_stopped_too() {
+    stops_the_inner_program("echo $$ > inner; exec OB");
+}
+
+/// The script between the two ends at once, and holds none of the outer ob's
+/// pipes open for the inner one.
+#[test]
+fn a_program_of_an_ob_inside_a_script_is_stopped_too() {
+    stops_the_inner_program("OB > /dev/null 2>&1 & echo $! > inner; wait");
+}
+
+fn stops_the_inner_program(script: &str) {
     let desk = Desk::new();
     let mut inner = obi();
     let usage = inner["sources"].to_string().replace("notes", "stubborn");
     inner["sources"] = usage.parse().unwrap();
     desk.write("inner.obi.json", &inner.to_string());
-    let here = desk.path("");
-    let nested = format!(
-        "#!/bin/sh\ncd '{}'\necho $$ > inner\nexec '{}' invoke inner.obi.json wait\n",
-        here.display(),
+    let call = concat!(
+        "'",
         env!("CARGO_BIN_EXE_ob"),
+        "' invoke inner.obi.json wait"
     );
-    desk.script("notes", &nested);
+    let script = script.replace("OB", call);
+    let here = desk.path("");
+    desk.script(
+        "notes",
+        &format!("#!/bin/sh\ncd '{}'\n{script}\n", here.display()),
+    );
     desk.script(
         "stubborn",
         "#!/bin/sh\ntrap '' TERM\necho $$ > id\nmv id stubborn.id\nwhile :; do sleep 0.05; done\n",

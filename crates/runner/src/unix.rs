@@ -5,7 +5,8 @@
 //!
 //! The group's ID is the program's process ID. The system can give that ID to
 //! another process once the program is collected, so the program is collected
-//! last, after the last signal.
+//! last, after the last signal. Until then no stranger can have the group's ID,
+//! and only that is ever signalled, never a process by its own.
 use crate::{Cause, Ended, Failure, Limits, NotStarted, Program, Tail};
 use rustix::{
     fs::{Access, access},
@@ -15,9 +16,10 @@ use rustix::{
 use std::{
     env,
     ffi::{CString, OsString, c_char},
-    io,
+    fs, io,
     ops::ControlFlow,
     os::unix::{ffi::OsStringExt, process::CommandExt},
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Mutex, PoisonError},
     thread,
@@ -258,8 +260,9 @@ impl Running {
     }
 
     /// Send the signal `times` times at least and, if that is more than once,
-    /// until all is quiet or the limit passes. Where a signal can miss one, all
-    /// is quiet when it found nobody that many times in a row.
+    /// until all is quiet or the limit passes: the outputs are closed, and the
+    /// whole group has ended. Where a signal can miss one, all is quiet when it
+    /// found nobody that many times in a row.
     fn signal_until_quiet(&mut self, signal: Signal, limit: Duration, times: usize) {
         let limit = Instant::now() + limit;
         let mut scrap = vec![0; CHUNK];
@@ -280,7 +283,8 @@ impl Running {
             // Both are read, so that a program held by a full pipe goes on.
             let closed =
                 closed(&mut self.stdout, &mut scrap) & closed(&mut self.stderr, &mut scrap);
-            let quiet = sent >= times && closed && has_ended(&self.child);
+            let ended = sent >= times && closed && has_ended(&self.child);
+            let quiet = ended && !inhabited(Path::new("/proc"), pid(&self.child));
             if quiet || Instant::now() >= limit {
                 return;
             }
@@ -410,6 +414,33 @@ fn has_ended(child: &Child) -> bool {
     !matches!(look(child), Ok(None))
 }
 
+/// Whether somebody in the group of a program that has ended still runs. It is
+/// also no if that cannot be told.
+fn inhabited(processes: &Path, group: Pid) -> bool {
+    if MISSES {
+        return process::test_kill_process_group(group).is_ok();
+    }
+    listed(processes, group)
+}
+
+/// The same from Linux's list of processes, where a signal finds the ended
+/// program too.
+fn listed(processes: &Path, group: Pid) -> bool {
+    let runs = |process: fs::DirEntry| {
+        let stat = fs::read(process.path().join("stat")).ok()?;
+        // `1 (name) S 0 1 ...`: state, parent, group. A name can hold anything.
+        let name = stat.iter().rposition(|&byte| byte == b')')?;
+        let stat = str::from_utf8(&stat[name + 1..]).ok()?;
+        let mut fields = stat.split_ascii_whitespace();
+        let ended = matches!(fields.next()?, "Z" | "X" | "x");
+        Some(!ended && fields.nth(1)?.parse() == Ok(group.as_raw_nonzero().get()))
+    };
+    let listed =
+        |process: &fs::DirEntry| process.file_name().as_encoded_bytes()[0].is_ascii_digit();
+    fs::read_dir(processes)
+        .is_ok_and(|all| (all.flatten().filter(listed)).any(|process| runs(process) == Some(true)))
+}
+
 async fn end(child: &Child, ended: &mut Signals) {
     while !has_ended(child) {
         tokio::select! {
@@ -448,6 +479,31 @@ fn closed(pipe: &mut Option<Receiver>, scrap: &mut [u8]) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// What Linux lists. The list is made up, so that this runs everywhere.
+    #[test]
+    fn a_listed_group_is_inhabited_while_somebody_in_it_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        let group = Pid::from_raw(70).unwrap();
+        let stat = |id: &str, stat: &[u8]| {
+            let process = folder.path().join(id);
+            std::fs::create_dir_all(&process).unwrap();
+            std::fs::write(process.join("stat"), stat).unwrap();
+        };
+        assert!(!listed(&folder.path().join("missing"), group));
+        assert!(!listed(folder.path(), group));
+        // The ended program, others, and what looks like one of the group.
+        stat("70", b"70 (sh) Z 1 70 70 0 -1");
+        stat("71", b"71 (S 1 70) S 1 71 71 0 -1");
+        stat("72", b"72 (a) S 70 7 70 0 -1");
+        stat("73", b"73 (gone) X 1 70 70 0 -1");
+        stat("self", b"74 (self) S 1 70 70 0 -1");
+        stat("75", b"");
+        std::fs::create_dir(folder.path().join("76")).unwrap();
+        assert!(!listed(folder.path(), group));
+        stat("77", b"77 (a) \xff) Z 9) D 1 70 70 0 -1");
+        assert!(listed(folder.path(), group));
+    }
 
     /// The lock keeps one start from inheriting a pipe of another.
     #[test]
