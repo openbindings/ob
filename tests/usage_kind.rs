@@ -689,6 +689,8 @@ fn a_copied_source_says_the_same_of_the_bindings_that_use_it() {
         let added = desk.run(&add);
         assert_eq!(added.code, Some(0), "{added:?}");
         assert!(!added.err.contains("on this computer"), "{added:?}");
+        // This kind has no pull to go on with.
+        assert!(!added.err.contains("ob source pull"), "{added:?}");
     }
 }
 

@@ -940,8 +940,8 @@ fn write_checked(
     }
     // The document gains a source and nothing it offers: one hint names the
     // next step (STYLE S6, the next-step policy every add follows), unless
-    // --pull pulls it in the same write (Decision 8).
-    if !identical && !flag(m, "pull") {
+    // --pull pulls it in the same write (Decision 8) or its kind has no pull.
+    if !identical && !flag(m, "pull") && checked.provider.puller().is_some() {
         result.hints.push(format!(
             "ob source pull {} {} pulls in what it offers",
             hint_document(path),
