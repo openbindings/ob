@@ -169,11 +169,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     &format!("ob {path}"),
                 ))
             } else {
-                let mut after = after.to_vec();
-                if help {
-                    after.push("--help".into());
-                }
-                command(facts, exposed, own, &after).map(|asked| (asked, facts))
+                command(facts, exposed, own, after, help).map(|asked| (asked, facts))
             }
         }
     };
@@ -359,12 +355,14 @@ pub(super) fn operation(
     Some((key, command.entry.unavailable))
 }
 
-/// Reads the words after an accepted path.
+/// Reads the words after an accepted path. `help` is for `ob help <path>`: no
+/// word of it, which could also be a command's name, says that it asks.
 fn command(
     facts: &Facts,
     exposed: &Exposed<Path>,
     invoke: &Command,
     words: &[String],
+    help: bool,
 ) -> Result<Asked, Usage> {
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
@@ -399,14 +397,16 @@ fn command(
         };
         (command, path.to_string(), words)
     } else {
-        let help = format!("ob {path} --help lists the commands");
+        let lists = format!("ob {path} --help lists the commands");
         let exposure = Exposure::new(&document, limits, callable);
         match words.first().map(String::as_str) {
-            None => return Err(refused(format!("ob {path} needs a command"), help)),
-            Some("--help" | "-h") if !named => {
+            word if (word.is_none() && help)
+                || (matches!(word, Some("--help" | "-h")) && !named) =>
+            {
                 let exposure = Exposure::new(&document, limits, |b| supported.binding(b));
                 return Ok(Asked::Page(listing(facts, path, invoke, &exposure)));
             }
+            None => return Err(refused(format!("ob {path} needs a command"), lists)),
             Some(word) if !named && like_an_option(word) => {
                 let message = format!("ob {path} takes no option before the command");
                 let hint = match own(word) {
@@ -422,14 +422,19 @@ fn command(
                 let Some(command) = exposure.command(word) else {
                     let refusal = exposure.read(words).err();
                     let refusal = refusal.map_or(String::new(), |refusal| refusal.to_string());
-                    return Err(refused(format!("ob {path}: {refusal}"), help));
+                    return Err(refused(format!("ob {path}: {refusal}"), lists));
                 };
                 (command, format!("{path} {}", typed(word)), &words[1..])
             }
         }
     };
     let key = command.entry.key.clone();
-    match command.read(words) {
+    let read = if help {
+        Ok(Read::Help(key.clone()))
+    } else {
+        command.read(words)
+    };
+    match read {
         Ok(Read::Help(_)) => {
             let shown = match exposed.operation {
                 Some(_) => shown,

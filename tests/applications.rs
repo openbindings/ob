@@ -1418,6 +1418,17 @@ fn every_listed_name_is_a_command() {
         let usage = format!("\nUsage: ob [ob's options] clash {row} [options]\n");
         assert!(page.contains(&usage), "{page}");
     }
+    // Asking for help calls nothing, whatever the words after it could name.
+    assert_eq!(work.run(&["help", "clash", "--"], 0).out, list);
+    let page = work.run(&["clash", "--", "--help", "--help"], 0).out;
+    for more in [&[][..], &["--"], &["--help"], &["--", "--help"]] {
+        let help = [&["help", "clash", "--", "--help"][..], more].concat();
+        assert_eq!(work.run(&help, 0).out, page, "{help:?}");
+    }
+    let expose = ["runtime", "expose", "clash", "--at", "one", "--", "--help"];
+    work.run(&expose, 0);
+    let page = work.run(&["one", "--help"], 0).out;
+    assert_eq!(work.run(&["help", "one", "--"], 0).out, page);
     assert!(seen.try_recv().is_err());
     let run = work.run(&["clash", "-x"], 2);
     assert_eq!(
