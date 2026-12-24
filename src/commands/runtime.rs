@@ -30,7 +30,7 @@ Usage: ob runtime <command> [options]
 An application is an OBI that ob keeps under a name you choose. Every
 command that reads an OBI then takes app:<name> in its place, from any
 directory, and calls what was registered even after the original file or
-page changes.
+page changes. ob runtime update puts a new version in place after a review.
 
 An application has no command until you give it one. ob runtime expose
 puts all its operations below a path you choose, or one operation at the
@@ -57,7 +57,7 @@ Commands:
   expose     Give an application a command
   unexpose   Take a command of an application away
   restore    Bring back an application that comes with ob
-  update     Review another version of an application's document
+  update     Replace an application's document after a review
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -86,8 +86,8 @@ be for ob invoke. Registering calls nothing, and makes no command unless
 you ask for one with --at.
 
 A name is up to 64 lowercase letters, digits and hyphens, and starts with
-a letter. A name that is taken is refused: remove that application first
-to replace it, which also removes what is stored for it.
+a letter. A name that is taken is refused: ob runtime update gives that
+application another document.
 
 ob records where the document came from: the file's absolute path, or the
 URL without its credentials, query and fragment. A document from standard
@@ -389,7 +389,7 @@ Exit status:
 fn cmd_update() -> Command {
     page(
         "update",
-        "Review another version of an application's document",
+        "Replace an application's document after a review",
         PAGE_UPDATE,
         "ob runtime update [options] <name> [<obi>]",
     )
@@ -397,21 +397,27 @@ fn cmd_update() -> Command {
     .arg(positional("obi", false, false))
     .arg(text("accept").value_name("digest"))
     .arg(boolean("no-input"))
+    .arg(format(&["text", "json"]))
 }
-const PAGE_UPDATE: &str = r####"Review another version of an application's document
+const PAGE_UPDATE: &str = r####"Replace an application's document after a review
 
 Usage: ob runtime update [options] <name> [<obi>]
 
-Read a registered application's document again and say what it would
-change: where it comes from, names that now call something else, programs
-and addresses it did not use, what happens to each sign-in, commands that
-come and go, and inputs and outputs that differ. The name, the ID and the
-command paths stay. This calls nothing.
+Read a registered application's document again, say what the new version
+changes, and put it in place after a yes. The review names where it comes
+from, commands that now do something else, programs and addresses it did
+not use, what happens to each sign-in, commands that come and go, and
+inputs and outputs that differ. It calls nothing.
 
-At a terminal ob then asks. Anywhere else it changes nothing, exits 3 and
-gives the digest of this one change, which --accept takes.
+At a terminal ob asks. Anywhere else it changes nothing, exits 3 and gives
+the digest of this one change, which --accept takes. If the document or the
+application changes in between, that digest no longer fits.
 
-This ob cannot save an update yet.
+The name and the command paths stay. What is stored for a source stays with
+it, unless its kind cannot say that a key goes nowhere else, or the key
+would now be sent in an address. Then you give it again. For a source that
+is gone or has another kind it is deleted. ob keeps no earlier version:
+ob show app:<name> -F json prints the one you have.
 
 Arguments:
   <name>    The application's name, as ob runtime list shows it
@@ -423,20 +429,25 @@ Options:
       --accept <digest>    Make the change with this digest, without a
                            question
       --no-input           Ask nothing, even at a terminal
+  -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # See what a new version would change
+  # Read it again from where it was registered, and ask
   ob runtime update tasks
 
+  # Take another file, as a script that has seen the review
+  ob runtime update tasks new.obi.json --accept sha256:1f0c...
+
 Exit status:
-  0    nothing differs
+  0    updated, or nothing differs
   1    no OBI is published at the URL
   2    bad arguments, no such application, a document ob cannot read, or no
        place to read it from again
-  3    refused, nothing changed: nobody said yes, or --accept is for another
-       change (ERR_APPLICATION), or the OBI declares another OpenBindings
-       line (ERR_UNSUPPORTED_VERSION), does not conform
+  3    refused, nothing changed: nobody said yes, --accept is for another
+       change, or the application was changed meanwhile (ERR_APPLICATION),
+       or the OBI declares another OpenBindings line
+       (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED)
   See 'ob help exit-codes'."####;

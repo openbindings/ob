@@ -482,6 +482,9 @@ pub(crate) enum Next {
     /// whole: its context and the choices stored for its operations
     /// (ob source add --keep-context).
     Kept(Key),
+    /// The same with its renewal tokens, for a new version of one registered
+    /// application. A token goes only to the address it was given with.
+    Moved(Key),
 }
 /// What the store holds for a document and source.
 pub(crate) enum Lookup {
@@ -1008,7 +1011,7 @@ impl Store {
     /// context for the new entry. Only use that record with its own document.
     /// A record stale for the file on disk still requires fresh context.
     fn replacement(&self, before: &Key) -> Result<Option<Replacement>> {
-        // An application's document never changes under one ID.
+        // A call to an application goes on with the version it read.
         if obi::read_only(&before.document) {
             return Ok(None);
         }
@@ -1878,13 +1881,16 @@ impl Store {
                 };
                 match next {
                     Next::Removed if !holds(key) => continue,
-                    Next::Kept(replaced) if !holds(replaced) => continue,
+                    Next::Kept(from) | Next::Moved(from) if !holds(from) => continue,
                     _ => (),
                 }
                 let found = old
                     .as_ref()
                     .map(|(r, at)| r.found(at).map_err(named))
                     .transpose()?;
+                let renewals = old
+                    .as_ref()
+                    .map(|(record, _)| (record.renewals.clone(), record.renewed_from.clone()));
                 undo.push((key, old));
                 match next {
                     Next::Acquired(value) => {
@@ -1895,6 +1901,14 @@ impl Store {
                         // Renewal tokens stay bound to their original entry.
                         if let Some(found) = found {
                             self.set_locked(key, &found.context, Some(&found.choices), |_| {})?;
+                        }
+                    }
+                    Next::Moved(_) => {
+                        if let Some((found, (renewals, renewed_from))) = found.zip(renewals) {
+                            self.set_locked(key, &found.context, Some(&found.choices), |record| {
+                                record.renewals = renewals;
+                                record.renewed_from = renewed_from;
+                            })?;
                         }
                     }
                     Next::Removed => {
@@ -2382,6 +2396,47 @@ mod records {
         ))
         .await;
         assert!(fs::read(file).unwrap() == before);
+    }
+
+    /// What is stored for a source is there for its next version before that
+    /// is saved, with its renewal, and is for the earlier one again if it is
+    /// not saved.
+    #[test]
+    fn a_moved_record_keeps_its_renewal_and_goes_before_the_document() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let key = |kind: &str| {
+            Key::new("https://a.test/doc", "api", kind, None)
+                .ok()
+                .unwrap()
+        };
+        let (was, is) = (key("was"), key("is"));
+        let renewal = Renewal::fixture();
+        let acquired = AcquiredRenewals::from([("/access".into(), Some(renewal.clone()))]);
+        let first = context(r#"{"access":"first"}"#);
+        let merged = store.merge(&was, &first, &[], None, &acquired);
+        merged.ok().flatten().unwrap();
+        let changes = [(is.clone(), Next::Moved(was.clone()))];
+        let file = store.dir.join(record_id(&was.document, &was.source));
+        let before = fs::read(&file).unwrap();
+        let moved = || {
+            let (record, _) = store.read_for("https://a.test/doc", "api").ok()??;
+            assert!(is.matches(&record) && !was.matches(&record));
+            assert!(record.renewals.get("/access") == Some(&renewal));
+            Some(())
+        };
+        let failed = store.publish(&changes, || {
+            moved().unwrap();
+            Err(io::Error::other("fixture publication failure").into())
+        });
+        assert!(failed.is_err());
+        assert!(fs::read(&file).unwrap() == before);
+        assert!(store.publish(&changes, || Ok(())).is_ok());
+        moved().unwrap();
+        // Nothing is stored for the version it came from any more.
+        let after = fs::read(&file).unwrap();
+        assert!(store.publish(&changes, || Ok(())).is_ok());
+        assert!(fs::read(&file).unwrap() == after);
     }
 
     #[test]

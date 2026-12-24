@@ -1,8 +1,8 @@
 //! `ob runtime update`: what another version of an application's document
-//! would change, shown before anything is saved.
+//! would change, shown before it is saved.
 use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, asked_about,
-    commands::{eprint, shown, title, utc},
+    commands::{eprint, mistaken, report, shown, title, utc},
     key_of, names, of_its_own, origin,
     registration::fingerprint,
     review::{Binding, Changed, Destinations, Fate, Named, Review, SignIn, review},
@@ -16,7 +16,7 @@ use crate::{
     install::{Answer, arg, read, uncoded},
     kinds::Destination,
     obi::Problem,
-    output::Warnings,
+    output::{Warning, Warnings},
     service, text,
 };
 use clap::ArgMatches;
@@ -28,7 +28,7 @@ const OBI: &str = "<obi>";
 
 /// Whether ob asks before it puts another version in place. It is
 /// provisional, and it is only here.
-fn asks(_: &Update) -> bool {
+fn asks(_: &Review) -> bool {
     true
 }
 
@@ -36,6 +36,12 @@ fn asks(_: &Update) -> bool {
 struct Update {
     saved: Facts,
     registration: Registration,
+    /// The two versions. The new one is saved as it was read for the review.
+    old: ConformantDocument,
+    new: ConformantDocument,
+    review: Review,
+    /// The command that reviews it.
+    command: String,
     /// The review in words, one line each.
     lines: Vec<String>,
 }
@@ -53,7 +59,11 @@ impl Update {
     }
 }
 
-pub(in crate::install) fn update(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
+pub(in crate::install) fn update(
+    args: &ArgMatches,
+    json: bool,
+    warnings: &Warnings,
+) -> Result<Answer> {
     let name = arg(args, "name")?;
     let application = argument(name);
     let store = Store::read()?.filter(|_| names::shaped(name));
@@ -70,24 +80,33 @@ pub(in crate::install) fn update(args: &ArgMatches, warnings: &Warnings) -> Resu
     let from = origin(&place, &loaded)?;
     let same = &saved.registration;
     if same.is_of(&document.as_bytes()) && same.origin == from {
-        return Ok(Answer::text(String::new()).summary(format!(
+        return Ok(answer(&saved, json).summary(format!(
             "nothing differs: {application} is what {} has",
             shown(same)
         )));
     }
+    let validate = read::validate(&place, OBI);
+    let kind_data = crate::validate::kind_data_warning(&place, &document, &loaded, &validate)
+        .map_err(|e| trouble(crate::obi::reason(&e)))?;
     let old = crate::document_limits::validate(&bytes)
         .ok()
         .and_then(|read| read.conformant())
         .ok_or_else(|| trouble(format!("cannot read the document of {application}")))?;
-    let update = compared(saved, &old, &document, from);
+    let mut update = compared(saved, old, document, from);
+    update.lines.extend(kind_data);
+    update.command = format!("ob {UPDATE} {name}");
+    if let Some(given) = given {
+        let given = read::operand(given, OBI);
+        update.command.push_str(&format!(" {given}"));
+    }
     let digest = update.digest();
     let accepted = args.get_one::<String>("accept");
     let agreed = match accepted {
         Some(accepted) => *accepted == digest,
-        None => !asks(&update),
+        None => !asks(&update.review),
     };
     if agreed {
-        return save(&update);
+        return save(&update, json);
     }
     let differs = match accepted {
         Some(_) => format!("--accept is for another update of {application} than this one"),
@@ -99,7 +118,7 @@ pub(in crate::install) fn update(args: &ArgMatches, warnings: &Warnings) -> Resu
         // They are said once.
         details.clear();
         if service::ask(&format!("Update {application}? [y/N] "))? {
-            return save(&update);
+            return save(&update, json);
         }
     }
     let mut problem = Problem::new(
@@ -108,18 +127,90 @@ pub(in crate::install) fn update(args: &ArgMatches, warnings: &Warnings) -> Resu
         format!("{differs}, and nothing was changed"),
     );
     problem.details = details;
-    let place = given.map_or_else(String::new, |given| {
-        format!(" {}", read::operand(given, OBI))
-    });
     Err(problem.hint(format!(
-        "ob {UPDATE} {name}{place} --accept {digest} makes this change"
+        "{} --accept {digest} makes this change",
+        update.command
     )))
 }
 
-fn save(_: &Update) -> Result<Answer> {
-    Err(trouble(
-        "ob cannot save an update yet, and nothing was changed".into(),
-    ))
+/// Saves an update as it was reviewed. The context store's lock is taken
+/// inside this one, as a removal takes the two.
+fn save(update: &Update, json: bool) -> Result<Answer> {
+    let (saved, registration) = (&update.saved, &update.registration);
+    let name = &registration.name;
+    let application = argument(name);
+    let store = Store::write()?;
+    let (now, _) = (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
+    of_its_own(&store, &now.registration)?;
+    if now.registration != saved.registration || now.exposures != saved.exposures {
+        return Err(Problem::new(
+            Status::Refused,
+            CODE,
+            format!(
+                "{application} was changed since this review began, and nothing was changed now"
+            ),
+        )
+        .hint(format!("{} reviews it as it is now", update.command)));
+    }
+    let mut facts = Facts {
+        registration: registration.clone(),
+        exposures: saved.exposures.clone(),
+    };
+    for operation in facts
+        .exposures
+        .iter_mut()
+        .filter_map(|it| it.operation.as_mut())
+    {
+        if let Some(followed) = update
+            .review
+            .followed
+            .iter()
+            .find(|it| it.was == *operation)
+        {
+            operation.clone_from(&followed.is);
+        }
+    }
+    let (mut moved, mut removed) = (vec![], vec![]);
+    let mut warnings: Vec<_> = mistaken(registration, &facts.exposures)
+        .into_iter()
+        .collect();
+    for sign_in in &update.review.sign_ins {
+        let source = &sign_in.source;
+        match (
+            sign_in.fate,
+            update.old.source(source),
+            update.new.source(source),
+        ) {
+            (Fate::Kept, Some(was), Some(is)) => moved.push((was, is)),
+            (Fate::OtherKind | Fate::NoSource, Some(was), _) => removed.push(was),
+            _ => {}
+        }
+        if !sign_in.fate.kept() && sign_in.stored == Some(true) {
+            let again = (sign_in.fate != Fate::NoSource).then(|| {
+                let source = text::shell(source);
+                format!("ob context set {application} {source} - stores one")
+            });
+            let said = self::sign_in(sign_in).swap_remove(0);
+            warnings.push(Warning::new(said).hints(again.into_iter().collect()));
+        }
+    }
+    service::follow(&key_of(&registration.id), &moved, &removed, || {
+        store.save(&facts, &update.new.as_bytes())
+    })?;
+    Ok(answer(&facts, json)
+        .summary(format!(
+            "updated {name} to what {} had",
+            shown(registration)
+        ))
+        .done(format!("application {name} was updated"))
+        .warnings(warnings))
+}
+
+fn answer(facts: &Facts, json: bool) -> Answer {
+    match json {
+        true => Answer::report("application", report(facts)),
+        false => Answer::text(format!("{}\n", argument(&facts.registration.name))),
+    }
 }
 
 /// Where a registration's document can be read again.
@@ -151,28 +242,32 @@ fn again(registration: &Registration) -> Result<String> {
 
 fn compared(
     saved: Facts,
-    old: &ConformantDocument,
-    new: &ConformantDocument,
+    old: ConformantDocument,
+    new: ConformantDocument,
     from: Origin,
 ) -> Update {
     let was = &saved.registration;
     let now = utc(SystemTime::now());
-    let registration = Registration::new(was.id.clone(), was.name.clone(), new, from, now);
-    let before = run::version(was, &saved.exposures, old);
-    let after = run::version(&registration, &saved.exposures, new);
+    let registration = Registration::new(was.id.clone(), was.name.clone(), &new, from, now);
+    let before = run::version(was, &saved.exposures, &old);
+    let after = run::version(&registration, &saved.exposures, &new);
     let key = key_of(&was.id);
     let review = review(&before, &after, |source| {
         service::store::holds(&key, source)
     });
     let mut lines = vouched(was, &registration);
     lines.extend(told(&review));
-    lines.extend(callers(&review, old, new));
+    lines.extend(callers(&review, &old, &new));
     if lines.is_empty() {
         lines.push("it says the same in other bytes".into());
     }
     Update {
         saved,
         registration,
+        old,
+        new,
+        review,
+        command: String::new(),
         lines,
     }
 }
@@ -376,6 +471,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
         ),
         Fate::OtherKind => format!("{which} is deleted: the source has another kind"),
         Fate::NoSource => format!("{which} is deleted: the source is gone"),
+        Fate::Again => format!("{which} is used again: an earlier version had the same source"),
     }];
     if sign_in.fate.kept() {
         lines.extend(sign_in.resent.iter().map(|resent| {
@@ -461,7 +557,7 @@ mod tests {
             registration,
             exposures,
         };
-        compared(saved, &old, &new, from)
+        compared(saved, old, new, from)
     }
 
     /// A yes is for exactly one change.

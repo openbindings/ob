@@ -2510,7 +2510,7 @@ fn an_update_shows_what_it_would_change() {
         "nothing differs: app:acme is what {} has\n",
         place.display()
     );
-    assert_eq!((&*same.out, &*same.err), ("", &*nothing));
+    assert_eq!((&*same.out, &*same.err), ("app:acme\n", &*nothing));
 
     // `list-tasks` is another operation, `secret` calls another path, `broken`
     // is gone, and the key goes to a second place in another header.
@@ -2558,7 +2558,6 @@ fn an_update_shows_what_it_would_change() {
         other.err.contains("--accept is for another update"),
         "{other:?}"
     );
-    accept(&digest, 2);
     work.file("new.obi", format!("{new} "));
     let changed = accept(&digest, 3);
     assert_ne!(offered(&changed), digest);
@@ -2609,4 +2608,305 @@ fn an_update_reads_the_same_place_again() {
     work.piped(&["runtime", "register", "acme", "-"], &document(NOWHERE), 0);
     let refused = work.run(&update, 2);
     assert!(refused.err.contains("it was given as text"), "{refused:?}");
+}
+
+/// Accepts the update that a review offers, as a script does, and gives the end.
+fn accept(work: &Work, name: &str, file: &str) -> Run {
+    let update = ["runtime", "update", name, file];
+    let digest = offered(&work.run(&update, 3));
+    work.run(&[&update[..], &["--accept", &digest]].concat(), 0)
+}
+
+/// Another version has the same name, ID, paths and sign-in. One more
+/// registration of the same document has none of the change.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_update_keeps_the_application_and_its_sign_in() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let old = commands(&origin);
+    work.file("tasks.obi", &old);
+    let key = json!({"credentials": {(origin.clone()): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    for name in ["acme", "other"] {
+        work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
+        let context = format!("app:{name}");
+        work.run(&["context", "set", &context, "api", "@key.json"], 0);
+    }
+    work.run(&["runtime", "expose", "acme", "secret", "--at", "tell"], 0);
+    let other = fs::read(work.record("other")).unwrap();
+    let was = id(&work, "acme");
+
+    let mut new: Value = serde_json::from_str(&old).unwrap();
+    new["version"] = json!("5");
+    let operations = new["operations"].as_object_mut().unwrap();
+    operations.remove("secret");
+    operations.insert("reveal".into(), json!({"aliases": ["secret"]}));
+    new["bindings"]["secret.http"]["operation"] = json!("reveal");
+    new["sources"]["api"]["data"]["document"]["info"]["title"] = json!("More");
+    work.file("new.obi", new.to_string());
+    let updated = accept(&work, "acme", "new.obi");
+    assert_eq!(updated.out, "app:acme\n");
+    assert!(updated.err.contains("updated acme to what "), "{updated:?}");
+    assert_eq!(id(&work, "acme"), was);
+    let stored = fs::read_to_string(work.record("acme")).unwrap();
+    assert!(stored.ends_with(&new.to_string()));
+    let shown = work.json(&["runtime", "show", "acme"]);
+    let commands = json!([{"path": "acme"}, {"path": "tell", "operation": "reveal"}]);
+    assert_eq!(shown["application"]["commands"], commands);
+    arrived(&seen);
+    for call in [&["tell"][..], &["acme", "reveal"], &["other", "secret"]] {
+        work.run(&[&["--no-input"][..], call].concat(), 0);
+        assert!(arrived(&seen)[0].0.contains("k-1"), "{call:?}");
+    }
+    assert_eq!(fs::read(work.record("other")).unwrap(), other);
+    // Once more it is no change.
+    let again = work.run(&["runtime", "update", "acme"], 0);
+    assert!(again.err.starts_with("nothing differs"), "{again:?}");
+}
+
+/// Two sources of one service, each with an operation and a sign-in.
+fn two_sources(origin: &str, version: u32) -> Value {
+    let mut document: Value = serde_json::from_str(&document(origin)).unwrap();
+    let api = &mut document["sources"]["api"];
+    api["data"]["document"]["info"]["version"] = json!(version.to_string());
+    let api = api.clone();
+    document["sources"]["more"] = api;
+    document["operations"]["more"] = json!({});
+    let mut binding = document["bindings"]["secret.http"].clone();
+    binding["operation"] = json!("more");
+    binding["source"] = json!("more");
+    document["bindings"]["more.http"] = binding;
+    document
+}
+
+/// An ob that is stopped while it saves has moved no sign-in, some or all of
+/// them, and then the document last. Up to that the old version is in place,
+/// asks again where a sign-in has moved, and takes the same update again.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_update_that_was_stopped_leaves_the_old_version() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    work.file("tasks.obi", two_sources(&origin, 1).to_string());
+    work.file("new.obi", two_sources(&origin, 2).to_string());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(origin.clone()): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    for source in ["api", "more"] {
+        work.run(&["context", "set", "app:acme", source, "@key.json"], 0);
+    }
+    let before = kept(&work);
+    accept(&work, "acme", "new.obi");
+    let after = kept(&work);
+    let names = |files: &[(PathBuf, Vec<u8>)]| -> Vec<_> {
+        files.iter().map(|(path, _)| path.clone()).collect()
+    };
+    assert_eq!(names(&before), names(&after));
+    let record = work.record("acme");
+    let (contexts, others): (Vec<_>, Vec<_>) = (before.iter().zip(&after))
+        .filter(|(was, is)| was != is)
+        .map(|(_, is)| is.clone())
+        .partition(|(path, _)| *path != record);
+    assert_eq!((contexts.len(), others.len()), (2, 1));
+    let call = |operation: &str, code| {
+        work.run(&["invoke", "app:acme", operation, "--no-input"], code);
+    };
+    for moved in [
+        vec![],
+        vec![&contexts[0]],
+        vec![&contexts[1]],
+        vec![&contexts[0], &contexts[1]],
+    ] {
+        for (path, bytes) in before.iter().chain(moved.iter().copied()) {
+            fs::write(path, bytes).unwrap();
+        }
+        let asks = work
+            .stored()
+            .iter()
+            .filter(|row| row.1 == json!(true))
+            .count();
+        assert_eq!(asks, moved.len());
+        arrived(&seen);
+        let calls = ["secret", "more"].map(|operation| {
+            let run = work
+                .ob(&["invoke", "app:acme", operation, "--no-input"])
+                .output();
+            run.unwrap().status.code().unwrap()
+        });
+        assert_eq!(
+            calls.iter().filter(|code| **code == 3).count(),
+            moved.len(),
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|code| **code == 0).count(),
+            2 - moved.len(),
+            "{calls:?}"
+        );
+        assert_eq!(arrived(&seen).len(), 2 - moved.len());
+        let review = work.run(&["runtime", "update", "acme", "new.obi"], 3);
+        let again = review
+            .err
+            .matches("is used again: an earlier version had the same source");
+        assert_eq!(again.count(), moved.len(), "{review:?}");
+        accept(&work, "acme", "new.obi");
+        call("secret", 0);
+        call("more", 0);
+    }
+}
+
+/// A document that cannot be saved leaves everything as it was, also what was
+/// moved for it.
+#[cfg(unix)]
+#[test]
+fn an_update_that_cannot_be_saved_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new();
+    work.file("tasks.obi", two_sources(NOWHERE, 1).to_string());
+    work.file("new.obi", two_sources(NOWHERE, 2).to_string());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let update = ["runtime", "update", "acme", "new.obi"];
+    let digest = offered(&work.run(&update, 3));
+    let before = kept(&work);
+    // The sign-in goes first, so a document is never there without it.
+    for (folder, told) in [("contexts", "context"), ("applications", "ERR_APPLICATION")] {
+        let folder = work.path(&format!("config/{folder}"));
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let failed = work
+            .ob(&[&update[..], &["--accept", &digest]].concat())
+            .output();
+        mode(0o700);
+        let failed = Run::of(&update, failed.unwrap(), 2);
+        assert!(failed.err.contains(told), "{failed:?}");
+        assert_eq!(kept(&work), before);
+    }
+}
+
+/// Of two updates that start together one is made, and the other is told.
+#[test]
+fn one_of_two_updates_is_made() {
+    let work = Work::new();
+    work.file("tasks.obi", two_sources(NOWHERE, 1).to_string());
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let files = ["one.obi", "two.obi"];
+    let started = files.map(|file| {
+        let version = if file == "one.obi" { 2 } else { 3 };
+        work.file(file, two_sources(NOWHERE, version).to_string());
+        let update = ["runtime", "update", "acme", file];
+        let digest = offered(&work.run(&update, 3));
+        let mut command = work.ob(&[&update[..], &["--accept", &digest]].concat());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    });
+    let started = started.map(|mut command| command.spawn().unwrap());
+    let ended = started.map(|child| child.wait_with_output().unwrap());
+    let codes = ended.each_ref().map(|output| output.status.code().unwrap());
+    let made = codes.iter().position(|code| *code == 0).unwrap();
+    assert_eq!(codes[1 - made], 3, "{ended:?}");
+    let told = String::from_utf8_lossy(&ended[1 - made].stderr);
+    assert!(
+        told.contains("was changed since this review began")
+            || told.contains("--accept is for another update"),
+        "{told}"
+    );
+    let record = fs::read_to_string(work.record("acme")).unwrap();
+    let document = fs::read_to_string(work.path(files[made])).unwrap();
+    assert!(record.ends_with(&document));
+}
+
+/// A sign-in that ob does not keep is not used, or is deleted, and ob says
+/// which and what to do.
+#[test]
+fn an_update_says_which_sign_in_has_to_be_given_again() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let updated = |change: &dyn Fn(&mut Value)| {
+        work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+        work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+        let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+        change(&mut new);
+        work.file("new.obi", new.to_string());
+        let updated = accept(&work, "acme", "new.obi");
+        let stored = work.stored().len();
+        work.run(&["runtime", "remove", "acme"], 0);
+        (updated.err, stored)
+    };
+    let hint = "ob context set app:acme api - stores one";
+    let (told, stored) = updated(&|new| {
+        let api = &mut new["sources"]["api"]["data"]["document"];
+        api["components"]["securitySchemes"]["key"]["in"] = json!("query");
+    });
+    assert!(
+        told.contains("is not used") && told.contains(hint),
+        "{told}"
+    );
+    // What is stored for another version stays, and nothing uses it.
+    assert_eq!(stored, 1);
+    let (told, stored) = updated(&|new| new["sources"]["api"]["kind"] = json!("example.other"));
+    assert!(
+        told.contains("is deleted: the source has another kind"),
+        "{told}"
+    );
+    assert!(told.contains(hint) && stored == 0, "{told}");
+    let (told, stored) = updated(&|new| {
+        let api = new["sources"]
+            .as_object_mut()
+            .unwrap()
+            .remove("api")
+            .unwrap();
+        new["sources"]["api2"] = api;
+        for (_, binding) in new["bindings"].as_object_mut().unwrap() {
+            binding["source"] = json!("api2");
+        }
+    });
+    assert!(told.contains("is deleted: the source is gone"), "{told}");
+    assert!(!told.contains("ob context set") && stored == 0, "{told}");
+}
+
+/// At a terminal the review is there before the question. What was read for it
+/// is what is saved: this file can be read only once.
+#[cfg(unix)]
+#[test]
+fn a_yes_at_a_terminal_saves_what_was_shown() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let new = document(NOWHERE).replace("\"4\"", "\"5\"");
+    let pipe = work.path("new.obi");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let writer = (new.clone(), pipe);
+    thread::spawn(move || fs::write(writer.1, writer.0).unwrap());
+    let driver = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/service_terminal.py"
+    );
+    let steps = json!([["Update app:acme? [y/N] ", "y"]]);
+    let updated = Command::new("python3")
+        .args([driver, env!("CARGO_BIN_EXE_ob")])
+        .args(["runtime", "update", "acme", "new.obi"])
+        .current_dir(work.path(""))
+        .env("OB_CONFIG_DIR", work.path("config"))
+        .env("OB_SERVICE_TTY_STEPS", steps.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(updated.status.code(), Some(0), "{updated:?}");
+    let said = String::from_utf8_lossy(&updated.stderr);
+    let (review, _) = said.split_once("Update app:acme? [y/N] ").unwrap();
+    let change = "it calls itself \"Tasks\" 5, and not \"Tasks\" 4";
+    assert!(review.contains(change), "{said}");
+    let record = fs::read_to_string(work.record("acme")).unwrap();
+    assert!(record.ends_with(&new));
 }

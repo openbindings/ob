@@ -453,11 +453,61 @@ pub(crate) fn forget(document: &str, sources: &[String]) -> std::result::Result<
         }
         Ok(removed)
     };
-    forget().map_err(|error| {
-        let mut problem = Problem::new(Status::Trouble, "", error.message);
-        problem.details = error.details;
-        problem.hints = error.hints;
-        problem
+    forget().map_err(told)
+}
+fn told(error: Error) -> Problem {
+    let mut problem = Problem::new(Status::Trouble, "", error.message);
+    problem.details = error.details;
+    problem.hints = error.hints;
+    problem
+}
+
+/// Saves another version of the document that `document` is the store's key
+/// for. What is stored for the first source of each pair in `moved` is for the
+/// second from then on, and what is stored for those in `removed` is deleted.
+/// All of it is done before `save`, and undone where that fails.
+pub(crate) fn follow(
+    document: &str,
+    moved: &[(openbindings::Source, openbindings::Source)],
+    removed: &[openbindings::Source],
+    save: impl FnOnce() -> std::result::Result<(), Problem>,
+) -> std::result::Result<(), Problem> {
+    use store::{Key, Next};
+    if moved.is_empty() && removed.is_empty() {
+        return save();
+    }
+    let changes = || -> Result<Vec<_>> {
+        let mut changes = vec![];
+        for (was, is) in moved {
+            let was = Key::from_source(document, was)?;
+            changes.push((Key::from_source(document, is)?, Next::Moved(was)));
+        }
+        for was in removed {
+            changes.push((Key::from_source(document, was)?, Next::Removed));
+        }
+        Ok(changes)
+    };
+    let changes = changes().map_err(told)?;
+    let store = store::Store::configured().map_err(told)?;
+    let mut unsaved = None;
+    let published = store.publish(&changes, || {
+        save().map_err(|problem| {
+            let message = problem.message.clone();
+            unsaved = Some(problem);
+            crate::error::Error::Command(Status::Trouble, message)
+        })
+    });
+    let Err(error) = published else {
+        return Ok(());
+    };
+    Err(match unsaved {
+        Some(problem) if problem.message == error.message => problem,
+        // It could not be undone either.
+        Some(mut problem) => {
+            problem.details.push(error.message);
+            problem
+        }
+        None => told(error),
     })
 }
 

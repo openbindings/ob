@@ -122,10 +122,13 @@ pub(crate) enum Fate {
     Unbound,
     OtherKind,
     NoSource,
+    /// Nothing is stored for the source as it was, and something is for what
+    /// it becomes: an earlier version had the same source.
+    Again,
 }
 impl Fate {
     pub fn kept(self) -> bool {
-        matches!(self, Self::Same | Self::Kept)
+        matches!(self, Self::Same | Self::Kept | Self::Again)
     }
 }
 
@@ -253,6 +256,21 @@ pub(crate) fn review(
                 fate,
                 stored,
                 resent,
+            });
+        }
+    }
+    for source in new.document.sources().into_iter().flatten() {
+        let key = source.key();
+        if sign_ins.iter().any(|sign_in| sign_in.source == key) {
+            continue;
+        }
+        let stored = stored(&source);
+        if stored != Some(false) {
+            sign_ins.push(SignIn {
+                source: key.to_owned(),
+                fate: Fate::Again,
+                stored,
+                resent: vec![],
             });
         }
     }
@@ -490,7 +508,11 @@ mod tests {
     fn of(change: impl Fn(&mut Value)) -> Review {
         let mut value = first();
         change(&mut value);
-        review(&version(&first()), &version(&value), |_| Some(true))
+        let api = document(&first()).source("api").unwrap();
+        let stored = |source: &Source| {
+            Some(source.key() == "api" && same(Some(source.value()), Some(api.value())))
+        };
+        review(&version(&first()), &version(&value), stored)
     }
 
     #[test]
@@ -717,8 +739,8 @@ mod tests {
         let kind = json!({"kind": "a.tool", "data": {"v": 1}});
         assert_eq!(change(kind, sent(false)), Fate::OtherKind);
         // The same data in other words is the same source, whatever its kind.
-        let same = json!({"data": {"v": 1.0}, "kind": "a.http", "description": "x"});
-        assert_eq!(change(same, Reach::default()), Fate::Same);
+        let again = json!({"data": {"v": 1.0}, "kind": "a.http", "description": "x"});
+        assert_eq!(change(again, Reach::default()), Fate::Same);
         // One that leaves the address goes on, and the review says so.
         let mut old = first();
         old["sources"]["api"]["data"]["v"] = 0.into();
@@ -743,6 +765,15 @@ mod tests {
         });
         assert_eq!(review.sign_ins[0].fate, Fate::NoSource);
         assert!(review.changed.iter().all(|changed| !changed.is.signed_in));
+        // One stored for what the source becomes was accepted with that.
+        let (old, mut later) = (version(&first()), first());
+        later["sources"]["api"]["data"]["v"] = 2.into();
+        let later = version(&later);
+        let is = later.document.source("api").unwrap();
+        let stored = |source: &Source| Some(same(Some(source.value()), Some(is.value())));
+        let found = super::review(&old, &later, stored);
+        assert_eq!(found.sign_ins[0].fate, Fate::Again);
+        assert!(found.changed.iter().all(|changed| changed.is.signed_in));
         // Nothing is said of a source for which nothing is stored.
         let none = super::review(&version(&first()), &version(&first()), |_| Some(false));
         assert!(none.sign_ins.is_empty());

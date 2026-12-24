@@ -165,7 +165,7 @@ pub(super) fn free(store: &Store, name: &str) -> Change<()> {
         format!("an application is already registered as {name}"),
     )
     .hint(format!(
-        "register this one under another name, or remove that one first: ob runtime remove {name}"
+        "register this one under another name; or ob runtime update {name} <obi> reviews it as a new version of that one"
     ));
     Err(Stopped::by("name-taken", name, taken))
 }
@@ -894,7 +894,7 @@ pub(super) fn shown(registration: &Registration) -> String {
         Origin::Supplied => "a call to app:runtime".into(),
     }
 }
-fn report(facts: &Facts) -> Json {
+pub(super) fn report(facts: &Facts) -> Json {
     let registration = &facts.registration;
     let claims = &registration.claims;
     let claims = [("name", &claims.name), ("version", &claims.version)];
