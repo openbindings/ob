@@ -714,7 +714,7 @@ struct Secured {
 const DECLARED: [&str; 2] = ["https://a.test", "https://b.test"];
 /// The kinds' challenge messages, each followed by the destination origin.
 const MISSING: &str = "Supply the credentials of one of the operation's security alternatives for ";
-const SELECT: &str = "Credentials for this destination satisfy several of the operation's security alternatives; choose one for ";
+const SELECT: &str = "The operation offers several security alternatives; choose one for ";
 const UNMATCHED: &str =
     "The supplied security set names none of the operation's usable security alternatives for ";
 const CHOSEN: &str = "Supply the credentials of the chosen security alternative for ";
@@ -807,15 +807,17 @@ impl Secured {
             }
             Some(_) => return Err(InvocationError::refused()),
             None => {
-                let satisfied: Vec<_> = (self.alternatives.iter())
-                    .filter(|a| !a.is_empty() && a.iter().all(|n| held(n).is_some()))
-                    .collect();
-                match satisfied[..] {
-                    [_, _, ..] => return Err(offer(SELECT)),
-                    [one] => one,
-                    [] => (self.alternatives.iter())
-                        .find(|a| a.is_empty())
-                        .ok_or_else(|| offer(MISSING))?,
+                // A credential is no choice: it settles only an operation
+                // with one alternative that needs any, and holding part of
+                // one never means a call without credentials.
+                let logins: Vec<_> = self.alternatives.iter().filter(|a| !a.is_empty()).collect();
+                let whole = |a: &&Vec<String>| a.iter().all(|n| held(n).is_some());
+                let configured = logins.iter().any(|a| a.iter().any(|n| held(n).is_some()));
+                match (&logins[..], self.alternatives.iter().find(|a| a.is_empty())) {
+                    ([one], _) if whole(one) => one,
+                    (_, Some(anonymous)) if !configured => anonymous,
+                    _ if logins.iter().any(whole) => return Err(offer(SELECT)),
+                    _ => return Err(offer(MISSING)),
                 }
             }
         };

@@ -105,11 +105,13 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
     j.finish();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback for two credentialed attempts"]
 fn a_second_rejection_masks_the_first_attempts_credential() {
     let mut j = Journey::new("mask both credentials across a retry", 1);
-    j.protect(&[HEADER, TOKEN]);
+    let next = "second-rejected-key";
+    j.protect(&[HEADER, TOKEN, next]);
     let service = &j.servers[0];
     let mut spec = api(
         "3.1.0",
@@ -130,37 +132,24 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
         ),
         0,
     );
-    for args in [&[][..], &["-Fjson", "--frames"][..]] {
+    for (key, content) in [
+        (HEADER, format!("rejected {HEADER}")),
+        (next, format!("rejected {HEADER} and {next}")),
+    ] {
         service.expect(
-            Wire::new("GET", "/read", "*/*").field("x-kiln-key", HEADER),
-            Reply::new(401, format!("rejected {HEADER}")),
+            Wire::new("GET", "/read", "*/*").field("x-kiln-key", key),
+            Reply::new(401, content),
         );
-        service.expect(
-            Wire::new("GET", "/read", "*/*").field("authorization", format!("Bearer {TOKEN}")),
-            Reply::new(401, format!("rejected {HEADER} and {TOKEN}")),
-        );
-        let result = call(&j, "read", args, 3);
-        result.says(&["content: rejected <masked> and <masked>"]);
-        if !args.is_empty() {
-            let report: serde_json::Value =
-                serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
-            assert_eq!(
-                report["diagnostic"]["content"],
-                "rejected <masked> and <masked>"
-            );
-            let changes = &report["diagnostic"]["credentialChanges"];
-            assert!(changes[0].as_str().unwrap().contains("bear replaces tag"));
-            assert!(
-                changes[1]
-                    .as_str()
-                    .unwrap()
-                    .contains("again with bear after HTTP 401")
-            );
-            let frame: serde_json::Value =
-                serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
-            assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
-        }
     }
+    let ask = "tag (not echoed):";
+    let result = j.terminal(
+        &["invoke", DOC, "read"],
+        &[(ask, next), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
+        3,
+    );
+    result.says(&["content: rejected <masked> and <masked>"]);
+    // The other login's credential is held, and neither asked for nor sent.
+    assert!(!result.err.contains("bear (not echoed)"), "{}", result.err);
     j.finish();
 }
 
@@ -942,7 +931,7 @@ fn answer_stored_choice(wrong_origin: bool) {
         json!({"security":["staffKey"],"credentials":{(&host.url):{"staffKey":STAFF}}});
     if wrong_origin {
         stored["credentials"][ELSEWHERE] = json!({"legacyKey":PARKED});
-        // People also accepts the new key if its service later rejects the stored choice.
+        // People also offers the new key, which no rejection of the stored choice may elect.
         doc["sources"]["api"]["data"]["document"]["paths"]["/people"]["get"]["security"] =
             json!([{"staffKey":[]},{"legacyKey":[]}]);
     }
@@ -1010,26 +999,27 @@ fn answer_stored_choice(wrong_origin: bool) {
         )]);
     }
 
-    // Drop just the per-operation choice. Teams must adapt the original
-    // source-wide choice using the newly stored credential.
-    j.run(
-        &["context", "remove", DOC, "api", "--operation", "listTeams"],
-        0,
+    // Teams offers one login, so answering made no choice of it: the
+    // source-wide choice is as it was, and Teams uses its one login.
+    let held = j.run(&["context", "list", DOC, "api", "-Fjson"], 0).json();
+    assert!(held["contexts"][0].get("choices").is_none(), "{held}");
+    assert_eq!(
+        held["contexts"][0]["context"]["security"],
+        json!(["staffKey"])
     );
     host.expect(teams(), reply());
     assert_eq!(call(&j, "listTeams", &[], 0).json(), json!({"ok":true}));
     let people = Wire::new("GET", "/api/people", JSON).field("x-staff-key", STAFF);
     if wrong_origin {
+        // One request: the recorder's count catches a second.
         host.expect(people, Reply::new(401, ""));
-        host.expect(
-            Wire::new("GET", "/api/people", JSON).field("x-legacy-key", LEGACY),
-            reply(),
+        let refused = call(&j, "listPeople", &[], 3);
+        refused.says(&["rejected the credentials for staffKey"]);
+        assert!(
+            !refused.err.contains("replaces staffKey"),
+            "{}",
+            refused.err
         );
-        let retry = call(&j, "listPeople", &[], 0);
-        let note =
-            "the security alternative legacyKey replaces staffKey, which the context elected";
-        assert_eq!(retry.err.matches(note).count(), 1, "{}", retry.err);
-        assert_eq!(retry.json(), json!({"ok":true}));
     } else {
         host.expect(people, reply());
         assert_eq!(call(&j, "listPeople", &[], 0).json(), json!({"ok":true}));
@@ -1040,7 +1030,7 @@ fn answer_stored_choice(wrong_origin: bool) {
 #[cfg(unix)]
 #[test]
 #[ignore = "answers a stored choice's missing credential at a terminal on loopback"]
-fn a_stored_choice_adapts_after_answering_the_teams_challenge() {
+fn a_source_choice_stays_after_answering_the_teams_challenge() {
     answer_stored_choice(false);
 }
 
@@ -1098,8 +1088,7 @@ fn elect_servers() {
     );
     pre.says(&[
         &format!("ob context set {DOC} kiln --operation read - stores the choice"),
-        "lend it to other operations of this source that offer it",
-        &format!("ob context set {DOC} kiln - stores it for the whole source"),
+        &format!("ob context set {DOC} kiln --all-operations - stores it for every operation"),
     ]);
     let challenge = pre.json()["challenge"].to_string();
     assert!(challenge.find("Primary kiln").unwrap() < challenge.find("Backup kiln").unwrap());
@@ -1131,7 +1120,7 @@ fn elect_servers() {
         } else {
             second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
         }
-        let prompted = j.terminal(&args, &[("> ", "2"), ("[Y/n] ", "n")], 0);
+        let prompted = j.terminal(&args, &[("> ", "2"), ("> ", "3")], 0);
         let (_, menu) = prompted
             .err
             .split_once(detail)
@@ -2470,113 +2459,99 @@ fn replacement_groups_bindings_that_share_a_context_command() {
     j.finish();
 }
 
+/// A server or login chosen for one operation serves that one alone, even
+/// where every sibling agrees on it. Chosen for every operation, it serves
+/// them all, and says nothing on each call.
 #[test]
 #[ignore = "records requests and credentials at each server offered by sibling operations"]
-fn sibling_server_choices_must_agree_before_any_request_is_sent() {
-    for (lender, sibling) in [("a", "b"), ("b", "a")] {
-        let mut j = Journey::new("require sibling agreement on the operation server", 3);
-        let credential = "sibling-server-pin";
-        j.protect(&[credential]);
-        let [first, second, other] = &j.servers[..] else {
-            unreachable!()
-        };
-        let selected = format!("{}/{{site}}/{{bay}}", second.url);
-        let mut spec = api(
-            "3.1.0",
-            &first.url,
-            json!({"/a":{"get":empty("a")},"/b":{"get":empty("b")},"/read":{"get":empty("read")}}),
-        );
-        spec["servers"] = json!([
-            {"url": first.url},
-            {"url": selected, "variables": {
-                "site": {"default":"west"},
-                "bay": {"default":"one","enum":["one","two"]}
-            }}
-        ]);
-        spec["components"] =
-            json!({"securitySchemes":{"pin":{"type":"apiKey","in":"header","name":"X-Pin"}}});
-        spec["security"] = json!([{"pin":[]}]);
-        add(&j, &spec);
-
-        j.file(
-            "credential.json",
-            json!({"credentials":{(&second.url):{"pin":credential}}}).to_string(),
-        );
-        j.run(&["context", "set", DOC, "kiln", "@credential.json"], 0);
-        let choice = json!({"server":{"url":selected,"variables":{"site":"west","bay":"two"}}});
-        let set = |name, value: &Value| {
-            j.file("choice.json", value.to_string());
-            j.run(
-                &[
-                    "context",
-                    "set",
-                    DOC,
-                    "kiln",
-                    "--operation",
-                    name,
-                    "@choice.json",
-                ],
-                0,
-            );
-        };
-        set(lender, &choice);
-        for competing in [
-            json!({"server":{"baseUrl":format!("{}/three", other.url)}}),
-            json!({"server":{"url":selected,"variables":{"bay":"two"}}}),
-            json!({"server":{"url":first.url}}),
-        ] {
-            set(sibling, &competing);
-            // With no expected requests, the recorder checks that all three
-            // servers received nothing, including the one holding the PIN.
-            call(&j, "read", &[], 3).says(&["Choose the operation server"]);
-        }
-
-        set(sibling, &choice);
-        second.expect(
-            Wire::new("GET", "/west/two/read", "*/*").field("x-pin", credential),
-            Reply::new(204, ""),
-        );
-        let lent = call(&j, "read", &[], 0);
-        lent.says(&["using server", "stored for operation a"]);
-        // The command replaces the stored object, which holds the PIN.
-        assert!(!lent.err.contains("ends this warning"), "{}", lent.err);
-        j.finish();
-    }
-}
-
-#[test]
-#[ignore = "requires loopback origins for a borrowed server choice"]
-fn a_borrowed_server_says_how_to_choose_it_for_the_whole_source() {
-    let j = Journey::new("end the warning about a server chosen for a sibling", 2);
-    let second = &j.servers[1];
+fn a_choice_for_siblings_sends_nothing_until_it_is_made_for_every_operation() {
+    let mut j = Journey::new("choose a server and login for every operation", 2);
+    let credential = "sibling-server-pin";
+    j.protect(&[credential]);
+    let [first, second] = &j.servers[..] else {
+        unreachable!()
+    };
     let mut spec = api(
         "3.1.0",
-        &j.servers[0].url,
-        json!({"/a":{"get":empty("a")},"/read":{"get":empty("read")}}),
+        &first.url,
+        json!({"/a":{"get":empty("a")},"/b":{"get":empty("b")},"/read":{"get":empty("read")}}),
     );
-    spec["servers"] = json!([{"url":j.servers[0].url},{"url":second.url}]);
+    spec["servers"] = json!([{"url": first.url}, {"url": second.url}]);
+    spec["components"] = json!({"securitySchemes":{
+        "pin":{"type":"apiKey","in":"header","name":"X-Pin"},
+        "spare":{"type":"apiKey","in":"header","name":"X-Spare"}}});
+    spec["security"] = json!([{"pin":[]},{"spare":[]}]);
     add(&j, &spec);
-    let choice = json!({"server":{"url":second.url}}).to_string();
+    let held = json!({"credentials":{(&second.url):{"pin":credential,"spare":credential}}});
     j.input(
-        &["context", "set", DOC, "kiln", "--operation", "a", "-"],
-        Some(&choice),
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&held.to_string()),
         0,
     );
-    let warning = format!(
-        "using server {{\"url\":\"{}\"}} stored for operation a",
-        second.url
+    let choice = json!({"server":{"url":second.url},"security":["pin"]}).to_string();
+    let set = |scope: &[&str]| {
+        let args = [&["context", "set", DOC, "kiln"], scope, &["-"]].concat();
+        j.input(&args, Some(&choice), 0)
+    };
+    set(&["--operation", "a"]);
+    set(&["--operation", "b"]);
+    // With no expected requests, the recorder checks that neither server
+    // received anything, including the one holding the PIN.
+    let refused = call(&j, "read", &[], 3);
+    refused.says(&["Choose the operation server"]);
+    set(&["--all-operations"]).says(&["2 operations keep their own choices: a, b"]);
+    second.expect(
+        Wire::new("GET", "/read", "*/*").field("x-pin", credential),
+        Reply::new(204, ""),
     );
-    let command = format!("ob context set {DOC} kiln -");
-    let hint = format!("{command} stores the choice for the whole source and ends this warning");
-    let read = || second.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
-    for args in [&[][..], &["-Fjson"]] {
-        read();
-        call(&j, "read", args, 0).says(&[&format!("warning: {warning}\nhint: {hint}\n")]);
-    }
-    // The command does what the hint says.
-    j.input(&["context", "set", DOC, "kiln", "-"], Some(&choice), 0);
-    read();
-    assert!(!call(&j, "read", &[], 0).err.contains("warning"));
+    let used = call(&j, "read", &[], 0);
+    assert!(!used.err.contains("warning"), "{}", used.err);
+    j.finish();
+}
+
+/// A login chosen for every operation is set aside where an operation does
+/// not offer it and needs none: the call carries no credential, and ob
+/// says that it did not use the choice.
+#[test]
+#[ignore = "requires loopback to check that no credential is sent"]
+fn a_source_choice_is_set_aside_where_no_login_is_needed() {
+    let mut j = Journey::new("call an operation whose optional login is another", 1);
+    let credential = "set-aside-credential";
+    j.protect(&[credential]);
+    let host = &j.servers[0];
+    let mut open = empty("open");
+    open["security"] = json!([{},{"other":[]}]);
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/open":{"get":open},"/read":{"get":empty("read")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "auth":{"type":"apiKey","in":"header","name":"X-Example"},
+        "other":{"type":"apiKey","in":"header","name":"X-Other"}}});
+    spec["security"] = json!([{"auth":[]}]);
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(
+            &json!({"security":["auth"],"credentials":{(&host.url):{"auth":credential}}})
+                .to_string(),
+        ),
+        0,
+    );
+    let note = "the security choice stored for source kiln ([\"auth\"]) was not used, because this operation does not offer it";
+    let ready = call(&j, "open", &["--preflight"], 0);
+    assert!(ready.json()["challenge"].is_null());
+    assert_eq!(ready.err.matches(note).count(), 1, "{}", ready.err);
+    host.expect(Wire::new("GET", "/open", "*/*"), Reply::new(204, ""));
+    let sent = call(&j, "open", &[], 0);
+    assert_eq!(sent.err.matches(note).count(), 1, "{}", sent.err);
+    // The choice is as it was where it is offered.
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-example", credential),
+        Reply::new(204, ""),
+    );
+    assert!(!call(&j, "read", &[], 0).err.contains(note));
     j.finish();
 }
 

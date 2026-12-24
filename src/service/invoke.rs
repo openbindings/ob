@@ -1479,7 +1479,7 @@ async fn select<'a, 'ctx: 'a>(
         other_entry: Default::default(),
         stored: Default::default(),
         stored_answer: Cell::new(false),
-        candidates: Default::default(),
+        choices: Default::default(),
         renewal_places: RefCell::default(),
         replaced: Default::default(),
         narrowed: Default::default(),
@@ -1560,10 +1560,10 @@ async fn execute(
                     )),
                 )
                 .await;
-                if let Some(pending) = held.pending.take()
-                    && !matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED")
-                {
-                    if pending.was_used() {
+                if let Some(pending) = held.pending.take() {
+                    if matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED") {
+                        held.superseded = Some(pending);
+                    } else if pending.was_used() {
                         pending.save(call)?;
                     } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
                         call.warnings.warn(Warning::new(
@@ -1649,8 +1649,12 @@ async fn execute(
                         return Err(error);
                     }
                     if let Some((missing, effective)) =
-                        call.stored_challenge(ch, context.as_ref(), control)
+                        call.stored_challenge(ch, context.as_ref(), &mut held, control)
                     {
+                        let Some(missing) = missing else {
+                            context = Some(effective);
+                            continue;
+                        };
                         explanation = call.explain_challenge(&missing, Some(&effective));
                         context = Some(effective);
                         challenge = Some(missing);
@@ -2483,9 +2487,9 @@ struct Call<'a> {
     stored: std::cell::OnceCell<Context>,
     /// The call stored an answer for this entry.
     stored_answer: Cell<bool>,
-    /// The choices stored for the source's other operations, which ob
-    /// offers where this operation offers the same ([prompt::held]).
-    candidates: std::cell::OnceCell<store::Choices>,
+    /// The choices stored for the source's operations, each used for its
+    /// own operation alone.
+    choices: std::cell::OnceCell<store::Choices>,
     /// Credential paths from this call's record, considered together for one renewal.
     renewal_places: RefCell<Vec<String>>,
     /// ob has said that an answer it gave from what it holds replaced a
@@ -2513,14 +2517,20 @@ const ASKS: usize = 3;
 /// but each answer, once.
 struct Held {
     values: Option<Context>,
-    /// The choice in force: the one stored for the operation, then what a
-    /// person answers in this call.
+    /// The choice made for this operation: the one stored for it, then
+    /// what a person answers in this call.
     choice: Option<Context>,
+    /// The choice stored for every operation of the source, until ob sets
+    /// it aside because this one does not offer it.
+    source_choice: Option<Context>,
     /// Whether answers are kept: not for a delegate.
     keeps: bool,
     /// Each context an attempt carried, so ob never gives one again unasked.
     carried: Vec<Context>,
     pending: Option<SaveContext>,
+    /// What a person agreed to store whose attempt met another challenge.
+    /// What the next answer still holds of it is stored with that one.
+    superseded: Option<SaveContext>,
     renewed: Option<(store::Renewed, ContextChallenge)>,
     /// The places, as JSON Pointers, of each value the call held that the
     /// kind asked ob to set aside, each once, where the kind names one
@@ -2540,6 +2550,12 @@ struct SaveContext {
 impl SaveContext {
     fn was_used(&self) -> bool {
         kinds::Exchange::sent_with_answer(self.rest.value().value()).unwrap_or(true)
+    }
+    /// Whether `answer` holds everything this would store.
+    fn within(&self, answer: &Context) -> bool {
+        std::iter::once(&self.rest)
+            .chain(&self.choice)
+            .all(|part| context::holds(answer, part))
     }
 }
 
@@ -2579,6 +2595,13 @@ impl SaveContext {
 }
 
 impl Held {
+    /// The choice in force: the operation's own, over the source's.
+    fn in_force(&self) -> Result<Option<Context>> {
+        match (&self.source_choice, &self.choice) {
+            (source, Some(own)) => context::merged(source.as_ref(), own, &[]).map(Some),
+            (source, None) => Ok(source.clone()),
+        }
+    }
     /// What the call holds makes of the challenge unasked
     /// (panel-ob ruling 3): the one complete answer it and the schema make
     /// ([prompt::held]), unless an attempt carried exactly that already,
@@ -2588,21 +2611,10 @@ impl Held {
         ch: &ContextChallenge,
         binding: &Binding,
         provider: &Provider,
-        choices: Option<&store::Choices>,
         explicit: bool,
-        note: impl FnOnce(String),
     ) -> Unasked {
-        let found = prompt::held(
-            ch,
-            self.values.as_ref(),
-            binding.document(),
-            provider.choices(),
-            choices
-                .into_iter()
-                .flatten()
-                .filter(|(op, _)| op.as_str() != binding.operation_key()),
-        );
-        let Some((answer, lent)) = found else {
+        let held = self.values.as_ref();
+        let Some(answer) = prompt::held(ch, held, binding.document(), provider.choices()) else {
             return Unasked::Lacking;
         };
         if self.carried(&answer.value) {
@@ -2627,9 +2639,6 @@ impl Held {
             {
                 return Unasked::Changes(place);
             }
-        }
-        if let Some(lent) = lent {
-            note(lent);
         }
         Unasked::Next(answer)
     }
@@ -2745,9 +2754,11 @@ impl Call<'_> {
         Held {
             values: context.filter(|_| keeps).cloned(),
             choice: self.stored_choice().cloned(),
+            source_choice: self.source_choice(),
             keeps,
             carried: Vec::new(),
             pending: None,
+            superseded: None,
             renewed: None,
             withheld: Vec::new(),
         }
@@ -2788,13 +2799,12 @@ impl Call<'_> {
     }
     /// What a binding gets of what is stored for its source: the source's
     /// context with the choices stored for this operation in place of the
-    /// source's. The other operations' choices are offered where this one
-    /// offers the same ([prompt::held]).
+    /// source's. A choice stored for another operation is that one's alone.
     fn using(&self, found: store::Found) -> Result<Context> {
         let context = found.for_operation(&self.operation)?;
         self.renewal_places.replace(found.renewal_places);
         let _ = self.stored.set(found.context);
-        let _ = self.candidates.set(found.choices);
+        let _ = self.choices.set(found.choices);
         Ok(context)
     }
     /// The context stored for this source's entry under another document
@@ -2860,6 +2870,7 @@ impl Call<'_> {
         let context = self.using(found)?;
         held.values = Some(context.clone());
         held.choice = self.stored_choice().cloned();
+        held.source_choice = self.source_choice();
         Ok(Some(context))
     }
     /// Why stored context was not used, when the store holds some for the
@@ -2899,17 +2910,12 @@ impl Call<'_> {
         )
     }
     fn choice_hint(&self) -> String {
-        let command = self.choice_set();
-        let mut hint = format!(
-            "{command} stores the choice. ob can lend it to other operations of this source that offer it"
-        );
-        if self.stored.get().is_none() {
-            hint.push_str(&format!(
-                ". {} stores it for the whole source without a lent-choice warning",
-                self.source_set()
-            ));
-        }
-        hint
+        let source = text::shell(&self.binding.source_key()).into_owned();
+        format!(
+            "{} stores the choice for this operation, and ob context set {} {source} --all-operations - stores it for every operation of source {source}",
+            self.choice_set(),
+            copyable(self.opts.doc)
+        )
     }
     fn source_set(&self) -> String {
         format!(
@@ -3064,10 +3070,13 @@ impl Call<'_> {
             }
             if let Some((missing, effective)) = challenge
                 .as_ref()
-                .and_then(|ch| self.stored_challenge(ch, context.as_ref(), control))
+                .and_then(|ch| self.stored_challenge(ch, context.as_ref(), held, control))
             {
                 *context = Some(effective);
-                challenge = Some(missing);
+                if missing.is_none() {
+                    continue;
+                }
+                challenge = missing;
             }
             let mut unchosen = None;
             if let Some(ch) = &challenge
@@ -3201,7 +3210,8 @@ impl Call<'_> {
         Ok(())
     }
 
-    /// Only a source-wide preference can be set aside before sending.
+    /// A choice made for this operation stands even where the operation no
+    /// longer offers it. Only one stored for the whole source is set aside.
     fn refused_choice(
         &self,
         held: &Held,
@@ -3265,13 +3275,26 @@ impl Call<'_> {
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,
+        held: &mut Held,
         control: &CancellationToken,
-    ) -> Option<(ContextChallenge, Context)> {
+    ) -> Option<(Option<ContextChallenge>, Context)> {
         if self.opts.context.is_some() || self.stored.get().is_none() || self.asked.get() != 0 {
             return None;
         }
-        self.provider
-            .stored_challenge(&self.binding, ch, context?, control)
+        let set_aside = self
+            .provider
+            .stored_challenge(&self.binding, ch, context?, control)?;
+        held.source_choice = None;
+        if set_aside.0.is_none()
+            && let Some((member, label)) = &self.explain_challenge(ch, context).unoffered_choice
+        {
+            self.say_change(format!(
+                "the {member} choice stored for source {} ({}) was not used, because this operation does not offer it",
+                text::visible(&self.binding.source_key()),
+                text::visible(label)
+            ));
+        }
+        Some(set_aside)
     }
     fn explain_challenge(
         &self,
@@ -3441,7 +3464,13 @@ impl Call<'_> {
         err
     }
     fn stored_choice(&self) -> Option<&Context> {
-        self.candidates.get()?.get(&self.operation)
+        self.choices.get()?.get(&self.operation)
+    }
+    /// The choice stored for every operation of the source.
+    fn source_choice(&self) -> Option<Context> {
+        context::split(self.stored.get()?, self.provider.choices())
+            .ok()?
+            .1
     }
     fn has_stored_choice(&self, challenge: &ContextChallenge) -> bool {
         self.stored_choice().is_some_and(|choice| {
@@ -3451,25 +3480,8 @@ impl Call<'_> {
         })
     }
     fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Unasked {
-        let answer = held.unasked(
-            ch,
-            &self.binding,
-            self.provider,
-            self.candidates.get(),
-            self.opts.context.is_some(),
-            |note| {
-                let mut warning = Warning::new(note);
-                // The command replaces the whole stored object, so it is
-                // given only while there is none to lose.
-                if (self.stored.get()).is_none_or(|stored| context::members(stored).is_empty()) {
-                    warning = warning.hints(vec![format!(
-                        "{} stores the choice for the whole source and ends this warning",
-                        self.source_set()
-                    )]);
-                }
-                self.warnings.warn(warning);
-            },
-        );
+        let explicit = self.opts.context.is_some();
+        let answer = held.unasked(ch, &self.binding, self.provider, explicit);
         if matches!(answer, Unasked::Lacking)
             && let Some(place) = held
                 .values
@@ -3481,6 +3493,14 @@ impl Call<'_> {
             } else {
                 Unasked::Changes(place.into())
             };
+        }
+        if matches!(answer, Unasked::Lacking)
+            && explicit
+            && !self.opts.may_ask()
+            && let Some(place) = (held.values.as_ref())
+                .and_then(|given| prompt::unoffered(ch, given, self.provider.choices()))
+        {
+            return Unasked::Changes(place);
         }
         answer
     }
@@ -3559,24 +3579,14 @@ impl Call<'_> {
         let answer = async |place: &str, access: &str| {
             use openbindings_invocation::BindingInvoker;
             let supplied = context::renewed(sent, place, access)?;
-            let (answer, _) = prompt::held(
+            let next = prompt::renewed(
                 question,
-                Some(&supplied),
+                &supplied,
                 self.binding.document(),
                 self.provider.choices(),
-                std::iter::empty(),
+                place,
+                access,
             )?;
-            let next = answer.value;
-            if next
-                .value()
-                .value()
-                .at(place)
-                .and_then(|v| v.as_str())
-                .as_deref()
-                != Some(access)
-            {
-                return None;
-            }
             // The schema permits strings the kind can still refuse to send.
             let mut request =
                 BindingRequest::new(self.binding.document().clone(), self.binding.key());
@@ -3644,19 +3654,17 @@ impl Call<'_> {
                 ),
             );
         }
+        let superseded = held.superseded.take();
         let rejection = explanation.request_rejected;
         let refused = explanation.context_refused || explanation.rejected.is_some();
-        let protected = held
-            .choice
-            .as_ref()
-            .filter(|_| rejection)
-            .and_then(|choice| {
-                self.provider.protected_choice(
-                    ch,
-                    choice.value().value(),
-                    explanation.rejected.as_ref(),
-                )
-            });
+        let in_force = held.in_force()?;
+        let protected = in_force.as_ref().filter(|_| rejection).and_then(|choice| {
+            self.provider.protected_choice(
+                ch,
+                choice.value().value(),
+                explanation.rejected.as_ref(),
+            )
+        });
         let question = protected
             .as_ref()
             .map_or(Some(ch), |choice| choice.reask.as_ref());
@@ -3697,6 +3705,7 @@ impl Call<'_> {
         let (given, choice) = match unasked {
             Unasked::Next(answer) => {
                 self.say_replaced(ch, context, &answer, rejection || rejected.is_some());
+                held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
                 return held.answered(answer);
             }
             Unasked::Changes(place) => {
@@ -3765,12 +3774,15 @@ impl Call<'_> {
         let reused = held.values.as_ref().filter(|_| !given);
         let answer = async {
             let aliases = self.provider.credential_aliases();
+            let choices = self.provider.choices();
             let (document, withheld) = (self.binding.document(), &held.withheld);
-            let mut answer =
-                prompt::acquire(question, &from, document, reused, aliases, withheld).await?;
+            let mut answer = prompt::acquire(
+                question, &from, document, reused, aliases, withheld, choices,
+            )
+            .await?;
             // What ob holds settles the answer, but only a person changes
             // the choice in force.
-            if let (Some(was), Some(now), false) = (&held.choice, &protected, answer.acquired) {
+            if let (Some(was), Some(now), false) = (&in_force, &protected, answer.acquired) {
                 let with = |choice: &Context| {
                     text::visible(&(now.with)(choice.value().value())).into_owned()
                 };
@@ -3808,6 +3820,16 @@ impl Call<'_> {
                 " once used"
             };
             let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+            let choice = match choice {
+                Some(choice) => {
+                    let replaced = match &protected {
+                        Some(_) => in_force.as_ref(),
+                        None => self.stored_choice(),
+                    };
+                    prompt::made(question, &choice, replaced)?
+                }
+                None => None,
+            };
             answer
                 .acquired_renewals
                 .retain(|at, _| rest.value().value().at(at).is_some());
@@ -3824,18 +3846,65 @@ impl Call<'_> {
             } else {
                 ""
             };
-            let question = format!(
-                "Store this{with} for {} in {destination}{when}? [Y/n] ",
-                text::visible(&key.source)
-            );
-            let store_answer = {
+            let source = text::visible(&key.source);
+            // One question, whose answer also says which operations a choice
+            // is for. Where the operation has a choice of the same thing, it
+            // would win over the source's, so the new one replaces it.
+            let own = choice.as_ref().filter(|choice| {
+                let own = self.stored_choice().map(|own| own.value().value());
+                (context::members(choice).iter())
+                    .any(|(name, _)| own.is_some_and(|own| own.get(name).is_some()))
+            });
+            let keep = {
                 let _asking = self.deadline.hold();
-                prompt::confirm(&question, true, prompt::CONTEXT_HINT).await?
+                let (yes, whose) = match (&choice, own) {
+                    (Some(_), None) => (None, source),
+                    (Some(_), Some(_)) => (
+                        Some(prompt::Keep::ThisOperation),
+                        format!("operation {} of {source}", text::visible(&self.operation)).into(),
+                    ),
+                    (None, _) => (Some(prompt::Keep::EveryOperation), source),
+                };
+                let store = format!("Store this{with} for {whose} in {destination}{when}");
+                match yes {
+                    None => prompt::keep(&format!("{store}:"), &self.operation).await?,
+                    Some(yes) => {
+                        let question = format!("{store}? [Y/n] ");
+                        if prompt::confirm(&question, true, prompt::CONTEXT_HINT).await? {
+                            yes
+                        } else {
+                            prompt::Keep::Nothing
+                        }
+                    }
+                }
             };
-            if store_answer {
-                // What the person chose among the operation's alternatives
-                // is stored for the operation; the rest, credentials
-                // included, for the source.
+            if keep != prompt::Keep::Nothing {
+                // Credentials are the source's. A choice goes where the
+                // person said: into the source's context, as ob context set
+                // --all-operations puts it there, or to the operation.
+                let (mut rest, mut choice) = match (keep, choice) {
+                    (prompt::Keep::EveryOperation, Some(choice)) => {
+                        (context::merged(Some(&rest), &choice, &[])?, None)
+                    }
+                    (_, choice) => (rest, choice),
+                };
+                // A choice agreed to earlier in the call, such as the
+                // server, keeps the place the person gave it then.
+                if let Some(earlier) = &superseded {
+                    let choices = self.provider.choices();
+                    if let Some(every) = context::split(&earlier.rest, choices)?.1 {
+                        let every = context::shared(&every, &answer.value)?;
+                        rest = context::merged(Some(&every), &rest, &[])?;
+                    }
+                    if let Some(own) = &earlier.choice {
+                        let own = context::shared(own, &answer.value)?;
+                        let own = match &choice {
+                            Some(choice) => context::merged(Some(&own), choice, &[])?,
+                            None => own,
+                        };
+                        choice = Some(own).filter(|own| !context::members(own).is_empty());
+                    }
+                }
                 let pending = SaveContext {
                     store,
                     key,
@@ -3850,7 +3919,8 @@ impl Call<'_> {
                     held.pending = Some(pending);
                 }
             } else {
-                self.unstored(&store, &key, ch, &answer)?;
+                self.unstored(&store, &key, ch, &answer, choice.as_ref())?;
+                held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
             }
         }
         held.answered(answer)
@@ -3865,12 +3935,13 @@ impl Call<'_> {
         key: &store::Key,
         ch: &ContextChallenge,
         answer: &prompt::Answer,
+        choice: Option<&Context>,
     ) -> Result<()> {
         let stored = match store.lookup(key)? {
             store::Lookup::Found(found) => Some(found.context),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
         };
-        let (rest, choice) = context::split(&answer.value, self.provider.choices())?;
+        let (rest, _) = context::split(&answer.value, self.provider.choices())?;
         let merged = context::merged(stored.as_ref(), &rest, &answer.open)?;
         let only_choice = choice.is_some()
             && stored.as_ref().map_or_else(
@@ -3878,7 +3949,7 @@ impl Call<'_> {
                 |s| merged.value().value().semantic_eq(s.value().value()) == Some(true),
             );
         let hint = if only_choice {
-            format!("{} stores the choice", self.choice_set())
+            self.choice_hint()
         } else {
             self.set_stores(
                 stored
@@ -3919,9 +3990,11 @@ pub(crate) async fn refresh_preflight(
     let mut held = Held {
         values: context.clone(),
         choice: None,
+        source_choice: None,
         keeps: true,
         carried: Vec::new(),
         pending: None,
+        superseded: None,
         renewed: None,
         withheld: Vec::new(),
     };
@@ -3931,23 +4004,29 @@ pub(crate) async fn refresh_preflight(
         let request = BindingRequest {
             interface: binding.document().clone(),
             binding: binding.key().into(),
-            context,
+            context: context.clone(),
         };
-        let Some(challenge) = invoker
+        let Some(mut challenge) = invoker
             .handle_preflight(request, control.clone())
             .await
             .ok()?
         else {
             return Some(ContextNeed::NoChallenge);
         };
-        match held.unasked(
-            &challenge,
-            binding,
-            provider,
-            record.map(|r| &r.choices),
-            false,
-            |_| {},
-        ) {
+        // As in a call, only a choice stored for the whole source is set aside.
+        let own = record.and_then(|r| r.choices.get(&*binding.operation_key()));
+        if let Some(stored) = &context
+            && let Some((next, effective)) =
+                provider.stored_challenge(binding, &challenge, stored, &control)
+            && own.is_none_or(|own| context::holds(&effective, own))
+        {
+            context = Some(effective);
+            let Some(next) = next else {
+                continue;
+            };
+            challenge = next;
+        }
+        match held.unasked(&challenge, binding, provider, false) {
             Unasked::Next(answer) => context = Some(held.answered(answer).ok()?),
             _ => {
                 let choice = prompt::choice_only(

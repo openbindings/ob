@@ -139,51 +139,51 @@ At a terminal, ob invoke asks for missing values by their schema titles or
 member names. For a property marked oauth2, it offers browser sign-in with
 a usable HTTPS or loopback HTTP authorization URL or, if none is supplied,
 a usable HTTPS or loopback HTTP metadata URL. The prompt shows the hosts ob
-knows from those endpoints. When browser sign-in is unavailable, ob explains
-why, names any token endpoint and asks for the token directly. What the kind
-says of a challenge or a value follows the kind's name; ob does not know
-where a kind sends a call, and names no host for it. It offers to store the
-answer once used, beside what the source already has. A new challenge
-leaves the answer out of the store. --preflight stores it at once.
-The summary names the members ob added or replaced. A choice among an
-operation's alternatives, such as the server the OpenAPI kinds elect, is
-stored for
-that operation; ob gives it to another operation only where that one offers
-it and no other stored choice fits, and ob context set --operation stores
-one from a script. An answer you decline to store serves that run alone,
-and a warning gives the ob context set command. ob then tries the call
-again. Without a terminal it stops (exit 3) and gives the
-ob context set command, or --context for one call, and the ob invoke
---preflight command that prints the schema.
+knows from those endpoints. When browser sign-in is unavailable, ob
+explains why, names any token endpoint and asks for the token directly.
+What the kind says of a challenge or a value follows the kind's name; ob
+does not know where a kind sends a call, and names no host for it. It
+offers to store the answer once used, beside what the source already has.
+After a new challenge, ob stores only what the next answer still holds.
+--preflight stores it at once. The summary names the members ob added or
+replaced. When you choose among an operation's alternatives, such as its
+logins or servers, the question also asks whether the choice is for every
+operation of the API or only for this one. ob never uses a choice for one
+operation on another. A script stores one with ob context set
+--all-operations or --operation. An answer you decline to store serves that
+run alone, and a warning gives the ob context set command. ob then tries the
+call again. Without a terminal it stops (exit 3) and gives the ob context
+set command, or --context for one call, and the ob invoke --preflight
+command that prints the schema.
 
 ob stores context per document and source entry, since context is about
-reaching the service a source stands for: the key is the document's
-path, made absolute, or its URL, and the source's exact entry in it, its
-key, its kind and its data, with absent data distinct from null. A
-source whose key, kind or data changes starts with no stored context,
-and its kind asks again for what it needs. A document read from standard
-input has no key and so no stored context. A binding gets only the context
-stored for its own source's entry. A source-wide choice can adapt to the
-alternatives an operation offers. A choice stored for that operation takes
-precedence. If the service rejects its credentials, ob asks again at a
-terminal if it can ask for those credentials alone. Otherwise it returns
-the challenge with both repair commands. Source checks and pulls use the
-source object. Renaming, changing or removing a source leaves its record
-unused. ob context list marks it stale and gives the ob context remove
-command. If this document has no context for a source and one stale
-record holds the same entry under another path, ob invoke at a terminal
-offers to move that record,
-its choices included, the first time the binding asks for context; the
-original of a copy still has the entry, so its record stays. ob source add
---replace keeps a source's record when the kind and data are unchanged,
+reaching the service a source stands for: the key is the document's path,
+made absolute, or its URL, and the source's exact entry in it, its key, its
+kind and its data, with absent data distinct from null. A source whose key,
+kind or data changes starts with no stored context, and its kind asks again
+for what it needs. A document read from standard input has no key and so no
+stored context. A binding gets only the context stored for its own source's
+entry. A choice stored for the operation wins over one stored for the
+source. ob sets a source choice aside where an operation does not offer it.
+A stored credential never chooses a login between several, so ob asks. If
+the service rejects its credentials, ob asks again at a terminal if it can
+ask for those credentials alone. Otherwise it returns the challenge with
+both repair commands. Source checks and pulls use the source object.
+Renaming, changing or removing a source leaves its record unused. ob
+context list marks it stale and gives the ob context remove command. If
+this document has no context for a source and one stale record holds the
+same entry under another path, ob invoke at a terminal offers to move that
+record, its choices included, the first time the binding asks for context;
+the original of a copy still has the entry, so its record stays. ob source
+add --replace keeps a source's record when the kind and data are unchanged,
 and otherwise removes it. If the kind stays the same and new data cannot
 redirect a credential from its bound destination, --keep-context or a yes
 at a terminal keeps the record, choices included. For example, the built-in
-OpenAPI kinds bind each credential to its origin. A replacement that removes
-the record names --keep-context in a hint. ob source pull
---apply drops it when it changes the source entry. A document's URL names
-its records, query included, in listings and commands, so keep a secret
-out of it.
+OpenAPI kinds bind each credential to its origin. A replacement that
+removes the record names --keep-context in a hint. ob source pull --apply
+drops it when it changes the source entry. A document's URL names its
+records, query included, in listings and commands, so keep a secret out of
+it.
 
 --context on ob invoke, ob source add and ob source pull gives one run its
 context in place of what is stored; the two never merge. ob never changes
@@ -250,9 +250,9 @@ It uses JSON Pointers for nested removals within a member that stays, and
 counts OpenAPI credentials by origin and scheme. --dry-run stores nothing.
 
 ob gives the source object to the kind when it checks or pulls the source.
-A stored operation choice takes precedence. On rejection, ob asks again at
-a terminal if it can ask for those credentials alone, or returns the challenge.
-A source-wide choice can adapt to each operation. ob uses an explicit
+On rejection, ob asks again at a terminal if it can ask for those
+credentials alone, or returns the challenge. A choice in the source object
+is set aside where an operation does not offer it. ob uses an explicit
 --context choice whole and refuses it if the operation does not offer it.
 
 The last challenge's schema names the members to supply. ob invoke

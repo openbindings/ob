@@ -416,6 +416,7 @@ pub(super) fn challenge(
         None,
         false,
         &[],
+        &[],
     ))
     .map(|answer| answer.value)
 }

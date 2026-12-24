@@ -1969,18 +1969,18 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
         &["context", "set", "call.obi.json", "api", "@anonymous.json"],
         0,
     );
-    let result = work.run(&[INVOKE, &input].concat(), 0);
+    // Stored for every operation, it stands as well: ob holds keys that would
+    // work, and does not send them.
+    let result = work.run(&[INVOKE, &input].concat(), 3);
+    let words = notes(&result);
     assert!(
-        !notes(&result).contains("rejected the credentials"),
-        "{}",
-        notes(&result)
+        words.contains("refused the anonymous request with status 401")
+            && !words.contains("rejected the credentials"),
+        "{words}"
     );
-    let before = server.request();
-    assert_eq!(before.line, "GET /read HTTP/1.1");
-    assert_eq!(before.field("x-key"), None);
-    let after = server.request();
-    assert!(after.line.contains("key=old-query"), "{after:?}");
-    assert_eq!(after.field("x-key"), Some("old-header"));
+    let request = server.request();
+    assert_eq!(request.line, "GET /read HTTP/1.1");
+    assert_eq!(request.field("x-key"), None);
     server.empty();
 }
 
@@ -2002,11 +2002,7 @@ fn an_actual_base_url_challenge_replaces_the_held_server_whole() {
         .unwrap_or_else(|e| panic!("{e}: {}", notes(&no_terminal)));
     let schema = &prediction["challenge"]["schema"]["properties"]["server"];
     assert_eq!(schema["additionalProperties"], false);
-    let answer = work.terminal(
-        INVOKE,
-        &[("baseUrl): ", &server.origin), ("[Y/n] ", "y")],
-        0,
-    );
+    let answer = work.terminal(INVOKE, &[("baseUrl): ", &server.origin), ("> ", "1")], 0);
     assert!(notes(&answer).contains("stored context for call.obi.json api"));
     work.run(INVOKE, 0);
     for _ in 0..2 {

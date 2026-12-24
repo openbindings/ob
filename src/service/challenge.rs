@@ -54,6 +54,15 @@ fn fixed(schema: JsonRef<'_>) -> Option<String> {
     (n > 0 && count("minItems")? == n && count("maxItems")? == n)
         .then(|| values.text().into_owned())
 }
+/// Whether the schema leaves nothing to choose: it fixes the value, or
+/// every member of the object it describes.
+pub(super) fn settled(schema: JsonRef<'_>) -> bool {
+    fixed(schema).is_some()
+        || schema
+            .get("properties")
+            .and_then(|properties| properties.members())
+            .is_some_and(|members| members.into_iter().all(|m| settled(m.value)))
+}
 /// The alternatives a schema offers, with their keyword.
 pub(super) fn alternatives(schema: JsonRef<'_>) -> Option<(&'static str, JsonRef<'_>)> {
     ["oneOf", "anyOf"]

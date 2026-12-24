@@ -534,7 +534,9 @@ fn reask_security(
     ContextChallenge::from_json(revised.value().clone().as_object().ok()?).ok()
 }
 
-/// Ask the adapter what this operation needs without a stored, unoffered choice.
+/// Ask the adapter what this operation needs without a stored, unoffered
+/// choice. Where it then needs nothing, only an operation with several
+/// alternatives says so here: a sole one is the answer to the challenge.
 pub(super) fn stored_challenge<T>(
     api: &OpenApi<T>,
     binding: &openbindings::Binding,
@@ -542,7 +544,7 @@ pub(super) fn stored_challenge<T>(
     stored: &openbindings_context::Context,
     control: &openbindings_invocation::CancellationToken,
 ) -> Option<(
-    openbindings_context::ContextChallenge,
+    Option<openbindings_context::ContextChallenge>,
     openbindings_context::Context,
 )> {
     let value = stored.value().value();
@@ -559,14 +561,13 @@ pub(super) fn stored_challenge<T>(
     let mut request =
         openbindings_invocation::BindingRequest::new(binding.document().clone(), binding.key());
     request.context = Some(context.clone());
-    let Preflight::Challenge(ch) = api.preflight_details(&request, control).ok()? else {
-        return None;
-    };
-    matches!(
-        reason(&ch, context.value().value()),
-        "missing" | "credential-origin"
-    )
-    .then_some((ch, context))
+    match api.preflight_details(&request, control).ok()? {
+        Preflight::Challenge(ch) => Some((Some(ch), context)),
+        Preflight::Ready => (challenge.schema().value().get("oneOf"))
+            .is_some()
+            .then_some((None, context)),
+        _ => None,
+    }
 }
 
 /// Stored credential entries outside the challenge. Name only origins and scheme names.

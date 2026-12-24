@@ -115,7 +115,7 @@ type StoredChallenge = Rc<
         &ContextChallenge,
         &Context,
         &CancellationToken,
-    ) -> Option<(ContextChallenge, Context)>,
+    ) -> Option<(Option<ContextChallenge>, Context)>,
 >;
 type ProtectChoice =
     fn(&ContextChallenge, &JsonValue, Option<&Rejected>) -> Option<ProtectedChoice>;
@@ -1189,14 +1189,16 @@ impl Provider {
         self
     }
 
-    /// The revised challenge and context when the kind can set aside a stored choice.
+    /// The context without a stored choice the operation does not offer, and
+    /// what the binding then still asks for, if anything, when the kind can
+    /// set such a choice aside.
     pub fn stored_challenge(
         &self,
         binding: &openbindings::Binding,
         challenge: &ContextChallenge,
         stored: &Context,
         control: &CancellationToken,
-    ) -> Option<(ContextChallenge, Context)> {
+    ) -> Option<(Option<ContextChallenge>, Context)> {
         self.stored_challenge.as_ref()?(binding, challenge, stored, control)
     }
 

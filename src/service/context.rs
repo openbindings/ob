@@ -367,6 +367,20 @@ pub(super) fn merged(
 pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
     parse(pruned(context.value().value().view(), "", places).as_bytes())
 }
+/// The members of `context` that `other` holds with the same value.
+pub(super) fn shared(context: &Context, other: &Context) -> Result<Context> {
+    let differs = |(name, value): &(String, JsonRef<'_>)| {
+        let same = (other.value().value().get(name))
+            .and_then(|held| held.to_owned().semantic_eq(&(*value).to_owned()));
+        (same != Some(true)).then(|| format!("/{}", super::challenge::token(name)))
+    };
+    let places: Vec<_> = members(context).iter().filter_map(differs).collect();
+    without(context, &places)
+}
+/// Whether `context` holds every member of `part` with the same value.
+pub(super) fn holds(context: &Context, part: &Context) -> bool {
+    shared(part, context).is_ok_and(|same| members(&same).len() == members(part).len())
+}
 /// Replace the string at a credential's pointer, preserving every other value.
 pub(super) fn renewed(context: &Context, place: &str, access: &str) -> Option<Context> {
     let root = context.value().value();

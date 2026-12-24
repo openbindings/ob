@@ -755,7 +755,7 @@ fn help_describes_renewal_and_the_choices_an_operation_accepts() {
         "Plain HTTP keeps none, even on loopback",
         "renews it once at the original",
         "Local removal leaves the provider's grant in effect",
-        "ob asks again at a terminal if it can ask for those credentials alone. Otherwise it returns the challenge.",
+        "ob never sends another login's. It asks for them again at a terminal if it can ask for those alone, or returns the challenge.",
         "refuses it if the operation does not offer it",
         "does not wait on Retry-After",
     ] {
@@ -866,7 +866,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
     assert!(set.contains("counts a removed top-level member once."));
-    assert!(set.contains("source-wide choice can adapt to each operation."));
+    assert!(set.contains("is set aside where an operation does not offer it."));
 
     let compatibility = topic("compatibility").unwrap();
     assert!(!compatibility.contains("detail carries it verbatim"));
