@@ -259,21 +259,18 @@ fn a_failed_comparison_is_no_verdict_never_incompatible() {
     let (checked, _) = paired(candidate(json!({"type": "string"})), &declaring);
     assert_eq!(servings(&checked), [("op", Serving::Cannot)]);
 
-    // tests/compare.rs's doubled anyOf, one level past where it reaches
-    // MAX_WORK checked both ways, so the realized check alone reaches it.
-    let leaf = json!({"const": "x".repeat(200_000)});
-    let mut schemas = serde_json::Map::from_iter([("S0".to_owned(), leaf)]);
-    for level in 1..=15 {
-        let below = json!({"$ref": format!("#/schemas/S{}", level - 1)});
-        schemas.insert(format!("S{level}"), json!({"anyOf": [below, below]}));
-    }
-    let mut doubled = doc(json!({"big": {"output": {"$ref": "#/schemas/S15"}}}));
-    doubled["schemas"] = Value::Object(schemas);
-    let (kind, detail) = failed(
-        bound(doubled.clone(), "big"),
-        needing(doubled, "big"),
-        "big",
-    );
+    // tests/compare.rs's variants in opposite orders.
+    let big = |backward: bool| {
+        let shared = "x".repeat(1_000);
+        let mut variants: Vec<_> = (0..2_000)
+            .map(|n| json!({"const": format!("{shared}{n}")}))
+            .collect();
+        if backward {
+            variants.reverse();
+        }
+        doc(json!({"big": {"output": {"anyOf": variants}}}))
+    };
+    let (kind, detail) = failed(bound(big(false), "big"), needing(big(true), "big"), "big");
     assert_eq!(kind, ComparisonFailureKind::LimitExceeded("work"));
     let limit = "ob's fixed work limit of 1,000,000,000";
     assert!(detail.contains(limit), "{detail}");

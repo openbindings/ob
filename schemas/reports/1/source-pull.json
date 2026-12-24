@@ -167,6 +167,13 @@
                             "incompatible",
                             "indeterminate"
                           ]
+                        },
+                        "reason": {
+                          "description": "Present when a fixed limit on ob's comparing was reached before the operation was decided: pull-work-limit for all the comparing one pull does, comparison-work-limit for one comparison. The verdict is then what was decided before it, or indeterminate.",
+                          "enum": [
+                            "pull-work-limit",
+                            "comparison-work-limit"
+                          ]
                         }
                       },
                       "required": [

@@ -17,8 +17,8 @@ pub mod roles;
 /// one answer on every machine (choice 77); the SDK sets none of its own.
 /// Nine times what the largest real document measured needs when every
 /// schema of its next version differs (154 operations, 729 KB, 107 million),
-/// and above a small document of 24 doublings, which needs 900 million: one
-/// of 40 would otherwise never end.
+/// and a bound on the documents whose comparison grows out of proportion:
+/// 2,000 variants in one order against 2,000 in another pass it.
 pub const MAX_WORK: usize = 1_000_000_000;
 
 /// The limits of each comparison ob makes itself: compat's, a merge's, a

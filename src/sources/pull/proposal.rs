@@ -4,8 +4,78 @@ use openbindings_schema_comparison as profile;
 use openbindings_source_pull::{ExistingTarget, Proposal};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
+
+/// The comparing one pull may do over all its proposals. [ob_compat::MAX_WORK]
+/// bounds one comparison, and a document can call for thousands. The control
+/// every comparison asks at each step whether to go on counts those steps: a
+/// count and not a time, so a document gets one answer on every machine.
+pub(super) struct Allowance {
+    steps: AtomicUsize,
+    limit: usize,
+}
+impl Allowance {
+    /// Thirty times what GitHub's description takes with one in 20 of its typed
+    /// schemas changed (1,295 operations, 65 million steps), and two and a
+    /// half times what the heaviest real pull measured takes (Stripe's, 2,489
+    /// comparisons, 808 million). Reaching it takes about a minute.
+    const STEPS: usize = 2_000_000_000;
+
+    pub fn new() -> Self {
+        // A fixture run sets its own, to reach the limit in a small pull.
+        #[cfg(test)]
+        let limit = std::env::var("OB_TEST_PULL_STEPS")
+            .map_or(Self::STEPS, |steps| steps.parse().expect("a step count"));
+        #[cfg(not(test))]
+        let limit = Self::STEPS;
+        Self {
+            steps: AtomicUsize::new(0),
+            limit,
+        }
+    }
+    /// What the profile decides, or the limit on the work that stopped it
+    /// first.
+    fn compare(
+        &self,
+        direction: profile::Direction,
+        target: &profile::SchemaInput,
+        candidate: &profile::SchemaInput,
+    ) -> std::result::Result<profile::Verdict, WorkLimit> {
+        use profile::ComparisonFailureKind::{Cancelled, LimitExceeded};
+        let limits = crate::compare::limits();
+        match profile::compare_with_control(direction, target, candidate, &limits, self) {
+            Ok(comparison) => Ok(comparison.verdict()),
+            Err(e) => match e.kind() {
+                Cancelled => Err(WorkLimit::Pull),
+                LimitExceeded("work") => Err(WorkLimit::Comparison),
+                _ => Ok(profile::Verdict::Indeterminate),
+            },
+        }
+    }
+}
+/// The limit on ob's work that stopped a comparison.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum WorkLimit {
+    /// [ob_compat::MAX_WORK], which holds for one comparison.
+    Comparison,
+    /// The pull's [Allowance], used up by this and earlier comparisons.
+    Pull,
+}
+impl WorkLimit {
+    /// The reason the JSON report gives.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Comparison => "comparison-work-limit",
+            Self::Pull => "pull-work-limit",
+        }
+    }
+}
+impl openbindings::WorkControl for Allowance {
+    fn is_cancelled(&self) -> bool {
+        self.steps.fetch_add(1, Ordering::Relaxed) >= self.limit
+    }
+}
 
 pub(super) fn target(entry: &ExistingEntry) -> (&'static str, String) {
     match entry.target() {
@@ -44,6 +114,9 @@ pub(super) struct ProposalEdit {
     /// changes, as ob compat would: the operation after the proposal
     /// against the operation before it.
     pub compatibility: Vec<Judged>,
+    /// The operations whose comparison, alone or with other proposals
+    /// applied, a limit on ob's work stopped before it could decide.
+    pub unassessed: BTreeMap<String, WorkLimit>,
     /// A jointly affected output that requires named review, preferring a proven conflict.
     pub joint: Option<JointHold>,
     /// What a legacy x-ob-pull record names that the proposal would change,
@@ -56,7 +129,10 @@ pub(super) struct ProposalEdit {
 pub(super) struct Judged {
     pub operation: String,
     pub checked_as: Vec<&'static str>,
+    /// Where `stopped`, what was decided before that, or indeterminate.
     pub verdict: profile::Verdict,
+    /// The limit on ob's work that stopped a comparison of it, if one did.
+    pub stopped: Option<WorkLimit>,
 }
 /// An operation a proposal changes, with what relies on it.
 pub(super) struct Affected {
@@ -283,6 +359,7 @@ impl ProposalEdit {
             outside_conflict: false,
             carries: String::new(),
             compatibility: vec![],
+            unassessed: BTreeMap::new(),
             joint: None,
             legacy: None,
             breaking_peers: Vec::new(),
@@ -553,7 +630,7 @@ impl ProposalEdit {
     /// compat's, shown beside it so the two scales cannot be confused.
     /// `pulled` is `doc` with what the pull adds, as the document with the
     /// proposal applied holds what the proposal refers to.
-    pub fn judge(&mut self, doc: &Document, pulled: &Document) {
+    pub fn judge(&mut self, doc: &Document, pulled: &Document, allowance: &Allowance) {
         if self.affected.iter().all(|a| a.slots.is_empty()) {
             return;
         }
@@ -581,8 +658,11 @@ impl ProposalEdit {
             profile::ComparisonContext::new(after.value().clone()),
         );
         for a in &mut self.affected {
-            self.compatibility
-                .push(Self::assess(a, doc, &after, &contexts));
+            let judged = Self::assess(a, doc, &after, &contexts, allowance);
+            if let Some(limit) = judged.stopped {
+                self.unassessed.insert(judged.operation.clone(), limit);
+            }
+            self.compatibility.push(judged);
         }
     }
     fn assess(
@@ -590,6 +670,7 @@ impl ProposalEdit {
         doc: &Document,
         after: &Document,
         contexts: &(profile::ComparisonContext, profile::ComparisonContext),
+        allowance: &Allowance,
     ) -> Judged {
         let realized = !names(doc, "bindings", "operation", &a.operation).is_empty();
         let consumed = !names(doc, "dependencies", "operation", &a.operation).is_empty();
@@ -602,6 +683,7 @@ impl ProposalEdit {
             ],
         };
         let mut verdict = profile::Verdict::Compatible;
+        let mut stopped = None;
         for slot in &a.slots {
             let path = format!("/operations/{}/{slot}", segment(&a.operation));
             let (Some(old), Some(new)) = (doc.value().at(&path), after.value().at(&path)) else {
@@ -625,8 +707,10 @@ impl ProposalEdit {
                 } else {
                     (&target, &candidate)
                 };
-                let v = profile::compare(direction, t, c, &crate::compare::limits())
-                    .map_or(profile::Verdict::Indeterminate, |c| c.verdict());
+                let v = allowance.compare(direction, t, c).unwrap_or_else(|limit| {
+                    stopped = stopped.max(Some(limit));
+                    profile::Verdict::Indeterminate
+                });
                 if slot == "output" {
                     a.output_verdict = a.output_verdict.max(v);
                 }
@@ -643,6 +727,7 @@ impl ProposalEdit {
                 })
                 .collect(),
             verdict,
+            stopped,
         }
     }
     /// The operations the profile finds incompatible after the proposal.
@@ -655,10 +740,12 @@ impl ProposalEdit {
     }
     /// Report the uncertain output even when an input finding dominates
     /// the operation verdict or another policy also holds this proposal.
+    /// One no comparison finished for is reported as unassessed instead.
     pub fn unverified_outputs(&self) -> impl Iterator<Item = &Affected> {
-        self.affected
-            .iter()
-            .filter(|a| a.output_verdict == profile::Verdict::Indeterminate)
+        self.affected.iter().filter(|a| {
+            a.output_verdict == profile::Verdict::Indeterminate
+                && !self.unassessed.contains_key(&a.operation)
+        })
     }
     /// A caller may rely on the output without appearing in this document.
     /// Keep the kind's classification on the whole atomic proposal, including
@@ -1314,13 +1401,18 @@ pub(super) fn guard_combinations(
     before: &Reach,
     mut flags: Vec<&str>,
     remaining: &mut usize,
+    allowance: &Allowance,
 ) -> Result<()> {
     if flags.is_empty() {
         // A hypothetical write must not replace a valid check or keep
         // with a refusal. Never advertise unverified changes for bulk use.
         flags.push("");
         // Keep the charges for any findings retained before a preview stops.
-        if assess_selection(rows, doc, original, before, flags, remaining, true).is_err() {
+        if assess_selection(
+            rows, doc, original, before, flags, remaining, true, allowance,
+        )
+        .is_err()
+        {
             for pull in rows.iter_mut().filter_map(|row| row.pulled.as_mut()) {
                 for proposal in &mut pull.proposals {
                     if proposal.selected(&[""]) {
@@ -1331,9 +1423,12 @@ pub(super) fn guard_combinations(
         }
         return Ok(());
     }
-    assess_selection(rows, doc, original, before, flags, remaining, false)
+    assess_selection(
+        rows, doc, original, before, flags, remaining, false, allowance,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assess_selection(
     rows: &mut [Row],
     doc: &Document,
@@ -1342,6 +1437,7 @@ fn assess_selection(
     flags: Vec<&str>,
     remaining: &mut usize,
     preview: bool,
+    allowance: &Allowance,
 ) -> Result<()> {
     if !flags.contains(&"") {
         return Ok(());
@@ -1444,7 +1540,7 @@ fn assess_selection(
                 }
             }
             let mut a = Affected::new(op, vec!["output".into()]);
-            ProposalEdit::assess(&mut a, doc, &after, &contexts);
+            let stopped = ProposalEdit::assess(&mut a, doc, &after, &contexts, allowance).stopped;
             for (i, j, breaking_peer) in contributors {
                 let q = &mut rows[i].pulled.as_mut().unwrap().proposals[j];
                 // A breaking proposal can become output-relevant only in
@@ -1454,6 +1550,9 @@ fn assess_selection(
                         || q.change == Some(Change::Breaking)
                         || breaking_peer)
                 {
+                    if let Some(limit) = stopped {
+                        q.unassessed.insert(a.operation.clone(), limit);
+                    }
                     if !matches!(&q.joint, Some(JointHold::Output(_,prior)) if *prior >= a.output_verdict)
                     {
                         q.joint = Some(if a.output_verdict == profile::Verdict::Compatible {
@@ -1627,6 +1726,7 @@ mod tests {
             outside_conflict: false,
             carries: String::new(),
             compatibility: vec![],
+            unassessed: BTreeMap::new(),
             joint: None,
             legacy: None,
             breaking_peers: Vec::new(),

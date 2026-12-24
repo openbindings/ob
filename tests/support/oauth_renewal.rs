@@ -12,13 +12,21 @@ fn cli() {
     if let Ok(limit) = env::var("OB_TEST_RECORD_LIMIT") {
         RECORD_LIMIT.set(limit.parse().unwrap()).unwrap();
     }
-    let status = if env::var_os("OB_TEST_NO_LOCAL_PREFLIGHT").is_some() {
+    let kinds: Option<fn() -> crate::kinds::Registry> =
+        if env::var_os("OB_TEST_NO_LOCAL_PREFLIGHT").is_some() {
+            Some(without_local_preflight)
+        } else if env::var_os("OB_TEST_APPROVAL").is_some() {
+            Some(with_approval)
+        } else {
+            None
+        };
+    let status = if let Some(kinds) = kinds {
         let matches = crate::commands::root().try_get_matches_from(args).unwrap();
         let invoke = matches.subcommand_matches("invoke").unwrap();
         crate::service::run_using(
             crate::CommandId::Invoke,
             invoke,
-            without_local_preflight,
+            kinds,
             &crate::output::Warnings::default(),
         )
         .unwrap()
@@ -49,6 +57,86 @@ fn without_local_preflight() -> crate::kinds::Registry {
         );
     }
     registry
+}
+
+// Ask for an approval once a credential is supplied, before any request.
+fn with_approval() -> crate::kinds::Registry {
+    use crate::kinds::{Provider, Registry};
+    use std::rc::Rc;
+
+    let mut registry = Registry::default();
+    for provider in crate::installed_kinds::builtins().iter() {
+        let inner = Rc::new(provider.clone());
+        registry.register(
+            Provider::new(provider.kind(), "built-in", inner.clone())
+                .with_invoker(Rc::new(Approval(provider.clone())), 0)
+                .with_explanation(Rc::new(move |end, hints| inner.explain(end, hints))),
+        );
+    }
+    registry
+}
+
+struct Approval(crate::kinds::Provider);
+impl openbindings_invocation::BindingInvoker for Approval {
+    type Invoke<'a> = std::pin::Pin<
+        Box<dyn Future<Output = Result<(), openbindings_invocation::InvocationError>> + 'a>,
+    >;
+    type Preflight<'a> = std::future::Ready<
+        Result<
+            Option<openbindings_context::ContextChallenge>,
+            openbindings_invocation::InvocationError,
+        >,
+    >;
+    fn handle_invoke(
+        &self,
+        request: openbindings_invocation::BindingRequest,
+        io: openbindings_invocation::ProviderIo,
+        control: openbindings_invocation::CancellationToken,
+    ) -> Self::Invoke<'_> {
+        Box::pin(async move {
+            if let Some(context) = &request.context
+                && context.value().value().get("approval").is_none()
+            {
+                let whole: serde_json::Value =
+                    serde_json::from_str(&context.value().value().text()).unwrap();
+                // What the call holds answers the login and its credentials,
+                // and a person the approval.
+                let challenge = serde_json::json!({
+                    "message": "This call needs an approval.",
+                    "schema": {"type": "object", "required": ["security", "credentials", "approval"],
+                        "properties": {
+                            "security": {"type": "array", "items": {"enum": whole["security"]},
+                                "minItems": 1, "maxItems": 1},
+                            "credentials": shape(&whole["credentials"]),
+                            "approval": {"type": "string"}}}});
+                let challenge = openbindings::JsonValue::parse(challenge.to_string()).unwrap();
+                return Err(openbindings_invocation::InvocationError::challenge(
+                    openbindings_context::ContextChallenge::try_from(challenge).unwrap(),
+                ));
+            }
+            self.0.handle_invoke(request, io, control).await
+        })
+    }
+    fn handle_preflight(
+        &self,
+        _: openbindings_invocation::BindingRequest,
+        _: openbindings_invocation::CancellationToken,
+    ) -> Self::Preflight<'_> {
+        std::future::ready(Ok(None))
+    }
+}
+
+/// A schema for a value of nested objects and strings, without its strings.
+fn shape(value: &serde_json::Value) -> serde_json::Value {
+    let Some(members) = value.as_object() else {
+        return serde_json::json!({"type": "string", "writeOnly": true});
+    };
+    let properties: serde_json::Map<_, _> = (members
+        .iter()
+        .map(|(name, value)| (name.clone(), shape(value))))
+    .collect();
+    let required: Vec<_> = members.keys().collect();
+    serde_json::json!({"type": "object", "properties": properties, "required": required})
 }
 
 // On Linux the platform verifier reads SSL_CERT_FILE. macOS uses the Keychain,
@@ -121,6 +209,11 @@ fn source_choice_beside_a_missing_login() {
 #[test]
 fn renewal_without_local_preflight() {
     scenario("renewal_without_local_preflight");
+}
+
+#[test]
+fn sign_in_before_another_question() {
+    scenario("sign_in_before_another_question");
 }
 
 #[test]

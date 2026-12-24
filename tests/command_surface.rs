@@ -871,7 +871,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     assert_eq!(status, Some(0));
     let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        prose.contains("4 no verdict: a check could not decide, or ob source pull skipped a source and may have written changes"),
+        prose.contains("4 no verdict: a check could not decide, or a pull skipped a source or stopped comparing and may have written changes"),
         "{topic}"
     );
 }
@@ -1321,4 +1321,22 @@ fn a_completion_script_describes_an_option_as_its_page_does() {
         );
     }
     assert!(zsh.contains("'::part -- An operation'\\''s key or alias, or <map>/<key>:'"));
+}
+
+/// The README describes the JSONata evaluator this build contains, so its
+/// links name the adapter revision this build pins.
+#[test]
+fn the_readme_links_to_the_pinned_adapter() {
+    let manifest = include_str!("../Cargo.toml");
+    let pinned = (manifest.lines())
+        .find(|line| line.starts_with("openbindings-openapi = "))
+        .and_then(|line| line.split_once("rev = \"")?.1.split_once('"'))
+        .unwrap()
+        .0;
+    let linked: Vec<_> = include_str!("../README.md")
+        .split("github.com/openbindings/openapi/blob/")
+        .skip(1)
+        .map(|link| link.split_once('/').unwrap().0)
+        .collect();
+    assert_eq!(linked, [pinned; 3]);
 }

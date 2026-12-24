@@ -65,6 +65,8 @@ fn fixture_cli() {
 struct Session {
     dir: TempDir,
     kind: &'static str,
+    /// The comparing a pull may do, in place of ob's own limit.
+    steps: Option<usize>,
 }
 struct Reply {
     stdout: String,
@@ -94,6 +96,7 @@ impl Session {
         Self {
             dir: tempfile::tempdir_in(dir).unwrap(),
             kind,
+            steps: None,
         }
     }
     fn sample(&self) -> &'static str {
@@ -131,6 +134,7 @@ impl Session {
                 "--nocapture",
                 "--quiet",
             ])
+            .envs(self.steps.map(|n| ("OB_TEST_PULL_STEPS", n.to_string())))
             .env(
                 "OB_SOURCE_FIXTURE_ARGS",
                 serde_json::to_string(&argv).unwrap(),
@@ -5583,6 +5587,197 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         .code(0);
     assert_eq!(s.doc()["schemas"]["Token"]["pattern"], "^t");
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
+}
+
+/// A document whose operation `get` returns `S<levels>`, each schema naming
+/// the one below it twice, and a pull that proposes `after` for `S0`.
+fn twice_named(levels: usize, twice: fn(&Value) -> Value, before: &Value, after: &Value) -> Value {
+    let mut schemas = serde_json::Map::from_iter([("S0".to_owned(), before.clone())]);
+    for level in 1..=levels {
+        let below = json!({"$ref": format!("#/schemas/S{}", level - 1)});
+        schemas.insert(format!("S{level}"), twice(&below));
+    }
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"schema":"S0","status":"stale","change":"non-breaking","proposal":{"schema":after}},
+        {"binding":"b","status":"current"}]});
+    json!({"openbindings":"0.2.0",
+        "operations":{"get":{"output":{"$ref":format!("#/schemas/S{levels}")}}},
+        "schemas":schemas,
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"b":{"source":"s","operation":"get"}}})
+}
+/// A small document can name one schema along more paths than could ever be
+/// walked. The pull compares each pair once, so it decides at 40 levels what
+/// it decides at 4.
+#[test]
+fn a_pull_judges_a_schema_named_twice_at_each_of_forty_levels() {
+    let variants: fn(&Value) -> Value = |s| json!({"anyOf":[s, s]});
+    let members: fn(&Value) -> Value =
+        |s| json!({"type":"object","properties":{"left":s,"right":s}});
+    let recursive = |ty: &str| {
+        json!({"type":"object","properties":{
+            "next":{"$ref":"#/schemas/S0"},"value":{"type":ty}}})
+    };
+    let s = Session::new();
+    for twice in [variants, members] {
+        for (before, after) in [
+            (json!({"type":"string"}), json!({"type":"integer"})),
+            (json!({"type":["string","null"]}), json!({"type":"string"})),
+            (recursive("string"), recursive("integer")),
+        ] {
+            let verdict = |levels| {
+                s.put(
+                    "doc",
+                    &twice_named(levels, twice, &before, &after).to_string(),
+                );
+                let r = s
+                    .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+                    .code(1);
+                assert!(!r.stderr.contains("fixed limit"), "{}", r.stderr);
+                r.json()["sources"][0]["compatibility"].clone()
+            };
+            let expected = verdict(4);
+            assert_eq!(expected[0].get("reason"), None);
+            for levels in [16, 20, 40] {
+                assert_eq!(verdict(levels), expected, "{levels}: {before} / {after}");
+            }
+        }
+    }
+}
+/// Every proposal of a pull draws on one allowance. When it runs out, the
+/// report names each operation it did not assess, a plain --apply leaves the
+/// change, and the exit status says there is no verdict.
+#[test]
+fn a_pull_that_reaches_its_comparison_limit_says_what_it_did_not_assess() {
+    let wide = |count: usize| {
+        let each =
+            |value: fn(usize) -> (String, Value)| Value::Object((0..count).map(value).collect());
+        let existing: Vec<_> = (0..count)
+            .flat_map(|n| {
+                [
+                    json!({"schema":format!("S{n:03}"),"status":"stale","change":"non-breaking",
+                        "proposal":{"schema":{"type":"string","enum":["a","b"]}}}),
+                    json!({"binding":format!("b{n:03}"),"status":"current"}),
+                ]
+            })
+            .collect();
+        json!({"openbindings":"0.2.0",
+            "operations":each(|n| (format!("get{n:03}"), json!({"output":{"$ref":format!("#/schemas/S{n:03}")}}))),
+            "schemas":each(|n| (format!("S{n:03}"), json!({"type":"string"}))),
+            "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},
+                "report":{"added":[],"exhaustive":true,"existing":existing}}}}},
+            "bindings":each(|n| (format!("b{n:03}"), json!({"source":"s","operation":format!("get{n:03}")})))})
+    };
+    let mut s = Session::new();
+    let doc = wide(200).to_string();
+    s.put("doc", &doc);
+    let verdicts = |r: &Reply| {
+        let rows = r.json()["sources"][0]["compatibility"].clone();
+        let rows = rows.as_array().unwrap().clone();
+        assert_eq!(rows.len(), 200);
+        let stopped = rows.iter().filter(|row| row["reason"] == "pull-work-limit");
+        assert!(stopped.clone().all(|row| row["verdict"] == "indeterminate"));
+        (
+            rows.iter()
+                .filter(|row| row["verdict"] == "compatible")
+                .count(),
+            stopped.count(),
+        )
+    };
+    // ob's own limit is far above this pull.
+    let r = s.cmd(&["pull", "doc", "s", "-F", "json"]).code(0);
+    assert_eq!(verdicts(&r), (200, 0));
+    assert!(!r.stderr.contains("not assessed"), "{}", r.stderr);
+
+    // No proposal comes near this one, and together they pass it.
+    s.steps = Some(20_000);
+    let r = s.cmd(&["pull", "doc", "s", "-F", "json"]).code(4);
+    let (compatible, stopped) = verdicts(&r);
+    assert!(compatible > 10 && stopped > 10, "{compatible} {stopped}");
+    assert_eq!(compatible + stopped, 200);
+    let named = "(proposal, non-breaking; compatibility not assessed for get199)";
+    assert!(r.stderr.contains(named), "{}", r.stderr);
+    assert_eq!(
+        r.stderr.matches("compatibility not assessed for").count(),
+        stopped
+    );
+    assert!(
+        r.stderr
+            .contains("\nwarning: ob reached its fixed limit on all the comparing one pull does,"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("on one comparison"), "{}", r.stderr);
+    // Drift is still a definite no.
+    s.cmd(&["pull", "doc", "s", "--check", "-q"]).code(1);
+    // A plain --apply takes what was assessed and leaves the rest.
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(4);
+    let after = s.doc();
+    let changed = (0..200)
+        .filter(|n| after["schemas"][format!("S{n:03}")].get("enum").is_some())
+        .count();
+    let applied = r.json()["sources"][0]["appliedProposals"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(changed, applied);
+    assert_eq!(after["schemas"]["S199"], json!({"type":"string"}));
+    // One it names is applied as its author decides.
+    s.put("doc", &doc);
+    s.cmd(&["pull", "doc", "s", "--apply=schemas/S199"]).code(4);
+    assert!(s.doc()["schemas"]["S199"].get("enum").is_some());
+    // The pull ob source add runs in the same write ends the add as it would
+    // end by itself.
+    let mut before = wide(200);
+    let new = before["sources"]["s"]["data"].clone();
+    before["sources"]["s"]["data"]["result"]["report"]["existing"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    s.put("new.json", &new.to_string());
+    let add = ["add", "doc", "s", "--kind", "test@1", "--data", "@new.json"];
+    let add = [&add[..], &["--replace", "--pull"]].concat();
+    for (steps, code) in [(Some(20_000), 4), (None, 0)] {
+        s.steps = steps;
+        s.put("doc", &before.to_string());
+        let r = s.cmd(&add).code(code);
+        assert_eq!(
+            r.stderr.contains("ob reached its fixed limit on"),
+            code == 4,
+            "{}",
+            r.stderr
+        );
+        assert_eq!(s.doc()["sources"]["s"]["data"], new);
+        s.cmd(&["pull", "doc", "s"]).code(code);
+    }
+}
+/// One comparison has a limit of its own, which a small pull can reach. The
+/// report says it was that one. The variants differ only at their ends and
+/// stand in opposite orders, as in tests/compare.rs.
+#[test]
+fn a_pull_says_when_one_comparison_reached_its_own_limit() {
+    let mut variants: Vec<_> = (0..2_000)
+        .map(|n| json!({"const": format!("{}{n}", "x".repeat(1_000))}))
+        .collect();
+    let before = json!({"anyOf": variants});
+    variants.reverse();
+    let doc = twice_named(1, |s| s.clone(), &before, &json!({"anyOf": variants}));
+    let s = Session::new();
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "-F", "json"]).code(4);
+    let compatibility = &r.json()["sources"][0]["compatibility"][0];
+    assert_eq!(compatibility["reason"], "comparison-work-limit");
+    assert_eq!(compatibility["verdict"], "indeterminate");
+    assert!(
+        r.stderr.contains(
+            "\nwarning: ob reached its fixed limit on one comparison, so it did not assess"
+        ),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("one pull does"), "{}", r.stderr);
 }
 
 /// Round 17, item 1b (panel g16, Astra 1): an operation whose input or output

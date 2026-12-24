@@ -114,10 +114,10 @@ are previews under private names. How their operations take input, report
 errors and use credentials may change. A changed kind takes a new name.
 
 --pull runs ob source pull's plain pull of the source in the same write, once
-its check passes. Additions are written, conflicts left out and reported, and
-changes and removals listed, to wait for ob source pull. A refused pull writes
-nothing, not even the source, and a kind this ob cannot pull refuses --pull
-before anything runs. --dry-run shows both changes in one diff, --context and
+its check passes, and the add ends with the pull's exit status. It writes the
+additions, reports conflicts and lists changes and removals, which wait for
+ob source pull. A refused pull, or a kind this ob cannot pull, writes nothing,
+not even the source. --dry-run shows both changes in one diff, --context and
 --yes serve both steps, and -F json adds the pull's report as pull.
 
 To refresh a document whose operations you chose, give --replace without

@@ -291,6 +291,18 @@ and is not kept.
 ### Changed
 
 - Stored context and delegate registrations carry a version. A record written by a newer `ob` is left as it is: a command that needs it refuses, a listing names it in a warning, and neither tells you to remove it. The other records keep working. `ob context remove` and `ob delegate remove` still remove one you name.
+- One `ob source pull` has a fixed limit on all the comparing it does, however
+  many changes its sources offer, and the same on every machine. Only very
+  large documents with many changes come near it. One comparison keeps its own
+  limit. A pull that reaches either says which, names each operation whose
+  compatibility it did not assess (`reason` in JSON is `pull-work-limit` or
+  `comparison-work-limit`), leaves those output changes to `--apply=<entry>`,
+  and exits 4 unless something else failed. `ob source add --pull` ends with
+  the exit status its pull gives. It gave 0.
+- Comparing a schema that names another several times, at many levels, takes
+  time in step with the schemas and not with the paths through them. A small
+  document of 40 such levels gets its verdict, where it reached the limit
+  before.
 - `ob source pull --check` reports every discrepancy on each run. Old `kept`
   and `keptSchemas` fields in a source's `x-ob-pull` stay in the document as
   author data. ob reads only the entry names in them, never a digest, and
@@ -301,6 +313,20 @@ and is not kept.
   pull, ob cannot see what a kept binding's data refers to and guards only
   the binding and its operation. The refusal names each proposal. Add
   `--apply=<entry>` for each one you accept. Other writes go ahead.
+
+- A binding must name `media` where a patch document type, such as
+  `application/json-patch+json`, stands beside another declared type, under any
+  method. In OpenAPI 3.2 a QUERY and a method under `additionalOperations`
+  follow the rule for PATCH. A stored binding of such an operation is refused,
+  before any request, until it names `media`: `ob` used to send one of the
+  types, such as JSON Patch for a POST that also declares `text/plain`, or JSON
+  for a sole `*/*` under QUERY. Pull offers no binding for a required body of
+  this kind and explains the choice. See
+  [docs/patch-media.md](docs/patch-media.md).
+
+- In OpenAPI 3.2, `deepObject` takes an object alone and `partMedia` no longer
+  chooses the type of a whole query's member. `Accept` names
+  `text/event-stream` wherever a response declares it.
 
 - The built-in OpenAPI kinds follow one rule for a PATCH body's media type in Swagger 2.0 and OpenAPI 3.0, 3.1 and 3.2. Where the description leaves the body open, the binding names the type in `media`. This covers a sole `*/*` or `application/*` without an established format, JSON Patch beside `text/plain`, and JSON Patch beside JSON Merge Patch. Pull writes no binding for such an operation and explains the choice. A call that supplies the body without a choice, or with a type a refresh withdrew, is refused before any request. A refresh keeps the chosen type. When it withdraws the type of a required body, the refresh, `ob validate --kinds` and preflight each report the binding. For an optional body, `ob source pull --check` reports the binding, which still works for calls that leave the body out. An omitted optional body is sent without `Content-Type`. A binding that relied on a wildcard body read as JSON needs `"media": "application/json"`. See [docs/patch-media.md](docs/patch-media.md).
 
@@ -659,6 +685,16 @@ and is not kept.
 
 ### Fixed
 
+- In OpenAPI 3.2, an empty line in an NDJSON response is skipped instead of
+  ending the call, and `failure` gets the events of an error's event stream as
+  one array.
+- A JSON response is accepted when its `charset` is not the one that
+  `responseMedia` names, or when it names none. JSON is read as UTF-8 either way.
+- `ob invoke` follows a redirect that returns to the API's own origin with the
+  query key the service wrote into its `Location`. It used to stop there. `ob`
+  still adds no credential itself once a call has left that origin.
+- A browser sign-in keeps its renewal token when the call asks another question
+  before it uses the answer. `ob` stored the access token without it.
 - `ob source pull` no longer proposes to remove or replace a request `media`
   the description stopped declaring, or that ties between declared types, on
   a DELETE, OPTIONS, QUERY or additional method. As for POST, PUT and PATCH,

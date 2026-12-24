@@ -3900,6 +3900,19 @@ impl Call<'_> {
                 }
                 None => None,
             };
+            // A token kept from an earlier sign-in keeps its renewal token too.
+            if let Some(earlier) = &superseded {
+                let token = |of: &Context, at: &str| {
+                    let value = of.value().value().at(at)?;
+                    value.as_str().map(std::borrow::Cow::into_owned)
+                };
+                for (at, renewal) in &earlier.acquired_renewals {
+                    if token(&rest, at).is_some_and(|now| token(&earlier.rest, at) == Some(now)) {
+                        (answer.acquired_renewals.entry(at.clone()))
+                            .or_insert_with(|| renewal.clone());
+                    }
+                }
+            }
             answer
                 .acquired_renewals
                 .retain(|at, _| rest.value().value().at(at).is_some());

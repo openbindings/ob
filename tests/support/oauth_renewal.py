@@ -291,6 +291,32 @@ def exercise(binary, stack, scenario):
             _, err = waiting.result()
             assert err.count(warning) == int(warns)
 
+    if scenario == "sign_in_before_another_question":
+        # The token of the sign-in is part of the second answer too, so its
+        # renewal token is stored with it, whichever answer is stored.
+        signing_in = [("for login? [y/N] ", "y"), ("): ", "public-client"),
+                      ("once used? [Y/n] ", "y"), ("approval: ", "granted")]
+        for second in ["y", "n"]:
+            env["OB_TEST_APPROVAL"] = "1"
+            _, err = ob(*invoke, steps=[*signing_in, ("once used? [Y/n] ", second)])
+            del env["OB_TEST_APPROVAL"]
+            assert err.count("with a renewal token") == 2
+            state.saw("authorize", "code", "Bearer access-one")
+            listed(True)
+            assert renewals[0] in record()
+            stored = json.loads(json.loads(record())["context"])
+            assert stored["credentials"] == {api: {"login": "access-one"}}
+            assert ("approval" in stored) == (second == "y")
+            if second == "y":
+                # It renews the token as the one of a single answer does.
+                state.accepted = "access-two"
+                state.response = (200, {"access_token": "access-two"})
+                ob(*invoke, "--no-input")
+                state.saw("Bearer access-one", "refresh", "Bearer access-two")
+                state.accepted = state.initial_access
+            ob("context", "remove", doc, "api")
+        return
+
     if scenario == "source_choice_beside_a_missing_login":
         spec["components"]["securitySchemes"]["gone"] = {"$ref": "https://docs.example/schemes.json#/gone"}
         spec["security"] = [{"gone": []}, {"login": []}]

@@ -417,7 +417,10 @@ fn an_unoffered_operation_choice_stops_before_sending_a_stored_key() {
     for (choice, name) in [
         (json!([]), "no credentials"),
         (json!(["other"]), "other"),
-        (json!([key]), "unrecognized alternative"),
+        (
+            json!([key]),
+            "(it names a login the API description does not declare)",
+        ),
     ] {
         store(choice);
         for args in [&["--preflight", "-Fjson"][..], &["-Fjson"][..], &[][..]] {
