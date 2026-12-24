@@ -57,7 +57,7 @@ Commands:
   expose     Give an application a command
   unexpose   Take a command of an application away
   restore    Bring back an application that comes with ob
-  update     Replace an application's document after a review
+  update     Replace a registered interface's document after a review
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -87,7 +87,7 @@ you ask for one with --at.
 
 A name is up to 64 lowercase letters, digits and hyphens, and starts with
 a letter. A name that is taken is refused: ob runtime update gives that
-application another document.
+interface another document.
 
 ob records where the document came from: the file's absolute path, or the
 URL without its credentials, query and fragment. A document from standard
@@ -389,7 +389,7 @@ Exit status:
 fn cmd_update() -> Command {
     page(
         "update",
-        "Replace an application's document after a review",
+        "Replace a registered interface's document after a review",
         PAGE_UPDATE,
         "ob runtime update [options] <name> [<obi>]",
     )
@@ -399,11 +399,11 @@ fn cmd_update() -> Command {
     .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_UPDATE: &str = r####"Replace an application's document after a review
+const PAGE_UPDATE: &str = r####"Replace a registered interface's document after a review
 
 Usage: ob runtime update [options] <name> [<obi>]
 
-Read a registered application's document again, say what the new version
+Read a registered interface's document again, say what the new version
 changes, and put it in place after a yes. The review names where it comes
 from, commands that now do something else, programs and addresses it did
 not use, what happens to each sign-in, commands that come and go, and
@@ -411,7 +411,7 @@ inputs and outputs that differ. It calls nothing.
 
 At a terminal ob asks. Anywhere else it changes nothing, exits 3 and gives
 the digest of this one change, which --accept takes. It no longer fits if
-the document, the application, a sign-in or a program changes in between, so
+the document, the registration, a sign-in or a program changes in between, so
 that the review would say something else.
 
 The name and the command paths stay. Of what is stored for a source, each
@@ -425,9 +425,9 @@ before, it asks again. ob keeps no earlier version: ob show app:<name>
 -F json prints the one you have.
 
 Arguments:
-  <name>    The application's name, as ob runtime list shows it
+  <name>    The registered interface's name, as ob runtime list shows it
   <obi>     The new document: a path, - for standard input, a URL, or
-            another registered application (ob help documents). Without it,
+            another registered interface (ob help documents). Without it,
             ob reads the place it was registered from
 
 Options:
@@ -447,10 +447,10 @@ Examples:
 Exit status:
   0    updated, or nothing differs
   1    no OBI is published at the URL
-  2    bad arguments, no such application, a document ob cannot read, or no
+  2    bad arguments, no such interface, a document ob cannot read, or no
        place to read it from again
   3    refused, nothing changed: nobody said yes, --accept is for another
-       change, or the application was changed meanwhile (ERR_APPLICATION),
+       change, or the registration was changed meanwhile (ERR_APPLICATION),
        or the OBI declares another OpenBindings line
        (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined

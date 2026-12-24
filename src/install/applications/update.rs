@@ -1,4 +1,4 @@
-//! `ob runtime update`: what another version of an application's document
+//! `ob runtime update`: what another version of a registered interface's document
 //! would change, shown before it is saved.
 use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, asked_about,
@@ -40,7 +40,7 @@ fn asks(_: &Review) -> bool {
     true
 }
 
-/// Another version of an application's document. It is read once, and saved
+/// Another version of an interface's document. It is read once, and saved
 /// as it was read.
 struct New {
     document: ConformantDocument,
@@ -50,7 +50,7 @@ struct New {
     /// The command that reviews it.
     command: String,
 }
-/// What a new version changes of a registered application as it is now.
+/// What a new version changes of a registered interface as it is now.
 struct Update {
     saved: Facts,
     old: ConformantDocument,
@@ -343,7 +343,7 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
             "updated {name} to what {} had",
             shown(registration)
         ))
-        .done(format!("application {name} was updated"))
+        .done(format!("interface {name} was updated"))
         .warnings(warnings))
 }
 

@@ -1346,8 +1346,8 @@ struct Kept {
 /// What the replacement of a source by one of the same kind keeps of its stored
 /// context (Decision 3): with --keep-context, or when the answer at a terminal
 /// is yes. A dry run asks nothing, and without either the record is not read,
-/// as before. Each credential is checked by the rule that an update of an
-/// application has ([crate::service::carry]), against all that the source
+/// as before. Each credential is checked by the rule that an update of a
+/// registered interface has ([crate::service::carry]), against all that the source
 /// describes, since a later pull can bind any of it. A record
 /// ob cannot read refuses the add when --keep-context asked to keep it, so
 /// nothing is written or removed; asked at a terminal, it is not kept, and

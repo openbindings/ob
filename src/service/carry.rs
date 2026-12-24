@@ -1,5 +1,5 @@
 //! What goes on of the context stored for a source when another version of the
-//! source takes its place: in an update of an application, and with
+//! source takes its place: in an update of a registered interface, and with
 //! `ob source add --keep-context`. The new entry starts empty, and each thing is
 //! stored for it only after a check of its new use. The kind says how values
 //! are sent, and the rule is here.

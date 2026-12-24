@@ -1,4 +1,4 @@
-//! What an update of a registered application would change, before anything
+//! What an update of a registered interface would change, before anything
 //! is saved. Values alone, as in [super::registration]: the runtime says what
 //! its commands lead to and what each kind can tell of a source, and it words
 //! and saves the answer.
@@ -9,7 +9,7 @@ use crate::{
 use openbindings::{ConformantDocument, JsonRef, JsonValue, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One version of an application, as this runtime sees it.
+/// One version of an interface, as this runtime sees it.
 pub(crate) struct Version {
     pub document: ConformantDocument,
     pub groups: Vec<Command>,

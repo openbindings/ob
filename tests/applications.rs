@@ -2665,7 +2665,7 @@ fn an_update_keeps_the_application_and_its_sign_in() {
     assert!(again.err.starts_with("nothing differs"), "{again:?}");
 }
 
-/// Two registrations of the same bytes are two applications, each with the
+/// Two registrations of the same bytes are two interfaces, each with the
 /// sign-in it was given. Another version of one, with a path less, keeps its own
 /// sign-in also where a call does something else, which the review says first.
 /// One that is registered again under the old name has nothing.
