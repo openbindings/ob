@@ -140,6 +140,37 @@ mod tests {
         }
     }
 
+    /// The words are written out again on purpose, so that a longer list needs a
+    /// second change, here, where it says why not.
+    #[test]
+    fn ob_takes_no_further_word_from_a_person() {
+        let always = [
+            "init",
+            "show",
+            "validate",
+            "compat",
+            "merge",
+            "bundle",
+            "fmt",
+            "source",
+            "invoke",
+            "context",
+            "kind",
+            "delegate",
+            "runtime",
+            "completion",
+            "help",
+        ];
+        assert_eq!(
+            FIXED[..],
+            always[..],
+            "FIXED must stay as it is, also when ob gains a command. A word in it takes that \
+             command from everyone who has already given it to a registered interface. A new \
+             command needs no entry: no new path can start with it, and it yields to a path \
+             that is already there."
+        );
+    }
+
     /// The commands are the real ones, so one that ob gains is refused to a
     /// new path too, and only that.
     #[test]

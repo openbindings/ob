@@ -5,7 +5,7 @@
 //! statuses is that command's. Help and refusals are given here, and need no
 //! more than the document.
 use super::{
-    Registration, Store, Unreadable, argument, bundled,
+    Registration, Store, Taken, Unreadable, argument, bundled,
     commands::{leads, registered},
     exactly,
     exposure::{Address, Exposure as Exposed},
@@ -15,11 +15,10 @@ use super::{
     store::Facts,
 };
 use crate::{
-    commands, document_limits, installed_kinds,
+    commands, document_limits, inside, installed_kinds,
     kinds::{
         BindingCheck, CallEnd, InvocationBindingCheck, KeptContext, Provider, Recalled, Registry,
     },
-    programs,
     service::{carry::Stored, store as contexts},
     syntax::Usage,
     text,
@@ -38,6 +37,9 @@ use std::{
 pub(crate) enum Words {
     /// Words for ob's own commands.
     Ob(Vec<OsString>),
+    /// Words of `ob invoke` for a registered interface's own command, and the
+    /// document that they were read with, or why ob could not read it.
+    Call(Vec<OsString>, Option<Box<Taken>>),
     /// Help to print.
     Page(String),
     /// No command. `invoke` holds the words of `ob invoke` as far as they
@@ -179,23 +181,33 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     &format!("ob {path}"),
                 ))
             } else {
-                command(facts, exposed, own, after, help).map(|asked| (asked, facts))
+                let taken = Taken::by(&exactly(&facts.registration));
+                let bytes = taken.as_ref().and_then(Taken::document);
+                if bytes.is_some_and(|bytes| !facts.registration.is_of(bytes)) {
+                    // An update was accepted since the paths were read, and it
+                    // may have changed them.
+                    return among(root, args, applications);
+                }
+                let document = bytes.and_then(conformant);
+                command(facts, document, exposed, own, after, help)
+                    .map(|asked| (asked, exactly(&facts.registration), taken))
             }
         }
     };
     match asked {
         Err(usage) => Words::Refused { usage, invoke },
-        Ok((Asked::Page(page), _)) => Words::Page(page),
-        Ok((Asked::Call(operation, inputs), facts)) => {
+        Ok((Asked::Page(page), ..)) => Words::Page(page),
+        Ok((Asked::Call(operation, inputs), registration, taken)) => {
             invoke.extend(inputs.iter().map(|input| format!("--input={input}")));
             // What follows is a name, whatever it starts with.
-            invoke.extend(["--".to_owned(), exactly(&facts.registration)]);
+            invoke.extend(["--".to_owned(), registration]);
             invoke.extend(operation);
             let program = args.into_iter().take(1);
-            Words::Ob(
+            Words::Call(
                 program
                     .chain(invoke.into_iter().map(OsString::from))
                     .collect(),
+                taken.map(Box::new),
             )
         }
     }
@@ -277,7 +289,12 @@ fn within(
     if help && !(group && words.len() == 1) {
         return vec![];
     }
-    let Some(document) = conformant(&facts.registration) else {
+    let taken = Taken::by(&exactly(&facts.registration));
+    let Some(document) = taken
+        .as_ref()
+        .and_then(Taken::document)
+        .and_then(conformant)
+    else {
         return vec![];
     };
     let limits = document_limits::preparation();
@@ -429,10 +446,8 @@ enum Asked {
     Call(Option<String>, Vec<String>),
 }
 
-fn conformant(registration: &Registration) -> Option<ConformantDocument> {
-    let argument = exactly(registration);
-    let read = crate::obi::local(&argument).and_then(|read| read.loaded(&argument));
-    read.ok()?.validation.conformant()
+fn conformant(bytes: &[u8]) -> Option<ConformantDocument> {
+    document_limits::validate(bytes).ok()?.conformant()
 }
 
 /// The exact key of an operation of a document, and why ob cannot call it if
@@ -442,7 +457,7 @@ pub(super) fn operation(
     bytes: &[u8],
     wanted: &str,
 ) -> Option<(String, Option<String>)> {
-    let document = document_limits::validate(bytes).ok()?.conformant()?;
+    let document = conformant(bytes)?;
     let key = document.operation_identified_by(wanted)?.key().to_owned();
     let supported = Supported::new(registration);
     let command = ob_expose::Command::new(
@@ -458,6 +473,7 @@ pub(super) fn operation(
 /// word of it, which could also be a command's name, says that it asks.
 fn command(
     facts: &Facts,
+    document: Option<ConformantDocument>,
     exposed: &Exposed<Path>,
     invoke: &Command,
     words: &[String],
@@ -470,8 +486,9 @@ fn command(
         [first, rest @ ..] if key.is_none() && first == "--" => (true, rest),
         _ => (false, words),
     };
-    let Some(document) = conformant(&facts.registration) else {
-        // ob invoke reads the same document, and says what is wrong with it.
+    let Some(document) = document else {
+        // ob invoke has what was read here, and says what is wrong with it.
+        // It calls nothing, so the words after the command are not missed.
         return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
     };
     let supported = Supported::new(&facts.registration);
@@ -845,7 +862,8 @@ impl<'a> Supported<'a> {
     fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
         let (key, source) = (key_of(&self.registration.id), binding.source());
         if !provider.runs_programs()
-            || programs::itself(&key, &source).is_some()
+            || bundled::shipped(self.registration)
+                .is_some_and(|bundled| bundled.is_run_by(&source) && inside::file().is_some())
             || contexts::may_hold(&key, &source)
         {
             return Ok(());

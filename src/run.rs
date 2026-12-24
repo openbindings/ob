@@ -8,6 +8,7 @@
 //! so is the folder, but for what [`Run::path`] finds: a caller gives another
 //! folder only to a command that names no other file.
 use crate::{
+    install::applications::Taken,
     obi,
     output::{self, Stderr, Stdout},
 };
@@ -22,7 +23,7 @@ use std::{
 
 /// By default the process's own.
 #[derive(Clone, Default)]
-pub(crate) struct Run(Option<Arc<Given>>);
+pub(crate) struct Run(Option<Arc<Given>>, Option<Arc<Taken>>);
 
 struct Given {
     folder: PathBuf,
@@ -33,7 +34,7 @@ struct Given {
 }
 
 thread_local! {
-    static HERE: RefCell<Run> = const { RefCell::new(Run(None)) };
+    static HERE: RefCell<Run> = const { RefCell::new(Run(None, None)) };
 }
 
 impl Run {
@@ -52,13 +53,21 @@ impl Run {
         stdout: impl Write + Send + 'static,
         stderr: impl Write + Send + 'static,
     ) -> Self {
-        Self(Some(Arc::new(Given {
+        let given = Given {
             folder,
             stdin: Mutex::new(Box::new(stdin)),
             stdout: Mutex::new(Box::new(stdout)),
             stderr: Mutex::new(Box::new(stderr)),
             stop: OnceLock::new(),
-        })))
+        };
+        Self(Some(Arc::new(given)), None)
+    }
+    /// The run as it is, for words that were read with this document.
+    pub(crate) fn with(self, taken: Option<Taken>) -> Self {
+        Self(self.0, taken.map(Arc::new))
+    }
+    pub(crate) fn taken(&self) -> Option<&Taken> {
+        self.1.as_deref()
     }
     /// A run that reads and writes nothing.
     pub(crate) fn silent() -> Self {

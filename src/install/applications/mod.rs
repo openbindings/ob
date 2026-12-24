@@ -17,11 +17,18 @@ use super::folder::Unreadable;
 use crate::{
     exit::Status,
     obi::{self, Loaded, Problem},
+    run::Run,
+    service::store::{self as contexts, Began, Key, Lookup},
     text,
 };
+use openbindings::{DocumentValidation, VersionRefusal};
 pub(crate) use registration::Origin;
 use registration::Registration;
-use store::Store;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+use store::{Facts, Store};
 
 type Result<T> = std::result::Result<T, Problem>;
 
@@ -46,6 +53,116 @@ fn trouble(message: String) -> Problem {
     Problem::new(Status::Trouble, CODE, message)
 }
 
+/// The one read that a call makes of a registration: which one it is, with its
+/// document, or why ob could not read it. The [run](Run) of the call has it,
+/// and all that the call does is by this, also where an update is accepted
+/// since or the name goes to another registration.
+pub(crate) struct Taken {
+    /// How the call names the document from then on: as [exactly] does, or as
+    /// it was given where ob could not read it.
+    argument: String,
+    read: Result<(Registration, Arc<[u8]>)>,
+    /// What was stored for the sources of the operation at that moment, by their
+    /// keys. A source of which ob could not tell quietly is left out.
+    stored: BTreeMap<String, Began>,
+    /// The document as it was judged for that, for the one that reads it next:
+    /// a large one takes long to read twice.
+    validated: Mutex<Option<Validated>>,
+}
+type Validated = std::result::Result<DocumentValidation, VersionRefusal>;
+/// What became of a registration since a call read it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Since {
+    Same,
+    /// It has another version now, or ob cannot read it.
+    Changed,
+    Removed,
+}
+impl Taken {
+    /// None for an argument that names no registration.
+    pub(crate) fn by(argument: &str) -> Option<Self> {
+        if !is_application(argument) || argument == RUNTIME {
+            return None;
+        }
+        let read = read(argument).map(|(its, bytes)| (its, bytes.into()));
+        let argument = match &read {
+            Ok((registration, _)) => exactly(registration),
+            Err(_) => argument.to_owned(),
+        };
+        Some(Self {
+            argument,
+            read,
+            stored: BTreeMap::new(),
+            validated: Mutex::default(),
+        })
+    }
+    /// Reads what is stored for this operation, so that it and the document are
+    /// of one moment. False where the registration has another version by now:
+    /// the call has done nothing yet, and begins again.
+    pub(crate) fn begins(&mut self, operation: &str) -> bool {
+        let validated = self.document().map(crate::document_limits::validate);
+        let document = (validated.as_ref()).and_then(|it| it.as_ref().ok()?.conformant());
+        self.validated = Mutex::new(validated);
+        let operation = (document.as_ref()).and_then(|it| it.operation_identified_by(operation));
+        let (Some(document), Some(operation)) = (&document, operation) else {
+            return true;
+        };
+        let sources: Vec<_> = (operation.bindings().iter())
+            .map(|binding| binding.source())
+            .collect();
+        #[cfg(all(unix, test))]
+        crate::loopback::begins();
+        // A call whose document has native references uses nothing stored. It
+        // asks only whether there is something.
+        let opens = !document.uses_native_references();
+        let stored = contexts::at_the_start(&self.argument, &sources, opens, || self.since());
+        stored.map(|stored| self.stored = stored).is_some()
+    }
+    pub(crate) fn since(&self) -> Since {
+        let Ok((then, _)) = &self.read else {
+            return Since::Same;
+        };
+        // One read tells, also where its name goes to and fro between two.
+        let name = format!("{PREFIX}{}", then.name);
+        match found(&name, Store::facts, |facts| facts) {
+            Ok((_, now)) if now.registration.id != then.id => Since::Removed,
+            Ok((_, now)) if now.registration.digest == then.digest => Since::Same,
+            Err(_) if gone(&format!("{PREFIX}{ID}{}", then.id)) => Since::Removed,
+            _ => Since::Changed,
+        }
+    }
+    pub(crate) fn stored(&self, source: &str) -> Option<&Lookup> {
+        self.stored.get(source).map(|(_, found)| found)
+    }
+    pub(crate) fn key(&self, source: &str) -> Option<&Key> {
+        self.stored.get(source)?.0.as_ref()
+    }
+    pub(crate) fn argument(&self) -> &str {
+        &self.argument
+    }
+    fn document(&self) -> Option<&[u8]> {
+        self.read.as_ref().ok().map(|(_, bytes)| &**bytes)
+    }
+}
+/// What the call of this thread read, where `argument` is how it names that.
+fn taken(argument: &str) -> Option<Result<(Registration, Arc<[u8]>)>> {
+    let run = Run::here();
+    let taken = run.taken().filter(|taken| taken.argument == argument)?;
+    Some(taken.read.clone())
+}
+/// The document that [document] gives for `argument`, where the call of this
+/// thread has judged it as it began and nobody has taken that yet.
+pub(crate) fn validated(argument: &str) -> Option<Validated> {
+    let run = Run::here();
+    let taken = run.taken().filter(|taken| taken.argument == argument)?;
+    taken.validated.lock().ok()?.take()
+}
+fn read(argument: &str) -> Result<(Registration, Vec<u8>)> {
+    let (store, (facts, bytes)) = found(argument, Store::document, |(facts, _)| facts)?;
+    of_its_own(&store, &facts.registration)?;
+    Ok((facts.registration, bytes))
+}
+
 /// The document an `app:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
@@ -53,11 +170,11 @@ pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
         let runtime = &bundled::RUNTIME;
         return Ok((runtime.document.into(), runtime.origin()));
     }
-    let (store, name) = found(argument)?;
-    let (facts, bytes) =
-        (store.document(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
-    of_its_own(&store, &facts.registration)?;
-    Ok((bytes, facts.registration.origin))
+    let (registration, bytes) = match taken(argument) {
+        Some(read) => read.map(|(its, bytes)| (its, bytes.to_vec()))?,
+        None => read(argument)?,
+    };
+    Ok((bytes, registration.origin))
 }
 
 /// How ob names a document whose programs it asks about before one starts;
@@ -100,9 +217,16 @@ pub(crate) fn registered_from(argument: &str) -> Option<String> {
     if !is_application(argument) || argument == RUNTIME {
         return None;
     }
-    let (store, name) = found(argument).ok()?;
-    let facts = store.facts(&name).ok()?;
-    Some(commands::registered(&facts.registration))
+    let registration = match taken(argument) {
+        Some(read) => read.ok()?.0,
+        None => {
+            found(argument, Store::facts, |facts| facts)
+                .ok()?
+                .1
+                .registration
+        }
+    };
+    Some(commands::registered(&registration))
 }
 
 /// The context store's key for an `app:` argument.
@@ -112,8 +236,7 @@ pub(crate) fn key(argument: &str) -> Result<String> {
     if argument == RUNTIME || argument.strip_prefix(PREFIX).is_some_and(its_key) {
         return Ok(argument.to_owned());
     }
-    let (store, name) = found(argument)?;
-    let facts = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
+    let (store, facts) = found(argument, Store::facts, |facts| facts)?;
     of_its_own(&store, &facts.registration)?;
     Ok(key_of(&facts.registration.id))
 }
@@ -158,7 +281,7 @@ pub(crate) fn called(argument: &str) -> &str {
 /// key itself where no application found has its ID.
 pub(crate) fn typed(key: &str) -> String {
     match held(key) {
-        Ok(Some((_, name))) => argument(&name),
+        Ok(Some((_, facts))) => argument(&facts.registration.name),
         _ => key.to_owned(),
     }
 }
@@ -167,6 +290,22 @@ pub(crate) fn typed(key: &str) -> String {
 /// every registration could be read: one that could not may be the one.
 pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
+}
+
+/// Whether `version`, a fingerprint, is the one registered under a context store key.
+/// None where ob cannot tell.
+pub(crate) fn is_version(key: &str, version: &str) -> Option<bool> {
+    let held = held(key).ok()?;
+    Some(match held {
+        Some((_, facts)) => facts.registration.digest == version,
+        None => version == REMOVED,
+    })
+}
+/// In place of the version of a registration that a person removed.
+pub(crate) const REMOVED: &str = "removed";
+/// The fingerprint of the version that is registered under such a key.
+pub(crate) fn version(key: &str) -> Option<String> {
+    Some(held(key).ok()??.1.registration.digest)
 }
 
 /// Whether a context store key is that of an application ob does not find, as
@@ -179,7 +318,7 @@ fn lost(key: &str) -> bool {
 
 /// The application with the ID in a context store key. A registration ob
 /// cannot read, when none of the others has it, is the failure.
-fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
+fn held(key: &str) -> std::result::Result<Option<(Store, Facts)>, ()> {
     let id = (key.strip_prefix(PREFIX))
         .and_then(|rest| rest.strip_prefix(ID))
         .ok_or(())?;
@@ -187,9 +326,9 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
         return Ok(None);
     };
     let mut unread = false;
-    for (name, facts) in store.all(|_| ()).map_err(|_| ())? {
+    for (_, facts) in store.all(|_| ()).map_err(|_| ())? {
         match facts {
-            Ok(facts) if facts.registration.id == id => return Ok(Some((store, name))),
+            Ok(facts) if facts.registration.id == id => return Ok(Some((store, facts))),
             Ok(_) => {}
             Err(_) => unread = true,
         }
@@ -197,37 +336,47 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
     if unread { Err(()) } else { Ok(None) }
 }
 
-/// Whether the tool of `source` is this ob, where `key` is the context store's
-/// key for the document that has it. It is for a document that this ob ships
-/// and nobody has changed since. No other document can say it.
-pub(crate) fn is_run_by_ob(key: &str, source: &openbindings::Source) -> bool {
-    if key == RUNTIME {
-        return bundled::RUNTIME.is_run_by(source);
-    }
-    let Ok(Some((store, name))) = held(key) else {
-        return false;
+/// Whether the tool of `source` is this ob, where `argument` is how the call
+/// names the document that has it. It is for a document that this ob ships and
+/// nobody had changed when the call read it. No other document can say it.
+pub(crate) fn is_run_by_ob(argument: &str, source: &openbindings::Source) -> bool {
+    let shipped = match taken(argument) {
+        _ if argument == RUNTIME => Some(&bundled::RUNTIME),
+        Some(Ok((registration, _))) => bundled::shipped(&registration),
+        _ => None,
     };
-    let facts = store.facts(&name).ok();
-    let shipped = facts.and_then(|facts| bundled::shipped(&facts.registration));
     shipped.is_some_and(|bundled| bundled.is_run_by(source))
 }
 
-/// The store and the name of the application an `app:` argument names.
-fn found(argument: &str) -> Result<(Store, String)> {
+/// The store, and what `read` gives of the application an `app:` argument
+/// names. Where the argument says which registration it is, what was read says
+/// whether it is that one: the name may have gone to another at any moment.
+fn found<T>(
+    argument: &str,
+    read: fn(&Store, &str) -> store::Record<T>,
+    facts: fn(&T) -> &Facts,
+) -> Result<(Store, T)> {
     let rest = argument.strip_prefix(PREFIX).unwrap_or(argument);
-    let found = if let Some((name, id)) = exact(argument) {
-        // What is wrong with a record that is there is for its reader to say.
-        let another =
-            |store: &Store| matches!(store.facts(name), Ok(facts) if facts.registration.id != id);
-        (Store::read()?.filter(|store| !another(store))).map(|store| (store, name.to_owned()))
-    } else if rest.starts_with(ID) {
-        held(argument).unwrap_or_default()
+    let named = |name: &str, id| -> Result<_> {
+        Ok(Store::read()?.map(|store| (store, name.to_owned(), id)))
+    };
+    let place = if let Some((name, id)) = exact(argument) {
+        named(name, Some(id))?
+    } else if let Some(id) = rest.strip_prefix(ID) {
+        let held = held(argument).unwrap_or_default();
+        held.map(|(store, facts)| (store, facts.registration.name, Some(id)))
     } else if names::shaped(rest) {
-        Store::read()?.map(|store| (store, rest.to_owned()))
+        named(rest, None)?
     } else {
         None
     };
-    found.ok_or_else(|| absent(called(argument)))
+    let gone = || absent(called(argument));
+    let (store, name, id) = place.ok_or_else(gone)?;
+    let read = read(&store, &name).map_err(|unread| unreadable(&store, &name, unread))?;
+    if id.is_some_and(|id| id != facts(&read).registration.id) {
+        return Err(gone());
+    }
+    Ok((store, read))
 }
 
 fn absent(argument: &str) -> Problem {

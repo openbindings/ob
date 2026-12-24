@@ -598,6 +598,50 @@ fn a_change_waits_a_while_for_another() {
     work.run(&["runtime", "remove", "tasks"], 0);
 }
 
+/// A file that was moved can take its sign-in along, since ob offers that. A
+/// registered interface shares none with a file, in neither direction, whether
+/// or not what the sign-in was stored for is still there: ob says how to give
+/// it one of its own.
+#[test]
+fn a_registration_and_a_file_offer_each_other_no_sign_in() {
+    let work = Work::new();
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let text = document(NOWHERE);
+    for file in ["first.obi", "second.obi", "third.obi"] {
+        work.file(file, &text);
+    }
+    for name in ["acme", "other"] {
+        work.run(&["runtime", "register", name, "first.obi"], 0);
+    }
+    let called = |document: &str| {
+        for more in [&["--no-input"][..], &["--no-input", "--preflight"]] {
+            let call = [&["invoke", document, "secret"][..], more].concat();
+            let said = work.run(&call, 3).err;
+            assert!(!said.contains("stored for"), "{said}");
+            let own = format!("ob context set {document} api -");
+            assert!(said.contains(&own), "{said}");
+        }
+    };
+    work.run(&["context", "set", "first.obi", "api", "@key.json"], 0);
+    called("app:acme");
+    fs::remove_file(work.path("first.obi")).unwrap();
+    called("app:acme");
+    // Between files it is as it was.
+    let moved = work.run(&["invoke", "second.obi", "secret", "--no-input"], 3);
+    let offer = "context is stored for source api of first.obi, which no longer has this entry";
+    assert!(moved.err.contains(offer), "{moved:?}");
+
+    let left = work.stored()[0].0.clone();
+    work.run(&["context", "remove", &left, "api"], 0);
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    called("third.obi");
+    called("app:other");
+    fs::remove_file(work.record("acme")).unwrap();
+    called("third.obi");
+    called("app:other");
+}
+
 /// Only when every registration was read is one known to be gone. While ob
 /// cannot read one, a sign-in it cannot place is not called abandoned, and
 /// ob gives no advice to remove it and offers it to no other document.
@@ -609,7 +653,7 @@ fn an_unreadable_application_keeps_its_sign_in() {
         "value.json",
         json!({"credentials": {(NOWHERE): {"key": "k-1"}}}).to_string(),
     );
-    for name in ["tasks", "other"] {
+    for name in ["tasks", "other", "third"] {
         work.run(&["runtime", "register", name, "tasks.obi"], 0);
     }
     work.run(&["context", "set", "app:tasks", "api", "@value.json"], 0);
@@ -629,15 +673,13 @@ fn an_unreadable_application_keeps_its_sign_in() {
             stale == true,
             "{table:?}"
         );
-        // Another document with the same source is offered only one that is
-        // known to be abandoned.
-        let call = ["invoke", "tasks.obi", "secret", "--preflight", "--no-input"];
-        let call = work.run(&call, 3);
-        assert_eq!(
-            call.err.contains("no longer has this entry"),
-            stale == true,
-            "{call:?}"
-        );
+        // No other document with the same source is offered it, also once its
+        // registration is known to be gone.
+        for document in ["tasks.obi", "app:third"] {
+            let call = ["invoke", document, "secret", "--preflight", "--no-input"];
+            let call = work.run(&call, 3);
+            assert!(!call.err.contains("no longer has this entry"), "{call:?}");
+        }
     };
     list(json!(false));
     for spoiled in [&b"damaged"[..], newer.as_bytes()] {
@@ -2921,82 +2963,6 @@ fn two_sources(origin: &str, version: u32) -> Value {
     document
 }
 
-/// An ob that is stopped while it saves has moved no sign-in, some or all of
-/// them, and then the document last. Up to that the old version is in place,
-/// asks again where a sign-in has moved, and takes the same update again.
-#[test]
-#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_update_that_was_stopped_leaves_the_old_version() {
-    let work = Work::new();
-    let (origin, seen) = service();
-    work.file("tasks.obi", two_sources(&origin, 1).to_string());
-    work.file("new.obi", two_sources(&origin, 2).to_string());
-    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
-    let key = json!({"credentials": {(origin.clone()): {"key": "k-1"}}});
-    work.file("key.json", key.to_string());
-    for source in ["api", "more"] {
-        work.run(&["context", "set", "app:acme", source, "@key.json"], 0);
-    }
-    let before = kept(&work);
-    accept(&work, "acme", "new.obi");
-    let after = kept(&work);
-    let names = |files: &[(PathBuf, Vec<u8>)]| -> Vec<_> {
-        files.iter().map(|(path, _)| path.clone()).collect()
-    };
-    assert_eq!(names(&before), names(&after));
-    let record = work.record("acme");
-    let (contexts, others): (Vec<_>, Vec<_>) = (before.iter().zip(&after))
-        .filter(|(was, is)| was != is)
-        .map(|(_, is)| is.clone())
-        .partition(|(path, _)| *path != record);
-    assert_eq!((contexts.len(), others.len()), (2, 1));
-    let call = |operation: &str, code| {
-        work.run(&["invoke", "app:acme", operation, "--no-input"], code);
-    };
-    for moved in [
-        vec![],
-        vec![&contexts[0]],
-        vec![&contexts[1]],
-        vec![&contexts[0], &contexts[1]],
-    ] {
-        for (path, bytes) in before.iter().chain(moved.iter().copied()) {
-            fs::write(path, bytes).unwrap();
-        }
-        let asks = work
-            .stored()
-            .iter()
-            .filter(|row| row.1 == json!(true))
-            .count();
-        assert_eq!(asks, moved.len());
-        arrived(&seen);
-        let calls = ["secret", "more"].map(|operation| {
-            let run = work
-                .ob(&["invoke", "app:acme", operation, "--no-input"])
-                .output();
-            run.unwrap().status.code().unwrap()
-        });
-        assert_eq!(
-            calls.iter().filter(|code| **code == 3).count(),
-            moved.len(),
-            "{calls:?}"
-        );
-        assert_eq!(
-            calls.iter().filter(|code| **code == 0).count(),
-            2 - moved.len(),
-            "{calls:?}"
-        );
-        assert_eq!(arrived(&seen).len(), 2 - moved.len());
-        let review = work.run(&["runtime", "update", "acme", "new.obi"], 3);
-        let again = review
-            .err
-            .matches("as this version has it, and stays in use\n");
-        assert_eq!(again.count(), moved.len(), "{review:?}");
-        accept(&work, "acme", "new.obi");
-        call("secret", 0);
-        call("more", 0);
-    }
-}
-
 /// A document that cannot be saved leaves everything as it was, also what was
 /// moved for it.
 #[cfg(unix)]
@@ -3966,4 +3932,563 @@ fn an_update_says_when_only_the_spacing_differs() {
     let gone = work.run(&update, 2).err;
     let hint = "hint: ob runtime update acme <obi> reads the document you give\n";
     assert!(gone.contains(hint) && !gone.contains("ob init"), "{gone}");
+}
+
+/// The ID of the one registration under this name, as a program reads it from
+/// the runtime's own interface, which is the one that a person is shown.
+fn told(work: &Work, name: &str) -> String {
+    let list = answer(work, "listApplications", json!(null));
+    let mut all = list["applications"].as_array().unwrap().iter();
+    let id = &all.find(|one| one["name"] == name).unwrap()["id"];
+    let shown = work.json(&["runtime", "show", name]);
+    assert_eq!(id, &shown["application"]["id"]);
+    id.as_str().unwrap().to_owned()
+}
+
+/// A program can tell one registration from another through the runtime's own
+/// interface: by an ID that an update and a path leave alone, and that no
+/// other registration has, one of the same name and bytes included.
+#[test]
+fn a_program_can_tell_one_registration_from_another() {
+    let work = Work::new();
+    let text = document(NOWHERE);
+    let register = |name: &str| {
+        let given = json!({"name": name, "document": text});
+        let answer = answer(&work, "registerApplication", given);
+        let id = answer["application"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(id, told(&work, name));
+        id
+    };
+    let (acme, other) = (register("acme"), register("other"));
+    assert_ne!(acme, other);
+
+    work.run(&["runtime", "expose", "acme", "--at", "acme"], 0);
+    work.run(&["runtime", "expose", "acme", "secret", "--at", "tell"], 0);
+    assert_eq!(told(&work, "acme"), acme);
+    work.run(&["runtime", "unexpose", "acme", "--at", "acme"], 0);
+    assert_eq!(told(&work, "acme"), acme);
+    work.file("new.obi", text.replace("\"4\"", "\"5\""));
+    accept(&work, "acme", "new.obi");
+    let list = answer(&work, "listApplications", json!(null));
+    assert_eq!(list["applications"][0]["version"], "5");
+    assert_eq!(told(&work, "acme"), acme);
+
+    answer(&work, "removeApplication", json!({"name": "acme"}));
+    let again = register("acme");
+    assert!(again != acme && again != other);
+    assert_eq!(told(&work, "other"), other);
+
+    // Nobody can say which one a damaged record is.
+    fs::write(work.record("other"), "damaged").unwrap();
+    let list = answer(&work, "listApplications", json!(null));
+    assert_eq!(list["applications"].as_array().unwrap().len(), 1);
+    let unreadable = list["unreadable"][0].as_object().unwrap();
+    assert_eq!(unreadable.keys().collect::<Vec<_>>(), ["message", "name"]);
+}
+
+/// A program `name` in `bin` that notes its first word and the TOKEN it gets,
+/// and prints them. One that `waits` does so before it prints, while there is
+/// a file `hold`.
+#[cfg(unix)]
+fn tool(work: &Work, name: &str, waits: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(work.path("bin")).unwrap();
+    let file = work.path("bin").join(name);
+    // A shell that runs the one before reads on in that one.
+    let _ = fs::remove_file(&file);
+    let wait = if waits {
+        "while [ -e hold ]; do sleep 0.02; done\n"
+    } else {
+        ""
+    };
+    let script = format!(
+        "#!/bin/sh\ncat > /dev/null\ncd '{}'\necho \"$1 $TOKEN\" >> ran\n{wait}echo \"\\\"$1 $TOKEN\\\"\"\n",
+        work.path("").display()
+    );
+    fs::write(&file, script).unwrap();
+    fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+}
+#[cfg(unix)]
+fn with_tools(work: &Work, args: &[&str]) -> Command {
+    let mut command = work.ob(args);
+    let path = format!("{}:/usr/bin:/bin", work.path("bin").display());
+    command.env("PATH", path);
+    command
+}
+
+/// A record that is gone altogether, without a network. Its commands come back
+/// under a new ID, whoever asks for them, and no sign-in does, though the
+/// document and the name are the same. The others keep theirs, an edited copy
+/// included, and use them.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_lost_registration_comes_back_without_its_sign_in() {
+    for by_a_person in [true, false] {
+        let work = Work::new();
+        let (origin, seen) = service();
+        tool(&work, "ob", false);
+        work.run(&RESTORE, 0);
+        let text = work.run(&["show", "app:documents", "-F", "json"], 0).out;
+        work.file("mine.obi", text.replacen("The document's text", "Mine", 1));
+        work.file("tasks.obi", document(&origin));
+        for (name, file) in [("mine", "mine.obi"), ("other", "tasks.obi")] {
+            work.run(&["runtime", "register", name, file, "--at", name], 0);
+        }
+        let set = |name: &str, source: &str, value: Value| {
+            work.file("value.json", value.to_string());
+            work.run(&["context", "set", name, source, "@value.json"], 0);
+        };
+        let token = |value: &str| json!({"environment": {"TOKEN": value}});
+        set("app:documents", "ob", token("k-lost"));
+        set("app:mine", "ob", token("k-mine"));
+        set(
+            "app:other",
+            "api",
+            json!({"credentials": {(origin.clone()): {"key": "k-1"}}}),
+        );
+        let signed_in = || {
+            let call = [
+                "--preflight",
+                "--no-input",
+                "-F",
+                "json",
+                "docs",
+                "validate",
+                "--document",
+                "{}",
+            ];
+            work.run(&call, 0).out.contains("TOKEN")
+        };
+        assert!(signed_in());
+        let ids = || ["documents", "mine", "other"].map(|name| told(&work, name));
+        let [lost, mine, other] = ids();
+
+        fs::remove_file(work.record("documents")).unwrap();
+        let mut restore = if by_a_person {
+            work.ob(&RESTORE)
+        } else {
+            work.file("name.json", r#"{"name": "documents"}"#);
+            let mut call = work.ob(&["runtime", "call", "restoreBundledApplication"]);
+            call.stdin(fs::File::open(work.path("name.json")).unwrap());
+            call
+        };
+        for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            restore.env(proxy, NOWHERE);
+        }
+        arrived(&seen);
+        let restored = Run::of(&["restore"], restore.output().unwrap(), 0);
+        assert!(arrived(&seen).is_empty());
+        let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents";
+        let [now, ..] = ids();
+        assert_ne!(now, lost);
+        if by_a_person {
+            assert!(restored.err.contains(notice), "{restored:?}");
+        } else {
+            let answer: Value = serde_json::from_str(&restored.out).unwrap();
+            assert_eq!(answer["application"]["id"], now);
+            assert_eq!(answer["sameRegistration"], false);
+            assert_eq!(answer["warnings"], json!([{"message": notice}]));
+        }
+        assert_eq!(ids(), [now, mine, other]);
+        assert!(!signed_in());
+        assert!(
+            work.stored()
+                .contains(&(format!("app:id:{lost}"), json!(true)))
+        );
+
+        let call = ["--no-input", "mine", "validate", "--document", "{}"];
+        let copy = with_tools(&work, &call).output().unwrap();
+        assert_eq!(Run::of(&call, copy, 0).out, "\"runtime k-mine\"\n");
+        work.run(&["--no-input", "other", "secret"], 0);
+        assert!(arrived(&seen)[0].0.contains("k-1"));
+        set("app:documents", "ob", token("k-new"));
+        assert!(signed_in());
+    }
+}
+
+/// The line that has the ID is damaged, and so perhaps the ID. It looks like
+/// one still, and what is stored for the real one is left behind. ob says so.
+#[test]
+fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
+    let work = Work::new();
+    let was = earlier(&work);
+    let whole = fs::read_to_string(work.record("documents")).unwrap();
+    let first = if was.starts_with('0') { "1" } else { "0" };
+    let another = was.replacen(&was[..1], first, 1);
+    let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents";
+    for (damaged, says) in [
+        (whole.replacen(&was, &another, 1), true),
+        // The ID itself is whole, so the sign-in is found.
+        (
+            whole.replacen("\"registered\":\"2", "\"registered\":\"1", 1),
+            false,
+        ),
+    ] {
+        assert_ne!(damaged, whole);
+        fs::write(work.record("documents"), damaged).unwrap();
+        let name = json!({"name": "documents"});
+        let restored = answer(&work, "restoreBundledApplication", name);
+        let warnings = restored["warnings"].to_string();
+        assert_eq!(warnings.contains(notice), says, "{restored}");
+        // Either way the line is damaged, so ob cannot say that it is the same.
+        assert_eq!(restored["sameRegistration"], false, "{restored}");
+        assert_eq!(id(&work, "documents") != was, says);
+        assert_eq!(work.stored()[0].0, format!("app:id:{was}"));
+    }
+}
+
+/// The value is waited for, and meanwhile the name goes to another registration.
+/// No call would use what is stored then, so nothing is, and ob says so.
+#[cfg(unix)]
+#[test]
+fn nothing_is_stored_for_a_registration_that_is_gone() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let register = ["runtime", "register", "acme", "tasks.obi"];
+    work.run(&register, 0);
+    let pipe = work.path("value.json");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let mut set = work.ob(&["context", "set", "app:acme", "api", "@value.json"]);
+    set.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let set = set.spawn().unwrap();
+    // This opens only once ob reads the value.
+    let mut value = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+    work.run(&["runtime", "remove", "acme"], 0);
+    work.run(&register, 0);
+    value.write_all(b"{\"credentials\":{}}").unwrap();
+    drop(value);
+    let ended = Run::of(&["set"], set.wait_with_output().unwrap(), 3);
+    let says = "app:acme was registered again before the value was given. Nothing was stored";
+    assert!(ended.err.contains(says), "{ended:?}");
+    assert_eq!(work.stored(), []);
+}
+
+/// The connection of the next call, and what it asks for.
+fn next(service: &TcpListener) -> (std::net::TcpStream, String) {
+    let start = Instant::now();
+    service.set_nonblocking(true).unwrap();
+    let stream = loop {
+        match service.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) => assert!(start.elapsed() < Duration::from_secs(20), "{error}"),
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    stream.set_nonblocking(false).unwrap();
+    let request = Request::read(&stream);
+    let sent = format!("{} {:?}", request.line, request.fields);
+    (stream, sent)
+}
+/// What `call` prints once the service has answered it with `value`.
+fn ends(call: std::process::Child, mut stream: std::net::TcpStream, value: &str) {
+    stream.write_all(value.as_bytes()).unwrap();
+    drop(stream);
+    let run = Run::of(&["call"], call.wait_with_output().unwrap(), 0);
+    assert_eq!(run.out, format!("{value}\n"));
+}
+const ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+
+/// A call keeps the version it began with: it ends once, with the answer of
+/// the service it went to. Only an accepted update switches the calls after it,
+/// those of every path at once.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_open_call_ends_on_the_version_it_began_with() {
+    let work = Work::new();
+    let services = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let origins = services
+        .each_ref()
+        .map(|service| format!("http://{}", service.local_addr().unwrap()));
+    let key = |at: usize| {
+        let key = json!({"credentials": {(origins[at].clone()): {"key": format!("k-{at}")}}});
+        work.file("key.json", key.to_string());
+        work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    };
+    work.file("tasks.obi", document(&origins[0]));
+    let register = [
+        "runtime",
+        "register",
+        "acme",
+        "tasks.obi",
+        "--at",
+        "my tasks",
+    ];
+    work.run(&register, 0);
+    work.run(&["runtime", "expose", "acme", "secret", "--at", "tell"], 0);
+    key(0);
+    let paths = [&["my", "tasks", "secret"][..], &["tell"]];
+    let begin = |path: &[&str]| {
+        let mut call = work.ob(&[&["--no-input"][..], path].concat());
+        call.stdout(Stdio::piped()).stderr(Stdio::piped());
+        call.spawn().unwrap()
+    };
+    // Which service each path calls, with its key and no other.
+    let both_call = |at: usize| {
+        for path in paths {
+            let call = begin(path);
+            let (mut stream, sent) = next(&services[at]);
+            assert!(sent.starts_with("GET /secret "), "{sent}");
+            assert!(sent.contains(&format!("k-{at}")), "{sent}");
+            stream.write_all(ANSWER.as_bytes()).unwrap();
+            ends(call, stream, "\"new\"");
+        }
+    };
+    // One has the first part of its answer, the other has none yet.
+    let open = paths.map(|path| {
+        let call = begin(path);
+        let (stream, sent) = next(&services[0]);
+        assert!(sent.contains("k-0"), "{sent}");
+        (call, stream)
+    });
+    let [(first, mut half), (second, mut none)] = open;
+    half.write_all(format!("{ANSWER}\"o").as_bytes()).unwrap();
+
+    // Another text at the source, a review that waits and a yes to another one
+    // change no call.
+    work.file("tasks.obi", document(&origins[1]));
+    both_call(0);
+    let update = ["runtime", "update", "acme"];
+    let offered = offered(&work.run(&update, 3));
+    let another = digest("another");
+    let wrong = [&update[..], &["--accept", &another]].concat();
+    work.run(&wrong, 3);
+    both_call(0);
+    work.run(&[&update[..], &["--accept", &offered]].concat(), 0);
+    key(1);
+    both_call(1);
+
+    half.write_all(b"ld\"").unwrap();
+    drop(half);
+    let run = Run::of(&["call"], first.wait_with_output().unwrap(), 0);
+    assert_eq!(run.out, "\"old\"\n");
+    none.write_all(ANSWER.as_bytes()).unwrap();
+    ends(second, none, "\"old\"");
+    for service in &services {
+        let more = service.accept().unwrap_err();
+        assert_eq!(more.kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
+/// The same for a call that runs a program: the one that runs is neither
+/// stopped nor run again.
+#[cfg(unix)]
+#[test]
+fn a_running_program_ends_on_the_version_it_began_with() {
+    let work = Work::new();
+    tool(&work, "notes", true);
+    let document = |command: &str| {
+        let file = "bin \"notes\"\ncmd \"list\" { output \"json\" framing=\"json\" }\ncmd \"show\" { output \"json\" framing=\"json\" }\n";
+        json!({
+            "openbindings": "0.2.0", "operations": {"read": {}},
+            "sources": {"cli": {"kind": "local.usage-7.7.r1", "data": {"document": file}}},
+            "bindings": {"read.cli": {"operation": "read", "source": "cli", "data": {"command": command}}}
+        })
+        .to_string()
+    };
+    work.file("notes.obi", document("list"));
+    let register = ["runtime", "register", "acme", "notes.obi", "--at", "acme"];
+    work.run(&register, 0);
+    work.run(&["runtime", "expose", "acme", "read", "--at", "tell"], 0);
+    let token = json!({"environment": {"TOKEN": "k-1"}});
+    work.file("token.json", token.to_string());
+    work.run(&["context", "set", "app:acme", "cli", "@token.json"], 0);
+    let paths = [&["--no-input", "acme", "read"][..], &["--no-input", "tell"]];
+    let both_run = |command: &str| {
+        for path in paths {
+            let run = with_tools(&work, path).output().unwrap();
+            let printed = format!("\"{command} k-1\"\n");
+            assert_eq!(Run::of(path, run, 0).out, printed);
+        }
+    };
+    let ran = || fs::read_to_string(work.path("ran")).unwrap_or_default();
+
+    work.file("hold", "");
+    let open = paths.map(|path| {
+        let mut call = with_tools(&work, path);
+        call.stdout(Stdio::piped()).stderr(Stdio::piped());
+        call.spawn().unwrap()
+    });
+    let start = Instant::now();
+    while ran() != "list k-1\n".repeat(2) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", ran());
+        thread::sleep(Duration::from_millis(5));
+    }
+    tool(&work, "notes", false);
+
+    work.file("notes.obi", document("show"));
+    both_run("list");
+    let update = ["runtime", "update", "acme"];
+    let offered = offered(&work.run(&update, 3));
+    let another = digest("another");
+    let wrong = [&update[..], &["--accept", &another]].concat();
+    work.run(&wrong, 3);
+    both_run("list");
+    work.run(&[&update[..], &["--accept", &offered]].concat(), 0);
+    both_run("show");
+
+    fs::remove_file(work.path("hold")).unwrap();
+    for call in open {
+        let run = Run::of(&["call"], call.wait_with_output().unwrap(), 0);
+        assert_eq!(run.out, "\"list k-1\"\n");
+    }
+    let expected = ["list k-1\n".repeat(6), "show k-1\n".repeat(2)].concat();
+    assert_eq!(ran(), expected);
+}
+
+/// Puts each of two records in place in turn, as fast as it can, while `calls`
+/// are made.
+#[cfg(unix)]
+fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let files = [0, 1].map(|at| {
+        let file = work.record(name).with_extension(format!("next-{at}"));
+        fs::copy(work.record(name), &file).unwrap();
+        fs::write(&file, records[at]).unwrap();
+        file
+    });
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let next = work.record(name).with_extension("next");
+            while !done.load(Ordering::Relaxed) {
+                for file in &files {
+                    fs::copy(file, &next).unwrap();
+                    fs::rename(&next, work.record(name)).unwrap();
+                }
+            }
+        });
+        // Also where a call fails, so that the test ends.
+        struct End<'a>(&'a AtomicBool);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _end = End(&done);
+        calls();
+    });
+}
+
+/// An update may be accepted at any moment of a call. The path, the options
+/// and what is called are those of one version.
+#[cfg(unix)]
+#[test]
+fn no_call_is_of_two_versions() {
+    let work = Work::new();
+    let document = |operations: &[(&str, &str, &str)]| {
+        let mut document = json!({
+            "openbindings": "0.2.0", "operations": {}, "bindings": {},
+            "sources": {"cli": {"kind": "local.usage-7.7.r1", "data": {"document":
+                "bin \"sh\"\ncmd \"first\" { arg \"[word]\" }\ncmd \"mixed\" { arg \"[word]\" }\ncmd \"second\" { arg \"[word]\" }\n"}}}
+        });
+        for (operation, option, command) in operations {
+            document["operations"][operation] = json!({"input": {
+                "type": "object", "properties": {(*option): {"type": "string"}}
+            }});
+            document["bindings"][format!("{operation}.cli")] = json!({
+                "operation": operation, "source": "cli",
+                "data": {"command": command, "input": {"args": {"word": option}}}
+            });
+        }
+        document.to_string()
+    };
+    work.file("tool.obi", document(&[("one", "a", "first")]));
+    work.run(&["runtime", "register", "acme", "tool.obi"], 0);
+    work.run(&["runtime", "expose", "acme", "one", "--at", "tell"], 0);
+    let first = fs::read(work.record("acme")).unwrap();
+    // `tell` leads to the other operation now. The one it led to is another.
+    let second = document(&[("one", "a", "mixed"), ("two", "b", "second")]);
+    work.file("new.obi", second);
+    accept(&work, "acme", "new.obi");
+    work.run(&["runtime", "unexpose", "acme", "--at", "tell"], 0);
+    work.run(&["runtime", "expose", "acme", "two", "--at", "tell"], 0);
+    let second = fs::read(work.record("acme")).unwrap();
+    while_changing(&work, "acme", [&first, &second], || {
+        let mut seen = [0; 2];
+        for _ in 0..60 {
+            let call = ["--preflight", "-F", "json", "tell", "--a", "x"];
+            let run = work.ob(&call).output().unwrap();
+            let (out, err) = (
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr),
+            );
+            let words = out.contains(r#""words":["first","x"]"#);
+            let refused = run.status.code() == Some(2) && format!("{out}{err}").contains("--a");
+            assert!(words != refused, "{run:?}");
+            seen[usize::from(refused)] += 1;
+        }
+        assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
+    });
+}
+
+/// A name can be given to another registration at any moment of a call. The call
+/// is then of one of the two: no document meets the sign-in of the other, nor
+/// the server that was chosen with it, which settles what ob would ask.
+#[cfg(unix)]
+#[test]
+fn a_call_by_name_is_of_one_registration() {
+    let credentials = json!({(NOWHERE): {"key": "k-1"}});
+    let mut several: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+    several["sources"]["api"]["data"]["document"]["servers"] = json!([
+        {"url": "http://127.0.0.1:{p}", "variables": {"p": {"default": "8"}}},
+        {"url": "http://127.0.0.1:7"},
+    ]);
+    let chosen = json!({"server": {"variables": {"p": "9"}}, "credentials": credentials});
+    let alone = json!({"credentials": credentials});
+    for more in [&[][..], &["--native-draft"]] {
+        is_of_one_registration(&several.to_string(), &chosen, more);
+        is_of_one_registration(&document(NOWHERE), &alone, more);
+    }
+}
+#[cfg(unix)]
+fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
+    let work = Work::new();
+    work.file("key.json", key.to_string());
+    work.file("tasks.obi", text);
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let first = fs::read(work.record("acme")).unwrap();
+    fs::remove_file(work.record("acme")).unwrap();
+    work.file("tasks.obi", text.replace("secret.http", "another.http"));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let second = fs::read(work.record("acme")).unwrap();
+    while_changing(&work, "acme", [&first, &second], || {
+        let mut seen = [0; 2];
+        for _ in 0..200 {
+            let call = [
+                "invoke",
+                "app:acme",
+                "secret",
+                "--preflight",
+                "--no-input",
+                "-F",
+                "json",
+            ];
+            let run = work.ob(&call).args(more).output().unwrap();
+            let said = [run.stdout, run.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            let of = |binding: &str| said.contains(&format!(r#""binding":"{binding}""#));
+            match run.status.code() {
+                Some(0) => assert!(of("secret.http") && !of("another.http"), "{said}"),
+                Some(3) if of("another.http") => assert!(!of("secret.http"), "{said}"),
+                // The one it began with is gone.
+                Some(3) => {
+                    let gone = "was removed while this call began";
+                    assert!(of("secret.http") && said.contains(gone), "{said}");
+                    continue;
+                }
+                _ => {
+                    let gone = "no application is registered as app:acme";
+                    assert!(said.contains(gone), "{said}");
+                    continue;
+                }
+            }
+            seen[usize::from(run.status.code() == Some(3))] += 1;
+        }
+        assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
+    });
 }

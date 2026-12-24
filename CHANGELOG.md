@@ -35,7 +35,9 @@ and is not kept.
   without a network. There is one, as an example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
   operations that register, list, remove and restore applications and check a
   document, for `ob invoke` to call. `ob` asks before it runs a program that a
-  document registered by such a call names. A file whose name starts with `app:`
+  document registered by such a call names. Each registration has an `id` there
+  that an update leaves alone and that the same name registered again does not
+  get. A file whose name starts with `app:`
   is now written `./app:<name>`. The scripts of `ob completion` complete these
   commands, their options and fixed choices, and need not be saved again when
   a registered interface changes.

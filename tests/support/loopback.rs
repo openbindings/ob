@@ -25,15 +25,45 @@ const RECORD: &str = "OB_TEST_LOOPBACK_RECORD";
 const FILE: &str = "OB_TEST_LOOPBACK_FILE";
 const DELIVERY: &str = "OB_MEASURE_DELIVERY";
 
+/// Holds this ob where the record asks for it, for as long as `held` is there.
+fn hold(record: &Path, at: &str) {
+    let held = record.join("held");
+    if fs::rename(record.join(at), &held).is_ok() {
+        while held.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+/// Holds a call that has read its document and not yet what is stored for it.
+pub(crate) fn begins() {
+    if let Some(record) = env::var_os(RECORD) {
+        hold(Path::new(&record), "hold-begin");
+    }
+}
+/// Stops an ob, as a kill does, before the write that `stop-at` counts down to.
+pub(crate) fn writes() {
+    let Some(file) = env::var_os(RECORD).map(|record| Path::new(&record).join("stop-at")) else {
+        return;
+    };
+    if let Ok(left) = fs::read_to_string(&file) {
+        match left.parse::<usize>().unwrap() {
+            1 => std::process::abort(),
+            left => fs::write(file, (left - 1).to_string()).unwrap(),
+        }
+    }
+}
+
 /// Counts a command that a call of ob enters, and does to it what the record
 /// asks: `hold` holds it for as long as it is there, and `crash`, `overflow` and
-/// `memory` end it.
+/// `memory` end it. The next call itself takes `hold-call`, once it has read its
+/// registration and before anything else, and is held while `held` is there.
 pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
         return;
     };
     // The call itself.
     if run.is_process() && env::var_os(ob_tool::DEPTH).is_none() {
+        hold(&record, "hold-call");
         return;
     }
     let delivery = match run.is_process() {
@@ -804,8 +834,17 @@ cmd "meet" { output "json" framing="json"; }
     })
 }
 fn caller() -> Value {
-    let mut bindings = json!({});
-    let mut operations = json!({});
+    let mut operations = json!({"named.list": {}, "named.draft": {}});
+    // Not by a path, but as ob invoke with the name.
+    let named = |operation: &str, draft: bool| {
+        let args = json!({"obi": {"const": "app:one"}, "operation": {"const": "list"}});
+        let input = json!({"args": args, "flags": {"native-draft": {"const": draft}}});
+        json!({"operation": operation, "source": "ob", "data": {"command": "invoke", "input": input}})
+    };
+    let mut bindings = json!({
+        "named.list.ob": named("named.list", false),
+        "named.draft.ob": named("named.draft", true),
+    });
     // ob's own options go before the path.
     let options = [
         "-F --format <format>",
@@ -820,6 +859,9 @@ fn caller() -> Value {
         .map(|option| format!("flag \"{option}\"\n"))
         .concat();
     let mut usage = format!("name \"ob\"\nbin \"ob\"\n{options}");
+    usage.push_str(
+        "cmd \"invoke\" {\n  arg \"<obi>\"\n  arg \"<operation>\"\n  flag \"--native-draft\"\n  output \"json\" framing=\"json\"\n}\n",
+    );
     for at in ["one", "two", "circle", "round"] {
         usage.push_str(&format!("cmd \"{at}\" {{\n"));
         for name in ["list", "echo", "feed", "fails", "again"] {
@@ -994,6 +1036,710 @@ fn a_registered_command_gives_the_same_either_way() {
     let itself = desk.call(By::Itself, CALLER, &["one.list"]);
     assert_ne!(itself.code, Some(0));
     assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+}
+
+/// While the command of a registered interface is held, its words read and
+/// nothing done yet, its registration changes. The call is then of the one that
+/// it began with, or of none: no version runs with another's words, and no
+/// document with another registration's sign-in.
+#[test]
+fn a_registered_command_is_of_the_registration_it_began_with() {
+    for (by, operation) in [By::Process, By::Itself]
+        .into_iter()
+        .flat_map(|by| ["one.list", "named.list", "named.draft"].map(|operation| (by, operation)))
+    {
+        let desk = Desk::two();
+        let run = |words: &[&str], code: i32| desk.beside(words, code);
+        let held = |changes: &dyn Fn()| {
+            desk.write("record/hold", "");
+            let call = desk.command(by, CALLER, &[operation]).spawn().unwrap();
+            wait(|| desk.at("record/runs").exists());
+            changes();
+            fs::remove_file(desk.at("record/hold")).unwrap();
+            let left = desk.left(call);
+            // ob does the native draft in a process of its own.
+            let delivery = match by {
+                By::Itself if operation != "named.draft" => "memory",
+                _ => "process",
+            };
+            assert_eq!(left.by(), [delivery], "{left:?}");
+            left
+        };
+        let ran = |left: &Left| left.starts.iter().any(|file| file == "own/acme");
+
+        // An update: the same tool and sign-in, and another command of it.
+        let mut newer = acme();
+        newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
+        desk.write("newer.obi.json", &newer.to_string());
+        let left = held(&|| desk.updates("one", "newer.obi.json"));
+        assert_eq!(left.code, Some(0), "{left:?}");
+        assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n");
+        let next = desk.call(by, CALLER, &["one.list"]);
+        assert_eq!((next.code, ran(&next)), (Some(1), true), "{next:?}");
+        assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
+
+        // Another registration of the same name and bytes, with a sign-in.
+        let left = held(&|| {
+            run(&["runtime", "remove", "one"], 0);
+            let register = ["runtime", "register", "one", "newer.obi.json"];
+            run(&[&register[..], &["--at", "one"]].concat(), 0);
+            let context = desk.context(&json!({"environment": {"ACCOUNT": "ACCOUNT-late"}}));
+            run(&["context", "set", "app:one", "tool", &context], 0);
+        });
+        assert!(left.code != Some(0) && !ran(&left), "{left:?}");
+        let gone = "no application is registered as app:one";
+        assert!(left.err.contains(gone), "{left:?}");
+        assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
+        let next = desk.call(by, CALLER, &["one.list"]);
+        assert!(next.err.contains("no such ACCOUNT-late"), "{next:?}");
+    }
+}
+
+impl Desk {
+    /// Runs ob while a call is held, whose record this leaves alone.
+    #[track_caller]
+    fn beside(&self, words: &[&str], code: i32) -> String {
+        let done = ends(self.ob(By::Itself, words).spawn().unwrap());
+        let err = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(done.status.code(), Some(code), "{words:?}: {err}");
+        err
+    }
+    /// Accepts the update of a registration to the document in `file`.
+    fn updates(&self, name: &str, file: &str) {
+        let update = ["runtime", "update", name, file];
+        let offered = self.beside(&update, 3);
+        let digest = offered.split_once("--accept ").unwrap().1;
+        let digest = digest.split_whitespace().next().unwrap();
+        self.beside(&[&update[..], &["--accept", digest]].concat(), 0);
+    }
+    /// A call that is held once it has read its registration, until `changes`
+    /// are made.
+    fn held(&self, words: &[&str], changes: impl Fn()) -> Left {
+        self.held_at("hold-call", words, changes)
+    }
+    fn held_at(&self, at: &str, words: &[&str], changes: impl Fn()) -> Left {
+        self.write(&format!("record/{at}"), "");
+        let call = self.ob(By::Itself, words).spawn().unwrap();
+        wait(|| self.at("record/held").exists());
+        changes();
+        fs::remove_file(self.at("record/held")).unwrap();
+        self.left(call)
+    }
+}
+
+/// The tool of the interface that ob ships is this ob for a call that read it as
+/// it is shipped, whatever becomes of the registration, and never the `ob` that
+/// is first in `PATH`, which would get what is stored for it.
+#[test]
+fn an_open_call_keeps_its_program() {
+    let mut desk = Desk::new();
+    desk.script(
+        "other/ob",
+        "cat > /dev/null; echo \"{\\\"other\\\":\\\"$TOKEN\\\"}\"",
+    );
+    desk.path = env::join_paths([desk.at("other"), desk.at("own"), "/bin".into()]).unwrap();
+    let context = desk.context(&json!({"environment": {"TOKEN": "k-1"}}));
+    let mut newer: Value = serde_json::from_str(include_str!(
+        "../../src/install/applications/bundled/documents.obi.json"
+    ))
+    .unwrap();
+    newer["version"] = json!("another");
+    desk.write("newer.obi.json", &newer.to_string());
+    let validate = ["--no-input", "docs", "validate", "--document", GOOD];
+    let given = [&["--context", &context][..], &validate].concat();
+    let by_this = |left: Left| {
+        assert_eq!(left.code, Some(0), "{left:?}");
+        assert!(
+            left.out.contains(r#""conclusion":"conformant""#),
+            "{left:?}"
+        );
+        let other = |file: &String| file == "other/ob";
+        assert!(!left.starts.iter().any(other), "{left:?}");
+    };
+
+    desk.does(&["runtime", "restore", "documents"]);
+    desk.does(&["context", "set", "app:documents", "ob", &context]);
+    by_this(desk.held(&validate, || desk.updates("documents", "newer.obi.json")));
+    // Nobody ships the new one, so the next call finds its program in PATH.
+    let next = desk.left(desk.ob(By::Itself, &validate).spawn().unwrap());
+    assert_eq!(next.out, "{\"other\":\"k-1\"}\n", "{next:?}");
+
+    desk.does(&["runtime", "remove", "documents"]);
+    desk.does(&["runtime", "restore", "documents"]);
+    let remove = || drop(desk.beside(&["runtime", "remove", "documents"], 0));
+    by_this(desk.held(&given, remove));
+}
+
+/// An update keeps the sign-in for the new version of its source. A call that
+/// began with the old version goes on with what was stored for that one.
+#[test]
+fn an_open_call_keeps_its_sign_in() {
+    let desk = Desk::two();
+    let mut newer = acme();
+    let usage = newer["sources"]["tool"]["data"]["document"]
+        .as_str()
+        .unwrap();
+    let usage = format!("{usage}cmd \"more\" {{ output \"json\" framing=\"json\"; }}\n");
+    newer["sources"]["tool"]["data"]["document"] = json!(usage);
+    newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
+    desk.write("newer.obi.json", &newer.to_string());
+    let left = desk.held(&["one", "list"], || desk.updates("one", "newer.obi.json"));
+    assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n", "{left:?}");
+    let next = desk.left(desk.ob(By::Itself, &["one", "list"]).spawn().unwrap());
+    assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
+}
+
+/// A service with a server that its description leads to and one that a person
+/// chose for each operation, and what each of them got.
+struct Shop {
+    desk: Desk,
+    ports: [u16; 2],
+    got: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+const SHOP: &str = "shop.obi.json";
+const ORDERS: [&str; 5] = ["invoke", "app:shop", "orders", "--no-input", "--"];
+impl Shop {
+    fn new(login: bool) -> Self {
+        let got = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let ports = ["default", "chosen"].map(|name| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let got = got.clone();
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let (mut head, mut byte) = (vec![], [0]);
+                    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8(head).unwrap();
+                    let path = head.split(' ').nth(1).unwrap();
+                    let key = match head.to_lowercase().contains("x-key: k-1\r\n") {
+                        true => " k-1",
+                        false => "",
+                    };
+                    got.lock().unwrap().push(format!("{name} {path}{key}"));
+                    let answer = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                    stream.write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            port
+        });
+        let desk = Desk::new();
+        let shop = Self { desk, ports, got };
+        shop.version(SHOP, login, |_| ());
+        let desk = &shop.desk;
+        desk.does(&["runtime", "register", "shop", SHOP]);
+        if login {
+            let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+            let keys = desk.context(&json!({"credentials": {at: {"key": "k-1"}}}));
+            desk.does(&["context", "set", "app:shop", "api", &keys]);
+        }
+        let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
+        for operation in ["orders", "stock"] {
+            let set = [
+                "context",
+                "set",
+                "app:shop",
+                "api",
+                "--operation",
+                operation,
+            ];
+            desk.does(&[&set[..], &[&desk.context(&port)]].concat());
+        }
+        shop
+    }
+    fn version(&self, file: &str, login: bool, changes: impl Fn(&mut Value)) {
+        let mut api = json!({
+            "openapi": "3.1.1", "info": {"title": "Shop", "version": "1"},
+            "servers": [{
+                "url": "http://127.0.0.1:{port}",
+                "variables": {"port": {"default": self.ports[0].to_string()}},
+            }],
+        });
+        for path in ["/orders", "/stock", "/v2/orders", "/v2/stock"] {
+            api["paths"][path] = json!({"get": {"responses": {"204": {"description": "done"}}}});
+        }
+        if login {
+            let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+            api["components"] = json!({"securitySchemes": {"key": key}});
+            api["security"] = json!([{"key": []}]);
+        }
+        let mut obi = json!({
+            "openbindings": "0.2.0", "operations": {}, "bindings": {},
+            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+        });
+        for name in ["orders", "stock"] {
+            obi["operations"][name] = json!({});
+            obi["bindings"][name] = json!({
+                "operation": name, "source": "api",
+                "data": {"path": format!("/{name}"), "method": "get"},
+            });
+        }
+        changes(&mut obi);
+        self.desk.write(file, &obi.to_string());
+    }
+    /// What the servers got since the last look.
+    fn got(&self) -> Vec<String> {
+        std::mem::take(&mut *self.got.lock().unwrap())
+    }
+    /// The files of the context store that hold a key or a choice, or could.
+    fn stored(&self) -> Vec<String> {
+        let store = self.desk.at("config/contexts");
+        let names = |dir: PathBuf| -> Vec<String> {
+            let files = fs::read_dir(dir).into_iter().flatten();
+            files
+                .map(|file| file.unwrap())
+                .filter(|file| file.file_type().unwrap().is_file())
+                .map(|file| file.file_name().into_string().unwrap())
+                .collect()
+        };
+        let mut names = [names(store.clone()), names(store.join("next"))].concat();
+        names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
+        names
+    }
+    /// Runs ob, killed before a write, and says how it ended.
+    fn killed(&self, at: usize, words: &[&str]) -> Left {
+        let desk = &self.desk;
+        desk.write("record/stop-at", &at.to_string());
+        let left = desk.left(desk.ob(By::Itself, words).spawn().unwrap());
+        fs::remove_file(desk.at("record/stop-at")).unwrap();
+        left
+    }
+    /// The digest that accepts the document of a file.
+    fn offered(&self, file: &str) -> String {
+        let offered = self.desk.beside(&["runtime", "update", "shop", file], 3);
+        let digest = offered.split_once("--accept ").unwrap().1;
+        digest.split_whitespace().next().unwrap().to_owned()
+    }
+    fn orders(&self) -> (Option<i32>, Vec<String>) {
+        let left = self
+            .desk
+            .left(self.desk.ob(By::Itself, &ORDERS).spawn().unwrap());
+        (left.code, self.got())
+    }
+}
+fn without_orders(obi: &mut Value) {
+    for part in ["operations", "bindings"] {
+        obi[part].as_object_mut().unwrap().remove("orders");
+    }
+}
+fn at_other_paths(obi: &mut Value) {
+    for name in ["orders", "stock"] {
+        obi["bindings"][name]["data"]["path"] = json!(format!("/v2/{name}"));
+    }
+}
+fn described_at_other_paths(obi: &mut Value) {
+    at_other_paths(obi);
+    described_otherwise(obi);
+}
+fn from_another_source(obi: &mut Value) {
+    at_other_paths(obi);
+    let sources = obi["sources"].as_object_mut().unwrap();
+    let api = sources.remove("api").unwrap();
+    sources.insert("api2".into(), api);
+    for name in ["orders", "stock"] {
+        obi["bindings"][name]["source"] = json!("api2");
+    }
+}
+fn of_another_kind(obi: &mut Value) {
+    obi["sources"]["api"]["kind"] = json!("a.tool");
+}
+fn described_otherwise(obi: &mut Value) {
+    obi["sources"]["api"]["data"]["document"]["info"]["version"] = json!("2");
+}
+
+/// Whatever an update takes away, a call that began before it goes where the
+/// person chose, with their sign-in. Without them it could go where nobody chose.
+#[test]
+fn an_open_call_goes_where_a_person_chose() {
+    type Changes = fn(&mut Value);
+    let updates: [&[Changes]; 6] = [
+        &[described_otherwise],
+        &[at_other_paths],
+        &[without_orders],
+        &[from_another_source],
+        &[of_another_kind],
+        // Two during one call.
+        &[without_orders, described_otherwise],
+    ];
+    for login in [false, true] {
+        for changes in updates {
+            let shop = Shop::new(login);
+            let left = shop.desk.held(&ORDERS, || {
+                for change in changes {
+                    shop.version("newer.obi.json", login, change);
+                    shop.desk.updates("shop", "newer.obi.json");
+                }
+            });
+            let sent = if login {
+                "chosen /orders k-1"
+            } else {
+                "chosen /orders"
+            };
+            assert_eq!(
+                (left.code, shop.got()),
+                (Some(0), vec![sent.to_owned()]),
+                "{left:?}"
+            );
+        }
+        // A person who removes it, or a sign-in, means that nothing uses it.
+        let shop = Shop::new(login);
+        let remove = ["runtime", "remove", "shop"];
+        let left = shop
+            .desk
+            .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
+        assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
+        let gone = "no application is registered as app:shop";
+        assert!(left.err.contains(gone), "{left:?}");
+    }
+    // All of it, or the choice alone. A new choice in its place is used.
+    let all = ["context", "remove", "app:shop", "api"];
+    for login in [false, true] {
+        for remove in [&all[..], &[&all[..], &["--operation", "orders"]].concat()] {
+            let shop = Shop::new(login);
+            let left = shop
+                .desk
+                .held(&ORDERS, || drop(shop.desk.beside(remove, 0)));
+            assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
+            let says = "what was stored for source api was removed while this call began, so nothing was sent";
+            assert!(left.err.contains(says), "{left:?}");
+        }
+    }
+    let shop = Shop::new(false);
+    let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
+    let set = ["context", "set", "app:shop", "api", "--operation", "orders"];
+    let port = shop.desk.context(&port);
+    let set = [&set[..], &[&port]].concat();
+    let left = shop.desk.held(&ORDERS, || drop(shop.desk.beside(&set, 0)));
+    assert_eq!(
+        (left.code, shop.got()),
+        (Some(0), vec!["default /orders".to_owned()]),
+        "{left:?}"
+    );
+}
+
+/// What an ob that was killed left of a write goes with the next use of the
+/// store, whichever document that is for.
+#[test]
+fn nothing_that_a_killed_ob_left_stays() {
+    let shop = Shop::new(true);
+    let before = shop.stored();
+    let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+    let keys = shop
+        .desk
+        .context(&json!({"credentials": {at: {"key": "k-2"}}}));
+    let left = shop.killed(1, &["context", "set", "app:shop", "api", &keys]);
+    assert_eq!(
+        (left.code, shop.stored().len()),
+        (None, before.len() + 1),
+        "{left:?}"
+    );
+    shop.desk.beside(&["context", "list"], 0);
+    assert_eq!(shop.stored(), before);
+
+    // An update that was killed as it wrote, and then the removal.
+    shop.version("newer.obi.json", true, described_otherwise);
+    let digest = shop.offered("newer.obi.json");
+    let update = [
+        "runtime",
+        "update",
+        "shop",
+        "newer.obi.json",
+        "--accept",
+        &digest,
+    ];
+    let left = shop.killed(1, &update);
+    assert_eq!(
+        (left.code, shop.stored().len()),
+        (None, before.len() + 1),
+        "{left:?}"
+    );
+    let remove = ["runtime", "remove", "shop"];
+    shop.desk.beside(&remove, 0);
+    assert_eq!(shop.stored(), [""; 0]);
+
+    // A removal itself, once the registration is gone. Repeated, it finishes.
+    let shop = Shop::new(true);
+    assert_eq!(shop.killed(3, &remove).code, None);
+    assert!(!shop.stored().is_empty());
+    let again = shop.desk.beside(&remove, 0);
+    let says =
+        "already absent: application shop. The context that a stopped removal had left is removed";
+    assert_eq!(again.trim_end(), says);
+    assert_eq!(shop.stored(), [""; 0]);
+    assert_eq!(
+        shop.desk.beside(&remove, 0).trim_end(),
+        "already absent: application shop"
+    );
+
+    // Of a file that was deleted by hand ob knows less. What it names works.
+    let shop = Shop::new(true);
+    fs::remove_file(shop.desk.at("config/applications/shop.obi")).unwrap();
+    let again = shop.desk.beside(&remove, 0);
+    assert!(
+        again.contains("context is stored for a registration that is gone"),
+        "{again}"
+    );
+    let named = again.split_once("hint: ob ").unwrap().1;
+    let named = named.split_once(" removes it").unwrap().0;
+    shop.desk.beside(&named.split(' ').collect::<Vec<_>>(), 0);
+    assert_eq!(shop.stored(), [""; 0]);
+}
+
+/// What an update wrote and ob cannot read concerns its own source alone. ob
+/// says so there and in a list, and deletes nothing by itself.
+#[test]
+fn an_unreadable_record_concerns_its_own_source_alone() {
+    let newer = r#"{"version":2,"document":"","source":"api"}"#;
+    for (text, removes) in [("{broken", true), (newer, false)] {
+        let shop = Shop::new(false);
+        let desk = &shop.desk;
+        desk.does(&["runtime", "register", "other", SHOP]);
+        let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
+        let port = desk.context(&port);
+        let set = |of: &str| {
+            let set = ["context", "set", of, "api", "--operation", "orders", &port];
+            desk.beside(&set, 0);
+        };
+        set("app:other");
+        shop.version("newer.obi.json", false, described_at_other_paths);
+        let digest = shop.offered("newer.obi.json");
+        let update = [
+            "runtime",
+            "update",
+            "shop",
+            "newer.obi.json",
+            "--accept",
+            &digest,
+        ];
+        // The document is saved, and what goes with it is not in place yet.
+        assert_eq!(shop.killed(3, &update).code, None);
+        let next = fs::read_dir(desk.at("config/contexts/next")).unwrap();
+        let next: Vec<_> = (next.map(|file| file.unwrap().path()))
+            .filter(|path| path.file_name().unwrap().len() == 64)
+            .collect();
+        let [record] = &next[..] else {
+            panic!("{next:?}")
+        };
+        fs::write(record, text).unwrap();
+
+        let left = desk.left(desk.ob(By::Itself, &ORDERS).spawn().unwrap());
+        assert!(left.code != Some(0) && shop.got().is_empty(), "{left:?}");
+        assert!(
+            left.err
+                .contains("cannot read the context stored for app:shop api"),
+            "{left:?}"
+        );
+        // Everything else goes on, and one that began before an update too.
+        let others = ["invoke", "app:other", "orders", "--no-input", "--"];
+        let chosen = |left: Left| {
+            assert_eq!(
+                (left.code, shop.got()),
+                (Some(0), vec!["chosen /orders".to_owned()]),
+                "{left:?}"
+            );
+        };
+        chosen(desk.left(desk.ob(By::Itself, &others).spawn().unwrap()));
+        chosen(desk.held(&others, || desk.updates("other", "newer.obi.json")));
+        set(SHOP);
+        let list = desk.beside(&["context", "list"], 0);
+        assert_eq!(list.matches("cannot read").count(), 1, "{list}");
+        assert!(record.exists());
+        if removes {
+            assert!(
+                left.err
+                    .contains("ob context remove app:shop api removes it"),
+                "{left:?}"
+            );
+            desk.beside(&["context", "remove", "app:shop", "api"], 0);
+            assert_eq!(
+                shop.orders(),
+                (Some(0), vec!["default /v2/orders".to_owned()])
+            );
+            assert!(!record.exists());
+        } else {
+            assert!(left.err.contains("use the ob that wrote it"), "{left:?}");
+        }
+    }
+}
+
+/// An update between the two things that a call reads as it begins, and the call
+/// begins again: wholly the new one.
+#[test]
+fn a_call_begins_with_a_version_and_what_is_stored_for_it() {
+    for (changes, code, sent) in [
+        (
+            at_other_paths as fn(&mut Value),
+            0,
+            &["chosen /v2/orders k-1"][..],
+        ),
+        (without_orders, 2, &[]),
+    ] {
+        let shop = Shop::new(true);
+        shop.version("newer.obi.json", true, changes);
+        let update = || shop.desk.updates("shop", "newer.obi.json");
+        let left = shop.desk.held_at("hold-begin", &ORDERS, update);
+        assert_eq!(
+            (left.code, &*shop.got()),
+            (
+                Some(code),
+                &*sent.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>()
+            ),
+            "{left:?}"
+        );
+    }
+}
+
+/// An operation that an update removes and a later one brings back is a new one:
+/// it is called, and finds no choice from before.
+#[test]
+fn an_operation_that_comes_back_has_no_choice() {
+    let shop = Shop::new(false);
+    shop.version("newer.obi.json", false, without_orders);
+    shop.desk.updates("shop", "newer.obi.json");
+    shop.desk.updates("shop", SHOP);
+    for _ in 0..2 {
+        assert_eq!(shop.orders(), (Some(0), vec!["default /orders".to_owned()]));
+    }
+}
+
+/// An ob that is killed before any of its writes leaves the old version with all
+/// it had, or the new one with all that it keeps. Nothing of the old one comes
+/// back with a later update.
+#[test]
+fn a_change_that_is_killed_has_happened_or_has_not() {
+    let sent = |what: &str| (Some(0), vec![what.to_owned()]);
+    let old = sent("chosen /orders");
+    let absent = (Some(2), vec![]);
+    for (changes, new) in [
+        (Some(without_orders as fn(&mut Value)), absent.clone()),
+        (Some(described_at_other_paths), sent("chosen /v2/orders")),
+        (Some(from_another_source), sent("default /v2/orders")),
+        (None, absent),
+    ] {
+        let (mut before, mut after) = (0, 0);
+        for at in 1.. {
+            let shop = Shop::new(false);
+            let desk = &shop.desk;
+            let digest = changes.map(|changes| {
+                shop.version("newer.obi.json", false, changes);
+                shop.offered("newer.obi.json")
+            });
+            let words = match &digest {
+                Some(digest) => vec![
+                    "runtime",
+                    "update",
+                    "shop",
+                    "newer.obi.json",
+                    "--accept",
+                    digest,
+                ],
+                None => vec!["runtime", "remove", "shop"],
+            };
+            let left = shop.killed(at, &words);
+            let now = shop.orders();
+            assert_eq!(shop.orders(), now);
+            // The next use of the store finishes it.
+            desk.beside(&["context", "list"], 0);
+            let stored = shop.stored();
+            assert!(stored.iter().all(|file| file.len() == 64), "{stored:?}");
+            assert!(!desk.at("config/contexts/next").exists());
+            if changes.is_none() && now == new {
+                assert_eq!(stored, [""; 0], "killed before write {at}");
+            }
+            if left.code == Some(0) {
+                assert_eq!(now, new);
+                break;
+            }
+            assert_eq!(left.code, None, "{left:?}");
+            if now == old {
+                before += 1;
+            } else {
+                assert_eq!(now, new, "killed before write {at}");
+                after += 1;
+            }
+            if now == new && new.0 == Some(2) && changes.is_some() {
+                desk.updates("shop", SHOP);
+                assert_eq!(shop.orders(), sent("default /orders"));
+            }
+        }
+        assert!(before > 0 && after > 0, "{before} {after}");
+    }
+}
+
+/// A sign-in that a person removes while ob asks whether a program may run is
+/// not used by the yes.
+#[test]
+fn a_yes_uses_no_sign_in_that_is_gone() {
+    for removes in [false, true] {
+        let desk = Desk::two();
+        let url = serve(acme().to_string());
+        desk.does(&["runtime", "remove", "one"]);
+        desk.does(&["runtime", "register", "one", &url, "--at", "one"]);
+        desk.signs_in("one", &json!({"ACCOUNT": "ACCOUNT-one"}));
+        let remove = [
+            desk.at("own/ob").display().to_string(),
+            "context".into(),
+            if removes { "remove" } else { "list" }.into(),
+            "app:one".into(),
+            if removes { "tool" } else { "-Fjson" }.into(),
+        ];
+        let steps = json!([["Run it? [y/N] ", {"run": remove, "reply": "y"}]]);
+        let done = Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/service_terminal.py"
+            ))
+            .arg(desk.at("own/ob"))
+            .args(["one", "list"])
+            .env(
+                "PATH",
+                env::join_paths([desk.at("own"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", desk.at("config"))
+            .env("OB_SERVICE_TTY_STEPS", steps.to_string())
+            .output()
+            .unwrap();
+        let ran = fs::read_to_string(desk.at("record/starts"))
+            .unwrap()
+            .contains("own/acme");
+        let err = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(
+            (done.status.code(), ran),
+            if removes {
+                (Some(3), false)
+            } else {
+                (Some(0), true)
+            },
+            "{err}"
+        );
+        assert_eq!(
+            err.contains("was removed while ob asked, so nothing was run"),
+            removes,
+            "{err}"
+        );
+    }
+}
+
+/// Where ob could not read the document, it could not read the words after the
+/// command either. The call ends with that, also once the record is repaired,
+/// and never runs without them.
+#[test]
+fn a_call_never_runs_without_the_words_it_was_given() {
+    let desk = Desk::two();
+    let record = desk.at("config/applications/one.obi");
+    let whole = fs::read(&record).unwrap();
+    for words in [
+        &["one", "list", "--word", "only-this"][..],
+        &["invoke", "app:one", "list"],
+    ] {
+        fs::write(&record, [&whole[..], b" "].concat()).unwrap();
+        let left = desk.held(words, || fs::write(&record, &whole).unwrap());
+        assert_eq!((left.code, &*left.out), (Some(2), ""), "{left:?}");
+        assert_eq!(left.starts, [""; 0], "{left:?}");
+        assert!(left.err.contains("cannot read app:one"), "{left:?}");
+    }
 }
 
 /// A program of an interface that a person has not agreed to does not start, by

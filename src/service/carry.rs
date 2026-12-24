@@ -63,7 +63,7 @@ pub(crate) enum Fate {
     OtherKind,
     NoSource,
     /// Nothing is stored for the source as it was, and something is for what
-    /// it becomes: this was a version before, or an update to it was stopped.
+    /// it becomes: this was a version before.
     Again,
 }
 impl Fate {

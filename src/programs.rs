@@ -22,8 +22,7 @@ pub(crate) struct Local;
 
 /// The program file of a source whose tool is this ob: one that ob ships and
 /// nobody has changed since. The tool of any other source is found as programs
-/// are. `document` is an address, an absolute path in which no link was
-/// followed, or the key of a registration.
+/// are. `document` is how the call names the document that has it.
 pub(crate) fn itself(document: &str, source: &openbindings::Source) -> Option<PathBuf> {
     let ships = crate::install::applications::is_run_by_ob(document, source);
     ships.then(inside::file).flatten()

@@ -13,6 +13,7 @@ use openbindings_invocation::{
 };
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, hash_map::Entry},
     future::Future,
@@ -26,7 +27,7 @@ struct Options<'a> {
     /// The document as messages name it.
     doc: &'a str,
     /// The document as ob reads it, which may say which registration it is.
-    exact: &'a str,
+    exact: Cow<'a, str>,
     operation: &'a str,
     bindings: Vec<String>,
     inputs: Vec<String>,
@@ -77,7 +78,10 @@ impl<'a> Options<'a> {
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
             doc: applications::called(arg(m, "obi")),
-            exact: arg(m, "obi"),
+            exact: match Run::here().taken() {
+                Some(taken) => taken.argument().to_owned().into(),
+                None => arg(m, "obi").into(),
+            },
             operation: arg(m, "operation"),
             bindings: many("binding"),
             inputs: many("input"),
@@ -409,10 +413,10 @@ async fn call(
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
     let read = if let Some(args) = opts.draft {
-        let args = args.clone();
-        read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
+        let (args, document) = (args.clone(), opts.exact.to_string());
+        read_on_worker(move || Ok(crate::native::proof(&args, &document, false)?)).await
     } else {
-        conformant(opts.exact, deadline, warnings).await
+        conformant(&opts.exact, deadline, warnings).await
     };
     let (mut proof, origin) = match read {
         Err(error)
@@ -521,7 +525,7 @@ async fn call(
             call.lookup_key = context.key_for_lookup(&call.binding).await?;
         }
         let stored = if let Some(key) = &call.lookup_key {
-            match context.lookup(key).await {
+            match context.lookup(key, &call.operation).await {
                 Ok(_) => context
                     .stored
                     .remove(&key.source)
@@ -918,7 +922,10 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
         .given(|about, asks| crate::programs::shown(about, start, asks))
         .await;
     let error = match given {
-        Ok(true) => return Ok(()),
+        Ok(true) => match deadline.still_stored("nothing was run") {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        },
         Ok(false) => {
             Error::new(3, "ERR_REFUSED", format!("{}; nothing was run", refused())).hint(hint)
         }
@@ -926,18 +933,6 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     };
     deadline.denied.set(Some(error));
     Err(refused())
-}
-
-/// The address of a document or its absolute path, for the host's record of what
-/// this ob is. None for one from standard input, and for a path with `..`, which
-/// a link before it can lead anywhere.
-fn document_place(doc: &str) -> Option<String> {
-    let mut parts = std::path::Path::new(doc).components();
-    let climbs = !obi::is_url(doc) && parts.any(|part| part == std::path::Component::ParentDir);
-    match climbs || doc == "-" {
-        true => None,
-        false => store::document_name(doc).ok(),
-    }
 }
 
 /// The program file of this ob, if it is the tool of the call's source.
@@ -1074,6 +1069,8 @@ struct Deadline {
     runs: Cell<bool>,
     /// The program file of this ob, if it is the tool of the binding's source.
     itself: RefCell<Option<std::path::PathBuf>>,
+    /// What the call uses of the store.
+    uses: RefCell<Option<Uses>>,
     /// What [`delivered`] was told of the attempt's run, once there is one.
     delivery: RefCell<Option<std::result::Result<bool, String>>>,
     reprompt_diagnostic: Cell<Option<serde_json::Map<String, serde_json::Value>>>,
@@ -1087,7 +1084,19 @@ struct Deadline {
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
+/// The key, the operation that is called, and what was found.
+type Uses = (store::Key, String, store::Found);
 impl Deadline {
+    /// After a question: a person who removed what the call uses of the store
+    /// while it waited means that nothing uses it any more.
+    fn still_stored(&self, so: &str) -> Result<()> {
+        match &*self.uses.borrow() {
+            Some((key, operation, found)) if store::removed(key, operation, found) => {
+                Err(store::was_removed(&key.source, "ob asked", so))
+            }
+            _ => Ok(()),
+        }
+    }
     /// The call's result. A response the deadline left in hand that could only
     /// lead to another request, such as a redirect, missed the deadline.
     fn answer(&self, opts: &Options<'_>, result: Result<u8>) -> Result<u8> {
@@ -1217,6 +1226,7 @@ impl Deadline {
             kind: RefCell::default(),
             runs: Cell::default(),
             itself: RefCell::default(),
+            uses: RefCell::default(),
             delivery: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
             selected: Cell::default(),
@@ -1332,7 +1342,7 @@ impl<'a> StartingContext<'a> {
     async fn supplied(&mut self, arg: &str) -> Result<&Context> {
         if self.supplied.is_none() {
             let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
-            self.supplied = Some(context::supplied(arg, "--context", self.opts.exact).await?);
+            self.supplied = Some(context::supplied(arg, "--context", &self.opts.exact).await?);
         }
         Ok(self.supplied.as_ref().expect("context was read"))
     }
@@ -1341,7 +1351,7 @@ impl<'a> StartingContext<'a> {
     /// deciding whether to skip a candidate or when starting the chosen call.
     /// Explicit one-call context bypasses both lookups.
     async fn key_for_lookup(&self, binding: &Binding) -> Result<Option<store::Key>> {
-        let doc = self.opts.exact;
+        let doc = &*self.opts.exact;
         if doc == "-" {
             return Ok(None);
         }
@@ -1352,9 +1362,14 @@ impl<'a> StartingContext<'a> {
                             --context @FILE for this call. Use an empty object to accept \
                             the binding's defaults";
         let source = binding.source_key();
+        let run = Run::here();
+        let unsure = |taken: &applications::Taken| {
+            taken.stored(&source).is_none() && taken.since() != applications::Since::Same
+        };
         if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting_for_lock)
             .await
             .map_err(|error| error.hint(HINT))?
+            || run.taken().is_some_and(unsure)
         {
             let message = format!(
                 "native references prevent ob from using saved context for source {}. \
@@ -1366,13 +1381,26 @@ impl<'a> StartingContext<'a> {
         Ok(None)
     }
 
-    async fn lookup(&mut self, key: &store::Key) -> SelectionResult<&store::Lookup> {
+    async fn lookup(
+        &mut self,
+        key: &store::Key,
+        operation: &str,
+    ) -> SelectionResult<&store::Lookup> {
         Ok(match self.stored.entry(key.source.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                match store::Store::lookup_for_call(key.clone(), &self.deadline.waiting_for_lock)
-                    .await?
+            Entry::Occupied(entry) => {
+                // The call can have waited for its input since.
+                if let store::Lookup::Found(found) = entry.get()
+                    && store::removed(key, operation, found)
                 {
+                    let (since, so) = ("this call began", "nothing was sent");
+                    return Err(store::was_removed(&key.source, since, so).into());
+                }
+                entry.into_mut()
+            }
+            Entry::Vacant(entry) => {
+                let waiting = &self.deadline.waiting_for_lock;
+                let operation = operation.to_owned();
+                match store::Store::lookup_for_call(key.clone(), operation, waiting).await? {
                     store::CallLookup::Current(lookup) => entry.insert(lookup),
                     store::CallLookup::Replaced(new) => {
                         return Err(SelectionError::Replaced(Box::new(new)));
@@ -1413,7 +1441,7 @@ impl<'a> StartingContext<'a> {
                     }
                     Some(self.supplied(arg).await?.clone())
                 } else if let Some(key) = self.key_for_lookup(binding).await? {
-                    match self.lookup(&key).await? {
+                    match self.lookup(&key, &binding.operation_key()).await? {
                         store::Lookup::Found(found) => {
                             Some(found.for_operation(&binding.operation_key())?)
                         }
@@ -1543,8 +1571,7 @@ async fn select<'a, 'ctx: 'a>(
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
-    let itself = document_place(opts.doc)
-        .and_then(|document| crate::programs::itself(&document, &binding.source()));
+    let itself = crate::programs::itself(&opts.exact, &binding.source());
     deadline.itself.replace(itself);
     Ok(Call {
         opts,
@@ -2661,6 +2688,7 @@ impl SaveContext {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
         if let Some(stored) = self.store.merge(
             &self.key,
+            call.stored.get().is_some(),
             &self.rest,
             &self.open,
             choice,
@@ -2673,7 +2701,7 @@ impl SaveContext {
             let source = text::shell(&self.key.source);
             let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
             call.warnings.warn(Warning::new(format!(
-                "the answer for source {} was not stored because ob could no longer confirm the source entry",
+                "the answer for source {} was not stored because ob could no longer confirm the source entry, or what was stored for it was removed",
                 text::visible(&self.key.source)
             )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
         }
@@ -2905,7 +2933,11 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        store::Key::from_source(self.opts.exact, &self.binding.source()).map(Some)
+        let (run, source) = (Run::here(), self.binding.source());
+        match run.taken().and_then(|taken| taken.key(source.key())) {
+            Some(key) => Ok(Some(key.clone())),
+            None => store::Key::from_source(&self.opts.exact, &source).map(Some),
+        }
     }
     async fn context(
         &self,
@@ -2937,6 +2969,9 @@ impl Call<'_> {
     /// source's. A choice stored for another operation is that one's alone.
     fn using(&self, found: store::Found) -> Result<Context> {
         let context = found.for_operation(&self.operation)?;
+        let uses =
+            (self.lookup_key.clone()).map(|key| (key, self.operation.clone(), found.clone()));
+        self.deadline.uses.replace(uses);
         self.renewal_places.replace(found.renewal_places);
         let _ = self.stored.set(found.context);
         let _ = self.choices.set(found.choices);
@@ -3774,7 +3809,7 @@ impl Call<'_> {
     /// call: with its first question, or with the end that names what is missing.
     fn registered_from(&self) -> Option<String> {
         let said = self.origin_said.replace(true);
-        (!said).then(|| applications::registered_from(self.opts.exact))?
+        (!said).then(|| applications::registered_from(&self.opts.exact))?
     }
 
     fn warn_on_copy(&self) {
@@ -3990,6 +4025,7 @@ impl Call<'_> {
             answer => answer?,
         };
         drop(_asking);
+        self.deadline.still_stored("nothing more was sent")?;
         if answer.acquired
             && let Some(key) = self.key()?
         {

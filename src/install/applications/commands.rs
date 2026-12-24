@@ -536,7 +536,8 @@ pub(super) fn restored(
         }
         Err(unread) => return Err(Stopped::unusable(&store, name, unread)),
     };
-    let same = id.is_some();
+    // What ob reads in a damaged line may not be what was saved there.
+    let same = id.is_some() && !lost;
     let id = id.map_or_else(random_id, Ok)?;
     let mut exposures = Vec::new();
     for new in initial.iter().filter(|new| !kept.contains(new)) {
@@ -580,8 +581,9 @@ pub(super) fn restored(
     };
     store.save(&facts, &document.as_bytes())?;
     // The ID said whose a stored sign-in is. Without it nobody can tell, so
-    // none is used, also where the file was deleted.
-    if !same && crate::service::store::may_hold_for(super::lost) {
+    // none is used, also where the file was deleted. An ID read from a damaged
+    // line may be another one, and then a sign-in is left behind too.
+    if lost && crate::service::store::may_hold_for(super::lost) {
         let application = argument(name);
         warnings.push(
             Warning::new(format!(
@@ -760,10 +762,7 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> 
 pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     let name = arg(args, "name")?;
     let Some((forgotten, warnings)) = removed(name)? else {
-        return Ok(Answer::text(String::new()).summary(format!(
-            "already absent: application {}",
-            text::visible(name)
-        )));
+        return Ok(already_absent(name));
     };
     let mut summary = format!("removed application {name}");
     if forgotten > 0 {
@@ -772,6 +771,26 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
     Ok(Answer::text(String::new())
         .summary(summary)
         .warnings(warnings))
+}
+/// The answer where there is no such application. An earlier removal can have
+/// been stopped, or its file deleted by hand, so this finishes the one, and
+/// names what is left of the other: nothing says any more which name it had.
+fn already_absent(name: &str) -> Answer {
+    let (finished, left) = crate::service::store::finish_removals(super::gone);
+    let mut summary = format!("already absent: application {}", text::visible(name));
+    if finished {
+        summary.push_str(". The context that a stopped removal had left is removed");
+    }
+    let removes = |key: crate::service::store::Key| {
+        let (document, source) = (text::shell(&key.document), text::shell(&key.source));
+        format!("ob context remove {document} {source} removes it")
+    };
+    let hints: Vec<_> = left.into_iter().flatten().map(removes).collect();
+    let said = "context is stored for a registration that is gone. No call uses it";
+    let warning = (!hints.is_empty()).then(|| Warning::new(said.to_owned()).hints(hints));
+    Answer::text(String::new())
+        .summary(summary)
+        .warnings(warning.into_iter().collect())
 }
 /// Removes an application and what is stored for it: how many entries that
 /// were, and what a person should know. None where there is no application.
@@ -802,27 +821,21 @@ pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
         Err(unread @ Unreadable::Io(_)) => return Err(Stopped::unusable(&store, name, unread)),
         Err(_) => vec![],
     };
-    let forget = || match &key {
-        Some(key) => crate::service::forget(key, &sources),
-        None => Ok(0),
+    // The registration goes before what is stored for it, without which a call
+    // could go where nobody chose. From then on nothing uses or stores any.
+    let remove = || store.remove(name).map(drop);
+    let (forgotten, left) = match &key {
+        Some(key) => crate::service::forget(key, sources, remove)?,
+        None => remove().map(|()| (0, None))?,
     };
-    // The record goes last, so a failure leaves an application that can be
-    // removed again.
-    let mut forgotten = forget()?;
-    store.remove(name)?;
     let mut warnings = Vec::new();
-    // A call that ended meanwhile may have stored what it was given. From
-    // here on none does, since the application is gone.
-    match forget() {
-        Ok(more) => forgotten += more,
-        Err(problem) => warnings.push(
-            Warning::new(format!(
-                "context stored for {name} meanwhile was not removed: {}",
-                problem.message
-            ))
-            .hints(vec!["ob context list shows what is stored".into()]),
-        ),
-    }
+    warnings.extend(left.map(|problem| {
+        Warning::new(format!(
+            "context stored for {name} was not removed: {}",
+            problem.message
+        ))
+        .hints(vec!["ob context list shows what is stored".into()])
+    }));
     if key.is_none() {
         let why = match twin {
             Some(twin) => format!("application {twin} has the same ID"),

@@ -99,7 +99,7 @@ impl Unread {
 }
 
 /// Why a document was not judged, or a check of it was not made.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Problem {
     pub(crate) status: Status,
     /// The failure's code, an interface's or ob's for the class (spine,
@@ -266,9 +266,16 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
 /// application's document keeps where it came from.
 fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
     let (bytes, origin) = local_bytes(argument, run)?;
-    Ok(Versioned {
-        origin,
-        ..Versioned::from_bytes(bytes)
+    Ok(match applications::validated(argument) {
+        Some(validation) => Versioned {
+            text: bytes.into(),
+            validation,
+            origin,
+        },
+        None => Versioned {
+            origin,
+            ..Versioned::from_bytes(bytes)
+        },
     })
 }
 
