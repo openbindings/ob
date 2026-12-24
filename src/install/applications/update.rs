@@ -360,9 +360,17 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
         .cloned()
         .collect();
     let key = key_of(&registration.id);
-    service::follow(&key, &registration.digest, &passed, &empty, || {
-        store.save(&facts, &new.document.as_bytes())
-    })?;
+    let sources: Vec<_> = (update.old.sources().into_iter().flatten())
+        .map(|source| source.key().to_owned())
+        .collect();
+    service::follow(
+        &key,
+        &sources,
+        &registration.digest,
+        &passed,
+        &empty,
+        || store.save(&facts, &new.document.as_bytes()),
+    )?;
     Ok(answer(&facts, json)
         .summary(format!(
             "updated {name} to what {} had",

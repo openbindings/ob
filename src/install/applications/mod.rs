@@ -292,12 +292,19 @@ pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
 }
 
-/// Whether `version`, a fingerprint, is the one registered under a context store key.
+/// What tells the versions of one registration apart, of a fingerprint: 128 bits,
+/// since Windows leaves a record little room. Who forged one would mislead only
+/// the store of the person who accepted both versions.
+pub(crate) fn mark(version: &str) -> &str {
+    let digits = version.strip_prefix("sha256:").unwrap_or(version);
+    digits.get(..32).unwrap_or(digits)
+}
+/// Whether `version`, a [mark], is the one registered under a context store key.
 /// None where ob cannot tell.
 pub(crate) fn is_version(key: &str, version: &str) -> Option<bool> {
     let held = held(key).ok()?;
     Some(match held {
-        Some((_, facts)) => facts.registration.digest == version,
+        Some((_, facts)) => mark(&facts.registration.digest) == version,
         None => version == REMOVED,
     })
 }

@@ -655,7 +655,7 @@ pub(crate) type Began = (Option<Key>, Lookup);
 
 /// The document of a record that waits for a version ([Store::put_in_place]).
 fn bound(document: &str, version: &str) -> String {
-    format!("{document}#{version}")
+    format!("{document}#{}", applications::mark(version))
 }
 
 /// What a call of a registered interface goes by once its registration is not
@@ -736,7 +736,9 @@ pub(crate) fn finish_removals(is: impl Fn(&str) -> bool) -> (bool, Option<Vec<Ke
         next.ids().unwrap_or_default().iter().any(removes)
     };
     let was_noted = noted();
-    // Whoever takes the lock finishes it.
+    if was_noted && let Ok(Some(_lock)) = store.lock(false) {
+        store.tidy(true);
+    }
     let mut keys = store.keys_without_prompt();
     if let Some(keys) = &mut keys {
         keys.retain(|key| is(&key.document));
@@ -823,7 +825,7 @@ impl Store {
         if let Some(file) = &file {
             let access = if create { WRITE } else { READ };
             self.wait_for_lock(file, access)?;
-            self.tidy();
+            self.tidy(false);
         }
         Ok(file)
     }
@@ -999,7 +1001,7 @@ impl Store {
             }
             return Err(place.damaged().into());
         };
-        if self.forced_files && backend != Backend::Files {
+        if self.forced_files && backend.is_the_systems() {
             let shown = text::visible(&place.path.to_string_lossy()).into_owned();
             return Err(Unreadable {
                 path: place.path,
@@ -1148,7 +1150,7 @@ impl Store {
             }
         };
         read_on_worker(move || {
-            store.tidy();
+            store.tidy(false);
             Ok(Some((store, lock)))
         })
         .await
@@ -1522,6 +1524,7 @@ impl Store {
         dry_run: bool,
     ) -> Result<Stored> {
         let _lock = self.lock(!dry_run)?;
+        self.in_place(&key.document, &key.source)?;
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -1586,6 +1589,8 @@ impl Store {
         let Some(_lock) = self.lock(false)? else {
             return Ok(false);
         };
+        // As in [Store::remove].
+        self.tidy(true);
         let named = |unread: Unread| unread.stored_for(&document, source);
         let Some((record, at)) = self.read_for(&document, source)? else {
             return Ok(false);
@@ -1686,6 +1691,7 @@ impl Store {
         dry_run: bool,
     ) -> Result<(Stored, Option<RecordWrite>)> {
         let merge = open.is_some();
+        self.in_place(&key.document, &key.source)?;
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -1978,6 +1984,11 @@ impl Store {
         let Some(lock) = self.lock(false)? else {
             return Ok((entries, unlisted));
         };
+        match only {
+            // Why it cannot be is in the list below.
+            Some((document, source)) => drop(self.in_place(document, source)),
+            None => self.tidy(true),
+        }
         let ids = match only {
             Some((document, source)) => vec![record_id(document, source)],
             None => self.ids()?,
@@ -2145,10 +2156,11 @@ impl Store {
     /// Saves another version of a registered interface, `version`, by `save`, and
     /// what stays stored for it. That is written first, beside what is stored and
     /// bound to that version, and takes its place once the version is the
-    /// registered one ([Store::settle]). So an ob that is stopped at any point
+    /// registered one ([Store::put_in_place]). So an ob that is stopped at any point
     /// leaves the old version with all it had or the new one with all it keeps.
     pub(crate) fn pass_on(
         &self,
+        (document, sources): (&str, &[String]),
         version: &str,
         changes: &[(Key, Next<'_>)],
         save: impl FnOnce() -> crate::error::Result<()>,
@@ -2157,6 +2169,11 @@ impl Store {
             // Nothing is stored.
             return Ok(save()?);
         };
+        // What still waits for the version before would be lost with it.
+        self.tidy(true);
+        for source in sources {
+            self.in_place(document, source)?;
+        }
         let next = self.next();
         let write = || -> Result<()> {
             for (key, becomes) in changes {
@@ -2177,7 +2194,7 @@ impl Store {
         let saved = write().and_then(|()| Ok(save()?));
         // Where the version was saved and this fails, the next ob that uses the
         // store does it, or says why it cannot.
-        self.tidy();
+        self.tidy(true);
         saved
     }
 
@@ -2221,7 +2238,7 @@ impl Store {
             Ok(())
         };
         let removed = remove();
-        self.tidy();
+        self.tidy(true);
         Ok((keys.len(), removed))
     }
 
@@ -2257,15 +2274,16 @@ impl Store {
     /// Puts it in place, or says why that cannot be.
     fn in_place(&self, document: &str, source: &str) -> Result<()> {
         match self.waiting(document, source) {
-            Some(bound) => (self.put_in_place(&record_id(&bound, source)))
+            Some(bound) => (self.put_in_place(&record_id(&bound, source), true))
                 .map_err(|unread| unread.stored_for(document, source)),
             None => Ok(()),
         }
     }
     /// Whoever takes the lock does this first: it finishes what an ob that was
     /// stopped left. What cannot be done concerns one source of one document,
-    /// and is said there ([Store::in_place]) and in a list.
-    fn tidy(&self) {
+    /// and is said there ([Store::in_place]) and in a list. The same goes for
+    /// what needs a person, unless the command `may_ask` one.
+    fn tidy(&self, may_ask: bool) {
         let _ = self.swept();
         let next = self.next();
         if !next.dir.exists() {
@@ -2273,16 +2291,20 @@ impl Store {
         }
         let _ = next.swept();
         for id in next.ids().unwrap_or_default() {
-            let _ = self.put_in_place(&id);
+            let _ = self.put_in_place(&id, may_ask);
         }
         // One that is not empty stays.
         let _ = fs::remove_dir(&next.dir);
     }
     /// Puts in place what an update wrote for the version that is registered
     /// now, and drops what is for one that never was.
-    fn put_in_place(&self, id: &str) -> Read<()> {
+    fn put_in_place(&self, id: &str, may_ask: bool) -> Read<()> {
         let next = self.next();
-        let Some((mut record, at)) = next.read(id)? else {
+        let read = match may_ask {
+            true => Backend::read,
+            false => Backend::read_without_prompt,
+        };
+        let Some((mut record, at)) = next.read_with(id, read)? else {
             fs::remove_file(next.dir.join(id)).map_err(failed(&next.dir, WRITE))?;
             return Ok(());
         };
@@ -2292,6 +2314,10 @@ impl Store {
             return Ok(());
         };
         if is_registered {
+            if !may_ask {
+                // To replace or remove what is there can need a person too.
+                self.read_with(&record_id(document, &record.source), read)?;
+            }
             document.clone_into(&mut record.document);
             if record.entry.is_none() {
                 self.remove_locked(document, &record.source)?;
@@ -2418,6 +2444,8 @@ impl Store {
         let Some(_lock) = self.lock(false)? else {
             return Ok(false);
         };
+        // A copy for a version that was never saved goes too.
+        self.tidy(true);
         let waiting = self.waiting(&document, source);
         let mut removed = self.remove_locked(&document, source)?;
         if let Some(bound) = waiting {
