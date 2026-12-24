@@ -234,7 +234,10 @@ fn restore(input: &Input) -> Answered {
 
 fn application(facts: &Facts) -> Json {
     let registration = &facts.registration;
-    let mut members = vec![("name", Json::string(&registration.name))];
+    let mut members = vec![
+        ("name", Json::string(&registration.name)),
+        ("id", Json::string(&registration.id)),
+    ];
     let claims = &registration.claims;
     for (member, claim) in [("title", &claims.name), ("version", &claims.version)] {
         members.extend(claim.as_ref().map(|claim| (member, Json::string(claim))));

@@ -19,6 +19,7 @@ use crate::{
     kinds::{
         BindingCheck, CallEnd, InvocationBindingCheck, KeptContext, Provider, Recalled, Registry,
     },
+    obi::{self, Loaded},
     programs,
     service::{carry::Stored, store as contexts},
     syntax::Usage,
@@ -179,18 +180,30 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     &format!("ob {path}"),
                 ))
             } else {
-                command(facts, exposed, own, after, help).map(|asked| (asked, facts))
+                let read = loaded(&facts.registration);
+                let another = |read: &Loaded| !facts.registration.is_of(&read.text);
+                if read.as_ref().is_some_and(another) {
+                    // An update was accepted since the paths were read, and it
+                    // may have changed them.
+                    return among(root, args, applications);
+                }
+                let document = read.as_ref().and_then(|read| read.validation.conformant());
+                command(facts, document, exposed, own, after, help)
+                    .map(|asked| (asked, exactly(&facts.registration), read))
             }
         }
     };
     match asked {
         Err(usage) => Words::Refused { usage, invoke },
-        Ok((Asked::Page(page), _)) => Words::Page(page),
-        Ok((Asked::Call(operation, inputs), facts)) => {
+        Ok((Asked::Page(page), ..)) => Words::Page(page),
+        Ok((Asked::Call(operation, inputs), registration, read)) => {
             invoke.extend(inputs.iter().map(|input| format!("--input={input}")));
             // What follows is a name, whatever it starts with.
-            invoke.extend(["--".to_owned(), exactly(&facts.registration)]);
+            invoke.extend(["--".to_owned(), registration.clone()]);
             invoke.extend(operation);
+            if let Some(read) = read {
+                super::asked(registration, read);
+            }
             let program = args.into_iter().take(1);
             Words::Ob(
                 program
@@ -277,7 +290,8 @@ fn within(
     if help && !(group && words.len() == 1) {
         return vec![];
     }
-    let Some(document) = conformant(&facts.registration) else {
+    let Some(document) = loaded(&facts.registration).and_then(|read| read.validation.conformant())
+    else {
         return vec![];
     };
     let limits = document_limits::preparation();
@@ -429,10 +443,10 @@ enum Asked {
     Call(Option<String>, Vec<String>),
 }
 
-fn conformant(registration: &Registration) -> Option<ConformantDocument> {
+fn loaded(registration: &Registration) -> Option<Loaded> {
     let argument = exactly(registration);
-    let read = crate::obi::local(&argument).and_then(|read| read.loaded(&argument));
-    read.ok()?.validation.conformant()
+    let read = obi::local(&argument).and_then(|read| read.loaded(&argument));
+    read.ok()
 }
 
 /// The exact key of an operation of a document, and why ob cannot call it if
@@ -458,6 +472,7 @@ pub(super) fn operation(
 /// word of it, which could also be a command's name, says that it asks.
 fn command(
     facts: &Facts,
+    document: Option<ConformantDocument>,
     exposed: &Exposed<Path>,
     invoke: &Command,
     words: &[String],
@@ -470,7 +485,7 @@ fn command(
         [first, rest @ ..] if key.is_none() && first == "--" => (true, rest),
         _ => (false, words),
     };
-    let Some(document) = conformant(&facts.registration) else {
+    let Some(document) = document else {
         // ob invoke reads the same document, and says what is wrong with it.
         return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
     };

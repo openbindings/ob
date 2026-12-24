@@ -21,7 +21,11 @@ use crate::{
 };
 pub(crate) use registration::Origin;
 use registration::Registration;
-use store::Store;
+use std::{
+    borrow::Cow,
+    sync::{Mutex, PoisonError},
+};
+use store::{Facts, Store};
 
 type Result<T> = std::result::Result<T, Problem>;
 
@@ -46,16 +50,30 @@ fn trouble(message: String) -> Problem {
     Problem::new(Status::Trouble, CODE, message)
 }
 
+/// The document that the words of a command were just read with, by its
+/// [exactly] argument, for the call that they become. That call takes it, so it
+/// does what was asked also where an update is accepted in between.
+static ASKED: Mutex<Option<(String, Vec<u8>, Origin)>> = Mutex::new(None);
+fn asked(argument: String, read: Loaded) {
+    if let Some(origin) = read.origin {
+        let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        *asked = Some((argument, read.text.to_vec(), origin));
+    }
+}
+
 /// The document an `app:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, bytes, origin)) = asked.take_if(|(of, ..)| of == argument) {
+        return Ok((bytes, origin));
+    }
+    drop(asked);
     if argument == RUNTIME {
         let runtime = &bundled::RUNTIME;
         return Ok((runtime.document.into(), runtime.origin()));
     }
-    let (store, name) = found(argument)?;
-    let (facts, bytes) =
-        (store.document(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
+    let (store, (facts, bytes)) = found(argument, Store::document, |(facts, _)| facts)?;
     of_its_own(&store, &facts.registration)?;
     Ok((bytes, facts.registration.origin))
 }
@@ -100,8 +118,7 @@ pub(crate) fn registered_from(argument: &str) -> Option<String> {
     if !is_application(argument) || argument == RUNTIME {
         return None;
     }
-    let (store, name) = found(argument).ok()?;
-    let facts = store.facts(&name).ok()?;
+    let (_, facts) = found(argument, Store::facts, |facts| facts).ok()?;
     Some(commands::registered(&facts.registration))
 }
 
@@ -112,8 +129,7 @@ pub(crate) fn key(argument: &str) -> Result<String> {
     if argument == RUNTIME || argument.strip_prefix(PREFIX).is_some_and(its_key) {
         return Ok(argument.to_owned());
     }
-    let (store, name) = found(argument)?;
-    let facts = (store.facts(&name)).map_err(|unread| unreadable(&store, &name, unread))?;
+    let (store, facts) = found(argument, Store::facts, |facts| facts)?;
     of_its_own(&store, &facts.registration)?;
     Ok(key_of(&facts.registration.id))
 }
@@ -145,6 +161,17 @@ fn of_its_own(store: &Store, registration: &Registration) -> Result<()> {
 fn exactly(registration: &Registration) -> String {
     format!("{PREFIX}{}:{ID}{}", registration.name, registration.id)
 }
+/// An `app:` argument as [exactly] gives it for the registration that has the
+/// name now, so that each later read is of that one or of none. Any other
+/// argument stays as it is, as one does that ob cannot read.
+pub(crate) fn pinned(argument: &str) -> Cow<'_, str> {
+    let read = || {
+        let name = argument.strip_prefix(PREFIX)?;
+        let store = Store::read().ok()?.filter(|_| names::shaped(name))?;
+        Some(exactly(&store.facts(name).ok()?.registration))
+    };
+    read().map_or(argument.into(), Into::into)
+}
 fn exact(argument: &str) -> Option<(&str, &str)> {
     let (name, id) = argument.strip_prefix(PREFIX)?.split_once(':')?;
     Some((name, id.strip_prefix(ID)?))
@@ -158,7 +185,7 @@ pub(crate) fn called(argument: &str) -> &str {
 /// key itself where no application found has its ID.
 pub(crate) fn typed(key: &str) -> String {
     match held(key) {
-        Ok(Some((_, name))) => argument(&name),
+        Ok(Some((_, facts))) => argument(&facts.registration.name),
         _ => key.to_owned(),
     }
 }
@@ -179,7 +206,7 @@ fn lost(key: &str) -> bool {
 
 /// The application with the ID in a context store key. A registration ob
 /// cannot read, when none of the others has it, is the failure.
-fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
+fn held(key: &str) -> std::result::Result<Option<(Store, Facts)>, ()> {
     let id = (key.strip_prefix(PREFIX))
         .and_then(|rest| rest.strip_prefix(ID))
         .ok_or(())?;
@@ -187,9 +214,9 @@ fn held(key: &str) -> std::result::Result<Option<(Store, String)>, ()> {
         return Ok(None);
     };
     let mut unread = false;
-    for (name, facts) in store.all(|_| ()).map_err(|_| ())? {
+    for (_, facts) in store.all(|_| ()).map_err(|_| ())? {
         match facts {
-            Ok(facts) if facts.registration.id == id => return Ok(Some((store, name))),
+            Ok(facts) if facts.registration.id == id => return Ok(Some((store, facts))),
             Ok(_) => {}
             Err(_) => unread = true,
         }
@@ -204,30 +231,41 @@ pub(crate) fn is_run_by_ob(key: &str, source: &openbindings::Source) -> bool {
     if key == RUNTIME {
         return bundled::RUNTIME.is_run_by(source);
     }
-    let Ok(Some((store, name))) = held(key) else {
+    let Ok(Some((_, facts))) = held(key) else {
         return false;
     };
-    let facts = store.facts(&name).ok();
-    let shipped = facts.and_then(|facts| bundled::shipped(&facts.registration));
-    shipped.is_some_and(|bundled| bundled.is_run_by(source))
+    bundled::shipped(&facts.registration).is_some_and(|bundled| bundled.is_run_by(source))
 }
 
-/// The store and the name of the application an `app:` argument names.
-fn found(argument: &str) -> Result<(Store, String)> {
+/// The store, and what `read` gives of the application an `app:` argument
+/// names. Where the argument says which registration it is, what was read says
+/// whether it is that one: the name may have gone to another at any moment.
+fn found<T>(
+    argument: &str,
+    read: fn(&Store, &str) -> store::Record<T>,
+    facts: fn(&T) -> &Facts,
+) -> Result<(Store, T)> {
     let rest = argument.strip_prefix(PREFIX).unwrap_or(argument);
-    let found = if let Some((name, id)) = exact(argument) {
-        // What is wrong with a record that is there is for its reader to say.
-        let another =
-            |store: &Store| matches!(store.facts(name), Ok(facts) if facts.registration.id != id);
-        (Store::read()?.filter(|store| !another(store))).map(|store| (store, name.to_owned()))
-    } else if rest.starts_with(ID) {
-        held(argument).unwrap_or_default()
+    let named = |name: &str, id| -> Result<_> {
+        Ok(Store::read()?.map(|store| (store, name.to_owned(), id)))
+    };
+    let place = if let Some((name, id)) = exact(argument) {
+        named(name, Some(id))?
+    } else if let Some(id) = rest.strip_prefix(ID) {
+        let held = held(argument).unwrap_or_default();
+        held.map(|(store, facts)| (store, facts.registration.name, Some(id)))
     } else if names::shaped(rest) {
-        Store::read()?.map(|store| (store, rest.to_owned()))
+        named(rest, None)?
     } else {
         None
     };
-    found.ok_or_else(|| absent(called(argument)))
+    let gone = || absent(called(argument));
+    let (store, name, id) = place.ok_or_else(gone)?;
+    let read = read(&store, &name).map_err(|unread| unreadable(&store, &name, unread))?;
+    if id.is_some_and(|id| id != facts(&read).registration.id) {
+        return Err(gone());
+    }
+    Ok((store, read))
 }
 
 fn absent(argument: &str) -> Problem {

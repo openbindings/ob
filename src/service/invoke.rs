@@ -13,6 +13,7 @@ use openbindings_invocation::{
 };
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, hash_map::Entry},
     future::Future,
@@ -26,7 +27,7 @@ struct Options<'a> {
     /// The document as messages name it.
     doc: &'a str,
     /// The document as ob reads it, which may say which registration it is.
-    exact: &'a str,
+    exact: Cow<'a, str>,
     operation: &'a str,
     bindings: Vec<String>,
     inputs: Vec<String>,
@@ -77,7 +78,7 @@ impl<'a> Options<'a> {
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
             doc: applications::called(arg(m, "obi")),
-            exact: arg(m, "obi"),
+            exact: applications::pinned(arg(m, "obi")),
             operation: arg(m, "operation"),
             bindings: many("binding"),
             inputs: many("input"),
@@ -412,7 +413,7 @@ async fn call(
         let args = args.clone();
         read_on_worker(move || Ok(crate::native::proof(&args, arg(&args, "obi"), false)?)).await
     } else {
-        conformant(opts.exact, deadline, warnings).await
+        conformant(&opts.exact, deadline, warnings).await
     };
     let (mut proof, origin) = match read {
         Err(error)
@@ -1332,7 +1333,7 @@ impl<'a> StartingContext<'a> {
     async fn supplied(&mut self, arg: &str) -> Result<&Context> {
         if self.supplied.is_none() {
             let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
-            self.supplied = Some(context::supplied(arg, "--context", self.opts.exact).await?);
+            self.supplied = Some(context::supplied(arg, "--context", &self.opts.exact).await?);
         }
         Ok(self.supplied.as_ref().expect("context was read"))
     }
@@ -1341,7 +1342,7 @@ impl<'a> StartingContext<'a> {
     /// deciding whether to skip a candidate or when starting the chosen call.
     /// Explicit one-call context bypasses both lookups.
     async fn key_for_lookup(&self, binding: &Binding) -> Result<Option<store::Key>> {
-        let doc = self.opts.exact;
+        let doc = &*self.opts.exact;
         if doc == "-" {
             return Ok(None);
         }
@@ -1543,7 +1544,7 @@ async fn select<'a, 'ctx: 'a>(
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
-    let itself = document_place(opts.doc)
+    let itself = document_place(&opts.exact)
         .and_then(|document| crate::programs::itself(&document, &binding.source()));
     deadline.itself.replace(itself);
     Ok(Call {
@@ -2535,6 +2536,9 @@ async fn records_elsewhere(key: store::Key) -> Result<OtherRecords> {
         for record in found {
             match context::freshness(&record, &mut documents) {
                 context::Freshness::Current { .. } => current.push(record),
+                // What is stored for a registration is never another's, also
+                // once it is gone.
+                context::Freshness::Stale if applications::is_application(&record.document) => {}
                 context::Freshness::Stale => moved.push(record),
                 _ => {}
             }
@@ -2905,7 +2909,7 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        store::Key::from_source(self.opts.exact, &self.binding.source()).map(Some)
+        store::Key::from_source(&self.opts.exact, &self.binding.source()).map(Some)
     }
     async fn context(
         &self,
@@ -3774,7 +3778,7 @@ impl Call<'_> {
     /// call: with its first question, or with the end that names what is missing.
     fn registered_from(&self) -> Option<String> {
         let said = self.origin_said.replace(true);
-        (!said).then(|| applications::registered_from(self.opts.exact))?
+        (!said).then(|| applications::registered_from(&self.opts.exact))?
     }
 
     fn warn_on_copy(&self) {

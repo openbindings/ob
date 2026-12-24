@@ -47,6 +47,7 @@
             "applications": [
               {
                 "name": "acme",
+                "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
                 "title": "Tasks",
                 "digest": "sha256:b7cb19366b813dde6144f02efa99341c614cc400916cb39d9b1885b306fcdb0b",
                 "registered": "2026-12-23T18:00:00Z",
@@ -119,6 +120,7 @@
             "outcome": "registered",
             "application": {
               "name": "acme",
+              "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
               "title": "Tasks",
               "digest": "sha256:b7cb19366b813dde6144f02efa99341c614cc400916cb39d9b1885b306fcdb0b",
               "registered": "2026-12-23T18:00:00Z",
@@ -327,7 +329,7 @@
           },
           "sameRegistration": {
             "type": "boolean",
-            "description": "Whether this is still the registration that was there before. A sign-in stored for it then still applies, unless the shipped document has another source."
+            "description": "Whether this is still the registration that was there before, with its id. A sign-in stored for it then still applies, unless the shipped document has another source. Otherwise the id is new, and no sign-in from before is used."
           },
           "warnings": {
             "type": "array",
@@ -357,6 +359,7 @@
             "outcome": "restored",
             "application": {
               "name": "documents",
+              "id": "c81e7a5f20d64b39a2f4860b3d9e517c",
               "title": "Documents",
               "digest": "sha256:287739b0aee2086d944b47dba1e65453f758fc83bf0b4282ce3bf9648d1d74b9",
               "exposures": [
@@ -520,6 +523,10 @@
           "type": "string",
           "description": "The name the application is registered under here."
         },
+        "id": {
+          "type": "string",
+          "description": "Which registration this is, here alone. A caller compares it with another and reads nothing into it. It stays when an update is accepted or an address changes. The same name registered again has another one. It names no version and no caller, and gives no permission."
+        },
         "title": {
           "type": "string",
           "description": "What the document calls itself. Nobody has confirmed it."
@@ -568,6 +575,7 @@
       },
       "required": [
         "name",
+        "id",
         "digest",
         "registered",
         "exposures"
