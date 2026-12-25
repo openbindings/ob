@@ -239,7 +239,12 @@ pub(super) fn run(
     let control = CancellationToken::new();
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
-    let deadline = Rc::new(Deadline::new(duration));
+    let deadline = Rc::new(Deadline {
+        given: (opts.timeout)
+            .map(|timeout| format!("{} ", text::visible(timeout)))
+            .unwrap_or_default(),
+        ..Deadline::new(duration)
+    });
     let runtime = runtime()?;
     let ended = runtime
         .block_on(async {
@@ -796,12 +801,9 @@ fn operation_keys(proof: &ConformantDocument) -> Vec<std::borrow::Cow<'_, str>> 
 /// as it was given, and, once the call had opened, that it may have taken
 /// effect (choice 79).
 fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
-    let given = opts
-        .timeout
-        .map(|timeout| format!("{} ", text::visible(timeout)))
-        .unwrap_or_default();
+    let given = &deadline.given;
     if deadline.waiting.get().is_some() {
-        return context_locked(deadline, &given);
+        return context_locked(deadline);
     }
     let (status, effect) = if opts.preflight {
         (4, "")
@@ -826,7 +828,8 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     deadline.describe_timeout(&mut error, phase);
     error
 }
-fn context_locked(deadline: &Deadline, given: &str) -> Error {
+fn context_locked(deadline: &Deadline) -> Error {
+    let given = &deadline.given;
     let (status, effect) = deadline.effect();
     let what = deadline.waiting.get().unwrap_or(LOCK);
     let hint = match (what == LOCK, deadline.dispatches.any()) {
@@ -975,7 +978,7 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
                 if deadline.waiting.get().is_none() {
                     deadline.waiting.set(Some(LOCK));
                 }
-                return Err(context_locked(deadline, ""));
+                return Err(context_locked(deadline));
             }
             Ok(left)
         })
@@ -1106,6 +1109,8 @@ struct Deadline {
     #[cfg(windows)]
     ctrl_c_came: Cell<bool>,
     duration: Option<Duration>,
+    /// The duration as it was given, and a space, for the words of an error.
+    given: String,
     end: Cell<Option<Instant>>,
     holds: Cell<usize>,
     held_since: Cell<Option<Instant>>,
@@ -1311,6 +1316,7 @@ impl Deadline {
             #[cfg(windows)]
             ctrl_c_came: Default::default(),
             duration,
+            given: String::new(),
             end: Cell::new(duration.map(|d| Instant::now() + d)),
             holds: Cell::new(0),
             held_since: Cell::new(None),
