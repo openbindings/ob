@@ -148,6 +148,9 @@ member of the operation's input.
   `"{'args': {'word': word}, 'flags': {'limit': $string(limit)}}"`.
 - `ob` writes values that start with a hyphen so that the program does not take
   them for options. No shell reads the words, so nothing needs quoting.
+- On Windows, never give `cmd` a word from the input. It reads its words again by
+  rules of its own, and `ob` cannot quote for them. A value such as
+  `x" & del notes.txt & "` would run `del`.
 
 ### From the program to the output
 

@@ -159,6 +159,11 @@ fn main() {
                     write(&mut io::stdout(), &line.concat());
                 }
             }
+            #[cfg(windows)]
+            "folder" => {
+                let folder = env::current_dir().unwrap();
+                write(&mut io::stdout(), folder.to_str().unwrap().as_bytes());
+            }
             // Who shares its console.
             #[cfg(windows)]
             "console" => {

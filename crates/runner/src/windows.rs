@@ -18,12 +18,12 @@ use std::{
     io,
     marker::PhantomData,
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
-    path::Path,
+    path::{self, Path},
     pin::pin,
     process::{self, Command, ExitStatus},
     ptr,
@@ -88,6 +88,11 @@ impl Process {
         if is_shell_script(program.file) {
             return Err(NotStarted::ShellScript);
         }
+        let folder = plain(program.folder).map_err(NotStarted::Folder)?;
+        let program = &Program {
+            folder: Path::new(&folder),
+            ..*program
+        };
         // A program whose folder it cannot open would start in another one.
         let _folder = File::options()
             .access_mode(FILE_TRAVERSE | SYNCHRONIZE)
@@ -401,6 +406,29 @@ fn variables(program: &Program<'_>) -> io::Result<Vec<u16>> {
     Ok(block)
 }
 
+/// The folder without the start `\\?\`, which the system does not support for the
+/// folder of a process. Behind it, names count as they are written. So a folder
+/// that would be another one without it is refused.
+fn plain(folder: &Path) -> io::Result<OsString> {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let given: Vec<_> = folder.as_os_str().encode_wide().collect();
+    let plain = if let Some(rest) = given.strip_prefix(&*units(r"\\?\UNC\")) {
+        [&units(r"\\"), rest].concat()
+    } else if let Some(rest) = given.strip_prefix(&*units(r"\\?\")) {
+        rest.to_vec()
+    } else {
+        return Ok(folder.into());
+    };
+    let plain = OsString::from_wide(&plain);
+    match path::absolute(&plain) {
+        Ok(same) if same.as_os_str() == plain => Ok(plain),
+        _ => {
+            let why = "Windows can start no program in a folder that is named in this way";
+            Err(io::Error::new(io::ErrorKind::InvalidFilename, why))
+        }
+    }
+}
+
 /// The text as the system takes it, with a zero at its end.
 fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
     let mut text: Vec<_> = text.encode_wide().collect();
@@ -486,6 +514,32 @@ pub async fn read(pipe: &mut Reader, into: &mut [u8]) -> io::Result<usize> {
         match pipe.pipe.read(into).await? {
             0 if !pipe.closed => pipe.closed = pipe.is_closed(),
             n => return Ok(n),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_given_without_its_start_if_it_stays_the_same_one() {
+        for (given, expected) in [
+            (r"C:\a folder", Some(r"C:\a folder")),
+            (r"\\server\share\a", Some(r"\\server\share\a")),
+            (r"\\?\C:\a folder", Some(r"C:\a folder")),
+            (r"\\?\C:\", Some(r"C:\")),
+            (r"\\?\UNC\server\share\a", Some(r"\\server\share\a")),
+            (r"\\?\C:\a.", None),
+            (r"\\?\C:\a ", None),
+            (r"\\?\C:\a\..\b", None),
+            (r"\\?\C:\a/b", None),
+            (r"\\?\C:", None),
+            (r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\a", None),
+            (r"\\?\", None),
+        ] {
+            let plain = plain(Path::new(given));
+            assert_eq!(plain.ok().as_deref(), expected.map(OsStr::new), "{given}");
         }
     }
 }

@@ -1702,6 +1702,6 @@ fn unavailable_terminal_echo_offers_private_file_input() {
         }) && error
             .hints
             .iter()
-            .any(|hint| hint.contains("with --context @FILE"))
+            .any(|hint| hint.contains("supply context with --context @FILE"))
     );
 }
