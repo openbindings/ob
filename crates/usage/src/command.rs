@@ -188,12 +188,17 @@ impl<'a> Command<'a> {
         }
         // Known before any call: a flag that cannot be set as this needs.
         for (flag, value) in &asks {
-            written(self, flag, &format!("flags.{}", flag.name), value.view()).map_err(
-                |refusal| match refusal.class {
-                    Class::Excluded => refusal,
-                    _ => Refusal::new(Class::Unusable, refusal.message),
-                },
-            )?;
+            written(
+                self,
+                flag,
+                &format!("flags.{}", flag.name),
+                value.view(),
+                "",
+            )
+            .map_err(|refusal| match refusal.class {
+                Class::Excluded => refusal,
+                _ => Refusal::new(Class::Unusable, refusal.message),
+            })?;
         }
         Ok(Reading {
             framing: match output.framing {

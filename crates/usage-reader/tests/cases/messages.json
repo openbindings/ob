@@ -165,7 +165,7 @@
 "text-null": {"message": "flags.format is null: leave it out instead"},
 "text-number": {"message": "flags.format must be text, and it is a number"},
 "text-object": {"message": "args.first must be text, and it is an object"},
-"text-true": {"message": "flags.format must be text, and it is true"},
+"text-true": {"message": "flags.format must be text, and it is true or false"},
 "unknown-in-arg": {"message": "Usage 7.7 has no shiny, and it could change what u own-arg means"},
 "unknown-in-cmd": {"message": "Usage 7.7 has no sparkle, and it could change what u itself below means"},
 "unknown-in-config-off": {"message": "flags.y cannot be switched off: a setting this kind cannot read can switch it on, and the file gives no way to say off"},

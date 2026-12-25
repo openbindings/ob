@@ -20,6 +20,7 @@ use crate::{
     obi::Problem,
     output::{Warning, Warnings},
 };
+use applications::own::Unanswered;
 use clap::ArgMatches;
 use std::io::{self, Write};
 
@@ -153,20 +154,16 @@ pub(crate) fn dispatch(
         .flatten()
         .is_some_and(|f| f == "json");
     let result = match id {
-        DelegateAdd => manage::add(args, json, warnings),
-        DelegateRemove => manage::remove(args),
-        DelegateList => manage::list(json),
-        RuntimeRegister => applications::commands::register(args, json, warnings),
         RuntimeList => applications::commands::list(json),
         RuntimeShow => applications::commands::show(args, json),
-        RuntimeDescribe => applications::commands::describe(args, warnings),
         RuntimeRemove => applications::commands::remove(args),
-        RuntimeExpose => applications::commands::expose(args, json),
         RuntimeUnexpose => applications::commands::unexpose(args),
-        RuntimeRestore => applications::commands::restore(args, json),
-        RuntimeUpdate => applications::update::update(args, json, warnings),
-        RuntimeCall => applications::runtime::call(args),
-        _ => return None,
+        _ => compiled(id, args, json, warnings)?.map_err(Unanswered::Problem),
+    };
+    let result = match result {
+        Ok(answer) => Ok(answer),
+        Err(Unanswered::Problem(problem)) => Err(problem),
+        Err(Unanswered::Said(status)) => return Some(Ok(status)),
     };
     Some(print(
         result,
@@ -174,6 +171,27 @@ pub(crate) fn dispatch(
         &mut crate::output::stderr(),
         warnings,
     ))
+}
+/// The commands that call no operation of the runtime.
+fn compiled(
+    id: CommandId,
+    args: &ArgMatches,
+    json: bool,
+    warnings: &Warnings,
+) -> Option<Result<Answer>> {
+    use CommandId::*;
+    Some(match id {
+        DelegateAdd => manage::add(args, json, warnings),
+        DelegateRemove => manage::remove(args),
+        DelegateList => manage::list(json),
+        RuntimeRegister => applications::commands::register(args, json, warnings),
+        RuntimeDescribe => applications::commands::describe(args, warnings),
+        RuntimeExpose => applications::commands::expose(args, json),
+        RuntimeRestore => applications::commands::restore(args, json),
+        RuntimeUpdate => applications::update::update(args, json, warnings),
+        RuntimeCall => applications::runtime::call(args),
+        _ => return None,
+    })
 }
 fn print(
     result: Result<Answer>,

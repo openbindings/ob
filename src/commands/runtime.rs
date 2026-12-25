@@ -45,8 +45,9 @@ registration alone. Commands that change a document refuse app:<name>.
 A file whose own name starts with app: is ./app:<name>.
 
 app:runtime is an OBI for programs that do this: its operations register,
-list, remove and restore applications, and check a document. ob invoke
-calls them, and ob show app:runtime lists them.
+list, remove and restore applications, give and take their commands, and
+check a document. ob invoke calls them, and ob show app:runtime lists them.
+ob runtime list, show, remove and unexpose call them too.
 
 These commands, and the app: form, are a preview and may change before
 the next release.

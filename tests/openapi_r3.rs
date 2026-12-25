@@ -10,6 +10,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "support/programs.rs"]
+#[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
+mod programs;
+
 struct Work(tempfile::TempDir);
 
 impl Work {
@@ -73,15 +77,10 @@ impl Work {
         output
     }
 
-    #[cfg(unix)]
     fn terminal(&self, args: &[&str], steps: &[(&str, &str)], code: i32) -> Output {
-        let mut command = Command::new("python3");
+        let mut command = programs::at_a_terminal();
         self.configure(&mut command);
         let output = command
-            .arg(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/support/service_terminal.py"),
-            )
             .arg(env!("CARGO_BIN_EXE_ob"))
             .args(args)
             .env(
@@ -1957,7 +1956,6 @@ fn only_a_first_connection_failure_says_nothing_was_sent() {
     good.empty();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_values() {
@@ -2060,7 +2058,6 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
     server.empty();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn an_actual_base_url_challenge_replaces_the_held_server_whole() {
@@ -4166,10 +4163,8 @@ fn pull_with_add_writes_once_and_reports_both() {
 }
 
 /// Hold a call between reading its document and consuming its first input.
-#[cfg(unix)]
 #[test]
 fn a_call_racing_a_replacement_uses_its_kept_context() {
-    use std::os::unix::fs::OpenOptionsExt;
     let work = Work::new();
     let server = Server::start(|_| (204, None));
     write_bearer_call(&work, KIND_31, "3.1.0", &server.origin);
@@ -4184,47 +4179,27 @@ fn a_call_racing_a_replacement_uses_its_kept_context() {
         "name": "page", "in": "query", "required": true, "schema": {"type": "string"}
     }]);
     work.file("new.json", spec.to_string());
-    let pipe = work.0.path().join("input");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let child = work
+    let mut child = work
         .ob(&[
             "invoke",
             "call.obi.json",
             "read",
             "--input",
-            "@input",
+            "-",
             "--frames",
             "--no-input",
             "--timeout",
             "15s",
         ])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let start = std::time::Instant::now();
-    let mut writer = loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&pipe)
-        {
-            Ok(file) => break file,
-            Err(e)
-                if e.raw_os_error() == Some(libc::ENXIO)
-                    && start.elapsed() < Duration::from_secs(10) =>
-            {
-                thread::sleep(Duration::from_millis(5))
-            }
-            Err(e) => panic!("waiting for the call to open its input: {e}"),
-        }
-    };
+    // More than a pipe holds: once it is written, the call reads its input, which it
+    // does after it has read its document.
+    let mut writer = child.stdin.take().unwrap();
+    writer.write_all(&vec![b' '; 1 << 20]).unwrap();
     work.run(
         &[
             "source",

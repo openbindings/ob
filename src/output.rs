@@ -291,6 +291,9 @@ impl Warning {
     pub(crate) fn message(&self) -> &str {
         &self.message
     }
+    pub(crate) fn own_hints(&self) -> &[String] {
+        &self.hints
+    }
     /// The same warning of a part of the run, which `part` names.
     pub(crate) fn of(mut self, part: &str) -> Self {
         self.message = format!("{part}: {}", self.message);
