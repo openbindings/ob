@@ -885,6 +885,48 @@ mod tests {
         file.read_to_string(&mut read).unwrap();
         assert_eq!(read, "secret");
     }
+    /// The same on Windows, where it has a name: nobody else can open it by
+    /// that, and it goes when it is closed.
+    #[cfg(windows)]
+    #[test]
+    fn a_scratch_file_is_private_and_goes_when_closed() {
+        use std::{
+            io::{Read, Seek, SeekFrom, Write},
+            os::windows::{ffi::OsStringExt, io::AsRawHandle},
+        };
+        use windows_sys::Win32::{
+            Foundation::ERROR_SHARING_VIOLATION,
+            Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_DOS},
+        };
+        let mut file = scratch().unwrap();
+        file.write_all(b"secret").unwrap();
+        let mut name = [0; 1024];
+        // SAFETY: the handle is open, and no more is written than there is room.
+        let length = unsafe {
+            let room = name.len() as u32;
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                name.as_mut_ptr(),
+                room,
+                VOLUME_NAME_DOS,
+            )
+        };
+        assert!(length > 0, "{}", io::Error::last_os_error());
+        let name = std::ffi::OsString::from_wide(&name[..length as usize]);
+        let name = PathBuf::from(name);
+        assert!(name.exists(), "{}", name.display());
+        assert!(windows::exposed(Part::Open(&file), false).is_none());
+        let refused = fs::File::open(&name).unwrap_err();
+        let held = Some(ERROR_SHARING_VIOLATION.cast_signed());
+        assert_eq!(refused.raw_os_error(), held, "{refused}");
+        assert!(fs::remove_file(&name).is_err());
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut read = String::new();
+        file.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "secret");
+        drop(file);
+        assert!(!name.exists(), "{}", name.display());
+    }
     /// `file` holds `text`, and a write left nothing beside it.
     fn alone(file: &Path, text: &str) {
         assert_eq!(fs::read_to_string(file).unwrap(), text);

@@ -24,6 +24,8 @@ RESULT = "OB_SERVICE_CONSOLE_RESULT"
 # This one has a size, so a row that is full goes on in the next.
 WRAPS = "OB_SERVICE_TTY_COLUMNS" in os.environ
 COLUMNS = int(os.environ.get("OB_SERVICE_TTY_COLUMNS", "1000"))
+# The screen shows the CLI's standard output too.
+SHOWS_OUTPUT = "OB_SERVICE_TTY_STDOUT" in os.environ
 # Nothing scrolls away: the screen has more rows than any test fills.
 ROWS = 400
 # What the screen holds where nothing was written, so that a space at the end of
@@ -256,9 +258,10 @@ def inside():
     call("SetConsoleCtrlHandler", None, wintypes.BOOL(False))
     console = Console()
     before = console.mode()
-    child = subprocess.Popen(args, stdin=console.keys, stderr=console.screen, stdout=subprocess.PIPE)
+    stdout = console.screen if SHOWS_OUTPUT else subprocess.PIPE
+    child = subprocess.Popen(args, stdin=console.keys, stderr=console.screen, stdout=stdout)
     out = []
-    reader = threading.Thread(target=lambda: out.append(child.stdout.read()))
+    reader = threading.Thread(target=lambda: out.append(child.stdout.read() if child.stdout else b""))
     reader.start()
     try:
         play(console, child)

@@ -849,7 +849,8 @@ fn one_registration_ob_cannot_read_stops_no_other() {
 }
 
 /// Other users could have written a registration they can write, so ob uses
-/// none, and says how to close it. For Windows, tests/install.rs has the like.
+/// none, and says how to close it. On Windows, `windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused`
+/// in tests/install.rs does this.
 #[cfg(unix)]
 #[test]
 fn a_registration_open_to_others_is_not_used() {
