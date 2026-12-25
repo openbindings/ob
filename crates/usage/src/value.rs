@@ -2,17 +2,42 @@
 use openbindings::{JsonKind, JsonRef, JsonValue};
 use std::collections::HashSet;
 
-/// What a value is, in the words of a message.
+/// What a value is, in the words of a message, which never shows the value itself.
 pub fn kind(value: JsonRef<'_>) -> &'static str {
     match value.kind() {
         JsonKind::Null => "null",
-        JsonKind::Boolean if value.as_bool() == Some(true) => "true",
-        JsonKind::Boolean => "false",
+        JsonKind::Boolean => "true or false",
         JsonKind::Number => "a number",
         JsonKind::String => "text",
         JsonKind::Array => "a list",
         JsonKind::Object => "an object",
     }
+}
+
+/// How many characters of an expression a message shows.
+const SHOWN: usize = 120;
+
+/// Why `member`, an expression over `value`, gave nothing. It shows the
+/// expression, which the document holds, and of the value only what it is.
+pub fn failed(
+    member: &str,
+    expression: &str,
+    value: Option<&JsonValue>,
+    why: &openbindings_jsonata::Error,
+) -> String {
+    let given = match value.map(JsonValue::view) {
+        None => "no value",
+        Some(value) => match value.as_str() {
+            Some(text) if text.is_empty() => "an empty text",
+            Some(text) if text.ends_with(['\n', '\r']) => "text that ends with a line end",
+            _ => kind(value),
+        },
+    };
+    let mut shown: String = expression.chars().take(SHOWN).collect();
+    if shown.len() < expression.len() {
+        shown.push_str("...");
+    }
+    format!("{member} failed: {why}: {shown}, given {given}")
 }
 
 /// A member's name for a message, whatever it holds.
@@ -101,6 +126,33 @@ pub fn last_names(value: JsonValue) -> JsonValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_expression_is_shown_and_its_value_is_not() {
+        let failed = |expression: &str, value: &str| {
+            let value = JsonValue::parse(value).unwrap();
+            let why = openbindings_jsonata::Error::Failed;
+            super::failed("output", expression, Some(&value), &why)
+        };
+        for (value, given) in [
+            (r#""s3cret\n""#, "text that ends with a line end"),
+            (r#""s3cret""#, "text"),
+            (r#""""#, "an empty text"),
+            (r#"{"key":"s3cret"}"#, "an object"),
+            (r#"["s3cret"]"#, "a list"),
+            ("77", "a number"),
+            ("true", "true or false"),
+            ("false", "true or false"),
+        ] {
+            let said = failed("$number($)", value);
+            let expected =
+                format!("output failed: the expression failed: $number($), given {given}");
+            assert_eq!(said, expected);
+        }
+        let long = "é".repeat(SHOWN + 1);
+        let cut = format!("{}..., given a number", "é".repeat(SHOWN));
+        assert!(failed(&long, "77").ends_with(&cut));
+    }
 
     #[test]
     fn the_last_of_equal_names_counts_at_any_depth() {

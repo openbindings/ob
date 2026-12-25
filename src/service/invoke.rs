@@ -909,10 +909,10 @@ fn context_locked(deadline: &Deadline) -> Error {
     deadline.describe_timeout(&mut error, "context-lock");
     error
 }
-/// What ob's own sentence about a call that had opened and did not complete
-/// ends with, before any words it relays (choice 79): only ERR_REFUSED
-/// asserts that a call had no effect.
-const TAKEN_EFFECT: &str = "; the call may have taken effect";
+/// What ob's own sentence about a call that had opened and did not complete, or
+/// was answered with a failure, ends with, before any words it relays (choice
+/// 79): only ERR_REFUSED asserts that a call had no effect.
+pub(super) const TAKEN_EFFECT: &str = "; the call may have taken effect";
 /// Its end when attempts were made but none may have taken effect. It says
 /// only what ob knows, not whether any attempt was sent or recorded.
 const NO_CHANGE: &str = "; each attempt asked for no change or was rejected";
@@ -5081,10 +5081,10 @@ fn terminal(
         None => (text::visible(call.binding.key()), explanation),
     };
     let answered = explanation
-        .and_then(|e| e.outcome.as_deref())
+        .and_then(|e| e.outcome.as_ref())
         .filter(|_| carrier.is_none() && !preflight);
     let (status, sentence) = match e.code() {
-        _ if let Some(answered) = &answered => (1, text::visible(answered).into_owned()),
+        _ if let Some(answered) = answered => (1, text::visible(&answered.how).into_owned()),
         _ if explanation.is_some_and(|e| e.unreached) => {
             // This attempt sent nothing, so any request counted is an earlier attempt's.
             call.deadline.dispatches.never_left();
@@ -5107,10 +5107,14 @@ fn terminal(
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
     let may_have_taken_effect =
         status == 1 && opened && call.deadline.dispatches.may_have_taken_effect();
-    let sentence = if may_have_taken_effect && answered.is_none() {
+    let sentence = if may_have_taken_effect {
         sentence + TAKEN_EFFECT
     } else {
         sentence
+    };
+    let sentence = match answered {
+        Some(answered) => sentence + &text::visible(&answered.why),
+        None => sentence,
     };
     let relayed = (e
         .data()

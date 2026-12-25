@@ -3,7 +3,7 @@
 use crate::{
     Binding, Framing,
     data::Answers,
-    value::{is_unicode, last_names},
+    value::{failed, is_unicode, last_names},
 };
 use ob_tool::{NotWhole, Outcome, Status};
 use openbindings::{JsonLimits, JsonValue};
@@ -131,6 +131,6 @@ pub fn evaluate(
     let variables: Vec<_> = status.iter().map(|status| ("status", status)).collect();
     openbindings_jsonata::evaluate(text, value, &variables).map_err(|error| Failure {
         code: OUTPUT,
-        message: format!("{member} failed: {error}"),
+        message: failed(member, text, value, &error),
     })
 }
