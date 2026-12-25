@@ -108,7 +108,7 @@ fn a_replacement_locates_unusable_binding_data_and_gives_the_kind_remedy() {
         assert!(detail.contains(finding), "{detail}");
         assert!(
             detail.ends_with(&format!(
-                "Correct binding data at /{member}. (at /bindings/read.api/data/{member})"
+                "Correct binding data at \"/{member}\". (at /bindings/read.api/data/{member})"
             )),
             "{detail}"
         );

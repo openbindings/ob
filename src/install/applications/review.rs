@@ -837,6 +837,7 @@ mod tests {
             let sent = Sent {
                 how: if *in_address { "address" } else { "header" }.to_owned(),
                 form: "an API key",
+                known: true,
                 in_address: *in_address,
                 to: Some(set(to)),
                 signs_in_at: BTreeSet::new(),

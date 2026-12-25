@@ -26,6 +26,9 @@ pub struct Sent {
     pub how: String,
     /// What it is, such as an API key. One of another form is another credential.
     pub form: &'static str,
+    /// Whether the kind knows this use. Nothing that is stored goes on to a use
+    /// that it does not know.
+    pub known: bool,
     /// Whether that is in the address, which services often keep.
     pub in_address: bool,
     /// The origins it is sent to. None where the kind cannot tell.

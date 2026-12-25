@@ -930,7 +930,7 @@ fn selected_success_media() {
         "openbindings.openapi.response-media-undeclared"
     );
     undeclared.says(&[
-        "The description does not declare this media type for this status (OA31-105). Correct the description at /paths/~1stream/get/responses.",
+        r#"The description does not declare this media type for this status (OA31-105). Correct the description at \"/paths/~1stream/get/responses\"."#,
         "correct a copy to declare text/csv for status 200",
         &format!("ob source add {DOC} kiln --from '<file>' --location {location} --replace"),
         &format!("ob source pull {DOC} kiln --apply=bindings/stream.kiln"),

@@ -80,7 +80,7 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
             );
             let step = "Use a binding for the redirect's destination";
             assert_eq!(result.err.matches(step).count(), 1, "{}", result.err);
-            assert!(!result.err.contains("Correct binding data at /failure"));
+            assert!(!result.err.contains("Correct binding data"));
             if flags.is_empty() {
                 result.says(&[
                     &detail,
@@ -2282,12 +2282,22 @@ fn replacement_keeps_a_credential_only_for_the_use_it_had() {
     // one of which nothing can be told.
     let mut address = spec.clone();
     address["components"]["securitySchemes"]["staff"]["in"] = json!("query");
-    let mut unreadable = spec.clone();
-    unreadable["components"]["securitySchemes"]["staff"] = json!({"$ref":"other.json#/staff"});
+    let refers = |to: &str| {
+        let mut spec = spec.clone();
+        spec["components"]["securitySchemes"]["staff"] = json!({"$ref":to});
+        spec
+    };
+    // With no base, the reference leads nowhere. ob could be given the other file.
+    let incomplete = refers("other.json#/staff");
+    let unreadable = refers("https://files.example/other.json#/staff");
     for (next, why) in [
         (
             address,
             "it would be sent in an address, which services often keep",
+        ),
+        (
+            incomplete,
+            "the source asks for an incompletely described login there now",
         ),
         (unreadable, "ob cannot tell where it would be sent"),
     ] {

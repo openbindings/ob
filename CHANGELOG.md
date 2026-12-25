@@ -1291,6 +1291,8 @@ and is not kept.
   that cannot be resolved, disables only the sign-ins that name it. An operation
   with another sign-in can be bound and called. In OpenAPI 3.2 a reference that
   lacks a base address or has more than one target still stops the whole call.
+  When a source entry changes, no stored credential goes on to a login that is
+  malformed or that `ob` does not know.
 
 ### Removed
 

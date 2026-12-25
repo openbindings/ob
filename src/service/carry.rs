@@ -312,13 +312,19 @@ impl Passage {
                 false => Why::Unasked,
             });
         };
+        // Its use is not known, so that nothing tells whether it is the same, also
+        // where the one before had none that is known.
+        if !is.known {
+            return Some(Why::OtherForm(is.form));
+        }
         if is.in_address && !was.as_ref().is_some_and(|was| was.in_address) {
             return Some(Why::InAddress);
         }
         let Some(was) = was else {
             return Some(Why::Unknown);
         };
-        // First, since another form can also have no place to sign in, or others.
+        // Before the places to sign in, since another form can also have none, or
+        // others.
         if was.form != is.form {
             return Some(Why::OtherForm(is.form));
         }
@@ -538,6 +544,7 @@ mod tests {
             ];
             let mut broken = broken.to_vec();
             broken.push(json!({"type": "http"}));
+            broken.push(json!({"$ref": "#/components/securitySchemes/gone"}));
             all.push((version, sound, broken));
         }
         all
@@ -617,6 +624,71 @@ mod tests {
                         let why = not(&broken, sound);
                         assert_eq!(why, Some(Why::OtherForm(form)), "{said}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Nothing goes on to a login whose use ob does not know, also not from the
+    /// same one. The entry has to change for that: one that is the same keeps
+    /// what is stored for it.
+    #[test]
+    fn no_credential_goes_on_to_a_use_that_is_not_known() {
+        for (version, sound, mut unknown) in editions() {
+            let of = |login: &Value| source(version, &[("login", login.clone())]);
+            unknown.push(json!({"type": "later"}));
+            for is in &unknown {
+                let now = of(is);
+                let sent = &sent(&now)["login"];
+                assert!(!sent.known, "{version} {is}");
+                for was in sound.iter().chain(&unknown) {
+                    let mut was = of(was);
+                    was["document"]["info"]["version"] = json!("0");
+                    let why = not(&was, &now);
+                    assert_eq!(why, Some(Why::OtherForm(sent.form)), "{version} {was} {is}");
+                }
+                let now = JsonValue::from_serializable(&now).unwrap();
+                let reach = reach(&now);
+                let [was, is] = [(); 2].map(|()| Side {
+                    kind: kind(&now),
+                    data: Some(now.view()),
+                    reach: &reach,
+                });
+                let passage = Passage::new(was, Some(is), BTreeMap::new());
+                assert_eq!(passage.fate, Fate::Same);
+                assert_eq!(passage.not("login", Some("https://a.test"), None), None);
+            }
+        }
+    }
+
+    /// A sound login beside an incomplete one goes on, and only to the use that
+    /// it had.
+    #[test]
+    fn a_sound_login_goes_on_beside_an_incomplete_one() {
+        for (version, sound, incomplete) in editions() {
+            for (login, broken) in sound
+                .iter()
+                .flat_map(|it| incomplete.iter().map(move |no| (it, no)))
+            {
+                let said = format!("{version} {login} {broken}");
+                let was = source(version, &[("login", login.clone())]);
+                let beside =
+                    |login: Value| source(version, &[("broken", broken.clone()), ("login", login)]);
+                assert_eq!(not(&was, &beside(login.clone())), None, "{said}");
+                let mut elsewhere = beside(login.clone());
+                let moved = match version {
+                    "2.0" => ("host", json!("b.test")),
+                    _ => ("servers", json!([{"url": "https://b.test"}])),
+                };
+                elsewhere["document"][moved.0] = moved.1;
+                assert_eq!(not(&was, &elsewhere), Some(Why::Uncalled), "{said}");
+                let query = json!({"type": "apiKey", "in": "query", "name": "key"});
+                assert_eq!(not(&was, &beside(query)), Some(Why::InAddress), "{said}");
+                let login = login.to_string();
+                if login.contains("login.test") {
+                    let other = login.replace("login.test", "other.test");
+                    let other = beside(serde_json::from_str(&other).unwrap());
+                    assert_eq!(not(&was, &other), Some(Why::OtherSignIn), "{said}");
                 }
             }
         }

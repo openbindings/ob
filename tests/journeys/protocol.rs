@@ -252,7 +252,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
             "using binding read.kiln",
             "foreign, whose kind is example.unknown",
             "unusable: The binding data is not valid: input is not a JSONata expression",
-            "Correct binding data at /input.",
+            r#"Correct binding data at "/input"."#,
         ]);
         assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
     }
