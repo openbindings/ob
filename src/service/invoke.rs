@@ -317,7 +317,7 @@ pub(super) fn run(
             } }
         })
         .map_err(|mut error| {
-            if crate::programs::outlived() {
+            if Run::here().gave_up() {
                 error.details.push(OUTLIVED.into());
             }
             opts.report_changes(&mut error.report.diagnostic);
@@ -1168,7 +1168,7 @@ impl Deadline {
     /// How far ob stopped a program that it had started. Where it gave up, the
     /// end of the call says so.
     fn describe_stop(&self, error: &mut Error) {
-        if self.runs.get() && self.dispatches.any() && !crate::programs::outlived() {
+        if self.runs.get() && self.dispatches.any() && !Run::here().gave_up() {
             let stopped = match *self.delivery.borrow() {
                 Some(Ok(true)) => "The command ran inside this ob and changes nothing",
                 Some(Ok(false)) => {
