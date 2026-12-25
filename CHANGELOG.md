@@ -453,7 +453,7 @@ and is not kept.
 
 - The built-in OpenAPI kinds use the adapter from openapi#59. An empty response with a content coding follows the ordinary empty-body rules, including when the binding maps a failure status. An unmapped failure reports an empty diagnostic excerpt of length zero.
 
-- Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential still masks a matching word anywhere in the explanation.
+- Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential is masked wherever a value repeats it, however short it is, and not inside `ob`'s own fixed words.
 
 - Source pull groups omitted targets by status, code and rule. When the sentences differ, each distinct explanation gets a place under the heading before repeated targets fill the text display limit. In those groups, text counts unlabelled items that share a sentence.
 

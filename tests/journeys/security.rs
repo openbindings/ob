@@ -1310,6 +1310,62 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     j.finish();
 }
 
+/// Credentials that are parts of ob's own words are hidden in every value that
+/// repeats them, and nowhere else.
+#[test]
+#[ignore = "requires loopback sockets for refused calls"]
+fn a_credential_of_one_letter_leaves_the_words_whole() {
+    let j = Journey::new("read a report when the user name is one letter", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] =
+        json!([{"name":"limit","in":"query","required":true,"schema":{"type":"integer"}}]);
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/read":{"get":read},"/put":{"get":empty("put")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"put":{"type":"http","scheme":"basic"}}});
+    spec["security"] = json!([{"put":[]}]);
+    add(&j, &spec);
+    let account = json!({"username":"u","password":"e"});
+    let context = json!({"credentials":{(&host.url):{"put":account}}});
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&context.to_string()), 0);
+    let sent = || Wire::new("GET", "/put", "*/*").field("authorization", "Basic dTpl");
+    let answered = |status| {
+        host.expect(
+            sent(),
+            Reply::new(status, "a queue").field("Content-Type", "text/plain"),
+        );
+        call(&j, "put", &[], if status == 401 { 3 } else { 1 })
+    };
+    let failed = answered(500);
+    failed.says(&[
+        "GET /p<masked>t: ",
+        " answered with status 500, so the call did not succeed",
+        "content: a q<masked>",
+    ]);
+    assert!(!failed.err.contains("queue"), "{}", failed.err);
+    let rejected = answered(401);
+    rejected.says(&[
+        " rejected the credentials for p<masked>t, answering 401",
+        "content: a q<masked>",
+    ]);
+    // A refusal before any request, with the adapter's words and a command.
+    let refused = call(&j, "read", &[], 3);
+    refused.says(&[
+        "parameter-required-absent: ",
+        "ob show ",
+        " shows the binding",
+    ]);
+    for report in [&failed, &rejected, &refused] {
+        for word in ["stat<", "answ<", "req<", "th<", "<masked>s "] {
+            assert!(!report.err.contains(word), "{word}: {}", report.err);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires loopback sockets for credential redirects"]
 fn combined_credentials() {

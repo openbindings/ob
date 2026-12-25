@@ -4465,7 +4465,7 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}. Correct that member if the service has moved"
         ))
     }
-    fn stored_credential_repair(&self, pointer: &str) -> Option<String> {
+    fn stored_credential_repair(&self, pointer: &str, shown: &str) -> Option<String> {
         let stored = self
             .call
             .stored
@@ -4484,7 +4484,7 @@ impl kinds::CallHints for Advice<'_> {
         let repair = self.call.set_stores(None, true);
         Some(format!(
             "correct {} in the replacement. {repair}. Or ob context remove {doc} {source} removes the stored object",
-            text::visible(pointer),
+            text::visible(shown),
         ))
     }
     fn show(&self, part: &str) -> Option<String> {
