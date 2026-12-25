@@ -1,0 +1,108 @@
+# For this branch only, which is never merged: the tests of questions at a console,
+# once, on the older console of Windows Server 2022. It keeps nothing but its log.
+name: Older console
+
+on:
+  push:
+    branches: [claude/ob-windows-reads-2022]
+
+permissions:
+  contents: read
+
+jobs:
+  console:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Read the pinned Rust toolchain
+        id: rust-version
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          with open('rust-toolchain.toml', 'rb') as source:
+              version = tomllib.load(source)['toolchain']['channel']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('version=' + version + '\n')
+          PY
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+      - name: Say which console runs
+        run: |
+          (Get-Item "$env:SystemRoot\System32\conhost.exe").VersionInfo.ProductVersion
+          python tests/support/console_version.py
+      - name: Run the tests at a console
+        run: >-
+          cargo test --locked --no-fail-fast
+          --bin ob --test applications --test journeys --test usage_kind --
+          --include-ignored --test-threads=4 --nocapture
+          browser_sign_in_and_renewal
+          j18_j21_terminal_challenge_never_echoes_the_answer
+          a_branch_can_make_a_shared_field_private
+          terminal_oauth_branch_offers_browser_and_accepts_private_manual_token
+          a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it
+          a_late_challenge_replays_input_without_consuming_the_terminal_answer
+          challenge_answers_for_delegates_are_used_on_one_attempt_only
+          no_input_asks_nothing_at_a_terminal
+          an_execution_prompt_requires_an_affirmative_answer
+          j18_invocation_succeeds_after_the_referenced_schema_was_embedded
+          pasted_stored_and_one_call_context_both_disable_terminal_echo
+          only_a_write_only_value_is_typed_without_echo
+          a_prompt_names_a_member_by_its_schema_title
+          an_answer_that_fails_the_challenges_schema_is_asked_again
+          context_stored_at_a_prompt_is_merged_and_says_what_it_kept
+          a_pipe_given_as_a_file_has_its_first_value_parsed_before_the_call_opens
+          a_terminal_says_the_server_rejected_the_credentials_before_asking_again
+          a_retry_that_could_not_be_sent_does_not_end_as_if_nothing_was_sent
+          a_service_that_rejects_every_answer_is_asked_three_times
+          an_empty_answer_is_asked_again_once_and_never_sent
+          the_deadline_stops_while_a_person_answers
+          a_nested_challenge_is_asked_for_value_by_value
+          constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu
+          what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked
+          an_answer_is_added_to_what_is_stored_as_its_schema_describes_it
+          a_terminal_asks_only_for_what_ob_does_not_hold
+          token_prompts_name_the_provider_and_why_sign_in_is_unavailable
+          a_choice_for_one_operation_does_not_serve_another
+          a_server_chosen_for_one_operation_stays_with_it
+          the_stored_scope_is_what_the_person_picked
+          two_choices_in_one_call_keep_their_own_scopes
+          a_moved_document_is_offered_the_context_it_left
+          a_copy_is_not_offered_the_context_of_its_original
+          a_quiet_check_still_asks_what_it_must
+          context_pasted_for_a_source_add_is_not_echoed
+          terminal_add_chooses_kind_and_fills_schema
+          a_prompt_with_one_choice_takes_enter
+          add_keeps_a_concurrent_edit_made_during_confirmation
+          terminal_context_keeps_exact_scope_and_private_permissions
+          an_edit_refuses_a_read_only_document_as_every_edit_does
+          a_dry_run_says_what_stored_context_the_edit_would_remove
+          an_answer_an_add_cannot_use_is_asked_for_again
+          context_an_add_asks_for_is_asked_as_invoke_asks
+          a_second_rejection_masks_the_first_attempts_credential
+          an_unsendable_terminal_answer_reports_it_was_not_stored
+          terminal_credential
+          a_source_choice_stays_after_answering_the_teams_challenge
+          a_stored_choice_needs_a_credential_for_the_request_origin
+          replacement_consent_eof_preserves_the_json_refusal
+          pulled_sign_in_and_basic_prompts
+          failed_discovery_offers_the_token_prompt
+          a_server_that_is_asked_for_leaves_the_login_as_it_was
+          a_choice_not_offered_is_no_choice_after_a_server_is_chosen
+          an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection
+          a_choice_picked_after_a_rejection_governs_the_rest_of_the_call
+          empty_input_is_refused_before_context_is_read_from_the_terminal
+          sign_in_names_the_metadata_url_before_the_token_fallback
+          oauth_renewal::
+          a_secret_never_goes_to_the_read_that_was_open_before
+          a_half_typed_secret_is_not_shown_when_the_question_is_stopped
+          a_document_can_come_from_a_pipe_that_opens_once
+          a_pipe_is_known_by_each_of_its_names
+          unavailable_terminal_echo_offers_private_file_input
+          a_yes_at_a_terminal_saves_what_was_shown
+          no_row_of_the_question_starts_with_somebody_elses_text
