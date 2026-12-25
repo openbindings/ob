@@ -97,6 +97,18 @@ clap_usage = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032
 [workspace]
 members = ["crates/compat", "crates/expose", "crates/graph", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
-# Exercise the full JSONata work limit within the journey timeout in debug builds.
-[profile.dev.package.wasmi]
-opt-level = 2
+# Tests start ob thousands of times, and a debug build spends most of such a start in these.
+[profile.dev.package]
+# The interpreter, which also has to do the full work of the JSONata limit within a test's time.
+wasmi.opt-level = 2
+wasmi_collections.opt-level = 2
+wasmi_core.opt-level = 2
+wasmi_ir.opt-level = 2
+wasmparser.opt-level = 2
+# Checking an OBI.
+jsonschema.opt-level = 2
+jsonschema-value.opt-level = 2
+openbindings.opt-level = 2
+openbindings-internal-json.opt-level = 2
+openbindings-internal-schema.opt-level = 2
+referencing.opt-level = 2
