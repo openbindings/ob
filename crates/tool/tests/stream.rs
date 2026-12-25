@@ -25,6 +25,7 @@ fn delivery(answer: Result<(), String>) -> Process<impl AsyncFn(&Start<'_>) -> R
     let path = PathBuf::from(env!("CARGO_BIN_EXE_ob-tool-witness"));
     Process {
         path: path.parent().unwrap().into(),
+        outlived: || {},
         allow: async move |_: &Start<'_>| answer.clone(),
     }
 }
@@ -34,7 +35,11 @@ impl promises::Bench for Streams {
     fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver {
         let path = PathBuf::from(env!("CARGO_BIN_EXE_ob-tool-witness"));
         let path = path.parent().unwrap().into();
-        streamed::Collected(Process { path, allow })
+        streamed::Collected(Process {
+            path,
+            allow,
+            outlived: || {},
+        })
     }
     fn tool(&self) -> Tool {
         Tool {

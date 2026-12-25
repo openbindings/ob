@@ -17,8 +17,9 @@
 //! program's group, or one that runs as another user. Leaving the group is usual.
 //! The jobs of a script with `set -m` do it, and so does what `timeout` runs. Nor,
 //! on macOS, does it surely reach a group that starts processes faster than they
-//! are killed: it gives up after a second. If ob itself is killed outright, the
-//! program goes on.
+//! are killed: it gives up after five seconds, or after some kills that found nobody
+//! where a sandbox hides the list of processes. [`Limits::outlived`] tells of a
+//! stop that gave up. If ob itself is killed outright, the program goes on.
 //!
 //! What it does not reach on Windows: a process that another one starts for the
 //! program, which is then not its child. A service, a scheduled task, a program
@@ -81,6 +82,9 @@ pub struct Limits {
     /// it started can hold them. A busy Mac has also been seen to end a pipe
     /// 100 ms after the last program that held it, so less is too short.
     pub linger: Duration,
+    /// Called when a stop gave up, so that some of what it should have ended may
+    /// still run. The call itself may be gone by then.
+    pub outlived: fn(),
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -89,6 +93,7 @@ impl Default for Limits {
             stderr: 64 << 10,
             stop: Duration::from_secs(1),
             linger: Duration::from_secs(1),
+            outlived: || {},
         }
     }
 }
@@ -150,8 +155,9 @@ pub enum Cause {
 }
 
 /// Run `program` to its end. Dropping the call stops it, which blocks the
-/// thread until it is gone: for [`Limits::stop`] and up to a second more. The
-/// start blocks the thread too, until the system has loaded the file.
+/// thread until it is gone: for [`Limits::stop`] and up to a second more, or on
+/// macOS five while its processes go on starting others. The start blocks the
+/// thread too, until the system has loaded the file.
 ///
 /// Needs a tokio runtime with its I/O and time drivers.
 pub async fn run(program: &Program<'_>, limits: &Limits) -> Result<Ended, Failure> {
