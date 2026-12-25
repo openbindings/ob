@@ -110,11 +110,11 @@ The `Distribution check` workflow runs on pull requests to `release/0.2`
 that change `src/`, `crates/`, the Cargo manifest or lock file, the toolchain pin,
 `LICENSE`, `THIRD-PARTY-NOTICES.txt`, the tool, its tests, the workflow or `ci.yml`, whose action pins
 the tests compare. It reads the repository with read-only permissions, uses
-no secrets, uploads nothing and pins its actions to the commits `ci.yml`
-uses. Each target builds in-tree with `cargo build --locked --release
---target <target>` on its own runner and runs the rehearsal with
-`--built-here` and `--require-native`. The report stays on the runner, and
-the job log carries it in full.
+no secrets and pins its actions to fixed commits. Each target builds in-tree
+with `cargo build --locked --release --target <target>` on its own runner and runs the rehearsal with
+`--built-here` and `--require-native`. Each job keeps `report.json`, and the
+candidate's `provenance.json` and `SHA256SUMS`, as an artifact of the run. The
+programs and archives stay on the runner.
 
 Each job checks out the candidate into `candidate` and the public commit
 `788a0d87dadb7085ecf1c0d76d5b6fb61299093a` into `predecessor` beside it,

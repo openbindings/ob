@@ -21,6 +21,7 @@ import distribution as d
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github' / 'workflows' / 'distribution-check.yml'
 CI = ROOT / '.github' / 'workflows' / 'ci.yml'
+UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'
 # The GitHub-hosted runner each target qualifies on.
 RUNNERS = {
     'aarch64-apple-darwin': 'macos-15',
@@ -616,20 +617,28 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.text.count('permissions:'), 1)
         self.assertRegex(self.text, r'(?m)^permissions:\n  contents: read\n\n')
 
-    def test_no_secrets_tokens_or_artifacts(self):
-        lowered = self.text.lower()
+    def test_only_the_three_texts_of_the_candidate_are_kept(self):
+        steps = re.findall(r'(?m)^      - name: Keep the report\n((?:        .*\n)+)', self.text)
+        self.assertEqual(len(steps), 1)
+        self.assertIn(f'        uses: {UPLOAD}\n', steps[0])
+        self.assertEqual(re.findall(r'(?m)^            (.+)$', re.search(r'path: \|\n((?:            .*\n)+)', steps[0])[1]),
+                         ['${{ runner.temp }}/ob-distribution/' + name for name in
+                          ('report.json', 'stage/candidate/provenance.json', 'stage/candidate/SHA256SUMS')])
+
+    def test_no_secrets_tokens_or_other_artifacts(self):
+        lowered = self.text.replace(UPLOAD, '').lower()
         for word in ('secrets.', 'github_token', 'github.token', 'id-token', 'upload', 'artifact',
                      'pull_request_target', 'workflow_dispatch', 'release:', 'publish'):
             self.assertNotIn(word, lowered)
         self.assertIn('persist-credentials: false', self.text)
 
     def test_actions_are_pinned_as_ci_pins_them(self):
-        uses = re.findall(r'uses: (\S+ # \S+)', self.text)
+        uses = re.findall(r'uses: (\S+ # \S+)', self.text.replace(UPLOAD, ''))
         self.assertTrue(uses)
         self.assertLessEqual(set(uses), set(re.findall(r'uses: (\S+ # \S+)', CI.read_text(encoding='utf-8'))))
         for action in uses:
             self.assertRegex(action, r'@[0-9a-f]{40} #')
-        self.assertEqual(len(re.findall(r'uses: ', self.text)), len(uses))
+        self.assertEqual(len(re.findall(r'uses: ', self.text)), len(uses) + 1)
 
     def test_the_predecessor_is_a_fixed_commit_checked_out_beside_the_candidate(self):
         checkouts = re.findall(r'(?m)^      - uses: actions/checkout@\S+ # \S+\n        with:\n((?:          .*\n)+)',
