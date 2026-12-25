@@ -45,11 +45,6 @@ fn read(file: &[u8]) -> Result<Cli, Refusal> {
     edition(text, &document)?;
     includes(&document, "")?;
     let (spec, unknown) = unknown::read(text, &document)?;
-    if spec.multicall {
-        return excluded(
-            "this file picks a command from the program's own name: multicall is not supported",
-        );
-    }
     if spec.bin.is_empty() {
         let message = "this file does not name its program: bin is missing";
         return Err(Refusal::new(Class::NotValid, message));
@@ -71,6 +66,7 @@ fn read(file: &[u8]) -> Result<Cli, Refusal> {
     reader.describe(&mut vec![&spec.cmd], &mut Vec::new());
     Ok(Cli {
         bin: spec.bin.clone(),
+        multicall: spec.multicall,
         unknown_setting: unknown.setting,
         commands: reader.commands,
     })
@@ -213,9 +209,11 @@ impl<'a> Reader<'a> {
             select: output::effective_select_ref(self.spec, below),
             exit_codes: exit_codes.collect(),
             allow_missing_positional: command.allow_missing_positional,
-            arg_required_else_help: command.arg_required_else_help,
             args_conflicts_with_subcommands: command.args_conflicts_with_subcommands,
+            external_subcommand: command.external_subcommand,
+            restart_token: command.restart_token.clone(),
             subcommand_precedence_over_arg: command.subcommand_precedence_over_arg,
+            dont_delimit_trailing_values: chain.iter().any(|c| c.dont_delimit_trailing_values),
         };
         self.commands.push(described);
         for subcommand in command.subcommands.values() {
@@ -255,16 +253,6 @@ impl<'a> Reader<'a> {
         if command.clause.is_some() {
             return excluded(format!(
                 "{typed} repeats groups of arguments: clause is not supported"
-            ));
-        }
-        if command.restart_token.is_some() {
-            return excluded(format!(
-                "{typed} can start its arguments again: restart_token is not supported"
-            ));
-        }
-        if command.external_subcommand {
-            return excluded(format!(
-                "{typed} passes words on to other programs: external_subcommand is not supported"
             ));
         }
         if let (true, Some(name)) = (path.is_empty(), &self.spec.default_subcommand) {
@@ -328,24 +316,24 @@ impl<'a> Reader<'a> {
     /// Usage's text says that the nearer declaration is the one that counts.
     fn flags(&self, chain: &[&SpecCommand], path: &[String]) -> Vec<Flag> {
         let mut flags: Vec<Flag> = Vec::new();
+        let mut nearer = HashSet::new();
         for end in (0..=path.len()).rev() {
-            let nearer = flags.len();
-            for f in chain[end]
-                .flags
-                .iter()
-                .filter(|f| end == path.len() || f.global)
-            {
-                let name = flag_name(f);
-                if flags[..nearer].iter().all(|f| f.name != name) {
-                    let reason = self.noted(&path[..end], &Part::Flag(name));
-                    let mut flag = self.flag(f);
-                    flag.unknown = reason.and_then(|r| r.word.clone());
-                    if let Some(reason) = reason.filter(|r| r.word.is_none()) {
-                        flag.refusal = Some(changes(reason, &self.typed(path)));
-                    }
-                    flags.push(flag);
+            let here = || chain[end].flags.iter().map(|f| (flag_name(f), f));
+            for (name, f) in here().filter(|(name, _)| !nearer.contains(name)) {
+                if end < path.len() && !f.global {
+                    continue;
                 }
+                let mut flag = self.flag(f);
+                match self.noted(&path[..end], &Part::Flag(name)) {
+                    Some(reason) if reason.class == Class::Unusable => {
+                        flag.unclear = Some(reason.says.clone());
+                    }
+                    Some(reason) => flag.refusal = Some(changes(reason, &self.typed(path))),
+                    None => {}
+                }
+                flags.push(flag);
             }
+            nearer.extend(here().map(|(name, _)| name));
         }
         flags
     }
@@ -378,13 +366,15 @@ impl<'a> Reader<'a> {
                 left_out("can be given with or without a value: default_missing is")
             } else if f.arg.as_ref().is_some_and(several) {
                 left_out("takes several words at once: that is")
+            } else if f.long.is_empty() && f.short.is_empty() {
+                left_out("can only be switched off: a flag with nothing but negate is")
             } else {
                 None
             },
             long: f.long.clone(),
             short: f.short.clone(),
             negate: f.negate.clone(),
-            unknown: None,
+            unclear: None,
             global: f.global,
             required: f.required
                 && f.required_if.is_empty()

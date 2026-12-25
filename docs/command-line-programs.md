@@ -119,7 +119,8 @@ An operation from `notes.obi.json`, and its binding:
 ```
 
 `command` is the command as you would type it after the program's name, such as
-`add` or `remote add`. Leave it out for a program without commands.
+`add` or `remote add`. A command whose own name holds a space needs a list, such
+as `["remote add"]`. Leave `command` out for a program without commands.
 
 ### From the input to the program
 

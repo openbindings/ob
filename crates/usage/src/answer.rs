@@ -1,4 +1,5 @@
-//! From the outcome of a run to the end of a call (rules 8.4, 8.5 and 9).
+//! From the outcome of a run to the end of a call (US77-069 to
+//! US77-082).
 use crate::{
     Binding, Framing,
     data::Answers,
@@ -76,7 +77,7 @@ impl Binding<'_> {
         }
     }
 
-    /// Everything the tool wrote, as one value (8.5).
+    /// Everything the tool wrote, as one value (US77-070).
     fn read(&self, outcome: &Outcome, mut limits: JsonLimits) -> Result<JsonValue, Failure> {
         let unread = |why| unread(format_args!("the output of {}", self.command.said()), why);
         let bytes = match &outcome.output {
@@ -98,7 +99,7 @@ impl Binding<'_> {
     }
 }
 
-/// A byte order mark, which is not part of a text that it starts (8.5).
+/// A byte order mark, which is not part of a text that it starts (US77-070).
 pub const MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// The failure of `what`, which cannot become a value.
@@ -109,7 +110,7 @@ pub fn unread(what: impl fmt::Display, why: String) -> Failure {
     }
 }
 
-/// The value of one JSON text, or why it has none (8.5).
+/// The value of one JSON text, or why it has none (US77-070).
 pub fn json(text: &str, limits: JsonLimits) -> Result<JsonValue, String> {
     let value = JsonValue::parse_with_limits(text, limits);
     let value = value.map_err(|error| format!("is not JSON: {error}"))?;

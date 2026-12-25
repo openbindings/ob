@@ -1471,9 +1471,12 @@ fn validate_and_kind_know_the_kind() {
         "notes has no command ad",
     );
     check(
-        |d| d["sources"]["cli"]["data"]["document"] = json!("bin \"notes\"\nmulticall #true"),
+        |d| {
+            d["sources"]["cli"]["data"]["document"] =
+                json!("bin \"notes\"\ninclude file=\"more.kdl\"")
+        },
         0,
-        "multicall is not supported",
+        "include is not supported",
     );
     let end = desk.run(&["kind", "local.usage-7.7.r1"]);
     assert_eq!(end.code, Some(0));

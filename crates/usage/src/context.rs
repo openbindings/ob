@@ -1,4 +1,4 @@
-//! Binding context (2.4).
+//! Binding context (US77-084, US77-085).
 use crate::Refusal;
 use openbindings::JsonRef;
 use std::path::{Path, PathBuf};

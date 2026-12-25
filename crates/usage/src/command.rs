@@ -1,5 +1,5 @@
 //! The command that a binding names: its flags, its arguments and its outputs
-//! (rules 2.1, 4.3 and 8).
+//! (US77-015 to US77-026, US77-040 to US77-044).
 use crate::{Class, Refusal, data::Data, words::written};
 use ob_usage_reader::{Arg, Cli, Command as Declared, Flag, Output};
 use openbindings::JsonValue;
@@ -21,7 +21,7 @@ pub struct Command<'a> {
     said: String,
 }
 
-/// How a binding reads standard output, and the flags that ask for it (8.2).
+/// How a binding reads standard output, and the flags that ask for it (US77-023).
 #[derive(Debug)]
 pub struct Reading<'a> {
     pub framing: Framing,
@@ -29,8 +29,8 @@ pub struct Reading<'a> {
 }
 
 impl<'a> Command<'a> {
-    pub fn find(cli: &'a Cli, name: Option<&str>) -> Result<Self, Refusal> {
-        let command = cli.command(name)?;
+    pub fn find(cli: &'a Cli, names: &[String]) -> Result<Self, Refusal> {
+        let command = cli.command(names)?;
         let at = |length: usize| {
             let above = &command.path[..length];
             let mut all = cli.commands.iter();
@@ -58,7 +58,7 @@ impl<'a> Command<'a> {
         &self.said
     }
 
-    /// The flag that a name means, and the level it is written at (4.3).
+    /// The flag that a name means, and the level it is written at (US77-043).
     pub fn flag(&self, name: &str) -> Result<(&'a Flag, usize), String> {
         let named = |level: usize| {
             let flags = self.chain[level].flags.iter();
@@ -106,7 +106,7 @@ impl<'a> Command<'a> {
         })
     }
 
-    /// Settle how standard output is read (8.2, 8.3).
+    /// Settle how standard output is read (US77-021 to US77-026).
     pub fn reading(&self, data: &Data<'_>) -> Result<Reading<'a>, Refusal> {
         let (outputs, said) = (&self.me().outputs, &self.said);
         let unusable = |message| Err(Refusal::new(Class::Unusable, message));
@@ -205,7 +205,7 @@ impl<'a> Command<'a> {
         })
     }
 
-    /// What besides the command line can set a flag (4.5), unless it is a
+    /// What besides the command line can set a flag (US77-047), unless it is a
     /// default of just `harmless`. The file can say it of the flag or of the
     /// flag's value.
     pub fn other_source(&self, flag: &Flag, harmless: Option<&str>) -> Option<String> {
@@ -245,7 +245,7 @@ pub fn spellings(flag: &Flag) -> impl Iterator<Item = String> + '_ {
     long.chain(short).chain(flag.negate.clone())
 }
 
-/// The spelling that a call writes (5.2).
+/// The spelling that a call writes (US77-059).
 pub fn spelling(flag: &Flag) -> String {
     spellings(flag).next().expect("a flag has a spelling")
 }

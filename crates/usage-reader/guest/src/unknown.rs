@@ -104,30 +104,25 @@ pub struct Unknown {
 /// Why a part of the file cannot be read as it stands.
 #[derive(Clone)]
 pub struct Reason {
-    /// The word that Usage does not have, if that is why.
-    pub word: Option<String>,
-    says: String,
+    /// `Unusable` if the file has no known meaning there, and `NotSupported` at a limit of ours.
+    pub class: Class,
+    pub says: String,
 }
 
 impl Reason {
     fn unknown(word: &str) -> Self {
         Self {
-            word: Some(word.into()),
+            class: Class::Unusable,
             says: format!("Usage 7.7 has no {word}"),
         }
     }
 
-    fn unclear(says: String) -> Self {
-        Self { word: None, says }
-    }
-
     /// The refusal of `what`, which this could change.
     pub fn refuse(&self, what: &str) -> Refusal {
-        let class = match self.word {
-            Some(_) => Class::Unusable,
-            None => Class::NotSupported,
-        };
-        Refusal::new(class, format!("{}, and it could change {what}", self.says))
+        Refusal::new(
+            self.class,
+            format!("{}, and it could change {what}", self.says),
+        )
     }
 }
 
@@ -186,7 +181,13 @@ pub fn read(text: &str, document: &KdlDocument) -> Result<(Spec, Unknown), Refus
                 error => error.to_string(),
             };
             let message = format!("Usage's own reader does not accept this file: {reason}");
-            return Err(Refusal::new(Class::NotSupported, message));
+            // The page about sets of flags calls these errors too (US77-043).
+            let sets = ["unknown flagset", "flagset cycle", "a flagset may be"];
+            let class = match sets.iter().any(|error| reason.contains(error)) {
+                true => Class::Unusable,
+                false => Class::NotSupported,
+            };
+            return Err(Refusal::new(class, message));
         };
         take_out(&word, document, &mut Vec::new(), &mut rest, &mut found);
         words.push(word);
@@ -313,7 +314,57 @@ fn take_out<'a>(
     }
 }
 
-/// Find what Usage would drop or change without saying so.
+/// The form of a `flag` or an `arg`, if Usage's pages do not have it and none of Usage's own
+/// tools writes it (US77-041). With it goes the form to write, where one is clear.
+fn odd_form(own: &str, form: &str) -> Option<String> {
+    let plain = form.replace('…', "...");
+    let bracketed = |text: &str| {
+        let inside = match text.strip_prefix('<') {
+            Some(text) => text.strip_suffix('>'),
+            None => text
+                .strip_prefix('[')
+                .and_then(|text| text.strip_suffix(']')),
+        };
+        inside.is_some_and(|name| !name.contains(['<', '>', '[', ']']) && !name.ends_with("..."))
+    };
+    let once = |text: &str| bracketed(text.strip_suffix("...").unwrap_or(text));
+    let usual = if own == "flag" {
+        plain
+            .split_whitespace()
+            .all(|part| match part.chars().next() {
+                Some('-') => !part.contains(['=', ',', '<', '[']),
+                Some('<' | '[') => once(part),
+                _ => true,
+            })
+    } else {
+        // Its converter for Cobra writes `[file...]`.
+        let inside = plain.ends_with("...>") || plain.ends_with("...]");
+        let outside = plain.replace("...>", ">").replace("...]", "]");
+        // Its library writes several names after `--` when they need it before them.
+        let names = plain.strip_prefix("-- ").unwrap_or(&plain);
+        once(&plain)
+            || inside && bracketed(&outside)
+            || names.split_whitespace().count() > 1 && names.split_whitespace().all(bracketed)
+    };
+    if usual {
+        return None;
+    }
+    let write = if own == "flag" && plain.contains("=<") {
+        format!("{} with require_equals=#true", plain.replace("=<", " <"))
+    } else if own == "arg" && !plain.contains(['<', '[']) {
+        let (name, dots) = match plain.strip_suffix("...") {
+            Some(name) => (name, "..."),
+            None => (&*plain, ""),
+        };
+        format!("<{name}>{dots} or [{name}]{dots}")
+    } else {
+        return Some(format!("form {form}"));
+    };
+    Some(format!("form {form} (write {write})"))
+}
+
+/// Find what Usage would drop or change without saying so, and forms that only Usage's parser
+/// knows.
 fn unclear<'a>(
     document: &'a KdlDocument,
     around: &mut Vec<&'a KdlNode>,
@@ -337,18 +388,31 @@ fn unclear<'a>(
             } else {
                 own.into()
             };
-            let says = format!("the file gives {what} more than once in one place");
-            found.push((at, around.clone(), Reason::unclear(says)));
+            let reason = Reason {
+                class: Class::Unusable,
+                says: format!("the file gives {what} more than once in one place"),
+            };
+            found.push((at, around.clone(), reason));
         }
         around.push(node);
+        let declares = matches!(
+            (parent, own),
+            ("" | "cmd" | "flagset", "flag") | ("" | "cmd" | "flag", "arg")
+        );
+        if let Some(form) = odd_form(own, first(node)).filter(|_| declares) {
+            found.push((at, around.clone(), Reason::unknown(&form)));
+        }
         let most = node.entries().iter().filter(|e| match e.name() {
             Some(name) => matches!(own, "flag" | "arg") && name.value() == "var_max",
             None => own == "var_max",
         });
         for most in most.filter_map(|e| e.value().as_integer()) {
             if u32::try_from(most).is_err() {
-                let says = format!("this reader cannot hold var_max {most}");
-                found.push((at, around.clone(), Reason::unclear(says)));
+                let reason = Reason {
+                    class: Class::NotSupported,
+                    says: format!("this reader cannot hold var_max {most}"),
+                };
+                found.push((at, around.clone(), reason));
             }
         }
         if let Some(below) = node.children() {

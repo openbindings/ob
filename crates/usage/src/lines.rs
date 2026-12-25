@@ -1,5 +1,5 @@
 //! An output in JSON Lines: one output value for each line, while the tool
-//! still runs. These rules are proposed and not yet part of the kind's text.
+//! still runs (US77-072 to US77-082).
 use crate::{
     Binding, Failure, Framing,
     answer::{MARK, evaluate, json, unread},

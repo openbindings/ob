@@ -1,0 +1,20 @@
+// A tool that checks and tidies documents. Not a real program.
+name "Papers"
+bin "papers"
+cmd "check" {
+  arg "<file>..."
+  flag "-F --format <format>"
+  output "text" default=#true
+  output "json" framing="json"
+  select "--format"
+  exit_code 1 "a document has a mistake"
+  exit_code 2 "a failure"
+}
+cmd "tidy" {
+  arg "<file>"
+}
+cmd "index" { cmd "add" {
+  arg "<file>"
+  flag "--schema-file <type> <file>"
+  flag "--apply [file]" value_optional=#true
+} }

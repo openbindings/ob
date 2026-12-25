@@ -3,8 +3,8 @@
 //! an output value, or from its output to one value for each line.
 //!
 //! This crate finds no tool, starts nothing and asks nobody. That belongs to
-//! whoever delivers the run. Numbers in the comments, such as 4.5, are those of
-//! the kind's rules.
+//! whoever delivers the run. Numbers in the comments, such as US77-047, are
+//! those of the kind's text, `binding-specs/usage-7.7` in openbindings/spec.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 mod answer;
@@ -37,7 +37,7 @@ pub struct Refusal {
     pub message: String,
 }
 
-/// Where a refusal comes from (11.3).
+/// Where a refusal comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// Source or binding data that the rules do not allow.
@@ -115,7 +115,7 @@ impl<'a> Binding<'a> {
     /// Check a binding's data by every rule that needs no input value.
     pub fn new(cli: &'a Cli, data: Option<JsonRef<'a>>) -> Result<Self, Refusal> {
         let data = Data::read(data)?;
-        let command = Command::find(cli, data.command.as_deref())?;
+        let command = Command::find(cli, &data.command)?;
         let reading = command.reading(&data)?;
         data.check_reading(&reading)?;
         data.check_places(&command)?;
@@ -165,9 +165,20 @@ impl<'a> Binding<'a> {
     /// it runs. Enough to look for the tool before there is an input value.
     pub fn surroundings(&self, context: Option<JsonRef<'_>>) -> Result<Run, Refusal> {
         let context = context::read(context)?;
+        let cli = self.command.cli;
+        if let Some(file) = context.program.as_ref().filter(|_| cli.multicall) {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            if name != cli.bin && name.strip_suffix(".exe") != Some(&cli.bin) {
+                let message = format!(
+                    "{} takes a command from the name it is run under, and program in context is called {name}: give one called {}",
+                    cli.bin, cli.bin
+                );
+                return Err(Refusal::new(Class::NotSupported, message));
+            }
+        }
         Ok(Run {
             tool: Tool {
-                name: self.command.cli.bin.clone(),
+                name: cli.bin.clone(),
                 program: context.program,
             },
             words: Vec::new(),
@@ -178,7 +189,7 @@ impl<'a> Binding<'a> {
     }
 }
 
-/// The refusal of a second input value (3.1).
+/// The refusal of a second input value (US77-027).
 pub fn second_input() -> Refusal {
     Refusal::cannot("a call takes one input value, and a second one was given")
 }
