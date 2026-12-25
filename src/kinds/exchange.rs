@@ -1098,6 +1098,7 @@ impl Exchange {
             );
         if error.data().is_none() {
             explanation.words = self.said();
+            explanation.names_unsent = unsent.is_some();
             explanation.details.extend(self.content());
             if unmapped
                 && self
@@ -1431,7 +1432,10 @@ impl Exchange {
                     let how = format!("{earlier}. The retry {retry} {origin}{through}");
                     (how, failure)
                 }
-                None => (format!("nothing was sent to {origin}{through}"), failure),
+                None => (
+                    format!("the call was not sent to {origin}{through}"),
+                    failure,
+                ),
             },
             Some(status) => {
                 let how = format!(
@@ -1669,7 +1673,9 @@ mod tests {
         assert_eq!(alone.unsent(), Some(&unconnected));
         assert_eq!(
             alone.said().as_deref(),
-            Some("nothing was sent to https://api.test: connection or TLS establishment failed")
+            Some(
+                "the call was not sent to https://api.test: connection or TLS establishment failed"
+            )
         );
         let redirected = Exchange {
             hops: vec![
@@ -1700,7 +1706,7 @@ mod tests {
         assert_eq!(
             proxied.said().as_deref(),
             Some(
-                "nothing was sent to https://api.test through the proxy 127.0.0.1:3128: connection or TLS establishment failed"
+                "the call was not sent to https://api.test through the proxy 127.0.0.1:3128: connection or TLS establishment failed"
             )
         );
         let none = Exchange::default();
@@ -1712,7 +1718,7 @@ mod tests {
 
     /// A retry that sent nothing after an earlier attempt's request was
     /// answered says the status that request got, when it got one, and
-    /// scopes the failure to the retry, never that nothing was sent. A lone
+    /// scopes the failure to the retry, never that the call was not sent. A lone
     /// attempt, or another call, keeps its words.
     #[tokio::test]
     async fn an_unsent_retry_names_what_the_earlier_attempt_sent() {
@@ -1733,7 +1739,7 @@ mod tests {
             failure: Some(failure.into()),
             ..hop(origin, None, false)
         };
-        let alone = format!("nothing was sent to {origin}: connection refused");
+        let alone = format!("the call was not sent to {origin}: connection refused");
         Exchange::observe(false, async {
             let first = attempt(hop(origin, Some(401), true)).await;
             assert_eq!(first.earlier_sent, None);
@@ -1751,7 +1757,7 @@ mod tests {
                         "an earlier request was answered with status 401. The retry {retry} {origin}: {failure}"
                     )
                 );
-                assert!(!said.contains("nothing was sent"), "{said}");
+                assert!(!said.contains("the call was not sent"), "{said}");
                 let explained = retried.explanation(
                     Some(&openbindings_invocation::InvocationError::execution_failed()),
                     false,
@@ -1809,7 +1815,7 @@ mod tests {
         let cases = [
             (
                 unconnected,
-                "nothing was sent to https://api.test: connection or TLS establishment failed or took longer than 10 seconds, ob's limit on connecting",
+                "the call was not sent to https://api.test: connection or TLS establishment failed or took longer than 10 seconds, ob's limit on connecting",
             ),
             (
                 waited.clone(),

@@ -1606,7 +1606,7 @@ fn an_open_call_goes_where_a_person_chose() {
                 .desk
                 .held(&ORDERS, || drop(shop.desk.beside(remove, 0)));
             assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
-            let says = "what was stored for source api was removed while this call began, so nothing was sent";
+            let says = "what was stored for source api was removed while this call began, so the call was not sent";
             assert!(left.err.contains(says), "{left:?}");
         }
     }
@@ -1846,7 +1846,7 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
     let left = shop.desk.left(call);
     assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
     assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
-    let says = "the 3s deadline passed while waiting for the store that asks; nothing was sent (ERR_CONTEXT_LOCKED)";
+    let says = "the 3s deadline passed while waiting for the store that asks; the call was not sent (ERR_CONTEXT_LOCKED)";
     assert!(left.err.contains(says), "{left:?}");
     assert!(left.err.contains(HINT), "{left:?}");
 
@@ -1926,7 +1926,7 @@ fn a_step_says_that_it_waits_for_a_store_that_asks() {
     assert_eq!(report["graph"]["cause"], "cancelled", "{left:?}");
     let details = report["details"].to_string();
     assert!(details.contains(WHAT), "{left:?}");
-    assert!(details.contains("It had sent nothing"), "{left:?}");
+    assert!(details.contains("Its call was not sent"), "{left:?}");
 }
 
 /// What a person stores next is added to what a killed update left waiting,
@@ -2303,7 +2303,7 @@ fn a_yes_uses_no_sign_in_that_is_gone() {
             "{err}"
         );
         assert_eq!(
-            err.contains("was removed while ob asked, so nothing was run"),
+            err.contains("was removed while ob asked, so the program was not run"),
             removes,
             "{err}"
         );
@@ -3013,7 +3013,7 @@ fn a_call_stopped_before_it_runs_says_that_nothing_ran() {
         let left = desk.left(call);
         drop(input);
         assert_eq!(left.code, Some(130), "{left:?}");
-        assert!(left.err.contains("nothing was run"), "{left:?}");
+        assert!(left.err.contains("the program was not run"), "{left:?}");
         assert_eq!((left.runs.len(), left.starts.len()), (0, 0));
         ends.push(left);
     }

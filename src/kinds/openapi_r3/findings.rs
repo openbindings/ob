@@ -110,6 +110,18 @@ pub(super) fn explain(
             explained.sentence = Some("send a file without its own name".into());
         }
         SourceFinding::Loss {
+            code: "openbindings.openapi.part-header-required",
+            ..
+        } => {
+            explained.sentence = Some("need a part header that their input does not give".into());
+        }
+        SourceFinding::Loss {
+            code: "openbindings.openapi.part-header-not-given",
+            ..
+        } => {
+            explained.sentence = Some("send a part without a header it can have".into());
+        }
+        SourceFinding::Loss {
             code: "openbindings.openapi.operation-reference-ignored",
             ..
         } => {
@@ -395,10 +407,16 @@ pub(super) fn explain(
                 {
                     let cause = format!("{cause}.");
                     // There is nothing to correct in a declaration that is right. A form
-                    // body that admits no object was read, but no call can send it.
+                    // body that admits no object, or no array of parts, was read, but no
+                    // call can send it.
                     if !explained.omission_at_fault
-                        && loss.reason_code().as_str().as_deref()
-                            != Some("openbindings.openapi.form-body-non-object")
+                        && !matches!(
+                            loss.reason_code().as_str().as_deref(),
+                            Some(
+                                "openbindings.openapi.form-body-non-object"
+                                    | "openbindings.openapi.form-body-non-array"
+                            )
+                        )
                     {
                         explained.hints.clear();
                         explained.omission_cause = Some(cause.clone());
@@ -436,7 +454,8 @@ fn declared_right(loss: &openbindings_source_pull::OmittedEntry) -> bool {
             | "required-style-value-unsendable"
             | "request-charset-unsendable"
             | "request-representation-excluded"
-            | "form-body-non-object",
+            | "form-body-non-object"
+            | "form-body-non-array",
             _,
         ) => true,
         _ => false,

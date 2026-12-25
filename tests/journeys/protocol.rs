@@ -336,7 +336,7 @@ fn a_store_error_after_completion_does_not_print_an_error_frame() {
             std::fs::write(contexts, "").unwrap();
         }),
     );
-    // The request was sent and answered, so not 2, which says that nothing was sent.
+    // The request was sent and answered, so not 2, which says that the call was not sent.
     let result = j.terminal(
         &["invoke", DOC, "read", "--frames", "-Fjson"],
         &[
@@ -586,7 +586,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         assert_eq!(
             report["message"],
             format!(
-                "cancelled by {}; nothing was sent",
+                "cancelled by {}; the call was not sent",
                 if status == 130 { "SIGINT" } else { "SIGHUP" }
             )
         );
@@ -703,7 +703,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             (
                 "<Ctrl-C>",
                 130,
-                "error: cancelled by SIGINT; nothing was sent",
+                "error: cancelled by SIGINT; the call was not sent",
             ),
             ("<Ctrl-D>", 3, "error: terminal input ended"),
         ] {

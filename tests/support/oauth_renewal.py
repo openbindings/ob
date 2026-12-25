@@ -461,7 +461,7 @@ def exercise(binary, stack, scenario):
             sent = ["Bearer access-one", "refresh", "authorize", "code"]
             if asked == "login":
                 _, err = ob(*invoke, steps=steps[:2], code=3)
-                assert "was removed while ob asked, so nothing more was sent" in err
+                assert "was removed while ob asked, so ob ended the call" in err
             else:
                 _, err = ob(*invoke, steps=steps)
                 assert "was not stored because" in err

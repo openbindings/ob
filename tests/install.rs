@@ -302,7 +302,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
 /// registrations (choice 75). It has no code of ob's.
 #[test]
 fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
-    let closed = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)";
+    let closed = "its openbindings.kind-descriptor.listKinds call failed: the call was not sent to http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)";
     let unbound = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
     let refused = |s: &Install, warnings: &str, who: &str| {
@@ -447,7 +447,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
             .join("delegates")
             .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
-    let call = "its openbindings.kind-descriptor.listKinds call failed: nothing was sent to http://127.0.0.1:9: connection refused";
+    let call = "its openbindings.kind-descriptor.listKinds call failed: the call was not sent to http://127.0.0.1:9: connection refused";
     let code = "ERR_EXECUTION_FAILED";
     let binding = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
          invokes built in";
@@ -2354,7 +2354,7 @@ fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
         assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
         let out = s.call(&["kind"], 0);
         let words = if to == CLOSED {
-            format!("nothing was sent to {to}: connection refused (ERR_EXECUTION_FAILED)")
+            format!("the call was not sent to {to}: connection refused (ERR_EXECUTION_FAILED)")
         } else {
             format!(
                 "POST /listKinds: the request to {to} got no response: connection closed before a response was received (ERR_EXECUTION_FAILED)"
@@ -2475,7 +2475,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
     assert_eq!(
         text(&pull.stderr),
         "error: mini.text@1 could not read source t through delegate d_0001: its \
-         openbindings.source-puller.pullSource call failed: nothing was sent to \
+         openbindings.source-puller.pullSource call failed: the call was not sent to \
          http://127.0.0.1:9: connection refused (ERR_EXECUTION_FAILED)\n\
          hint: ask the owner of d_0001 to check the service before you retry the command\n"
     );
@@ -3344,7 +3344,7 @@ fn a_real_r3_binding_carries_delegate_queries_and_reports_connection_failure() {
     let refused = seeded_for("pull", &doc).call(&["kind"], 0);
     let message = text(&refused.stderr);
     assert!(message.contains("could not be asked"), "{message}");
-    assert!(message.contains("nothing was sent"), "{message}");
+    assert!(message.contains("the call was not sent"), "{message}");
     assert!(message.contains("connection refused"), "{message}");
 }
 

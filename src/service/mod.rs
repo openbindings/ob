@@ -133,6 +133,8 @@ struct ErrorFrame {
 struct ReportFacts {
     terminal_eof: bool,
     text_details: Vec<String>,
+    /// That a refused call was not sent or run, in words that text output adds.
+    undone: Option<&'static str>,
     code: Option<&'static str>,
     binding: Option<String>,
     source: Option<String>,
@@ -329,6 +331,7 @@ impl Error {
                     .iter()
                     .map(|line| text::visible(line).into_owned()),
             );
+            details.extend(self.report.undone.map(Into::into));
             let line = output::error_line(&self.message, &self.code);
             output::message(&mut err, "error", line, &details, &self.hints)?;
         }

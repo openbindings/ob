@@ -908,6 +908,8 @@ fn a_graph_from_an_address_asks_once_for_all_of_its_programs() {
     let call = ["invoke", &url, "order", "--input", "\"o1\""];
     let end = desk.run(&call);
     assert_eq!(end.code, Some(3), "{end:?}");
+    let refused = "error: a program of the graph was not allowed to run; no program was run (";
+    assert!(end.err.contains(refused), "{end:?}");
     assert!(desk.log().is_empty());
     let asks = |end: &End| end.err.matches("runs programs on this computer").count();
     assert_eq!(asks(&end), 1, "{end:?}");

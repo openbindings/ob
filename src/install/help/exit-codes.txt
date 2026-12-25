@@ -8,11 +8,14 @@ Exit status
        is published there
   2    ob could not do what was asked as given: bad arguments, a name or
        file that does not exist, input it cannot read, or an invocation
-       that ended while ob knew that nothing was sent
+       that ended while ob knew that the call was not sent or the
+       program not run
   3    refused: ob understood the request and declined it. A refused
        edit leaves that document as it was. Output a binding printed
        before ERR_REFUSED stays printed. A call that ends with
-       CONTEXT_REQUIRED or ERR_REFUSED may have sent a request.
+       CONTEXT_REQUIRED or ERR_REFUSED may have sent a request. Below
+       a refusal, ob adds "the call was not sent" or "the program was
+       not run" where it knows that.
   4    no verdict: a check could not decide, or a pull skipped a
        source or stopped comparing and may have written changes
   129  invoke cancelled by SIGHUP (Unix)

@@ -596,7 +596,7 @@ fn incomplete_security_requires_a_choice_without_selecting_another_binding() {
         "CONTEXT_REQUIRED",
         "The document of one security scheme is not supplied",
         "possible logins for operation read: local (has a credential), other (no credential), no login",
-        "nothing was sent, because having a credential does not choose the login",
+        "the call was not sent, because having a credential does not choose the login",
     ] {
         assert!(notes(&open).contains(said), "{}", notes(&open));
     }
@@ -1117,7 +1117,7 @@ fn a_second_input_value_is_refused_with_its_reason_and_class() {
     let result = work.run(&args, 3);
     assert_eq!(
         notes(&result),
-        "using binding read.http\nerror: read.http refused the call: second-input: The call received a second input value. Supply at most one value (OA31-037). (ERR_REFUSED)\n  refusal class: cannotBeSent\nhint: supply at most one value with --input\n"
+        "using binding read.http\nerror: read.http refused the call: second-input: The call received a second input value. Supply at most one value (OA31-037). (ERR_REFUSED)\n  refusal class: cannotBeSent\n  the call was not sent\nhint: supply at most one value with --input\n"
     );
 }
 
@@ -1732,7 +1732,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     let said = notes(&unreached);
     assert!(
         said.contains(&format!(
-            "nothing was sent to {remote} through the proxy {closed}: connection refused (ERR_EXECUTION_FAILED)"
+            "the call was not sent to {remote} through the proxy {closed}: connection refused (ERR_EXECUTION_FAILED)"
         )),
         "{said}"
     );
@@ -1742,11 +1742,9 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
     for invalid in ["socks5://127.0.0.1:3", "http://127.0.0.1:65536"] {
         let failed = work.ob(INVOKE).env("HTTP_PROXY", invalid).output().unwrap();
         expect(&failed, 3);
-        assert!(
-            notes(&failed).contains("nothing was sent"),
-            "{}",
-            notes(&failed)
-        );
+        // Once: the sentence names the destination, and no line repeats it.
+        let said = notes(&failed);
+        assert_eq!(said.matches("the call was not sent").count(), 1, "{said}");
         destination.empty();
         proxy.empty();
     }
@@ -1943,7 +1941,7 @@ fn only_a_first_connection_failure_says_nothing_was_sent() {
                 "{said}"
             );
         }
-        assert_eq!(said.contains("nothing was sent"), code == 2);
+        assert_eq!(said.contains("the call was not sent"), code == 2);
         assert_eq!(notes(&result).contains("--binding read.other"), code == 2);
     }
     assert_eq!(first.request().line, "GET /read HTTP/1.1");
@@ -3592,7 +3590,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
-            "Supply the resource at https://api.example.test/openapi.json. (ERR_REFUSED)\n  refusal class: notSupported\n{fetch}"
+            "Supply the resource at https://api.example.test/openapi.json. (ERR_REFUSED)\n  refusal class: notSupported\n  the call was not sent\n{fetch}"
         )),
         "{}",
         notes(&called)

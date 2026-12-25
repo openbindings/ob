@@ -28,6 +28,8 @@ mod protocol;
 mod pull;
 #[path = "journeys/repairs.rs"]
 mod repairs;
+#[path = "journeys/requests.rs"]
+mod requests;
 #[path = "journeys/runner.rs"]
 mod runner;
 #[path = "journeys/security.rs"]

@@ -1510,7 +1510,7 @@ fn every_could_not_be_asked_warning_says_why() {
              warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare (fixture.openapi.status)\n\
              warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived (fixture.openapi.http)\n\
              warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
-             warning: delegate d_0009 could not be asked: its {listing} call failed: nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
+             warning: delegate d_0009 could not be asked: its {listing} call failed: the call was not sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
              warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"
         )
     );
@@ -1695,7 +1695,7 @@ fn what_a_delegate_querys_requests_showed_says_whether_it_answered() {
                 (
                     "unsent",
                     false,
-                    "nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
+                    "the call was not sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
                 ),
             ] {
                 let remote = delegate(mode);

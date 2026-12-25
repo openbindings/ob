@@ -190,7 +190,7 @@ async fn conformant(
             // 1), which for invoke otherwise means a call that may have taken
             // effect: say that this one sent nothing.
             if e.status == 1 {
-                e.message.push_str(", so nothing was sent");
+                e.message.push_str(", so the call was not sent");
             }
             e
         })?;
@@ -205,7 +205,7 @@ async fn conformant(
         3,
         code,
         format!(
-            "{} is {state} ({}), so nothing was sent",
+            "{} is {state} ({}), so the call was not sent",
             text::visible(&loaded.name),
             rules(&loaded.validation)
         ),
@@ -358,7 +358,7 @@ pub(super) fn run(
                         .extend(fields);
                 }
             }
-            // Status 2 says that nothing was sent, also where ob fails after the call.
+            // Status 2 says that the call was not sent, also where ob fails after the call.
             if error.status == 2 && !opts.preflight && deadline.dispatches.any() {
                 let (status, effect) = deadline.effect();
                 error.status = status;
@@ -628,14 +628,14 @@ fn check_local_providers(
         {
             let key = text::visible(b.key());
             let message = format!(
-                "binding {key} needs a provider that cannot receive this native snapshot, nothing sent"
+                "binding {key} needs a provider that cannot receive this native snapshot, so the call was not sent"
             );
             return Err(crate::native::unsupported(message).into());
         }
     }
     if !crate::install::resolve::built_in_invocation_is_known() {
         let message = "provider selection may require delegation, which cannot carry native \
-                       references, nothing sent";
+                       references, so the call was not sent";
         return Err(crate::native::unsupported(message.into()).into());
     }
     Ok(())
@@ -969,11 +969,11 @@ impl Approval {
 /// settled, so what the person sees is what runs. An error says why not.
 pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Result<(), String> {
     let shows = |about: &str, asks: bool| crate::programs::shown(about, start, asks);
-    allow(&text::visible(start.name), shows).await?;
+    allow(&text::visible(start.name), "the program was not run", shows).await?;
     match Run::here().step() {
         Some(step) if !step.may_start(start.file) => {
             let message = format!(
-                "{} is not one of the programs that were allowed before the graph's first step; nothing was run",
+                "{} is not one of the programs that were allowed before the graph's first step; the program was not run",
                 text::visible(&start.file.display().to_string())
             );
             let _ = INVOKE_DEADLINE.try_with(|deadline| {
@@ -997,13 +997,14 @@ pub(super) async fn allow_steps() -> std::result::Result<bool, String> {
     let programs = deadline.programs.borrow().clone();
     if !programs.is_empty() {
         let shows = |about: &str, asks| crate::programs::steps_shown(about, &programs, asks);
-        allow("a program of the graph", shows).await?;
+        allow("a program of the graph", "no program was run", shows).await?;
     }
     Ok(asks)
 }
 
 async fn allow(
     name: &str,
+    undone: &str,
     shows: impl FnOnce(&str, bool) -> String,
 ) -> std::result::Result<(), String> {
     let refused = || format!("{name} was not allowed to run");
@@ -1016,13 +1017,11 @@ async fn allow(
         false => "--yes allows it, and --preflight shows what would run",
     };
     let error = match approval.given(shows).await {
-        Ok(true) => match deadline.still_stored("nothing was run") {
+        Ok(true) => match deadline.still_stored(undone) {
             Ok(()) => return Ok(()),
             Err(error) => error,
         },
-        Ok(false) => {
-            Error::new(3, "ERR_REFUSED", format!("{}; nothing was run", refused())).hint(hint)
-        }
+        Ok(false) => Error::new(3, "ERR_REFUSED", format!("{}; {undone}", refused())).hint(hint),
         Err(error) => error,
     };
     deadline.denied.set(Some(error));
@@ -1335,7 +1334,7 @@ impl Deadline {
     }
 
     /// What an end that the call did not reach by itself says of its effect, and
-    /// its status: 2 only where ob knows that nothing was sent.
+    /// its status: 2 only where ob knows that the call was not sent.
     fn effect(&self) -> (u8, &'static str) {
         if self.dispatches.may_have_taken_effect() {
             (1, TAKEN_EFFECT)
@@ -1352,11 +1351,11 @@ impl Deadline {
             .in_flight()
             .is_some_and(|flight| flight.unsent)
         {
-            ". The connection to the origin was still being set up, so nothing was sent"
+            ". The connection to the origin was still being set up, so the call was not sent"
         } else if self.runs.get() {
-            "; nothing was run"
+            "; the program was not run"
         } else {
-            "; nothing was sent"
+            "; the call was not sent"
         }
     }
 
@@ -1643,7 +1642,7 @@ impl<'a> StartingContext<'a> {
         {
             let message = format!(
                 "native references prevent ob from using saved context for source {}. \
-                 The destination is uncertain, nothing sent",
+                 The destination is uncertain, so the call was not sent",
                 text::visible(&source)
             );
             return Err(crate::native::unsupported(message).hint(HINT.into()).into());
@@ -1662,7 +1661,7 @@ impl<'a> StartingContext<'a> {
                 if let store::Lookup::Found(found) = entry.get()
                     && store::removed(key, operation, found)
                 {
-                    let (since, so) = ("this call began", "nothing was sent");
+                    let (since, so) = ("this call began", "the call was not sent");
                     return Err(store::was_removed(&key.source, since, so).into());
                 }
                 entry.into_mut()
@@ -3472,7 +3471,7 @@ impl Call<'_> {
                 && !step.may_do(&sentence)
             {
                 return Err(Error::not_begun(format!(
-                    "{} says only now that it runs something, or says something else than before the graph's first step; nothing was sent",
+                    "{} says only now that it runs something, or says something else than before the graph's first step; the call was not sent",
                     text::visible(self.binding.key())
                 )));
             }
@@ -3485,7 +3484,7 @@ impl Call<'_> {
                 return Err(Error::new(
                     3,
                     "ERR_REFUSED",
-                    "execution was not confirmed; nothing was sent",
+                    "execution was not confirmed; the call was not sent",
                 )
                 .hint(prompt::CONFIRM_HINT));
             }
@@ -3838,7 +3837,7 @@ impl Call<'_> {
             3,
             "ERR_REFUSED",
             format!(
-                "{} was not called, because {chosen} was chosen and has no effect on where the call would go. Nothing was sent",
+                "{} was not called, because {chosen} was chosen and has no effect on where the call would go",
                 text::visible(self.binding.key())
             ),
         );
@@ -3874,7 +3873,7 @@ impl Call<'_> {
         let mut error =
             Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, true)).hint(self.choice_replaces());
         error.details.push(format!(
-            "the stored {member} choice for this operation ({}) cannot be used for this call. Nothing was sent",
+            "the stored {member} choice for this operation ({}) cannot be used for this call. The call was not sent",
             text::visible(label)
         ));
         error.frame.data = Some(ch.value().value().clone());
@@ -4504,7 +4503,7 @@ impl Call<'_> {
             answer => answer?,
         };
         drop(_asking);
-        self.deadline.still_stored("nothing more was sent")?;
+        self.deadline.still_stored("ob ended the call")?;
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -5165,6 +5164,16 @@ fn terminal(
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
     if call.provider.makes_calls() {
         error.tell(e);
+    } else if carrier.is_none()
+        && e.code() == "ERR_REFUSED"
+        && opened
+        && !call.deadline.dispatches.any()
+        && !explanation.is_some_and(|e| e.names_unsent)
+    {
+        error.report.undone = Some(match call.deadline.runs.get() {
+            true => "the program was not run",
+            false => "the call was not sent",
+        });
     }
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
@@ -5199,7 +5208,7 @@ fn invocation_disclosure(
             3,
             "ERR_REFUSED",
             format!(
-                "cannot read the execution disclosure for {} through {}: {}. Nothing was sent",
+                "cannot read the execution disclosure for {} through {}: {}. The call was not sent",
                 text::visible(kind),
                 text::visible(origin),
                 text::visible(&reason)
@@ -5215,7 +5224,7 @@ fn invocation_disclosure(
             3,
             "ERR_REFUSED",
             format!(
-                "kind {} did not disclose invocation for binding {}. Nothing was sent",
+                "kind {} did not disclose invocation for binding {}. The call was not sent",
                 text::visible(kind),
                 text::visible(binding)
             ),
@@ -5235,7 +5244,10 @@ fn unreached(retried: bool) -> &'static str {
 
 fn provider_cancelled(binding: &str, preflight: bool, dispatched: bool) -> (u8, String) {
     if !preflight && !dispatched {
-        return (2, format!("{binding} cancelled the call; nothing was sent"));
+        return (
+            2,
+            format!("{binding} cancelled the call; the call was not sent"),
+        );
     }
     (
         if preflight { 4 } else { 1 },
@@ -5765,7 +5777,7 @@ fn a_closed_or_cancelled_provider_identifies_the_binding_and_recovery() {
             .any(|hint| hint.contains("check the service for the result before retrying"))
     );
     for (preflight, dispatched, status, step) in [
-        (false, false, 2, "nothing was sent"),
+        (false, false, 2, "the call was not sent"),
         (false, true, 1, "cancelled the call"),
         (true, false, 4, "cancelled the call"),
     ] {

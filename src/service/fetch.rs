@@ -68,13 +68,13 @@ async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Serv
     network::document(&network::Client::default(), name, limit).await
 }
 /// The deadline passed while ob was still reading the document, before any
-/// call opened: a read failure (STYLE S4), and nothing was sent.
+/// call opened: a read failure (STYLE S4), and the call was not sent.
 pub(super) fn deadline_while_reading(name: &str) -> Error {
     Error::new(
         2,
         "ERR_DOCUMENT_UNREADABLE",
         format!(
-            "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
+            "cannot read {}: the --timeout deadline passed while ob was reading it; the call was not sent",
             obi::label(name)
         ),
     ).hint("give a longer --timeout or a local document")

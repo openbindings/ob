@@ -949,8 +949,9 @@ fn logins(
         .collect();
     let mut lines = vec![format!("possible logins{operation}: {}", each.join(", "))];
     if held && !sent {
-        lines
-            .push("nothing was sent, because having a credential does not choose the login".into());
+        lines.push(
+            "the call was not sent, because having a credential does not choose the login".into(),
+        );
     }
     (None, lines)
 }

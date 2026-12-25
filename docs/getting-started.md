@@ -262,7 +262,7 @@ sending POST to http://127.0.0.1:4010, the description's server. No context is s
 {"id":"t_2","title":"Water the beds"}
 ```
 
-Without `payload`, the call is refused and nothing is sent.
+Without `payload`, the call is refused and not sent.
 
 ```console
 $ ob invoke tasks.obi.json createTask --input '{"title":"Water the beds"}'
@@ -270,6 +270,7 @@ using binding createTask.api
 warning: binding createTask.api does not use the input member "title"
 error: createTask.api refused the call: body-required-absent: The request body is required, and the request gives none (OA31-055). Correct the invocation input at "/payload". (ERR_REFUSED)
   refusal class: cannotBeSent
+  the call was not sent
 hint: correct /payload in the call input supplied with --input
 $ echo $?
 3

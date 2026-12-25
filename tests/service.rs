@@ -249,7 +249,7 @@ fn a_signal_at_a_hidden_prompt_leaves_the_echo_on() {
 
 /// R8 and the invoke help: --timeout gives the call a deadline, and that
 /// includes reading a document given by URL from a server that stalls. No
-/// call opened, so it is a read failure (exit 2) and nothing was sent.
+/// call opened, so it is a read failure (exit 2) and the call was not sent.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn invoke_timeout_bounds_reading_a_url_document() {
@@ -278,7 +278,7 @@ fn invoke_timeout_bounds_reading_a_url_document() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
-            "error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n"
+            "error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; the call was not sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n"
         )
     );
 }

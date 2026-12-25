@@ -74,20 +74,23 @@ additional method, a patch document type beside another, or a Swagger 2.0 form
 that can go two ways. partMedia sends a range-only part, and
 querystringPartMedia a range-only member of a 3.2 whole query. Pull --check
 shows these choices, and can omit an optional part if another is sendable.
+In 3.2, a multipart body can have parts without names. Give such a body as an
+array, one item for each part. A sequence such as JSON Lines takes one item for
+each record. partMedia and filename call such parts "0", "1" and "*" for the
+rest. "partHeaders":{"/0":"<member>"} beside "body" gives headers.
+"querystringEncoded":true sends a whole query as it is.
 URL-encoded text without a style sends line breaks as CR LF, in 3.2 as given.
 To send a file's own name, add a text member such as fileName to the input, and
 "filename":{"<form member>":"fileName"} beside "body" or "formData" in its map.
 
-The built-in kinds use the loopback, proxy and TLS rules in
-'ob help documents'. A redirect that resends a body to another origin
-needs separate confirmation at a terminal, even with --yes. The earlier
-request was already sent. For a script, refresh the source if the publisher
-moved, or set server.baseUrl to the new base URL in context.
+The built-in kinds use the loopback, proxy and TLS rules in 'ob help documents'.
+A redirect that resends a body to another origin needs separate confirmation at
+a terminal, even with --yes. The earlier request was already sent. In a script,
+refresh the source if the publisher moved, or set server.baseUrl in context.
 With --timeout, the call's deadline replaces the 30-second limit on each
 request, a stream included. Each has 10 seconds to connect (including TLS).
 A response body can hold 32 MiB, also after gzip removal, and JSON of
 1,000,000 values. In a stream, that holds for each record or event.
-If a deadline or signal stops setup before any request was sent, ob says so.
 Calls and description fetches accept gzip and identity. A 406 report shows the
 Accept and Accept-Encoding sent. ob names unremoved codings and removes gzip
 and x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
@@ -118,7 +121,6 @@ shows the available status, Retry-After and masked content. It does not wait on
 Retry-After. It masks credentials in values it shows, and sent header, cookie
 and query values in exchanges and in what the adapter quotes, decoded forms too:
 page=1 masks each 1. A redirected 401 can show where ob sent no credential.
-Malformed JSON is for the service to correct, including a truncated body.
 With ob invoke -F json, diagnostic.kind names the kind that carried the call.
 On refusal, reason is qualified and class is its OA31-135 class when known.
 Response failure reasons include openbindings.openapi.malformed-json,
@@ -134,17 +136,15 @@ For credential-origin, the diagnostic names the scheme and the origins.
 credentialSchemes.undeclared lists stored names this operation does not declare,
 as text for a person that can be masked. On a call, contextRejected means the
 binding asked again after receiving context. Its schema says what is needed.
-limit names the bound that stopped the call. For a request deadline, limit
-is request-deadline and limitSeconds gives its duration. clientCause gives
-the client's code and message, and reason for a known native failure.
-method preserves the case of an additional HTTP method. origin, request
-(method and masked target) and status describe the last request. If none
-was sent, origin gives the destination and request and status are absent.
-redirectOrigin gives the unsent redirect destination after a refusal,
-connection failure or setup deadline. redirectedFrom lists earlier sent
-requests in order as an array of {origin, request, status}, absent if empty.
-proxy, hostLimit, retryAfter, masked content and mediaType can also appear.
-After credentials are rejected, status and schemes identify the response
-and the schemes the request carried. contentLength counts delivered bytes,
-including non-text content. ob masks before cutting content at 1024 bytes
-and retryAfter at 64. retryAfterLength gives the byte count before a cut.
+limit names the bound that stopped the call: request-deadline comes with
+limitSeconds. clientCause gives the client's code, message and known reason.
+method preserves the case of an additional method. origin, request (method and
+masked target) and status describe the last request. If none was sent, origin
+gives the destination and request and status are absent. redirectOrigin gives
+the unsent destination after a refusal, connection failure or setup deadline.
+redirectedFrom lists earlier sent requests in order as an array of {origin,
+request, status}, absent if empty. proxy, hostLimit, retryAfter, masked content
+and mediaType can also appear. After credentials are rejected, status and
+schemes identify the response and the schemes the request carried. contentLength
+counts delivered bytes, non-text included. ob masks, then cuts content at 1024
+bytes and retryAfter at 64. retryAfterLength gives the uncut byte count.

@@ -249,6 +249,8 @@ pub struct Explanation {
     pub context_note: Option<String>,
     pub hints: Vec<String>,
     pub unreached: bool,
+    /// [Self::words] already say that the call was not sent, and where to.
+    pub names_unsent: bool,
     /// The binding attempt reached its own time limit.
     pub attempt_timed_out: bool,
     /// The kind observed the connection close before a response arrived.
@@ -788,7 +790,7 @@ impl Provider {
     /// Mark a provider that reports each request before it is sent
     /// ([super::dispatch_started]) and each program before it starts
     /// ([super::program_starting]), or hands its calls to one that does. Where
-    /// such a one reported nothing, ob says that nothing was sent. Of any
+    /// such a one reported nothing, ob says that the call was not sent. Of any
     /// other, ob says that the call may have taken effect. ob believes the mark,
     /// so a kind has it only with a test that stops a call after its request and
     /// expects those words.

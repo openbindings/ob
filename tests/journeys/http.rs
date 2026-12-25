@@ -23,7 +23,7 @@ pub struct Wire {
     target: String,
     fields: Vec<(&'static str, String)>,
     body: Vec<u8>,
-    multipart: Option<String>,
+    multipart: Option<(&'static str, String)>,
     form: Option<Vec<(String, String)>>,
 }
 
@@ -50,8 +50,12 @@ impl Wire {
         self
     }
 
-    pub fn multipart(mut self, template: &str) -> Self {
-        self.multipart = Some(template.into());
+    pub fn multipart(self, template: &str) -> Self {
+        self.parts("multipart/form-data", template)
+    }
+
+    pub fn parts(mut self, media: &'static str, template: &str) -> Self {
+        self.multipart = Some((media, template.into()));
         self
     }
 
@@ -73,7 +77,7 @@ impl Wire {
             masked(&line, secrets),
             masked(&got.line, secrets)
         );
-        if let Some(template) = &self.multipart {
+        if let Some((media, template)) = &self.multipart {
             let values: Vec<_> = got
                 .fields
                 .iter()
@@ -82,7 +86,8 @@ impl Wire {
             assert_eq!(values.len(), 1);
             let boundary = values[0]
                 .1
-                .strip_prefix("multipart/form-data; boundary=")
+                .strip_prefix(media)
+                .and_then(|rest| rest.strip_prefix("; boundary="))
                 .unwrap()
                 .trim_matches('"');
             assert!(!boundary.is_empty());

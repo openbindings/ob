@@ -1178,7 +1178,7 @@ fn elect_servers() {
         0,
     )
     .says(&["--keep-context"]);
-    call(&j, "read", &[], 2).says(&["server.baseUrl", "nothing was sent"]);
+    call(&j, "read", &[], 2).says(&["server.baseUrl", "the call was not sent"]);
     j.file(
         "bad-base.json",
         json!({"server":{"baseUrl":format!("http://{}",closed.local_addr().unwrap())}}).to_string(),
@@ -1186,7 +1186,7 @@ fn elect_servers() {
     // A reserved port can meet a connect limit on some hosts. The closed
     // port in the error-report journey tests the refused-destination hint.
     let refused = call(&j, "read", &["--context", "@bad-base.json"], 2);
-    refused.says(&["nothing was sent"]);
+    refused.says(&["the call was not sent"]);
     assert!(
         !refused.err.contains("if the service is elsewhere"),
         "{}",
@@ -1809,10 +1809,14 @@ fn pulled_sign_in_and_basic_prompts() {
     oauth["security"] = json!([{"login":[]}]);
     let mut rotate = empty("rotate");
     rotate["security"] = json!([{"login":[]}, {"basic":[]}]);
+    let mut signed = empty("signed");
+    signed["security"] = json!([{"login":[]}]);
+    body(&mut signed, JSON, json!({"type":"object"}));
     let mut spec = api(
         "3.1.0",
         &host.url,
-        json!({"/account":{"get":basic},"/login":{"get":oauth},"/rotate":{"get":rotate}}),
+        json!({"/account":{"get":basic},"/login":{"get":oauth},"/rotate":{"get":rotate},
+            "/signed":{"post":signed}}),
     );
     spec["components"] = json!({"securitySchemes":{
         "basic":{"type":"http","scheme":"basic"},
@@ -1924,6 +1928,29 @@ assert connection.getresponse().status == 200
             &[("BROWSER", &browser), ("JOURNEY_OAUTH_CLIENT", id)],
         );
     }
+
+    // The sign-in sent requests before the input was refused, so ob speaks of
+    // the call alone.
+    host.expect(
+        Wire::new("POST", "/token", "*/*").form(&[("code", "fixture-authorization-code")]),
+        json_reply(&json!({"access_token": TOKEN})),
+    );
+    j.file("bad.json", "{}");
+    let refused = j.terminal_with_env(
+        &["invoke", DOC, "signed", "--input", "@bad.json"],
+        &[
+            ("for login? [y/N] ", "y"),
+            (r#"(Enter to use "other-client"): "#, ""),
+            ("once used? [Y/n] ", "n"),
+        ],
+        3,
+        &[
+            ("BROWSER", &browser),
+            ("JOURNEY_OAUTH_CLIENT", "other-client"),
+        ],
+    );
+    refused.says(&["signed.kiln refused the call", "  the call was not sent"]);
+    assert!(!refused.err.contains("nothing was sent"), "{}", refused.err);
 
     host.expect(
         Wire::new("POST", "/token", "*/*").form(&[
@@ -2680,7 +2707,7 @@ fn a_choice_for_siblings_sends_nothing_until_it_is_made_for_every_operation() {
 }
 
 /// The error for an open choice names each login and which of them has a
-/// credential, says that nothing was sent, and gives both commands that
+/// credential, says that the call was not sent, and gives both commands that
 /// store a choice. It never shows a value.
 #[test]
 #[ignore = "requires loopback to check that nothing is sent"]
@@ -2706,7 +2733,7 @@ fn the_choice_error_names_each_login_and_no_value() {
         let refused = call(&j, "read", options, 3);
         refused.says(&[
             logins,
-            "nothing was sent, because having a credential does not choose the login",
+            "the call was not sent, because having a credential does not choose the login",
             &format!("ob context set {DOC} kiln --operation read - stores the choice for this operation"),
             &format!("ob context set {DOC} kiln --all-operations - stores it for every operation of source kiln"),
         ]);
@@ -2763,7 +2790,7 @@ fn one_stored_credential_does_not_choose_between_two_logins() {
         for options in [&["--preflight"][..], &[]] {
             call(&j, "read", options, 3).says(&[
                 "possible logins for operation read: one (has a credential), two (no credential)",
-                "nothing was sent",
+                "the call was not sent",
                 "CONTEXT_REQUIRED",
             ]);
         }
@@ -3648,7 +3675,7 @@ fn a_choice_not_offered_is_no_choice_after_a_server_is_chosen() {
         assert_eq!(left.err.matches(ELSEWHERE).count(), 1, "{}", left.err);
         store(&["--operation", "read"], elsewhere);
         j.terminal(&ask, &server, 3).says(&[
-            "the stored security choice for this operation ([\"elsewhere\"]) cannot be used for this call. Nothing was sent",
+            "the stored security choice for this operation ([\"elsewhere\"]) cannot be used for this call. The call was not sent",
         ]);
         assert!(
             !j.servers.iter().any(|host| host.has_received()),
