@@ -112,6 +112,12 @@ fn unaccepted_server(
     (!urls.any(|url| url == held)).then_some("server.url")
 }
 
+/// Whether an element is the name of a login that a person can read whole.
+fn is_shown_whole(name: JsonRef<'_>) -> bool {
+    let name = name.as_str();
+    name.is_some_and(|name| matches!(crate::text::login_name(&name), Cow::Borrowed(_)))
+}
+
 /// The scheme names or server selection safe to show in a context listing.
 /// An unrecognized shape falls back to masking the whole choice, and so does a
 /// name that the description of the source `stored_for` does not declare.
@@ -121,14 +127,11 @@ fn public_choice(
     stored_for: Option<JsonRef<'_>>,
 ) -> Option<JsonValue> {
     match name {
-        "security"
-            if stored_for.is_some_and(|source| {
-                !are_declared(value, source.get("data").and_then(declared_schemes))
-            }) =>
-        {
+        "security" if stored_for.is_some_and(|source| !are_declared(value, source.get("data"))) => {
             None
         }
-        "security" if value.elements()?.all(|v| v.as_str().is_some()) => {
+        // What the name of a login leaves out for a person is left out here too.
+        "security" if value.elements()?.all(is_shown_whole) => {
             // Keep the public array alone, without the rest of the context's backing bytes.
             JsonValue::parse(value.text().as_bytes()).ok()
         }
@@ -212,10 +215,10 @@ fn said_scheme(name: &str, mask: &MessageMask) -> String {
     mask.words(&crate::text::login_name(name))
 }
 
-/// The name of a login in `credentialSchemes` of the JSON report and in the lists
-/// of logins. These still show the query of a URI.
-fn public_scheme(name: &str, mask: &MessageMask) -> String {
-    mask.words(&crate::text::without_userinfo(name))
+/// The same in quotes, with its mark after them.
+fn quoted_scheme(name: &str, alike: &crate::text::Alike<&str>, mask: &MessageMask) -> String {
+    let quoted = crate::text::quoted(&said_scheme(name, mask));
+    format!("{quoted}{}", alike.mark(name))
 }
 
 fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<SourceNote> {
@@ -252,9 +255,10 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Sou
         return warnings;
     }
     let mask = MessageMask::for_call(credentials);
-    for name in stored {
-        if !declared.contains(&*name) {
-            let name = crate::text::quoted(&said_scheme(&name, &mask));
+    let alike = crate::text::Alike::logins(stored.iter().map(|name| &**name));
+    for name in &stored {
+        if !declared.contains(&**name) {
+            let name = quoted_scheme(name, &alike, &mask);
             warnings.push(
                 SourceNote::new(format!(
                     "no operation of this source declares credential scheme {name}"
@@ -278,14 +282,47 @@ fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
     }
 }
 
-/// Whether every name in the `chosen` login is a declared one. Another can be a
-/// credential stored in the wrong place, so it is not shown.
-fn are_declared(chosen: JsonRef<'_>, declared: Option<BTreeSet<String>>) -> bool {
-    let is_declared = |name: JsonRef<'_>| {
-        let name = name.as_str();
-        name.is_some_and(|name| declared.as_ref().is_some_and(|all| all.contains(&*name)))
-    };
-    (chosen.elements()).is_some_and(|mut names| names.all(is_declared))
+/// Whether the description in `data` names every login in `chosen`. Another
+/// name can be a credential stored in the wrong place, so it is not shown.
+fn are_declared(chosen: JsonRef<'_>, data: Option<JsonRef<'_>>) -> bool {
+    let names = (chosen.elements())
+        .and_then(|names| names.map(JsonRef::as_str).collect::<Option<BTreeSet<_>>>());
+    names.is_some_and(|names| data.is_some_and(|data| declares(data, &names)))
+}
+fn declares(data: JsonRef<'_>, names: &BTreeSet<Cow<'_, str>>) -> bool {
+    let all = |declared: BTreeSet<String>| names.iter().all(|name| declared.contains(&**name));
+    let document = data.get("document");
+    // An object says its components without a whole read, which takes seconds
+    // for a large description. Only OpenAPI 3.2 has names beside them.
+    if let Some(document) = document.filter(|it| it.as_str().is_none()) {
+        if declared_schemes(data).is_some_and(all) {
+            return true;
+        }
+        if !document
+            .get("openapi")
+            .and_then(JsonRef::as_str)
+            .is_some_and(|it| names_by_uri(&it))
+        {
+            return false;
+        }
+    }
+    description::embedded(data).is_some_and(|description| all(login_names(&description)))
+}
+fn names_by_uri(edition: &str) -> bool {
+    edition.starts_with("3.2.")
+}
+/// The names that a login can have: those of the components and, in OpenAPI
+/// 3.2, each URI that an operation names one by (OA32-022).
+fn login_names(description: &dynamic_openapi_client::Document) -> BTreeSet<String> {
+    let mut names = schemes_of(description);
+    let edition = description.root().get("openapi");
+    if edition.is_some_and(|it| it.as_str().is_some_and(names_by_uri)) {
+        for operation in description.operations() {
+            // Of one that cannot be read, none is known.
+            let _ = collect_scheme_names(&operation, &mut names);
+        }
+    }
+    names
 }
 
 /// The security scheme names declared in the embedded object or text:

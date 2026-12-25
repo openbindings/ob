@@ -910,10 +910,15 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
     if !sign_in.choices_go_on() {
         return lines;
     }
+    let resent = sign_in.resent.iter().map(|one| &one.credential);
+    let scoped = sign_in.scopes.iter().map(|one| &one.credential);
+    let held = sign_in.credentials.iter().map(|one| &one.name);
+    let alike = text::Alike::logins(resent.chain(scoped).chain(held).map(String::as_str));
     lines.extend(sign_in.resent.iter().map(|resent| {
         let sends = format!(
-            "sends {} of the source {source} {}",
+            "sends {}{} of the source {source} {}",
             text::excerpt(&text::login_name(&resent.credential)),
+            alike.mark(&resent.credential),
             resent.is
         );
         match &resent.was {
@@ -925,7 +930,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
         sign_in
             .scopes
             .iter()
-            .map(|scopes| scopes.said(&sign_in.source)),
+            .map(|scopes| scopes.said(&sign_in.source, &alike)),
     );
     lines.extend(chosen(sign_in));
     lines

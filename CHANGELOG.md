@@ -1364,11 +1364,14 @@ and is not kept.
   credential, what `ob` says after a 401, hints about it, and what
   `ob source add --replace`, `ob runtime update` and `ob context set` say of
   a stored one show neither the URI's userinfo nor the values of its query.
-  `ob context list` masks that query too. The lists of the logins that a call
-  can use, and of stored names that the operation does not declare, leave out
-  the userinfo only. An answer is stored under the exact name. In JSON
-  `remedy.target`, the challenge, `schemes` and `credentialOrigins` keep it,
-  since a program looks it up or sets the credential there.
+  The lists of the logins that a call can use, of stored names that the
+  operation does not declare, and `ob context list` leave out the same. Where
+  two logins in one question or list would look the same, each gets a number,
+  such as `(1 of 2)`. An answer is stored under the exact name. In JSON
+  `remedy.target`, the challenge, `schemes`, `credentialOrigins` and
+  `credentialSchemes.declared` keep it, since a program looks it up or sets the
+  credential there. A chosen login named by a URI is no longer called one that
+  the description does not declare.
 - A form field that one body declares twice, by `properties` in two `allOf`
   entries, is read from both declarations. In rare cases its media type is
   another one now, or a request that was sent is refused.

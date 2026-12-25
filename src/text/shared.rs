@@ -164,6 +164,61 @@ pub fn login_name(name: &str) -> Cow<'_, str> {
     member_without_userinfo(&shown).unwrap_or(shown).into()
 }
 
+/// A mark for each of several names that a person would read as the same one,
+/// such as two logins whose URIs differ only in the values of a query. It says
+/// nothing of what differs: " (1 of 2)" counts the exact names in the order in
+/// which the question or list has them. All of them are given at once.
+pub struct Alike<T>(std::collections::BTreeMap<T, String>);
+impl<T: Ord + Copy> Alike<T> {
+    /// Each exact name with how it is shown.
+    pub fn of(names: impl IntoIterator<Item = (T, String)>) -> Self {
+        let mut groups = std::collections::BTreeMap::<_, Vec<T>>::new();
+        let mut met = std::collections::BTreeSet::new();
+        for (name, shown) in names {
+            if met.insert(name) {
+                groups.entry(shown).or_default().push(name);
+            }
+        }
+        let marks = groups.values().filter(|group| group.len() > 1);
+        let marks = marks.flat_map(|group| {
+            let of = grouped(group.len());
+            let mark = move |n: usize| format!(" ({} of {of})", grouped(n + 1));
+            (group.iter().enumerate()).map(move |(n, name)| (*name, mark(n)))
+        });
+        Self(marks.collect())
+    }
+    /// What to write after the shown name, outside its quotes. Empty where no
+    /// other looks the same.
+    pub fn mark(&self, name: T) -> &str {
+        self.0.get(&name).map_or("", String::as_str)
+    }
+}
+impl<'a> Alike<&'a str> {
+    /// Logins, as [login_name] shows them.
+    pub fn logins(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let shown = |name| (name, login_name(name).into_owned());
+        Self::of(names.into_iter().map(shown))
+    }
+}
+
+#[test]
+fn logins_that_look_the_same_are_told_apart() {
+    let [one, two, user, other] = [
+        "https://docs.test/a?key=1#k",
+        "https://docs.test/a?key=2#k",
+        "https://u:pw@docs.test/a?key=2#k",
+        "https://docs.test/a?key=1#other",
+    ];
+    // One that is named twice is one, and the order given is that of the list.
+    let alike = Alike::logins([two, one, other, user, two]);
+    let marks = [one, two, user, other].map(|name| alike.mark(name));
+    assert_eq!(marks, [" (2 of 3)", " (1 of 3)", " (3 of 3)", ""]);
+    // A name that is shown whole can look like one that is not.
+    let alike = Alike::logins(["https://docs.test/a", "https://u:pw@docs.test/a"]);
+    assert_eq!(alike.mark("https://docs.test/a"), " (1 of 2)");
+    assert_eq!(Alike::logins(["a", "b", "a"]).mark("a"), "");
+}
+
 #[test]
 fn a_login_named_by_a_uri_is_shown_without_what_can_hold_a_secret() {
     for (name, shown) in [

@@ -7,6 +7,7 @@ use crate::kinds::{
     CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, RedirectConsent, Rejected,
     Response,
 };
+use crate::text::Alike;
 use dynamic_openapi_client::Operation;
 use openbindings::{Document, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
@@ -103,10 +104,10 @@ pub(super) fn explain<T: Transport>(
             let unmapped = error.is_some_and(|e| e.code() == "openbindings.openapi.status");
             let mut explanation = exchange.explanation(error, unmapped, hints);
             if let Some(hop) = exchange.hops.first().filter(|hop| hop.dispatched) {
-                let schemes: Vec<_> = hop
-                    .credentials
-                    .iter()
-                    .map(|c| super::said_scheme(&c.scheme, &mask))
+                let sent = || hop.credentials.iter().map(|c| c.scheme.as_str());
+                let alike = Alike::logins(sent());
+                let schemes: Vec<_> = sent()
+                    .map(|name| marked_scheme(name, &alike, &mask))
                     .collect();
                 let with = if schemes.is_empty() {
                     "without credentials".into()
@@ -405,6 +406,8 @@ fn credentialed_elections(
     mask: &MessageMask,
 ) -> Option<String> {
     let schema = challenge.schema();
+    let offered = offered_names(&schema);
+    let alike = Alike::logins(offered.iter().map(|name| &**name));
     let alternatives: Vec<_> = branches(schema.value().view())
         .filter_map(|branch| {
             let security = branch.at("/properties/security")?;
@@ -412,24 +415,56 @@ fn credentialed_elections(
             let credentials = context.get("credentials")?.get(&origin)?;
             let names: Vec<_> = offered_schemes(security).collect();
             (!names.is_empty() && names.iter().all(|name| credentials.get(name).is_some()))
-                .then(|| election_names(names.into_iter(), mask))
+                .then(|| election_names(names.iter().map(|name| &**name), &alike, mask))
         })
         .collect();
-    election_hint(alternatives.into_iter())
+    election_hint(alternatives.into_iter(), offered.iter().map(|name| &**name))
 }
 
-fn election_names(names: impl Iterator<Item = impl AsRef<str>>, mask: &MessageMask) -> String {
+/// Every login name that a challenge offers, in its order.
+fn offered_names(schema: &openbindings::JsonObject) -> Vec<Cow<'_, str>> {
+    (branches(schema.value().view()))
+        .filter_map(|branch| branch.at("/properties/security"))
+        .flat_map(offered_schemes)
+        .collect()
+}
+
+/// The name of a login in one list, with its mark.
+fn marked_scheme(name: &str, alike: &Alike<&str>, mask: &MessageMask) -> String {
+    super::said_scheme(name, mask) + alike.mark(name)
+}
+
+/// A login as the array that the context takes, for a person to read.
+fn election_names<'n>(
+    names: impl Iterator<Item = &'n str>,
+    alike: &Alike<&str>,
+    mask: &MessageMask,
+) -> String {
     let names: Vec<_> = names
-        .map(|name| super::public_scheme(name.as_ref(), mask))
+        .map(|name| super::quoted_scheme(name, alike, mask))
         .collect();
-    serde_json::to_string(&names).expect("scheme names serialize")
+    format!("[{}]", names.join(","))
 }
 
-fn election_hint(alternatives: impl Iterator<Item = String>) -> Option<String> {
+/// What to add to [election_names], where a person cannot copy one of `names`.
+fn exact_names<'n>(mut names: impl Iterator<Item = &'n str>) -> &'static str {
+    match names.any(|name| matches!(crate::text::login_name(name), Cow::Owned(_))) {
+        true => {
+            ". A login's name is a URI, shown here without its userinfo and the values of its query. The description has the exact name, and so has challenge.schema with -F json"
+        }
+        false => "",
+    }
+}
+
+fn election_hint<'n>(
+    alternatives: impl Iterator<Item = String>,
+    names: impl Iterator<Item = &'n str>,
+) -> Option<String> {
     let alternatives = alternatives.collect::<Vec<_>>().join(" or ");
     (!alternatives.is_empty()).then(|| {
         format!(
-            "elect a credentialed alternative this context supplies: set security to {alternatives}"
+            "elect a credentialed alternative this context supplies: set security to {alternatives}{}",
+            exact_names(names)
         )
     })
 }
@@ -454,11 +489,7 @@ fn undeclared_credential_schemes(
     let stored: BTreeSet<_> = entry.filter_map(|member| member.name.as_str()).collect();
     // The challenge offers a subset of the declared alternatives. Only
     // look up the operation if the challenge alone cannot account for a name.
-    let offered = branches(schema.value().view())
-        .filter_map(|b| b.at("/properties/security"))
-        .flat_map(offered_schemes)
-        .collect();
-    if stored.is_subset(&offered) {
+    if stored.is_subset(&offered_names(&schema).into_iter().collect()) {
         return;
     }
     let Some(operation) = hints
@@ -474,24 +505,21 @@ fn undeclared_credential_schemes(
     let undeclared: BTreeSet<_> = stored
         .into_iter()
         .filter(|name| !declared.contains(&**name))
-        .map(|name| super::public_scheme(&name, mask))
         .collect();
     if undeclared.is_empty() {
         return;
     }
-    let declared: BTreeSet<_> = declared
-        .iter()
-        .map(|name| super::public_scheme(name, mask))
-        .collect();
+    let alike = Alike::logins(undeclared.iter().map(|name| &**name));
     let shown = undeclared
         .iter()
         .take(3)
-        .map(|name| {
-            if let Some((end, _)) = name.char_indices().nth(64) {
-                crate::text::quoted(&format!("{}...", &name[..end]))
-            } else {
-                crate::text::quoted(name)
-            }
+        .map(|exact| {
+            let name = super::said_scheme(exact, mask);
+            let name = match name.char_indices().nth(64) {
+                Some((end, _)) => format!("{}...", &name[..end]),
+                None => name,
+            };
+            crate::text::quoted(&name) + alike.mark(exact)
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -504,6 +532,13 @@ fn undeclared_credential_schemes(
     explanation.context_note = Some(format!(
         "stored credential scheme names for this origin that this operation does not declare: {shown}{more}"
     ));
+    // A program looks up what the description declares, so that is exact. The
+    // others come from the store, where a name can be a credential in the wrong
+    // place or an address with a password, so they are what a person reads.
+    let declared: BTreeSet<_> = declared.iter().map(|name| mask.words(name)).collect();
+    let undeclared: Vec<_> = (undeclared.iter())
+        .map(|name| marked_scheme(name, &alike, mask))
+        .collect();
     explanation.diagnostic.get_or_insert_with(Map::new).insert(
         "credentialSchemes".into(),
         json!({"undeclared":undeclared,"declared":declared}),
@@ -541,11 +576,12 @@ fn said_choice(hints: Option<&dyn CallHints>, mask: &MessageMask) -> Option<Stri
     if choice.is_empty() {
         return Some("no credentials".into());
     }
-    let declared = super::declared_schemes(hints.binding()?.source().data()?.view())?;
     // A name the description does not declare can be a credential stored in the
     // wrong place, so it is not shown.
-    Some(match choice.iter().all(|name| declared.contains(&**name)) {
-        true => election_names(choice.into_iter(), mask),
+    let source = hints.binding()?.source().data()?;
+    let names = || choice.iter().map(|name| &**name);
+    Some(match super::declares(source.view(), &choice) {
+        true => election_names(names(), &Alike::logins(names()), mask),
         false => "it names a login the API description does not declare".into(),
     })
 }
@@ -582,9 +618,10 @@ fn filling_logins(
     let awaited = super::keys::awaited(operation, data);
     let mut logins = super::description::logins_of(operation)?;
     logins.retain(|login| awaited.iter().flatten().any(|name| login.contains(name)));
+    let alike = Alike::logins(logins.iter().flatten().map(String::as_str));
     let said = |login: &BTreeSet<String>| {
         let names: Vec<_> = (login.iter())
-            .map(|name| super::said_scheme(name, mask))
+            .map(|name| marked_scheme(name, &alike, mask))
             .collect();
         match &names[..] {
             [first, more @ ..] if !more.is_empty() => {
@@ -608,8 +645,11 @@ fn filling_logins(
 fn with(context: &JsonValue) -> String {
     match elected(context) {
         Some(names) if !names.is_empty() => {
-            let shown = names.iter().map(|name| crate::text::login_name(name));
-            format!("with {}", super::names(&shown.collect()))
+            let alike = Alike::logins(names.iter().map(|name| &**name));
+            let shown = |name: &Cow<'_, str>| {
+                format!("{}{}", crate::text::login_name(name), alike.mark(name))
+            };
+            format!("with {}", super::names(&names.iter().map(shown).collect()))
         }
         _ => "without credentials".into(),
     }
@@ -725,6 +765,13 @@ pub(super) fn stored_entries(
     let credentials = stored.get("credentials");
     let mask = MessageMask::for_call(credentials);
     let mut entries = Vec::new();
+    let origins = credentials.and_then(JsonRef::members).into_iter().flatten();
+    let stored: BTreeSet<_> = (origins
+        .filter_map(|origin| origin.value.members())
+        .flatten())
+    .filter_map(|scheme| scheme.name.as_str())
+    .collect();
+    let alike = Alike::logins(stored.iter().map(|name| &**name));
     for origin in credentials.and_then(JsonRef::members).into_iter().flatten() {
         let Some(key) = origin.name.as_str() else {
             continue;
@@ -739,7 +786,7 @@ pub(super) fn stored_entries(
                     .is_some()
             }) {
                 let origin = mask.words(&crate::text::public_url(&key));
-                let name = crate::text::quoted(&super::said_scheme(&name, &mask));
+                let name = super::quoted_scheme(&name, &alike, &mask);
                 entries.push(format!("{name} for {}", crate::text::quoted(&origin)));
             }
         }
@@ -776,10 +823,10 @@ impl<'a> Offered<'a> {
         })
     }
     /// Its names and what it lacks, and never a value.
-    fn said(&self, mask: &MessageMask) -> String {
+    fn said(&self, alike: &Alike<&str>, mask: &MessageMask) -> String {
         let shown = |names: Vec<&str>, word| {
             let names: Vec<_> = (names.into_iter())
-                .map(|name| super::public_scheme(name, mask))
+                .map(|name| marked_scheme(name, alike, mask))
                 .collect();
             crate::text::series(&names, word)
         };
@@ -861,6 +908,8 @@ fn logins(
     let mut offered: Vec<_> = branches(schema.value().view())
         .filter_map(|branch| Offered::of(branch, credentials))
         .collect();
+    let all = offered_names(&schema);
+    let alike = Alike::logins(all.iter().map(|name| &**name));
     // A service that refused the call without a login refused that choice.
     let chosen = context
         .filter(|c| c.get("security").is_some())
@@ -876,7 +925,7 @@ fn logins(
         && !login.lacks.is_empty()
         && !is_open
     {
-        let said = login.said(mask);
+        let said = login.said(&alike, mask);
         return (Some(format!("missing login{operation}: {said}")), vec![]);
     }
     // The only login offered is open too where its credential is held and
@@ -884,7 +933,9 @@ fn logins(
     if chosen.is_some() || offered.is_empty() || offered.len() < 2 && !is_open && (sent || !held) {
         return (None, vec![]);
     }
-    let each: Vec<_> = offered.iter().map(|login| login.said(mask)).collect();
+    let each: Vec<_> = (offered.iter())
+        .map(|login| login.said(&alike, mask))
+        .collect();
     let mut lines = vec![format!("possible logins{operation}: {}", each.join(", "))];
     if held && !sent {
         lines
@@ -897,15 +948,21 @@ fn logins(
 /// context has it. Empty where the challenge asks for something else.
 fn usable_logins(challenge: &ContextChallenge, mask: &MessageMask) -> Vec<String> {
     let schema = challenge.schema();
+    let all = offered_names(&schema);
+    let alike = Alike::logins(all.iter().map(|name| &**name));
     let logins: Vec<_> = branches(schema.value().view())
         .filter_map(|branch| {
             let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
             let none = if names.is_empty() { " (no login)" } else { "" };
-            let names = election_names(names.into_iter(), mask);
+            let names = election_names(names.iter().map(|name| &**name), &alike, mask);
             Some(format!("{{\"security\":{names}}}{none}"))
         })
         .collect();
-    let said = || format!("this call can take {}", crate::text::series(&logins, "or"));
+    let said = || {
+        let logins = crate::text::series(&logins, "or");
+        let exact = exact_names(all.iter().map(|name| &**name));
+        format!("this call can take {logins}{exact}")
+    };
     (!logins.is_empty()).then(said).into_iter().collect()
 }
 
@@ -986,15 +1043,16 @@ fn challenge_reason(
     } else {
         let mut lines = Vec::new();
         let mut origins = Vec::new();
-        for (needed, scheme) in missing_schemes {
+        let alike = Alike::logins(missing_schemes.iter().map(|(_, name)| &**name));
+        for (needed, scheme) in &missing_schemes {
             let given: BTreeSet<_> = credentials
                 .and_then(JsonRef::members)
                 .into_iter()
                 .flatten()
-                .filter(|entry| entry.value.get(&scheme).is_some())
+                .filter(|entry| entry.value.get(scheme).is_some())
                 .filter_map(|entry| entry.name.as_str())
                 .filter(|key| {
-                    *key != needed
+                    key != needed
                         && url::Url::parse(key).is_ok_and(|u| {
                             u.origin().is_tuple() && u.origin().ascii_serialization() == *key
                         })
@@ -1002,10 +1060,10 @@ fn challenge_reason(
                 .map(|key| mask.words(&key))
                 .collect();
             if !given.is_empty() {
-                let needed = mask.words(&needed);
-                let shown = super::said_scheme(&scheme, mask);
+                let needed = mask.words(needed);
+                let shown = marked_scheme(scheme, &alike, mask);
                 // A program looks this one up in the context, so it is exact.
-                let scheme = mask.words(&scheme);
+                let scheme = mask.words(scheme);
                 lines.push(format!(
                     "credentials for {shown} are given for {}. This request needs {needed}",
                     given.iter().cloned().collect::<Vec<_>>().join(", ")
@@ -1258,7 +1316,8 @@ fn redirected_elections<T: Transport>(
     let operation = super::description::bound_operation(binding)?;
     let mut alternatives = BTreeSet::new();
     for alternative in operation.inspect().security?.elements()? {
-        let names: BTreeSet<_> = alternative.members()?.map(|(name, _)| name).collect();
+        let names = alternative.members()?.map(|(name, _)| name.to_owned());
+        let names: BTreeSet<_> = names.collect();
         if names.is_empty() || names.iter().any(|name| credentials.get(name).is_none()) {
             continue;
         }
@@ -1278,10 +1337,14 @@ fn redirected_elections<T: Transport>(
             api.preflight_details(&request, &control),
             Ok(Preflight::Ready)
         ) {
-            alternatives.insert(election_names(names.into_iter(), mask));
+            alternatives.insert(names);
         }
     }
-    election_hint(alternatives.into_iter())
+    let all = || alternatives.iter().flatten().map(String::as_str);
+    let alike = Alike::logins(all());
+    let said =
+        |names: &BTreeSet<String>| election_names(names.iter().map(String::as_str), &alike, mask);
+    election_hint(alternatives.iter().map(said), all())
 }
 
 fn explain_redirected_401(

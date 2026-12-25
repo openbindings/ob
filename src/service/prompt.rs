@@ -967,6 +967,10 @@ impl<'a> Walk<'a> {
                         let Some(titles) = titles else {
                             return Ok(None);
                         };
+                        let alike = text::Alike::of(titles.iter().cloned().enumerate());
+                        let titles: Vec<_> = (titles.iter().enumerate())
+                            .map(|(i, title)| format!("{title}{}", alike.mark(i)))
+                            .collect();
                         acquired = true;
                         viable[choose(name, &titles).await?]
                     }
@@ -986,6 +990,10 @@ impl<'a> Walk<'a> {
             let mut json = String::from("{");
             let mut open = Vec::new();
             let aliases = self.alias_groups(&level, at);
+            let asked_for = level.members.iter().map(|(member, _)| *member);
+            let asked_for =
+                asked_for.filter(|member| alias_member(&aliases, member, held, true).is_some());
+            let alike = text::Alike::logins(asked_for);
             for (member, places) in &level.members {
                 let required = level.required.contains(&Cow::Borrowed(*member));
                 let Some(required) = alias_member(&aliases, member, held, required) else {
@@ -1011,7 +1019,9 @@ impl<'a> Walk<'a> {
                 let asked = match settled {
                     Some(settled) => settled,
                     None => {
-                        let entry = (*member, places.as_slice(), within.as_str());
+                        // The answer is stored under the exact name.
+                        let shown = text::login_name(member) + alike.mark(member);
+                        let entry = (&*shown, places.as_slice(), within.as_str());
                         let asked = self.member(entry, value, required, secret, sole);
                         let Some(asked) = asked.await? else {
                             continue;
@@ -1056,13 +1066,14 @@ impl<'a> Walk<'a> {
             }
         })
     }
-    /// One member's value: its name, each place in the schema that declares
-    /// it, and where it is in the context, with what ob holds there.
+    /// One member's value: its name as a person reads it, each place in the
+    /// schema that declares it, and where it is in the context, with what ob
+    /// holds there.
     /// `sole`: the title that names it when it is its object's only member.
     /// None when it is optional and left out.
     async fn member(
         &self,
-        (name, places, at): (&'a str, &[(String, JsonRef<'a>)], &str),
+        (name, places, at): (&str, &[(String, JsonRef<'a>)], &str),
         held: Option<JsonRef<'a>>,
         required: bool,
         secret: bool,
@@ -1080,8 +1091,7 @@ impl<'a> Walk<'a> {
                 Shape::Object(level) => {
                     self.describe(name, *spec)?;
                     let marked = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
-                    let public = text::login_name(name);
-                    let shown = title.unwrap_or(&public);
+                    let shown = title.unwrap_or(name);
                     let held = held.filter(|v| v.members().is_some());
                     let walked = self.object(level, held, Some(shown), at, secret || marked);
                     if let Some(asked) = walked.await? {
@@ -1112,7 +1122,7 @@ impl<'a> Walk<'a> {
                         .map_or_else(|| v.text().into_owned(), Cow::into_owned)
                 })
                 .collect();
-            let n = choose(Some(title.unwrap_or(&text::login_name(name))), &labels).await?;
+            let n = choose(Some(title.unwrap_or(name)), &labels).await?;
             return Ok(Some(Asked::typed(values[n].text().into_owned())));
         }
         self.leaf((name, title, at), places, required, secret, true)
@@ -1130,7 +1140,7 @@ impl<'a> Walk<'a> {
                 crate::output::stderr(),
                 "  {} says of {}: {}",
                 text::visible(self.from),
-                text::visible(&text::login_name(name)),
+                text::visible(name),
                 description
                     .split('\n')
                     .map(text::visible)
@@ -1502,9 +1512,7 @@ async fn property(
         required,
         secret,
     } = entry;
-    // The answer is stored under the exact name.
-    let public = text::login_name(name);
-    let shown = text::visible(title.unwrap_or(&public));
+    let shown = text::visible(title.unwrap_or(name));
     if let Some(ann) = spec
         .get("oauth2")
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
@@ -1554,7 +1562,7 @@ async fn property(
     // A secret (context, Security) is typed without echo. Any other value
     // is shown as it is typed, so a typo can be seen.
     let notes: Vec<_> = [
-        title.map(|_| text::visible(&public)),
+        title.map(|_| text::visible(name)),
         secret.then_some("not echoed".into()),
     ]
     .into_iter()

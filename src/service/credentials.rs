@@ -159,7 +159,9 @@ impl Backend {
         };
         self.read_now(id)
     }
-    /// What is begun is finished, whatever a person takes to allow it.
+    /// Returns when the store is done, however long a person takes to allow it,
+    /// also after a deadline or Ctrl-C. On Windows, closing the console or
+    /// Ctrl-Break ends the process at once, also in here.
     pub fn write(self, id: &str, bytes: &[u8]) -> Result<()> {
         said(self.name(), || self.write_now(id, bytes))
     }

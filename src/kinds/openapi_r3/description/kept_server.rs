@@ -128,17 +128,19 @@ fn removed_login(asked: KeptContext<'_>, [was, is]: [Side<'_>; 2]) -> Option<Not
     let offered = offers(is)?;
     let now = then(context, &offered, is)?;
     let before = is_new(was.1) || offers(was).is_some_and(|it| then(held, &it, was) != Some(now));
+    let all = [&chosen].into_iter().chain(&offered).flatten();
+    let alike = text::Alike::logins(all.map(String::as_str));
     let login = |names: &BTreeSet<String>| match names.is_empty() {
         true => "no login".to_owned(),
         false => {
             let names: Vec<_> = (names.iter())
-                .map(|name| text::excerpt(&text::login_name(name)))
+                .map(|name| super::reach::excerpt(name, &alike))
                 .collect();
             text::series(&names, "and")
         }
     };
     // Another name can be a key stored in the wrong place, so it is not shown.
-    let kept = match chosen.is_subset(&super::super::schemes_of(&was.0.0)) {
+    let kept = match chosen.is_subset(&super::super::login_names(&was.0.0)) {
         true => login(&chosen),
         false => "one that the API description does not declare".into(),
     };

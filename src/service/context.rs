@@ -259,7 +259,11 @@ fn changes(stored: &Stored, group: Option<(&str, usize, &str)>) -> Vec<String> {
 }
 
 fn change<'a>(verb: &str, noun: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let shown: Vec<_> = names.map(shown_path).collect();
+    let names: Vec<_> = names.collect();
+    let alike = text::Alike::of(names.iter().map(|name| (*name, shown_path(name))));
+    let shown: Vec<_> = (names.iter())
+        .map(|name| shown_path(name) + alike.mark(name))
+        .collect();
     let suffix = if shown.len() == 1 { "" } else { "s" };
     format!(
         "{verb} {} {noun}{suffix}: {}",

@@ -322,6 +322,180 @@ fn several_logins_named_by_a_uri_are_offered_without_what_can_be_secret() {
     j.finish();
 }
 
+/// Swagger 2.0 lets the name of a login be any text, so two can be URIs that differ
+/// only in what a person is not shown. Where both are named, each gets a number.
+#[test]
+#[ignore = "requires a loopback socket and a terminal for credential prompts"]
+fn logins_that_look_the_same_are_told_apart() {
+    let j = Journey::new("choose between logins that look the same", 1);
+    let host = &j.servers[0];
+    let login = |key: &str| format!("https://docs.example/api.json?key=hidden-{key}#/apiKey");
+    let [one, two, three, four] = ["2", "1", "3", "4"].map(login);
+    let shown = "https://docs.example/api.json?key=<masked>#/apiKey";
+    let [first, second] = [1, 2].map(|n| format!("{shown} ({n} of 2)"));
+    let [quoted, other] = [1, 2].map(|n| format!("\"{shown}\" ({n} of 2)"));
+    let field = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+    let mut spec = json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+        "schemes":["http"],"host":host.url.trim_start_matches("http://"),
+        "securityDefinitions":{(&two):field("X-Two"),(&one):field("X-One")},
+        "security":[{(&one):[]},{(&two):[]}],"paths":{"/read":{"get":empty("read")}}});
+    let read = |context: &Value, args: &[&str]| {
+        j.file("ctx.json", context.to_string());
+        let stopped = call(&j, "read", &[&["--context", "@ctx.json"], args].concat(), 3);
+        if args.is_empty() {
+            hides_the_uri(&stopped);
+        }
+        stopped
+    };
+    let credentials = |names: &[&String]| {
+        let keys = names
+            .iter()
+            .map(|name| ((*name).clone(), json!("k-fixture")));
+        json!({(&host.url):keys.collect::<serde_json::Map<_, _>>()})
+    };
+    add(&j, &spec);
+
+    let open = read(&json!({"credentials":credentials(&[&two])}), &[]);
+    let line = (open.err.lines()).find(|line| line.contains("possible logins"));
+    let line = line.unwrap_or_else(|| panic!("{}", open.err));
+    assert!(line.contains(&format!("{first} (no credential)")), "{line}");
+    assert!(
+        line.contains(&format!("{second} (has a credential)")),
+        "{line}"
+    );
+    // The one that is chosen stands alone, so it needs no number.
+    let chosen = json!({"security":[(&two)],"credentials":credentials(&[&one])});
+    read(&chosen, &[]).says(&[&format!(
+        "missing login for operation read: {shown} (no credential)"
+    )]);
+    let exact = "The description has the exact name, and so has challenge.schema with -F json";
+    read(&json!({"security":["other"]}), &[]).says(&[
+        &format!("{{\"security\":[{quoted}]}}"),
+        &format!("{{\"security\":[{other}]}}"),
+        exact,
+    ]);
+
+    // What only the store has is never exact, and what the description declares is.
+    let unknown = json!({"credentials":credentials(&[&three, &four])});
+    let origin = "that this operation does not declare: ";
+    read(&unknown, &[]).says(&[&format!("{origin}{quoted}, {other}")]);
+    let report = diagnostic(&read(&unknown, &["-Fjson"]));
+    let schemes = json!({"undeclared":[first, second],"declared":[two, one]});
+    assert_eq!(report["diagnostic"]["credentialSchemes"], schemes);
+    let set = |context: &Value| {
+        let set = ["context", "set", DOC, "kiln", "-"];
+        let done = j.input(&set, Some(&context.to_string()), 0);
+        hides_the_uri(&done);
+        done
+    };
+    set(&unknown).says(&[
+        &format!("declares credential scheme {quoted}"),
+        &format!("declares credential scheme {other}"),
+    ]);
+    let told = call(&j, "read", &[], 3);
+    told.says(&[&format!("{quoted} for \"{}\"", host.url), &other]);
+    hides_the_uri(&told);
+    let pointer = shown.replace('/', "~1");
+    set(&json!({})).says(&[
+        &format!("{pointer} (1 of 2)"),
+        &format!("{pointer} (2 of 2)"),
+    ]);
+
+    // The menu, a refusal of the choice of none, and two that go together.
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-two", "typed-key"),
+        Reply::new(204, ""),
+    );
+    let typed = j.terminal(
+        &["invoke", DOC, "read"],
+        &[("> ", "2"), (" (not echoed):", "typed-key"), ("> ", "3")],
+        0,
+    );
+    typed.says(&[&format!("1) {first}   2) {second}")]);
+    hides_the_uri(&typed);
+    let mut replace = |security: Value| {
+        spec["security"] = security;
+        j.file("next.json", spec.to_string());
+        let from = ["source", "add", DOC, "kiln", "--from", "next.json"];
+        j.run(&[&from[..], &["--replace"]].concat(), 0);
+    };
+    replace(json!([{(&one):[]},{(&two):[]},{}]));
+    host.expect(Wire::new("GET", "/read", "*/*"), Reply::new(401, ""));
+    let anonymous = json!({"security":[],"credentials":credentials(&[&one, &two])});
+    read(&anonymous, &[]).says(&[&format!("set security to [{quoted}] or [{other}]"), exact]);
+    replace(json!([{(&one):[],(&two):[]}]));
+    host.expect(
+        Wire::new("GET", "/read", "*/*")
+            .field("x-one", "key-one")
+            .field("x-two", "key-two"),
+        Reply::new(204, ""),
+    );
+    // The kind asks for the credentials of one login in the order of their names.
+    let [ask, ask_other] = [&first, &second].map(|name| format!("  {name} (not echoed):"));
+    let typed = j.terminal(
+        &["invoke", DOC, "read"],
+        &[(&ask, "key-two"), (&ask_other, "key-one"), ("[Y/n] ", "n")],
+        0,
+    );
+    hides_the_uri(&typed);
+    j.finish();
+}
+
+/// An OpenAPI 3.2 requirement names a login by a URI (OA32-022), so the description
+/// has that login, and what is said of it is no less than of a component's name.
+#[test]
+fn a_chosen_login_named_by_a_uri_is_one_that_the_description_has() {
+    let j = Journey::new("choose a login named by a URI", 0);
+    let mut spec = api(
+        "3.2.0",
+        "https://api.example",
+        json!({"/read":{"get":empty("read")}}),
+    );
+    let scheme = name_login_by_uri(&mut spec);
+    let other = scheme.replace("apiKey", "other");
+    let schemes = &mut spec["components"]["securitySchemes"];
+    schemes["other"] = schemes["apiKey"].clone();
+    spec["security"] = json!([{(&scheme):[]},{(&other):[]}]);
+    add(&j, &spec);
+    let listed = || {
+        let list = j.run(&["context", "list", DOC], 0);
+        hides_the_uri(&list);
+        list.out
+    };
+    let choose = |name: &str| {
+        let choice = json!({"security":[name]}).to_string();
+        let set = ["context", "set", DOC, "kiln", "--all-operations", "-"];
+        j.input(&set, Some(&choice), 0);
+    };
+    choose(&scheme);
+    // The list has no words around the name, so it keeps a name whole or not at all.
+    assert!(!listed().contains("docs.example"));
+    let one_less = |spec: &mut Value, left: &str| {
+        spec["security"] = json!([{(left):[]}]);
+        j.file("next.json", spec.to_string());
+        let replace = ["source", "add", DOC, "kiln", "--from", "next.json"];
+        let keep = ["--replace", "--keep-context"];
+        let replaced = j.run(&[&replace[..], &keep].concat(), 0);
+        hides_the_uri(&replaced);
+        replaced
+    };
+    let second = LOGIN.replace("apiKey", "other");
+    one_less(&mut spec, &other).says(&[&format!(
+        "the kept login is \"{LOGIN}\", but the new description offers \"{second}\""
+    )]);
+    // The description names the first one no longer, so it can be anything now.
+    let told = call(&j, "read", &[], 3);
+    told.says(&["it names a login the API description does not declare"]);
+
+    // Nothing is left out of this name, so the list has it.
+    let plain = "https://docs.example/api.json#/components/securitySchemes/apiKey";
+    spec["$self"] = json!("https://docs.example/api.json");
+    one_less(&mut spec, plain);
+    choose(plain);
+    assert!(listed().contains(&format!("security [\"{plain}\"]")));
+    j.finish();
+}
+
 /// Of a stored credential too, a person reads which login it is for and no more.
 #[test]
 fn replacing_a_source_hides_what_can_be_secret_in_the_uri_of_a_login() {

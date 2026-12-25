@@ -54,6 +54,12 @@ pub(in crate::kinds::openapi_r3) fn reach(
     }
 }
 
+/// The name of a login in a sentence, with its mark.
+pub(super) fn excerpt(login: &str, alike: &text::Alike<&str>) -> String {
+    let shown = text::excerpt(&text::login_name(login));
+    format!("{shown}{}", alike.mark(login))
+}
+
 /// A chosen login whose name is not shown.
 const UNDECLARED: &str = "a login that you chose and the API description does not declare";
 
@@ -70,15 +76,13 @@ pub(in crate::kinds::openapi_r3) fn held(
         let words = match name.as_deref() {
             Some("security") => match logins(value) {
                 Some(logins) => {
+                    let alike = text::Alike::logins(logins.iter().map(String::as_str));
                     let shown: Vec<_> = (logins.iter())
-                        .map(|login| text::excerpt(&text::login_name(login)))
+                        .map(|login| excerpt(login, &alike))
                         .collect();
                     held.login = Some(logins);
-                    let declared = || data.and_then(super::super::declared_schemes);
                     match &shown[..] {
-                        [_, ..] if !super::super::are_declared(value, declared()) => {
-                            UNDECLARED.into()
-                        }
+                        [_, ..] if !super::super::are_declared(value, data) => UNDECLARED.into(),
                         [] => "no login, as you chose".into(),
                         [login] => format!("the login {login} that you chose"),
                         logins => {
