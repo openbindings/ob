@@ -977,22 +977,26 @@ impl Store {
         Ok(self.destination_and_limit(key)?.0)
     }
     pub(super) fn destination_and_limit(&self, key: &Key) -> Result<(String, Option<u64>)> {
-        let id = record_id(&key.document, &key.source);
-        let found = match self.lock(false)? {
-            Some(_lock) => match self.record_file(&id, Backend::read) {
-                Ok(found) => found.map(|(backend, _)| backend),
-                Err(Unread::Record(_)) => None,
-                Err(unread) => return Err(unread.stored_for(&key.document, &key.source)),
-            },
-            None => None,
+        let backend = match self.lock(false)? {
+            Some(_lock) => self.backend_locked(key)?,
+            None => self.default_backend(),
         };
-        let backend = found.unwrap_or_else(|| self.default_backend());
         let name = match backend {
             Backend::Files => text::visible(&self.dir.to_string_lossy()).into_owned(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             _ => "the OS keychain".to_owned(),
         };
         Ok((name, backend.record_limit()))
+    }
+    /// Where the record of `key` is or would go, for a caller that holds the lock.
+    fn backend_locked(&self, key: &Key) -> Result<Backend> {
+        let id = record_id(&key.document, &key.source);
+        let found = match self.record_file(&id, Backend::read) {
+            Ok(found) => found.map(|(backend, _)| backend),
+            Err(Unread::Record(_)) => None,
+            Err(unread) => return Err(unread.stored_for(&key.document, &key.source)),
+        };
+        Ok(found.unwrap_or_else(|| self.default_backend()))
     }
     /// The bytes of the record's file, which must be a regular file and the
     /// user's alone. `exposed`: of one that other users could have written
@@ -1571,8 +1575,9 @@ impl Store {
     }
     /// Refuses a preview of what would not fit. Another look at the record is
     /// taken only where its store has a limit, which none that asks a person has.
+    /// The caller holds the lock, which a second handle would wait for forever.
     fn check_room(&self, key: &Key, value: &Context, choices: &Choices) -> Result<()> {
-        if self.destination_and_limit(key)?.1.is_none() {
+        if self.backend_locked(key)?.record_limit().is_none() {
             return Ok(());
         }
         (self.prepare_record(key, value, Some(choices), |_| {})?)
