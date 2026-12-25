@@ -1164,8 +1164,9 @@ fn explain_negotiation(
             let cause = "invalid gzip response body";
             if coding_diagnosed {
                 explanation.details.push(coding);
-            } else if let Some(message) =
-                explanation.outcome.as_mut().or(explanation.words.as_mut())
+            } else if let Some(message) = (explanation.outcome.as_mut())
+                .map(|end| &mut end.why)
+                .or(explanation.words.as_mut())
             {
                 message.push_str(": ");
                 message.push_str(cause);

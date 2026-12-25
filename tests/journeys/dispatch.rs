@@ -217,6 +217,38 @@ fn a_stalled_redirect_keeps_the_first_hops_evidence() {
     }
 }
 
+/// The service answered, and what it did before it failed is not known. The text
+/// for a person says so as the report does.
+#[test]
+#[ignore = "requires a loopback socket for a failing service"]
+fn a_failing_answer_says_whether_the_call_may_have_taken_effect() {
+    let j = Journey::new("free and list rooms while the service fails", 1);
+    let host = &j.servers[0];
+    let paths = json!({"/rooms":{"delete":empty("free"),"get":empty("list")}});
+    add(&j, &api("3.1.2", &host.url, paths));
+    for (method, operation, effect) in [
+        ("DELETE", "free", "; the call may have taken effect"),
+        ("GET", "list", ""),
+    ] {
+        for flags in [&[][..], &["-F", "json"]] {
+            host.expect(
+                Wire::new(method, "/rooms", "*/*"),
+                Reply::new(500, "the ledger is locked"),
+            );
+            let report = call(&j, operation, flags, 1);
+            report.says(&[&format!(
+                "answered with status 500, so the call did not succeed{effect} (OA31-117)"
+            )]);
+            if !flags.is_empty() {
+                let error: Value =
+                    serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
+                assert_eq!(error["mayHaveTakenEffect"], !effect.is_empty());
+            }
+        }
+    }
+    j.finish();
+}
+
 /// Both bindings need the caller's base URL, given for the call or saved.
 /// Only A's own media can settle its required PATCH body, so no base URL
 /// makes A uncallable: ob never sends B in A's place.

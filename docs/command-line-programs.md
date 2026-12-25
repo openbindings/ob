@@ -77,14 +77,19 @@ cmd "export" help="Print every note, one line of JSON for each" {
 `bin` is the program that `ob` looks for in the folders of `PATH`. `var=#true`
 lets an option be given more than once. `output` names a form the program can
 write, and `select` names the option that chooses it.
+`docs/examples/ob.usage.kdl` in a checkout is a larger file, made from the
+commands of `ob` itself.
 
-Put the text in an OBI with `jq` and `ob source add`:
+Put the file in an OBI with `ob source add`:
 
 ```sh
 ob init mine.obi.json --name Notes
-jq -n --rawfile document notes.usage.kdl '{$document}' > source.json
-ob source add mine.obi.json cli --kind local.usage-7.7.r1 --data @source.json
+ob source add mine.obi.json cli --from notes.usage.kdl
 ```
+
+The source holds the text of the file. When the file changes, give the second
+command again with `--replace`. If `ob` does not take a file,
+`--kind local.usage-7.7.r1` makes it say why.
 
 There is no pull for this kind. You write the operations and their bindings in
 the file, and choose names that would still make sense without this program.
@@ -171,6 +176,7 @@ line](#one-output-for-each-line) of JSON Lines.
 | JSON, where the file declares no outputs | `"stdoutFraming": "json"` |
 | An output for each line of JSON Lines | Nothing, where the Usage file declares the output with `framing="jsonl"`. Where it declares no outputs, `"stdoutFraming": "jsonl"` |
 | Something made from either | `output`, a JSONata expression. `$` is what the program wrote |
+| A number that the program prints | `"output": "$number($trim($))"`, since the text usually ends with a line end |
 
 ### One output for each line
 

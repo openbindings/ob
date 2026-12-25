@@ -4,7 +4,7 @@ use crate::{
     Binding, Class, Framing, Outline, Part, Refusal,
     command::{Command, spelling, spellings},
     data::{At, Input, Slot},
-    value::{is_unicode, kind, name},
+    value::{failed, is_unicode, kind, name},
 };
 use ob_usage_reader::{Arg, DoubleDash, Flag};
 use openbindings::{JsonRef, JsonValue};
@@ -59,7 +59,7 @@ impl Binding<'_> {
                         openbindings_jsonata::Error::Failed => Class::CannotBeSent,
                         _ => Class::NotSupported,
                     };
-                    Refusal::new(class, format!("input failed: {error}"))
+                    Refusal::new(class, failed("input", text, input, &error))
                 })?;
                 native(made.as_ref().map(JsonValue::view))?
             }
@@ -81,7 +81,7 @@ impl Binding<'_> {
         let asks = self.reading.asks.iter();
         let mut flags: Vec<_> = asks
             .map(|(flag, value)| {
-                let words = written(command, flag, "", value.view());
+                let words = written(command, flag, "", value.view(), "");
                 (*flag, command.last(), fixed(words))
             })
             .collect();
@@ -105,7 +105,7 @@ impl Binding<'_> {
                         continue;
                     };
                     let words = match slot {
-                        Slot::Const(value) => fixed(written(command, flag, "", *value)),
+                        Slot::Const(value) => fixed(written(command, flag, "", *value, "")),
                         Slot::Member(name) => vec![Part::Fixed(spelling(flag)), member(name)],
                     };
                     flags.push((flag, level, words));
@@ -115,7 +115,7 @@ impl Binding<'_> {
                         continue;
                     };
                     let words = match slot {
-                        Slot::Const(value) => fixed(texts("", *value, arg.var, None)),
+                        Slot::Const(value) => fixed(texts("", *value, arg.var, None, "")),
                         Slot::Member(name) => vec![member(name)],
                     };
                     args.push((arg, words));
@@ -145,6 +145,31 @@ impl Binding<'_> {
         Outline {
             words,
             stdin: stdin.or(rest),
+        }
+    }
+
+    /// What follows "needs args.title" where the binding shows which member of
+    /// the caller's input gives it.
+    fn whence(&self, at: &str) -> String {
+        let member = self.data.member(at);
+        member.map_or_else(String::new, |member| {
+            format!(", which the binding takes from the input's member {member}")
+        })
+    }
+
+    /// How the binding can make text of the number that it puts `at` a place.
+    fn way_out(&self, at: &str) -> String {
+        match &self.data.input {
+            Input::Same => String::new(),
+            Input::Expression(_) => ": $string in the binding's input makes it text".into(),
+            Input::Map(_) => {
+                let member = self.data.member(at).and_then(in_expression);
+                member.map_or_else(String::new, |member| {
+                    format!(
+                        ": with an expression for input, the binding can give $string({member})"
+                    )
+                })
+            }
         }
     }
 
@@ -189,7 +214,7 @@ impl Binding<'_> {
             if let Some(unclear) = &flag.unclear {
                 return cannot(format!("{unclear}, and it could change what {said} means"));
             }
-            let words = written(command, flag, &at, value)?;
+            let words = written(command, flag, &at, value, &self.way_out(&at))?;
             let Some(first) = words.first() else {
                 continue;
             };
@@ -244,7 +269,8 @@ impl Binding<'_> {
         for flag in me.flags.iter().filter(|flag| !inherited(flag)) {
             let supplied = command.other_source(flag, None).is_some();
             if flag.required && !alone && !supplied && !is_given(flag) {
-                return cannot(format!("{said} needs flags.{}", flag.name));
+                let at = format!("flags.{}", flag.name);
+                return cannot(format!("{said} needs {at}{}", self.whence(&at)));
             }
         }
         let args = self.args(&native.args, alone)?;
@@ -292,7 +318,7 @@ impl Binding<'_> {
                 return Err(Refusal::new(Class::Excluded, message));
             }
             let split = arg.delimiter.filter(|_| !me.dont_delimit_trailing_values);
-            let words = texts(&at, *value, arg.var, split)?;
+            let words = texts(&at, *value, arg.var, split, &self.way_out(&at))?;
             if let Some(end) = arg
                 .value_terminator
                 .as_ref()
@@ -329,7 +355,8 @@ impl Binding<'_> {
         for arg in &mine {
             let supplied = !arg.default.is_empty() || !arg.env.is_empty();
             if arg.required && !alone && !supplied && words_of(arg).is_none() {
-                return cannot(format!("{said} needs args.{}", arg.name));
+                let at = format!("args.{}", arg.name);
+                return cannot(format!("{said} needs {at}{}", self.whence(&at)));
             }
         }
 
@@ -498,6 +525,24 @@ fn native(value: Option<JsonRef<'_>>) -> Result<Native<'_>, Refusal> {
     }
 }
 
+/// A member's name as an expression has it, if it can have it.
+fn in_expression(name: &str) -> Option<String> {
+    let mut letters = name.chars();
+    let plain = letters
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && letters.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(
+            name,
+            "and" | "or" | "in" | "true" | "false" | "null" | "function"
+        );
+    match (plain, name.contains('`')) {
+        (true, _) => Some(name.to_owned()),
+        (false, false) => Some(format!("`{name}`")),
+        (false, true) => None,
+    }
+}
+
 /// Whether a tool that reads `word` as an option takes it for this flag.
 fn means(word: &str, flag: &Flag) -> bool {
     let name = word.split_once('=').map_or(word, |(name, _)| name);
@@ -513,6 +558,7 @@ pub fn written(
     flag: &Flag,
     at: &str,
     value: JsonRef<'_>,
+    way_out: &str,
 ) -> Result<Words, Refusal> {
     if let Some(refusal) = &flag.refusal {
         return Err(refusal.clone().into());
@@ -542,7 +588,7 @@ pub fn written(
         };
     };
     let mut words = Vec::new();
-    for text in texts(at, value, flag.var, arg.delimiter)? {
+    for text in texts(at, value, flag.var, arg.delimiter, way_out)? {
         let dash = text.starts_with('-') && text.len() > 1;
         if flag.require_equals {
             words.push(format!("{spelling}={text}"));
@@ -557,13 +603,15 @@ pub fn written(
 }
 
 /// The texts of a value that takes one, or several if `many` (US77-045, US77-051).
+/// `way_out` follows the refusal of a number, true or false.
 fn texts(
     at: &str,
     value: JsonRef<'_>,
     many: bool,
     delimiter: Option<char>,
+    way_out: &str,
 ) -> Result<Words, Refusal> {
-    let one = |value: JsonRef<'_>| {
+    let one = |value: JsonRef<'_>, way_out: &str| {
         let kind = kind(value);
         let why = match value.as_str() {
             Some(text) if text.contains('\0') => {
@@ -572,17 +620,22 @@ fn texts(
             Some(text) => return Ok(text.into_owned()),
             None if kind == "null" => return Err(null(at)),
             None if kind == "text" => format!("{at} is not valid Unicode text"),
+            None if value.as_bool().is_some() || value.as_number().is_some() => {
+                format!("{at} must be text, and it is {kind}{way_out}")
+            }
             None => format!("{at} must be text, and it is {kind}"),
         };
         Err(Refusal::cannot(why))
     };
     let texts: Words = match value.elements() {
-        None => vec![one(value)?],
+        None => vec![one(value, way_out)?],
         Some(_) if !many => {
             let message = format!("{at} takes one value, and it is a list");
             return Err(Refusal::cannot(message));
         }
-        Some(elements) => elements.map(one).collect::<Result<_, _>>()?,
+        Some(elements) => elements
+            .map(|one_of| one(one_of, ""))
+            .collect::<Result<_, _>>()?,
     };
     if let Some(delimiter) = delimiter
         && texts.iter().any(|text| text.contains(delimiter))
@@ -596,4 +649,65 @@ fn texts(
 
 fn null(at: &str) -> Refusal {
     Refusal::cannot(format!("{at} is null: leave it out instead"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_value_names_the_member_and_the_way_out() {
+        let file = r#"bin "tally"; cmd "add" { flag "--by <by>"; flag "--at <at>" required=#true; arg "<name>" }"#;
+        let cli = ob_usage_reader::read(file.as_bytes()).unwrap();
+        let said = |binding: &str, input: &str| {
+            let binding = JsonValue::parse(binding).unwrap();
+            let binding = Binding::new(&cli, Some(binding.view())).unwrap();
+            let input = JsonValue::parse(input).unwrap();
+            binding.words(Some(&input)).unwrap_err().message
+        };
+        let map = r#"{"command": "add", "input": {"flags": {"by": "how many", "at": "when"}, "args": {"name": "who"}}}"#;
+        let expression = r#"{"command": "add", "input": "{'flags': $}"}"#;
+        for (binding, input, message) in [
+            (
+                map,
+                r#"{"how many": 3, "when": "now", "who": "a"}"#,
+                "flags.by must be text, and it is a number: with an expression for input, the binding can give $string(`how many`)",
+            ),
+            (
+                map,
+                r#"{"when": "now", "who": true}"#,
+                "args.name must be text, and it is true or false: with an expression for input, the binding can give $string(who)",
+            ),
+            (
+                map,
+                r#"{"who": "a"}"#,
+                "tally add needs flags.at, which the binding takes from the input's member when",
+            ),
+            (
+                map,
+                r#"{"when": "now"}"#,
+                "tally add needs args.name, which the binding takes from the input's member who",
+            ),
+            (
+                map,
+                r#"{"when": {}, "who": "a"}"#,
+                "flags.at must be text, and it is an object",
+            ),
+            (
+                expression,
+                r#"{"by": 3, "at": "now"}"#,
+                "flags.by must be text, and it is a number: $string in the binding's input makes it text",
+            ),
+            (expression, r#"{"by": "3"}"#, "tally add needs flags.at"),
+            (
+                r#"{"command": "add"}"#,
+                r#"{"flags": {"by": 3}}"#,
+                "flags.by must be text, and it is a number",
+            ),
+        ] {
+            assert_eq!(said(binding, input), message, "{input}");
+        }
+        assert_eq!(in_expression("in").unwrap(), "`in`");
+        assert_eq!(in_expression("a`b"), None);
+    }
 }

@@ -92,12 +92,12 @@ Add a source under <key>. The kind checks the entry before ob writes it.
 Use --from FILE#/sources/KEY to copy another OBI's source.
 Its stored context stays there. ob source pull brings in what a source offers.
 
-Use --from when a built-in kind can read the description. For example,
-the built-in kinds recognise OpenAPI {editions} descriptions in JSON
-or YAML and embed them under the matching kind. For a local description,
-supply each referenced file with --resource and give the entry's URI with
---location. Otherwise bundle it first. For a URL, the default is the URL
-that served the description after redirects.
+Use --from when a built-in kind can read the description: OpenAPI
+{editions} in JSON or YAML, or a program's Usage 7.7 file.
+With --kind, ob says why that kind does not take it. For a local OpenAPI
+description, supply each referenced file with --resource and give the
+entry's URI with --location. Otherwise bundle it first. For a URL, the
+default is the URL that served the description after redirects.
 
 Use --kind and --data for other kinds, or answer the prompts at a terminal.
 Use --replace to refresh a source and --dry-run to preview the change.

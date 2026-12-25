@@ -182,6 +182,22 @@ impl<'a> Data<'a> {
         });
         Some(names.collect())
     }
+
+    /// The input member that a map puts `at` a place, such as `flags.tag`.
+    pub fn member(&self, at: &str) -> Option<&str> {
+        let Input::Map(places) = &self.input else {
+            return None;
+        };
+        let here = |place: &&Place<'_>| match &place.at {
+            At::Flag(name) => at.strip_prefix("flags.") == Some(name),
+            At::Arg(name) => at.strip_prefix("args.") == Some(name),
+            At::Stdin => false,
+        };
+        match &places.iter().find(here)?.slot {
+            Slot::Member(name) => Some(name),
+            Slot::Const(_) => None,
+        }
+    }
 }
 
 /// The names of a command. Only a list can hold a name with a space.

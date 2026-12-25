@@ -10,6 +10,15 @@ pub struct Retrieval {
     pub sign_in: &'static str,
     pub limit: usize,
 }
+/// How the built-in readers get a description. It is one value, so that ob
+/// reads a URL once and not for each of them.
+pub static DESCRIPTION: Retrieval = Retrieval {
+    limit: crate::document_limits::BYTES,
+    accept: None,
+    status: 200,
+    status_hint: "; ob reads a description only from a complete 200 response",
+    sign_in: "fetch the description with a tool that can sign in, and give it to --from - with its URL as --location",
+};
 
 pub trait DescriptionHints {
     fn piped(&self, location: &str) -> String;
@@ -154,7 +163,18 @@ pub trait DescriptionReader {
     fn recognise(&self, text: DescriptionText<'_>) -> Option<Recognised>;
     fn ingest(&self, input: &DescriptionInput<'_>) -> Result<Option<Ingested>, DescriptionError>;
     fn retrieval(&self) -> &'static Retrieval;
-    fn check_location(&self, location: &str) -> Result<(), String>;
+    /// Asked before the text is known, so a reader whose source keeps no
+    /// location refuses one in `ingest`.
+    fn check_location(&self, location: &str) -> Result<(), String> {
+        let absolute = fluent_uri::Uri::parse(location).is_ok_and(|uri| {
+            uri.fragment().is_none() && uri.authority().is_none_or(|a| a.userinfo().is_none())
+        });
+        if absolute {
+            Ok(())
+        } else {
+            Err("--location takes an absolute URI without a fragment or credentials, such as https://api.example.com/openapi.yaml".into())
+        }
+    }
     fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String;
     fn add_hint(&self, command: &str) -> String;
     /// Missing resources in replacement data supplied directly to the kind.

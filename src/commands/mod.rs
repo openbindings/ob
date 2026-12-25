@@ -327,3 +327,5 @@ fn completion() -> Command {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usage_file;
