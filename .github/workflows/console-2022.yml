@@ -1,5 +1,5 @@
 # For this branch only, which is never merged: the tests of questions at a console,
-# once, on the older console of Windows Server 2022. It keeps nothing but its log.
+# on the older console of Windows Server 2022. It keeps nothing but its log.
 name: Older console
 
 on:
@@ -103,6 +103,7 @@ jobs:
           a_half_typed_secret_is_not_shown_when_the_question_is_stopped
           a_document_can_come_from_a_pipe_that_opens_once
           a_pipe_is_known_by_each_of_its_names
+          a_read_that_goes_on_leaves_no_key_in_the_console
           unavailable_terminal_echo_offers_private_file_input
           a_yes_at_a_terminal_saves_what_was_shown
           no_row_of_the_question_starts_with_somebody_elses_text
