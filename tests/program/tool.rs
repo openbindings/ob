@@ -6,7 +6,7 @@
 //!
 //! For tests/usage_kind.rs its work is in its name, and it leaves the same files as
 //! the script beside itself. While it runs it holds one of them open that nobody
-//! else can open. For tests/support/loopback.rs its work is written at the end of
+//! else can open. For the other tests its work is written at the end of
 //! its own file, so a copy of it does the same under any name, as with a script.
 use std::{
     env, fs,
@@ -206,6 +206,7 @@ impl Script {
                 say(&format!("{}\n", self.with[0].replace("$TOKEN", &token)));
             }
             "acme" => self.acme(),
+            "tells" => self.tells(),
             "gives" => gives(Path::new(&self.with[0])),
             "gives and ticks" => {
                 let ticks = PathBuf::from(&self.with[1]);
@@ -227,6 +228,20 @@ impl Script {
     }
     fn append(&self, name: &str, line: &str) {
         add(&self.record.join(name), line);
+    }
+
+    /// Notes its first word and the TOKEN it gets, and writes them. One that waits
+    /// does so before it writes.
+    fn tells(&self) {
+        io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+        let folder = Path::new(&self.with[0]);
+        let word = env::args().nth(1).unwrap_or_default();
+        let told = format!("{word} {}", env::var("TOKEN").unwrap_or_default());
+        add(&folder.join("ran"), &told);
+        while self.with[1] == "waits" && folder.join("hold").exists() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        say(&format!("\"{told}\"\n"));
     }
 
     /// Stands for the program file of ob. ob is the test program, whose test
