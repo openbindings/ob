@@ -159,6 +159,7 @@ pub(crate) fn dispatch(
         RuntimeRegister => applications::commands::register(args, json, warnings),
         RuntimeList => applications::commands::list(json),
         RuntimeShow => applications::commands::show(args, json),
+        RuntimeDescribe => applications::commands::describe(args, warnings),
         RuntimeRemove => applications::commands::remove(args),
         RuntimeExpose => applications::commands::expose(args, json),
         RuntimeUnexpose => applications::commands::unexpose(args),

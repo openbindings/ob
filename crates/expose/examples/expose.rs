@@ -1,9 +1,9 @@
 //! Try the commands of an interface document. Nothing is called.
 //!
 //! ```text
-//! expose <obi> list | count | names | help <command> [option] | usage | read <word>... | complete <word>...
+//! expose <obi> list | count | names | help <command> [option] | usage | describe | read <word>... | complete <word>...
 //! ```
-use ob_expose::{Command, Exposure, Input, Opt, Read, Takes};
+use ob_expose::{Command, Exposure, Input, Mount, Opt, Read, Takes};
 use openbindings::{JsonKind, JsonLimits, PreparationLimits, validate_document_with_limits};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,6 +51,17 @@ fn main() {
             let usage = all.usage("ob", &["acme"], 2);
             println!("{}", usage.text);
             for line in usage.left_out {
+                eprintln!("{line}");
+            }
+        }
+        ("describe", words) => {
+            let mount = Mount {
+                words,
+                operation: None,
+            };
+            let told = all.describe("ob", &[mount]).expect("a description");
+            println!("{}", String::from_utf8_lossy(&told.document.as_bytes()));
+            for line in told.left_out {
                 eprintln!("{line}");
             }
         }
@@ -270,8 +281,8 @@ const TODAY: &[&str] = &[
     "kinds",
     "location",
     "name",
+    "native",
     "native-absent",
-    "native-draft",
     "native-file",
     "no-bindings",
     "no-input",

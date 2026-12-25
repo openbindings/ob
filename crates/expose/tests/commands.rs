@@ -378,9 +378,7 @@ fn only_two_names_are_the_hosts_and_only_at_the_top() {
 
 #[test]
 fn an_operation_that_cannot_be_called_is_listed_with_the_reason() {
-    let text = r#"{"openbindings":"0.2.0","operations":{"none":{},"some":{},"op":{"input":{"type":"object","required":["a"]}}},
-        "sources":{"s":{"kind":"x@1"},"t":{"kind":"y@1"}},
-        "bindings":{"a":{"operation":"some","source":"s"},"b":{"operation":"some","source":"t"},"c":{"operation":"op","source":"s"}}}"#;
+    let text = r#"{"openbindings":"0.2.0","operations":{"some":{},"op":{"input":{"type":"object","required":["a"]}}}}"#;
     let document = validate_document(text.as_bytes())
         .unwrap()
         .conformant()
@@ -388,9 +386,9 @@ fn an_operation_that_cannot_be_called_is_listed_with_the_reason() {
     let all = Exposure::new(
         &document,
         PreparationLimits::default(),
-        |binding| match &*binding.source().kind() {
-            "y@1" => Ok(()),
-            kind => Err(format!("no kind {kind} here")),
+        |operation| match operation.key() {
+            "some" => Ok(()),
+            key => Err(format!("no {key} here")),
         },
     );
     let reasons: Vec<_> = all
@@ -398,17 +396,10 @@ fn an_operation_that_cannot_be_called_is_listed_with_the_reason() {
         .iter()
         .map(|e| e.unavailable.as_deref())
         .collect();
-    assert_eq!(
-        reasons,
-        [
-            Some("the document has no binding for it"),
-            Some("no kind x@1 here"),
-            None
-        ]
-    );
+    assert_eq!(reasons, [Some("no op here"), None]);
     assert_eq!(
         refused(&all, &["--wrong"]),
-        Refusal::Unavailable("no kind x@1 here".into())
+        Refusal::Unavailable("no op here".into())
     );
     assert_eq!(read(&all, &["op", "--help"]).unwrap(), "help op");
 }
@@ -703,6 +694,28 @@ fn names_are_spelled_for_a_command_line_and_the_exact_ones_work_too() {
         read(&all, &["listTasks"]),
         Err(Refusal::Missing(vec!["due-date".into()]))
     );
+    // The exact name is the key or an alias, and never the way that ob spells it.
+    let exact = read(&all, &["--exact", "listTasks", "--due-date=d"]);
+    assert_eq!(exact.unwrap(), r#"call listTasks {"dueDate":"d"}"#);
+    let refused = read(&all, &["--exact", "list-tasks", "--due-date=d"]).unwrap_err();
+    assert_eq!(
+        refused,
+        Refusal::Exact("list-tasks".into(), vec!["listTasks".into()])
+    );
+    assert_eq!(
+        refused.to_string(),
+        r#"no operation has the exact key or alias "list-tasks", so nothing was called. There is listTasks"#
+    );
+    for none in [&["--exact"][..], &["--"], &["--exact", "--"]] {
+        assert_eq!(read(&all, none), Err(Refusal::Command(None, vec![])));
+    }
+    assert_eq!(complete(&all, &["--e"]), ["--exact"]);
+    assert_eq!(complete(&all, &["--exact", "list"])[0], "listTasks");
+    assert_eq!(
+        complete(&all, &["--exact", "listTasks", "--dueD"]),
+        ["--dueDate"]
+    );
+    assert_eq!(complete(&all, &["--exact", "list-tasks", "--"]), [""; 0]);
     // Completion keeps to the spelling that was begun.
     assert_eq!(complete(&all, &["list"]), ["list-tasks", "list-urls"]);
     assert_eq!(complete(&all, &["listT"]), ["listTasks"]);
@@ -854,25 +867,56 @@ fn help_and_completion_of_a_hostile_schema_are_bounded() {
 #[test]
 fn a_usage_file_gives_both_spellings_and_no_impossible_alias() {
     let all = expose(
-        r#""operations":{"op":{},"listTasks":{"aliases":["list things","--input","ls"],
+        r#""operations":{"op":{},"listTasks":{"aliases":["list things","list\tthings","--input","ls"],
             "input":{"type":"object","properties":{"dueDate":{"type":"string"}}}}},
            "sources":{"s":{"kind":"x@1"}},
            "bindings":{"b":{"operation":"op","source":"s"},"c":{"operation":"listTasks","source":"s"}}"#,
     );
     let usage = all.usage("ob", &["acme"], 1);
-    assert!(
-        usage
-            .text
-            .contains("cmd \"list-tasks\" {\nalias \"listTasks\"\nalias \"ls\"\n")
-    );
-    assert!(usage.text.contains(r#"flag "--due-date --dueDate <text>""#));
+    let text = &usage.text;
+    // An alias with a space is one name, which a caller quotes.
+    let named = "cmd \"listTasks\" {\nalias \"list-tasks\"\nalias \"list things\"\nalias \"ls\"\n";
+    assert!(text.contains(named), "{text}");
+    let flag = r#"flag "--due-date --dueDate <text>""#;
+    assert!(text.contains(flag), "{text}");
+    let quoted = all.read(&["list things".to_owned()]).unwrap();
+    assert!(matches!(quoted, ob_expose::Read::Call(key, _) if key == "listTasks"));
     assert_eq!(
         usage.left_out,
         [
-            r#"list-tasks: the alias "list things""#,
-            r#"list-tasks: the alias "--input""#
+            r#"listTasks: the alias "list\tthings""#,
+            r#"listTasks: the alias "--input""#
         ]
     );
+}
+
+/// A file with an alias that means two operations would send some callers to the wrong one.
+#[test]
+fn a_usage_file_names_each_command_by_its_exact_key() {
+    let all = expose(
+        r#""operations":{"list-orders":{},"listOrders":{},"addOrder":{},"cancel":{"aliases":["add-order"]}}"#,
+    );
+    let usage = all.usage("ob", &[], 1);
+    let named = |line: &&str| line.starts_with("cmd ") || line.starts_with("alias ");
+    let names: Vec<_> = usage.text.lines().filter(named).collect();
+    assert_eq!(
+        names,
+        [
+            r#"cmd "addOrder" {"#,
+            r#"cmd "cancel" {"#,
+            r#"alias "add-order""#,
+            r#"cmd "list-orders" {"#,
+            r#"cmd "listOrders" {"#
+        ]
+    );
+    assert_eq!(
+        usage.left_out,
+        [
+            r#"addOrder: the alias "add-order", which another operation has too"#,
+            r#"listOrders: the alias "list-orders", which another operation has too"#
+        ]
+    );
+    assert_eq!(read(&all, &["list-orders"]).unwrap(), "call list-orders");
 }
 
 #[test]

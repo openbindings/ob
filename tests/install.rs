@@ -2736,7 +2736,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     assert_eq!(
         text(&r.stdout),
         "doc.obi.json:1:151: mini.text@1: binding data, checked by delegate d_0001: 5 is not a string (at /bindings/o.t/data)\n\
-         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision fb14d9f)\n"
+         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision 424df1a)\n"
     );
     s.file(
         "doc.obi.json",
@@ -2745,7 +2745,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     let r = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
     assert_eq!(
         text(&r.stdout),
-        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision fb14d9f)\n"
+        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision 424df1a)\n"
     );
 }
 
@@ -4413,18 +4413,12 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob source ''", "add pull"),
             (
                 "ob show -",
-                "--effective --format --help --native-absent --native-draft --native-file --part-json -F -h",
+                "--effective --format --help --native --native-absent --native-file --part-json -F -h",
             ),
+            ("ob show x.json --native --native-file urn:x ''", files),
+            ("ob show --native --native-file urn:x ctx.json ''", files),
             (
-                "ob show x.json --native-draft --native-file urn:x ''",
-                files,
-            ),
-            (
-                "ob show --native-draft --native-file urn:x ctx.json ''",
-                files,
-            ),
-            (
-                "ob show x.json --native-draft --native-file urn:x ctx.json ''",
+                "ob show x.json --native --native-file urn:x ctx.json ''",
                 "",
             ),
         ] {

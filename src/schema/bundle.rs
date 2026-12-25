@@ -9,7 +9,7 @@ use crate::{
     network::Fetched,
     text,
 };
-use openbindings::{Document, Edit, Evidence, JsonKind, JsonRef, JsonValue};
+use openbindings::{Document, Edit, JsonKind, JsonRef, JsonValue, RuleStatus};
 use std::collections::{HashMap, HashSet};
 
 /// The most external schemas one run fetches. A closure is finite only when
@@ -451,13 +451,13 @@ fn check_embeddable(result: &JsonValue, uri: &str) -> Result<()> {
     let checked = isolated
         .validate()
         .map_err(|_| Error::refused("cannot check the fetched schema"))?;
-    if checked.report().evidence.get("OBI-01") != Some(&Evidence::Met) {
+    if checked.report().rules.get("OBI-01") != Some(&RuleStatus::Met) {
         return Err(Error::refused(format!(
             "embedding {shown} would violate OBI-01, so nothing was written"
         ))
         .hint("ask its publisher to correct the JSON characters or repeated member names"));
     }
-    if checked.report().evidence.get("OBI-09") == Some(&Evidence::Violated) {
+    if checked.report().rules.get("OBI-09") == Some(&RuleStatus::Violated) {
         return Err(Error::refused(format!(
             "{shown} declares a $schema other than JSON Schema 2020-12 (OBI-09), so nothing was written"
         )).hint("point the reference to a 2020-12 schema"));

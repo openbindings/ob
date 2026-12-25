@@ -94,9 +94,9 @@ impl<'a> Guard<'a> {
         // rule it did not meet, including one not applicable behind OBI-01,
         // may gain findings, each written with a warning.
         let broken: Vec<_> = new
-            .evidence
+            .rules
             .iter()
-            .filter(|&(&rule, &e)| old.evidence.get(rule) == Some(&Evidence::Met) && unmet(e))
+            .filter(|&(&rule, &e)| old.rules.get(rule) == Some(&RuleStatus::Met) && unmet(e))
             .map(|(&rule, &e)| (rule, e))
             .collect();
         let shown = findings::shown(after);
@@ -147,10 +147,10 @@ impl<'a> Guard<'a> {
         &self,
         before: &Loaded,
         after: &Loaded,
-        broken: &[(&str, Evidence)],
+        broken: &[(&str, RuleStatus)],
         shown: &[findings::Shown<'_>],
     ) -> Error {
-        let named = |evidence: Evidence| {
+        let named = |evidence: RuleStatus| {
             broken
                 .iter()
                 .filter(move |(_, e)| *e == evidence)
@@ -158,12 +158,12 @@ impl<'a> Guard<'a> {
                 .collect::<Vec<_>>()
         };
         let mut effects = Vec::new();
-        match named(Evidence::Violated).as_slice() {
+        match named(RuleStatus::Violated).as_slice() {
             [] => {}
             [rule] => effects.push(format!("introduces a violation of {rule}")),
             rules => effects.push(format!("introduces violations of {}", rules.join(", "))),
         }
-        let undecided = named(Evidence::Inconclusive);
+        let undecided = named(RuleStatus::Inconclusive);
         if !undecided.is_empty() {
             effects.push(format!("leaves {} undecided", undecided.join(", ")));
         }
@@ -291,7 +291,9 @@ impl<'a> Guard<'a> {
         (new, name): (&ConformantDocument, &str),
         warnings: &mut Vec<Warning>,
     ) {
-        for op in new.operations() {
+        let operations: Vec<_> = new.operations().into_iter().collect();
+        let values = ob_validate::verdict::example_values(&operations);
+        for op in operations {
             let Some(examples) = op.examples().filter(|items| !items.is_empty()) else {
                 continue;
             };
@@ -301,7 +303,7 @@ impl<'a> Guard<'a> {
                 self.example_side(
                     (old, prior.as_ref()),
                     (new, &op, name),
-                    &examples,
+                    (&examples, values),
                     side,
                     warnings,
                 );
@@ -313,11 +315,11 @@ impl<'a> Guard<'a> {
         &self,
         (old, prior): (&ConformantDocument, Option<&Operation>),
         (new, op, document): (&ConformantDocument, &Operation, &str),
-        examples: &[Example],
+        (examples, values): (&[Example], usize),
         name: &str,
         warnings: &mut Vec<Warning>,
     ) {
-        let prepare: fn(&Operation) -> Side = if name == "input" {
+        let prepare: fn(&Operation, usize) -> Side = if name == "input" {
             Side::input
         } else {
             Side::output
@@ -331,7 +333,7 @@ impl<'a> Guard<'a> {
         let mut old_side = None;
         for ex in examples {
             let Some(now) = value(ex) else { continue };
-            let side = new_side.get_or_insert_with(|| prepare(op));
+            let side = new_side.get_or_insert_with(|| prepare(op, values));
             if !side.fails(&now) {
                 continue;
             }
@@ -351,7 +353,7 @@ impl<'a> Guard<'a> {
             };
             if !matches!(
                 old_side
-                    .get_or_insert_with(|| prepare(prior))
+                    .get_or_insert_with(|| prepare(prior, values))
                     .check(&was, old),
                 Outcome::Satisfies
             ) {
@@ -397,8 +399,8 @@ fn failing(
 }
 
 /// Evidence that a rule does not hold, or could not be shown to.
-fn unmet(evidence: Evidence) -> bool {
-    matches!(evidence, Evidence::Violated | Evidence::Inconclusive)
+fn unmet(evidence: RuleStatus) -> bool {
+    matches!(evidence, RuleStatus::Violated | RuleStatus::Inconclusive)
 }
 
 /// The hints a guard's findings take, each given once, after the first

@@ -1130,7 +1130,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, invoking, _) = run_in(path, &["help", "invoking"]);
     assert!(invoking.contains("SIGHUP (exit 129)"));
     assert!(
-        invoking.contains(
+        invoking.replace('\n', " ").contains(
             "Ending input at a context question gives CONTEXT_REQUIRED and the challenge."
         )
     );
@@ -1275,6 +1275,9 @@ fn only_one_writer_writes_to_each_standard_stream() {
         if path == *"output.rs" {
             continue;
         }
+        // An example in a comment is a program of somebody else.
+        let own = |line: &&str| !line.trim_start().starts_with("//");
+        let code: String = code.split_inclusive('\n').filter(own).collect();
         for stream in ["stdout()", "stderr()"] {
             let direct = code.matches(&format!("io::{stream}")).count();
             let asked = code.matches(&format!("io::{stream}.is_terminal()")).count();

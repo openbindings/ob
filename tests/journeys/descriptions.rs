@@ -2153,7 +2153,7 @@ fn a_relative_server_warning_names_the_example_and_stored_members_once() {
         r#"hint: if the URL lacks its scheme, store the service's base URL, for example {{"server":{{"baseUrl":"https://api.example.test/api/v1"}}}}, with {command}"#
     );
     let initial = j.run(&pull, 0);
-    initial.says(&["Set context at /server/baseUrl.", &expected]);
+    initial.says(&[r#"Set context at "/server/baseUrl"."#, &expected]);
     assert_eq!(initial.err.matches(&expected).count(), 1);
     assert!(!initial.err.contains("replaces the stored object"));
     j.input(
@@ -2395,7 +2395,7 @@ fn pull_help_explains_an_unmatched_binding_in_a_partial_inventory() {
     let checked = j.run(&[&pull[..], &["--check"]].concat(), 4);
     checked.says(&[
         "unmatched",
-        r#"The path "/notes" has no operation for method post. It declares "get". Correct binding data at /method."#,
+        r#"The path "/notes" has no operation for method post. It declares "get". Correct binding data at "/method"."#,
         "redocly bundle",
         "edit the path and method in the data of bindings/postNotes.notes",
     ]);

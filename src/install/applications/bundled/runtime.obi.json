@@ -296,7 +296,7 @@
       }
     },
     "restoreBundledApplication": {
-      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the application already has is left out, with a warning. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the application already has is left out, with a warning. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with address-used-before when a call saved for another application could now reach a shipped address, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
       "input": {
         "type": "object",
         "properties": {
@@ -419,7 +419,7 @@
             "conclusion": "non-conformant",
             "specification": {
               "release": "0.2.0",
-              "revision": "fb14d9f6d3464ad6b910a1fa493f456f8f3298ad"
+              "revision": "424df1ab89a2092d27be92c62ec532baa7e278ae"
             },
             "rules": {
               "OBI-01": "met",
@@ -718,7 +718,7 @@
         "failingExampleValues": {
           "type": "integer",
           "minimum": 0,
-          "description": "For a conformant document: how many example values fail their schemas."
+          "description": "For a conformant document: how many example values fail their schemas. Absent when the runtime's limit on the work left values without a verdict."
         },
         "externalSchemas": {
           "type": "array",

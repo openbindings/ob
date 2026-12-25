@@ -5,7 +5,7 @@ use crate::{
     kinds::{Provider, Registry},
     values,
 };
-use openbindings::{Evidence, JsonMember, JsonRef, JsonValue};
+use openbindings::{JsonMember, JsonRef, JsonValue, RuleStatus};
 use openbindings_context::Context;
 use std::{
     borrow::Cow,
@@ -88,7 +88,7 @@ fn sources_of<'a>(doc: &str, loaded: &'a Loaded) -> Result<&'a openbindings::Doc
         .validation
         .document()
         .filter(|d| {
-            loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met)
+            loaded.validation.report().rules.get("OBI-01") == Some(&RuleStatus::Met)
                 && d.value().view().members().is_some()
         })
         .ok_or_else(|| crate::findings::unreadable(loaded, &copyable(doc)).into())
@@ -962,7 +962,7 @@ pub(super) fn freshness<'a>(
             _ => Freshness::Unknown,
         };
     };
-    if loaded.validation.report().evidence.get("OBI-01") != Some(&Evidence::Met) {
+    if loaded.validation.report().rules.get("OBI-01") != Some(&RuleStatus::Met) {
         return Freshness::Unknown;
     }
     let Some(root) = loaded.validation.document() else {

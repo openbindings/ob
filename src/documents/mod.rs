@@ -22,7 +22,7 @@ use crate::{
     text,
 };
 use clap::ArgMatches;
-use openbindings::{Document, Edit, Evidence, JsonKind, JsonValue};
+use openbindings::{Document, Edit, JsonKind, JsonValue, RuleStatus};
 use std::io::{self, Write};
 
 /// The refusal of a change whose result would pass an admission limit, by
@@ -275,7 +275,7 @@ fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
         && doc.value().view().kind() == JsonKind::Object
         // Missing native resources can leave OBI-01 incomplete even
         // when the admitted consumer has no encoding violations.
-        && input.validation.report().evidence["OBI-01"] != Evidence::Violated
+        && input.validation.report().rules["OBI-01"] != RuleStatus::Violated
     {
         return Ok(doc);
     }

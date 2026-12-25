@@ -985,16 +985,16 @@ cmd "meet" { output "json" framing="json"; }
     })
 }
 fn caller() -> Value {
-    let mut operations = json!({"named.list": {}, "named.draft": {}});
+    let mut operations = json!({"named.list": {}, "named.native": {}});
     // Not by a path, but as ob invoke with the name.
-    let named = |operation: &str, draft: bool| {
+    let named = |operation: &str, native: bool| {
         let args = json!({"obi": {"const": "app:one"}, "operation": {"const": "list"}});
-        let input = json!({"args": args, "flags": {"native-draft": {"const": draft}}});
+        let input = json!({"args": args, "flags": {"native": {"const": native}}});
         json!({"operation": operation, "source": "ob", "data": {"command": "invoke", "input": input}})
     };
     let mut bindings = json!({
         "named.list.ob": named("named.list", false),
-        "named.draft.ob": named("named.draft", true),
+        "named.native.ob": named("named.native", true),
     });
     // ob's own options go before the path.
     let options = [
@@ -1011,7 +1011,7 @@ fn caller() -> Value {
         .concat();
     let mut usage = format!("name \"ob\"\nbin \"ob\"\n{options}");
     usage.push_str(
-        "cmd \"invoke\" {\n  arg \"<obi>\"\n  arg \"<operation>\"\n  flag \"--native-draft\"\n  output \"json\" framing=\"json\"\n}\n",
+        "cmd \"invoke\" {\n  arg \"<obi>\"\n  arg \"<operation>\"\n  flag \"--native\"\n  output \"json\" framing=\"json\"\n}\n",
     );
     for at in ["one", "two", "circle", "round"] {
         usage.push_str(&format!("cmd \"{at}\" {{\n"));
@@ -1182,7 +1182,7 @@ fn a_registered_command_gives_the_same_either_way() {
 fn a_registered_command_is_of_the_registration_it_began_with() {
     for (by, operation) in [By::Process, By::Itself]
         .into_iter()
-        .flat_map(|by| ["one.list", "named.list", "named.draft"].map(|operation| (by, operation)))
+        .flat_map(|by| ["one.list", "named.list", "named.native"].map(|operation| (by, operation)))
     {
         let desk = Desk::two();
         let run = |words: &[&str], code: i32| desk.beside(words, code);
@@ -1193,9 +1193,9 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
             changes();
             fs::remove_file(desk.at("record/hold")).unwrap();
             let left = desk.left(call);
-            // ob does the native draft in a process of its own.
+            // ob does a command with --native in a process of its own.
             let delivery = match by {
-                By::Itself if operation != "named.draft" => "memory",
+                By::Itself if operation != "named.native" => "memory",
                 _ => "process",
             };
             assert_eq!(left.by(), [delivery], "{left:?}");
@@ -1299,7 +1299,7 @@ fn an_open_call_keeps_its_program() {
     assert_eq!(next.out, "{\"other\":\"k-1\"}\n", "{next:?}");
 
     desk.does(&["runtime", "remove", "documents"]);
-    desk.does(&["runtime", "restore", "documents"]);
+    desk.does(&["runtime", "restore", "documents", "--reuse"]);
     let remove = || drop(desk.beside(&["runtime", "remove", "documents"], 0));
     by_this(desk.held(&given, remove));
 }
@@ -1432,18 +1432,24 @@ impl Shop {
         names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
         names
     }
-    /// Moves what is stored to a store that asks a person, and says where.
+    /// Moves what is stored to a store that asks a person, and says where the
+    /// last of it is.
     fn asks(&self) -> PathBuf {
-        let stored = self.stored();
-        let [id] = &stored[..] else {
-            panic!("{stored:?}")
-        };
-        let file = self.desk.at("config/contexts").join(id);
-        let record = self.desk.at("config/asks").join(id);
         fs::create_dir(self.desk.at("config/asks")).unwrap();
-        fs::copy(&file, &record).unwrap();
-        fs::write(&file, "ob:asks:1\n").unwrap();
-        record
+        let mut last = None;
+        for id in self.stored() {
+            let file = self.desk.at("config/contexts").join(&id);
+            let record = self.desk.at("config/asks").join(&id);
+            fs::copy(&file, &record).unwrap();
+            fs::write(&file, "ob:asks:1\n").unwrap();
+            last = Some(record);
+        }
+        last.unwrap()
+    }
+    /// How often that store was asked.
+    fn asked(&self) -> usize {
+        let asked = fs::read_to_string(self.desk.at("config/asks/asked"));
+        asked.unwrap_or_default().lines().count()
     }
     /// Runs ob, killed before a write, and says how it ended.
     fn killed(&self, at: usize, words: &[&str]) -> Left {
@@ -1686,6 +1692,120 @@ fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
     }
 }
 
+/// What is stored for another document may be of use to a call that has nothing
+/// of its own. ob says so where it knows, and asks nobody to find it out.
+#[test]
+fn a_call_asks_for_no_sign_in_of_another_document() {
+    // The last: other users can read what names the store, as in a copied folder.
+    for (asks, open) in [(false, false), (true, false), (true, true)] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        let at = format!("http://127.0.0.1:{}", shop.ports[0]);
+        let keys = json!({"credentials": {at: {"key": "k-1"}}});
+        let post = |obi: &mut Value| {
+            let paths = &mut obi["sources"]["api"]["data"]["document"]["paths"];
+            paths["/orders"]["post"] = paths["/orders"]["get"].clone();
+            obi["bindings"]["orders"]["data"]["method"] = json!("post");
+        };
+        for login in [false, true] {
+            let file = if login {
+                "login.obi.json"
+            } else {
+                "open.obi.json"
+            };
+            shop.version(file, login, post);
+            fs::copy(desk.at(file), desk.at(&format!("copy-{file}"))).unwrap();
+            let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
+            let value = desk.context(if login { &keys } else { &port });
+            let set = ["context", "set", file, "api"];
+            let one = ["--operation", "orders"];
+            desk.does(&[&set[..], if login { &[] } else { &one }, &[&value]].concat());
+        }
+        if asks {
+            shop.asks();
+        }
+        for id in shop.stored().iter().filter(|_| open) {
+            let file = desk.at("config/contexts").join(id);
+            let mut opens = Command::new(if cfg!(windows) { "icacls" } else { "chmod" });
+            match cfg!(windows) {
+                true => opens.arg(file).args(["/grant", "*S-1-1-0:(R)"]),
+                false => opens.arg("644").arg(file),
+            };
+            assert!(opens.output().unwrap().status.success());
+        }
+        for (file, code, sent, says) in [
+            (
+                "copy-open.obi.json",
+                Some(0),
+                &["default /orders"][..],
+                "Context for this entry is stored for open.obi.json.",
+            ),
+            (
+                "copy-login.obi.json",
+                Some(3),
+                &[],
+                "context for this entry is stored for login.obi.json.",
+            ),
+        ] {
+            let call = ["invoke", file, "orders", "--no-input"];
+            let left = desk.left(desk.ob(By::Itself, &call).spawn().unwrap());
+            let got = shop.got();
+            let got: Vec<_> = got.iter().map(String::as_str).collect();
+            assert_eq!((left.code, &got[..]), (code, sent), "{left:?}");
+            assert_eq!(left.err.contains(says), !asks, "{left:?}");
+            assert_eq!(shop.asked(), 0, "{left:?}");
+        }
+    }
+}
+
+/// A store that asks a person can take as long as they do. A call says that it
+/// waits, and its deadline or a signal ends the wait. Windows asks nobody, and
+/// ob does not say that it may.
+#[test]
+fn a_call_says_that_it_waits_for_a_store_that_asks() {
+    const SAYS: &str = match cfg!(windows) {
+        true => "waiting: the store that asks did not answer yet\n",
+        false => "waiting: the store that asks may be asking in a window\n",
+    };
+    const HINT: &str = match cfg!(windows) {
+        true => "hint: the store that asks did not answer yet. Run again, or give --context @FILE",
+        false => {
+            "hint: the store that asks may be asking in a window. Run again and answer it, or give --context @FILE"
+        }
+    };
+    let begun = |timeout: &[&str]| {
+        let shop = Shop::new(true);
+        shop.asks();
+        shop.desk.write("config/asks/open", "");
+        let words = [&ORDERS[..4], timeout].concat();
+        let mut call = shop.desk.ob_with_ctrl_c(By::Itself, &words);
+        let call = call.spawn().unwrap();
+        wait(|| shop.asked() == 1);
+        (shop, call)
+    };
+    let (shop, call) = begun(&[]);
+    thread::sleep(Duration::from_millis(600));
+    fs::remove_file(shop.desk.at("config/asks/open")).unwrap();
+    let left = shop.desk.left(call);
+    let sent = vec!["chosen /orders k-1".to_owned()];
+    assert_eq!((left.code, shop.got()), (Some(0), sent), "{left:?}");
+    assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
+
+    let (shop, call) = begun(&["--timeout", "3s"]);
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
+    assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
+    let says = "the 3s deadline passed while waiting for the store that asks; nothing was sent (ERR_CONTEXT_LOCKED)";
+    assert!(left.err.contains(says), "{left:?}");
+    assert!(left.err.contains(HINT), "{left:?}");
+
+    let (shop, call) = begun(&[]);
+    shop.desk.press_ctrl_c(&call);
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(130), 0), "{left:?}");
+    assert!(left.err.contains("cancelled by SIGINT"), "{left:?}");
+}
+
 /// What a person stores next is added to what a killed update left waiting,
 /// not to what was there before.
 #[test]
@@ -1751,6 +1871,52 @@ fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
     }
 }
 
+/// A login of several long tokens can be larger than what the store of Windows
+/// holds in one record. It is stored whole or refused, also in a preview, and
+/// what was there stays.
+#[test]
+fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
+    let shop = Shop::new(true);
+    let desk = &shop.desk;
+    let record = shop.asks();
+    let text = || fs::read_to_string(&record).unwrap();
+    let set = |letters: usize, rest: &[&str], code: i32| {
+        let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+        // As an access, a refresh and an identity token would share the room.
+        let long = "t".repeat(letters - 1600);
+        let tokens = json!({"key": long, "other": "u".repeat(800), "third": "v".repeat(800)});
+        let value = desk.context(&json!({"credentials": {at: tokens}}));
+        let words = [&["context", "set", "app:shop", "api", &value], rest].concat();
+        desk.beside(&words, code)
+    };
+    set(1700, &[], 0);
+    let room = 1700 + 2560 - text().len();
+    set(room, &["--dry-run"], 0);
+    set(room, &[], 0);
+    let full = text();
+    assert_eq!(full.len(), 2560);
+    for rest in [&["--dry-run"][..], &[]] {
+        let err = set(room + 1, rest, 2);
+        let says = "with it the record would take 2561 bytes, and the store that asks holds at most 2560 in one";
+        assert!(err.contains(says), "{err}");
+        assert!(
+            err.contains("hint: give it to each call with --context @FILE"),
+            "{err}"
+        );
+        assert_eq!(text(), full);
+    }
+    // Longer than the port that is stored as the choice for stock.
+    let port = "1".repeat(20);
+    let choice = desk.context(&json!({"server": {"variables": {"port": port}}}));
+    let one = ["context", "set", "app:shop", "api", "--operation", "stock"];
+    for rest in [&["--dry-run"][..], &[]] {
+        let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
+        assert!(err.contains("holds at most 2560 in one"), "{err}");
+        assert_eq!(text(), full);
+    }
+    assert_eq!(shop.orders().0, Some(0));
+}
+
 /// A record that waits for a version is 33 bytes longer. An update for which
 /// a system's store has no room is refused, and changes nothing.
 #[test]
@@ -1785,7 +1951,7 @@ fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
             }]
         );
         if !fits {
-            assert!(left.err.contains("2560-byte limit"), "{left:?}");
+            assert!(left.err.contains("holds at most 2560"), "{left:?}");
             assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
         }
     }

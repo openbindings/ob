@@ -312,7 +312,11 @@ impl BindingInvoker for Fixture {
                 assert!(r.context.is_none(), "delegate received host context");
             }
             match mode.as_str() {
-                "region" | "region-unstored" | "region-unstored-fail" => {
+                "region"
+                | "region-unstored"
+                | "region-unstored-fail"
+                | "region-unstored-more"
+                | "region-unstored-more-fail" => {
                     let Some(region) = r
                         .context
                         .as_ref()
@@ -335,6 +339,67 @@ impl BindingInvoker for Fixture {
                         return Err(InvocationError::execution_failed());
                     }
                     io.send(region).await?;
+                    // The service goes on for longer than ob keeps quiet.
+                    if mode.starts_with("region-unstored-more") {
+                        for value in ["2", "3"] {
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            io.send(output(value)).await?;
+                        }
+                    }
+                    if mode == "region-unstored-more-fail" {
+                        return Err(InvocationError::execution_failed());
+                    }
+                }
+                // The request goes out, and a person leaves the window open that
+                // allows ob to store the answer. In the meantime a signal comes,
+                // or only time passes.
+                #[cfg(unix)]
+                "region-held"
+                | "region-held-interrupt"
+                | "region-held-end"
+                | "region-held-end-terminate" => {
+                    let Some(region) = r
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.value().value().get("region").map(|v| v.to_owned()))
+                    else {
+                        return Err(InvocationError::challenge(region()));
+                    };
+                    dispatch();
+                    let asks =
+                        std::path::Path::new(&std::env::var("OB_CONFIG_DIR").unwrap()).join("asks");
+                    let asked = |asks: &std::path::Path| {
+                        std::fs::read_to_string(asks.join("asked"))
+                            .unwrap()
+                            .lines()
+                            .count()
+                    };
+                    let before = asked(&asks);
+                    std::fs::write(asks.join("open"), "").unwrap();
+                    let signal = match mode.as_str() {
+                        "region-held-interrupt" => Some(libc::SIGINT),
+                        "region-held-end-terminate" => Some(libc::SIGTERM),
+                        _ => None,
+                    };
+                    std::thread::spawn(move || {
+                        while asked(&asks) == before {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        if let Some(signal) = signal {
+                            // SAFETY: only the isolated fixture process receives it.
+                            assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+                        }
+                        // An ob that does not hear of it ends too, so that its test fails.
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        let _ = std::fs::remove_file(asks.join("open"));
+                    });
+                    if !mode.contains("-end") {
+                        io.send(region).await?;
+                        for value in ["2", "3"] {
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            io.send(output(value)).await?;
+                        }
+                    }
                 }
                 "pin" => {
                     let Some(count) = counted(&r) else {

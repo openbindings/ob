@@ -36,7 +36,7 @@ WINDOWS = 'x86_64-pc-windows-msvc'
 ALLOWED = {'LICENSE': 0o644, 'ob': 0o755}
 # The public 0.2 commit CI builds as the predecessor.
 PREDECESSOR = '788a0d87dadb7085ecf1c0d76d5b6fb61299093a'
-VERSION_LINE = 'ob 1.0.0 (OpenBindings 0.2.0, revision fb14d9f)\n'
+VERSION_LINE = 'ob 1.0.0 (OpenBindings 0.2.0, revision 424df1a)\n'
 ELF_X86_64 = b'\x7fELF\x02\x01' + bytes(12) + (0x3E).to_bytes(2, 'little') + bytes(44)
 
 
@@ -172,8 +172,8 @@ class Classification(unittest.TestCase):
             self.assertEqual(d.exit_status(result, False), 1)
 
     def test_version_line(self):
-        self.assertEqual(d.version_of('ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)\n'), '0.2.0-alpha.1')
-        for line in ('ob 0.2.0\n', 'ob 0.2.0 (OpenBindings 0.2.0, revision fb14d9f)\nmore\n', 'obx 1 (OpenBindings 0.2.0, revision fb14d9f)'):
+        self.assertEqual(d.version_of('ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 424df1a)\n'), '0.2.0-alpha.1')
+        for line in ('ob 0.2.0\n', 'ob 0.2.0 (OpenBindings 0.2.0, revision 424df1a)\nmore\n', 'obx 1 (OpenBindings 0.2.0, revision 424df1a)'):
             self.assertIsNone(d.version_of(line))
 
 

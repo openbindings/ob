@@ -68,7 +68,8 @@ pub trait CallHints {
     }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
-    fn stored_credential_repair(&self, _pointer: &str) -> Option<String> {
+    /// How to replace the stored credential at `pointer`, said as `shown`.
+    fn stored_credential_repair(&self, _pointer: &str, _shown: &str) -> Option<String> {
         None
     }
     fn show(&self, part: &str) -> Option<String> {

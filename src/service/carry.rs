@@ -46,6 +46,13 @@ impl Stored {
         (self.held.as_ref())
             .is_some_and(|held| !held.unread || !held.given.is_empty() || !held.choices.is_empty())
     }
+    /// Whether what is left is a choice of a login or of a server, and no
+    /// credential. A program's environment can hold one.
+    pub fn only_chooses(&self) -> bool {
+        (self.held.as_ref()).is_some_and(|held| {
+            held.given.is_empty() && !held.unread && (held.login.is_some() || held.server.is_some())
+        })
+    }
 }
 
 /// What becomes of all that is stored for a source.
@@ -312,21 +319,28 @@ impl Passage {
                 false => Why::Unasked,
             });
         };
+        // Its use is not known, so that nothing tells whether it is the same, also
+        // where the one before had none that is known.
+        if !is.known {
+            return Some(Why::OtherForm(is.form));
+        }
         if is.in_address && !was.as_ref().is_some_and(|was| was.in_address) {
             return Some(Why::InAddress);
         }
         let Some(was) = was else {
             return Some(Why::Unknown);
         };
+        // Before the places to sign in, since another form can also have none, or
+        // others.
+        if was.form != is.form {
+            return Some(Why::OtherForm(is.form));
+        }
         if was.signs_in_at != is.signs_in_at || was.unread_sign_ins != is.unread_sign_ins {
             let told = was.unread_sign_ins.is_empty() && is.unread_sign_ins.is_empty();
             return Some(match told {
                 true => Why::OtherSignIn,
                 false => Why::UntoldSignIn,
             });
-        }
-        if was.form != is.form {
-            return Some(Why::OtherForm(is.form));
         }
         let Some(origin) = origin else {
             return Some(Why::Uncalled);
@@ -476,5 +490,246 @@ pub(crate) fn same(one: Option<JsonRef<'_>>, other: Option<JsonRef<'_>>) -> bool
         }
         (None, None) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::installed_kinds::builtins;
+    use openbindings::JsonValue;
+    use openbindings_openapi::{KIND_20, KIND_30, KIND_31, KIND_32};
+    use serde_json::{Map, Value, json};
+
+    const INCOMPLETE: &str = "an incompletely described login";
+
+    /// An OpenAPI source of one call to `https://a.test`, with these logins, each
+    /// of them enough for it.
+    fn source(version: &str, logins: &[(&str, Value)]) -> Value {
+        let any: Vec<_> = logins.iter().map(|(name, _)| json!({*name: []})).collect();
+        let logins: Map<_, _> = (logins.iter())
+            .map(|(name, login)| ((*name).to_owned(), login.clone()))
+            .collect();
+        let mut document = json!({
+            "info": {"title": "t", "version": "1"}, "security": any,
+            "paths": {"/a": {"get": {"responses": {"200": {"description": "ok"}}}}}
+        });
+        if version == "2.0" {
+            document["swagger"] = json!(version);
+            document["host"] = json!("a.test");
+            document["schemes"] = json!(["https"]);
+            document["securityDefinitions"] = json!(logins);
+        } else {
+            document["openapi"] = json!(version);
+            document["servers"] = json!([{"url": "https://a.test"}]);
+            document["components"] = json!({"securitySchemes": logins});
+        }
+        json!({"document": document})
+    }
+
+    /// Of each edition: its number, logins that are sound, and logins that lack
+    /// what a request needs.
+    fn editions() -> Vec<(&'static str, Vec<Value>, Vec<Value>)> {
+        let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
+        let broken = [
+            json!({"type": "apiKey", "name": "X-Key"}),
+            json!({"in": "header", "name": "X-Key"}),
+        ];
+        let flow = json!({"tokenUrl": "https://login.test/t", "scopes": {}});
+        let mut application = flow.clone();
+        application["type"] = json!("oauth2");
+        application["flow"] = json!("application");
+        let sound = vec![key.clone(), json!({"type": "basic"}), application];
+        let mut all = vec![("2.0", sound, broken.to_vec())];
+        for version in ["3.0.4", "3.1.2", "3.2.0"] {
+            let sound = vec![
+                key.clone(),
+                json!({"type": "http", "scheme": "basic"}),
+                json!({"type": "http", "scheme": "bearer"}),
+                json!({"type": "oauth2", "flows": {"clientCredentials": flow}}),
+                json!({"type": "openIdConnect", "openIdConnectUrl": "https://login.test/c"}),
+            ];
+            let mut broken = broken.to_vec();
+            broken.push(json!({"type": "http"}));
+            broken.push(json!({"$ref": "#/components/securitySchemes/gone"}));
+            all.push((version, sound, broken));
+        }
+        all
+    }
+
+    fn kind(source: &JsonValue) -> &'static str {
+        let source: Value = serde_json::from_str(&source.view().text()).unwrap();
+        match source["document"]["openapi"].as_str() {
+            None => KIND_20,
+            Some("3.0.4") => KIND_30,
+            Some("3.1.2") => KIND_31,
+            Some(_) => KIND_32,
+        }
+    }
+
+    fn reach(source: &JsonValue) -> Reach {
+        let binding = json!({"path": "/a", "method": "get"});
+        let binding = JsonValue::from_serializable(&binding).unwrap();
+        let kinds = builtins();
+        let openapi = kinds.get(kind(source)).unwrap();
+        openapi.reach(Some(source.view()), Some(&[binding.view()]))
+    }
+
+    fn sent(source: &Value) -> BTreeMap<String, crate::kinds::Sent> {
+        let source = JsonValue::from_serializable(source).unwrap();
+        reach(&source).credentials.unwrap()
+    }
+
+    /// Why what is stored for the login "login" does not go on.
+    fn not(was: &Value, is: &Value) -> Option<Why> {
+        let [was, is] = [was, is].map(|it| JsonValue::from_serializable(it).unwrap());
+        let (before, now) = (reach(&was), reach(&is));
+        let [before, now] = [(&was, &before), (&is, &now)].map(|(source, reach)| Side {
+            kind: kind(source),
+            data: Some(source.view()),
+            reach,
+        });
+        let passage = Passage::new(before, Some(now), BTreeMap::new());
+        assert_eq!(passage.fate, Fate::Checked);
+        let context = json!({"credentials": {"https://a.test": {"login": "s-1"}}});
+        let context = JsonValue::from_serializable(&context).unwrap();
+        let kinds = builtins();
+        let openapi = kinds.get(kind(&was)).unwrap();
+        let stored = Stored {
+            held: openapi.held(context.view(), Some(was.view())),
+            ..Stored::default()
+        };
+        let credentials = passage.credentials(&stored);
+        assert_eq!(credentials.len(), 1);
+        credentials[0].not.clone()
+    }
+
+    /// A credential stays behind where its login becomes incomplete. One that is
+    /// stored for an incomplete login stays behind where that becomes sound, since
+    /// the login can have moved in between.
+    #[test]
+    fn no_credential_goes_through_an_incomplete_login() {
+        for (version, sound, incomplete) in editions() {
+            let of = |login: &Value| source(version, &[("login", login.clone())]);
+            for login in &sound {
+                // The control: nothing else keeps it from going on.
+                let mut later = of(login);
+                later["document"]["info"]["version"] = json!("2");
+                assert_eq!(not(&of(login), &later), None, "{version} {login}");
+                let moved = (login.to_string())
+                    .replace("login.test", "other.test")
+                    .replace("X-Key", "X-Other");
+                let moved = of(&serde_json::from_str(&moved).unwrap());
+                let form = sent(&moved)["login"].form;
+                for broken in &incomplete {
+                    let said = format!("{version} {login} {broken}");
+                    let broken = of(broken);
+                    let why = not(&of(login), &broken);
+                    assert_eq!(why, Some(Why::OtherForm(INCOMPLETE)), "{said}");
+                    // Also to the very login that it was before.
+                    for sound in [&moved, &of(login)] {
+                        let why = not(&broken, sound);
+                        assert_eq!(why, Some(Why::OtherForm(form)), "{said}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nothing goes on to a login whose use ob does not know, also not from the
+    /// same one. The entry has to change for that: one that is the same keeps
+    /// what is stored for it.
+    #[test]
+    fn no_credential_goes_on_to_a_use_that_is_not_known() {
+        for (version, sound, mut unknown) in editions() {
+            let of = |login: &Value| source(version, &[("login", login.clone())]);
+            unknown.push(json!({"type": "later"}));
+            for is in &unknown {
+                let now = of(is);
+                let sent = &sent(&now)["login"];
+                assert!(!sent.known, "{version} {is}");
+                for was in sound.iter().chain(&unknown) {
+                    let mut was = of(was);
+                    was["document"]["info"]["version"] = json!("0");
+                    let why = not(&was, &now);
+                    assert_eq!(why, Some(Why::OtherForm(sent.form)), "{version} {was} {is}");
+                }
+                let now = JsonValue::from_serializable(&now).unwrap();
+                let reach = reach(&now);
+                let [was, is] = [(); 2].map(|()| Side {
+                    kind: kind(&now),
+                    data: Some(now.view()),
+                    reach: &reach,
+                });
+                let passage = Passage::new(was, Some(is), BTreeMap::new());
+                assert_eq!(passage.fate, Fate::Same);
+                assert_eq!(passage.not("login", Some("https://a.test"), None), None);
+            }
+        }
+    }
+
+    /// A sound login beside an incomplete one goes on, and only to the use that
+    /// it had.
+    #[test]
+    fn a_sound_login_goes_on_beside_an_incomplete_one() {
+        for (version, sound, incomplete) in editions() {
+            for (login, broken) in sound
+                .iter()
+                .flat_map(|it| incomplete.iter().map(move |no| (it, no)))
+            {
+                let said = format!("{version} {login} {broken}");
+                let was = source(version, &[("login", login.clone())]);
+                let beside =
+                    |login: Value| source(version, &[("broken", broken.clone()), ("login", login)]);
+                assert_eq!(not(&was, &beside(login.clone())), None, "{said}");
+                let mut elsewhere = beside(login.clone());
+                let moved = match version {
+                    "2.0" => ("host", json!("b.test")),
+                    _ => ("servers", json!([{"url": "https://b.test"}])),
+                };
+                elsewhere["document"][moved.0] = moved.1;
+                assert_eq!(not(&was, &elsewhere), Some(Why::Uncalled), "{said}");
+                let query = json!({"type": "apiKey", "in": "query", "name": "key"});
+                assert_eq!(not(&was, &beside(query)), Some(Why::InAddress), "{said}");
+                let login = login.to_string();
+                if login.contains("login.test") {
+                    let other = login.replace("login.test", "other.test");
+                    let other = beside(serde_json::from_str(&other).unwrap());
+                    assert_eq!(not(&was, &other), Some(Why::OtherSignIn), "{said}");
+                }
+            }
+        }
+    }
+
+    /// An incomplete login takes nothing from what ob tells of a sound one.
+    #[test]
+    fn a_sound_login_is_told_beside_an_incomplete_one() {
+        for (version, sound, incomplete) in editions() {
+            for login in sound {
+                let login = [("login", login)];
+                let alone = sent(&source(version, &login));
+                for broken in &incomplete {
+                    let [login] = login.clone();
+                    let mut both = sent(&source(version, &[("broken", broken.clone()), login]));
+                    let broken = both.remove("broken").unwrap();
+                    assert_eq!((broken.form, broken.in_address), (INCOMPLETE, false));
+                    assert_eq!(both, alone, "{version}");
+                }
+            }
+        }
+    }
+
+    /// The address of an OpenID Connect login is where a person signs in.
+    #[test]
+    fn a_token_stays_behind_where_the_address_of_its_login_changes() {
+        for version in ["3.0.4", "3.1.2", "3.2.0"] {
+            let of = |login: Value| source(version, &[("login", login)]);
+            let at = |url: &str| of(json!({"type": "openIdConnect", "openIdConnectUrl": url}));
+            let (one, other) = (at("https://login.test/c"), at("https://other.test/c"));
+            let unreadable = of(json!({"type": "openIdConnect"}));
+            assert_eq!(not(&one, &other), Some(Why::OtherSignIn));
+            assert_eq!(not(&one, &unreadable), Some(Why::UntoldSignIn));
+            assert_eq!(not(&unreadable, &other), Some(Why::UntoldSignIn));
+        }
     }
 }

@@ -1242,15 +1242,7 @@ fn draft_refresh_preserves_an_escaped_schema_key_and_its_neighbors() {
     };
     s.put("draft", BASE);
     let add = [
-        "source",
-        "add",
-        "draft",
-        "api",
-        "--native-draft",
-        "--kind",
-        KIND,
-        "--data",
-        "-",
+        "source", "add", "draft", "api", "--native", "--kind", KIND, "--data", "-",
     ];
     s.ob_in(
         &[&add[..], &["--pull"]].concat(),
@@ -1274,7 +1266,7 @@ fn draft_refresh_preserves_an_escaped_schema_key_and_its_neighbors() {
         &api(json!({"id":{"type":"string"},"bay":{"type":"string"}})),
     )
     .code(0);
-    let pull = ["source", "pull", "draft", "api", "--native-draft"];
+    let pull = ["source", "pull", "draft", "api", "--native"];
     s.ob(&[&pull[..], &["--apply=schemas/stock/~%2F"]].concat())
         .code(0);
     let after = s.json("draft");

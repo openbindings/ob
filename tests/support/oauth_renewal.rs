@@ -205,6 +205,11 @@ fn interrupt_during_renewal() {
 }
 
 #[test]
+fn oversized_sign_in() {
+    scenario("oversized_sign_in");
+}
+
+#[test]
 fn oversized_rotation() {
     scenario("oversized_rotation");
 }

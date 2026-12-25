@@ -20,7 +20,7 @@ use crate::{
     text::{self, hint_document},
 };
 use clap::ArgMatches;
-use openbindings::{Conformance, Document, Evidence, JsonRef, JsonValue};
+use openbindings::{Conformance, Document, JsonRef, JsonValue, RuleStatus};
 use openbindings_kind_description::{
     CancellationToken, DescribeKindRequest, KindDescription, KindDescriptorExt, KindError,
     KindSummary,
@@ -739,7 +739,7 @@ fn dispatch(
 fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
     if let Some(doc) = loaded.validation.document()
         && doc.value().view().members().is_some()
-        && loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met)
+        && loaded.validation.report().rules.get("OBI-01") == Some(&RuleStatus::Met)
     {
         return Ok(doc);
     }
@@ -778,9 +778,9 @@ fn diagnosis(loaded: &Loaded) -> Option<String> {
         Conformance::Undetermined => "undetermined",
     };
     let rules = report
-        .evidence
+        .rules
         .iter()
-        .filter(|(_, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive))
+        .filter(|(_, e)| matches!(e, RuleStatus::Violated | RuleStatus::Inconclusive))
         .map(|(r, _)| *r)
         .collect::<Vec<_>>()
         .join(", ");

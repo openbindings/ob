@@ -259,12 +259,17 @@ impl SignIn {
     pub fn is_any(&self) -> bool {
         self.stored.as_ref().is_none_or(Stored::is_any)
     }
+    /// Whether a login or a server is chosen, and no credential is left for it.
+    pub fn only_chooses(&self) -> bool {
+        self.stored.as_ref().is_some_and(Stored::only_chooses)
+    }
 
     /// Whether calls can use what goes on.
     fn is_of_use(&self, is: &Reach) -> bool {
         self.fate.goes_on()
             && self.choices_go_on()
             && (self.fate != Fate::Checked || self.is_any())
+            && !self.only_chooses()
             && match self.credentials.is_empty() {
                 true => {
                     (self.fate == Fate::Same)
@@ -837,6 +842,7 @@ mod tests {
             let sent = Sent {
                 how: if *in_address { "address" } else { "header" }.to_owned(),
                 form: "an API key",
+                known: true,
                 in_address: *in_address,
                 to: Some(set(to)),
                 signs_in_at: BTreeSet::new(),

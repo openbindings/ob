@@ -79,10 +79,10 @@ pub fn of(document: &ConformantDocument) -> Option<Externals> {
     if document.uses_native_references() {
         let mut seen = HashSet::new();
         let mut retained = crate::document_limits::references().max_report_bytes;
-        let mut remaining = openbindings::native_draft::Limits::default().max_work_bytes;
+        let mut remaining = openbindings::native_references::Limits::default().max_work_bytes;
         for op in document.operations() {
             if !document
-                .native_chain(openbindings::native_draft::Entry::Operation(op.key()))
+                .native_chain(openbindings::native_references::Entry::Operation(op.key()))
                 .is_some_and(|path| path.sites().len() > 1)
             {
                 continue;

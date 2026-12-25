@@ -80,7 +80,8 @@ Calls inside calls
 A program can call ob again. So that calls in a circle come to an end, ob gives
 each program one more variable, OB_PROGRAM_DEPTH, the number of such programs it
 is inside. A command that ob does inside itself counts too. ob starts none
-inside eight others, and exits 3.
+inside eight others, and exits 3. The limit is on the depth and not on the
+number of programs: one that calls itself twice can start hundreds.
 
 Stopping
 At the --timeout deadline or Ctrl-C, ob asks the program and its process group

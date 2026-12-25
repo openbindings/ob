@@ -252,7 +252,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
             "using binding read.kiln",
             "foreign, whose kind is example.unknown",
             "unusable: The binding data is not valid: input is not a JSONata expression",
-            "Correct binding data at /input.",
+            r#"Correct binding data at "/input"."#,
         ]);
         assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
     }
@@ -1073,17 +1073,24 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
             "fixture-key",
             "Location uses the <masked> scheme",
         ),
+        // From here on only the masking of credentials can hide the key.
         (
+            "ordinary",
+            "http://name@userinfo.test",
             "userinfo",
-            "http://name@example.test",
-            "userinfo",
-            "Location contains <masked>",
+            "Location contains userinfo",
+        ),
+        (
+            "ordinary",
+            "scheme://example.test",
+            "scheme",
+            "Location uses the <masked> scheme",
         ),
         (
             "ordinary",
             "http://name@example.test",
             "answered",
-            "<masked> with status 302",
+            "answered with status 302",
         ),
     ] {
         j.file(
@@ -1092,7 +1099,9 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
         );
         host.expect(
             Wire::new("GET", format!("/r?to={value}"), "*/*").field("x-key", key),
-            Reply::new(302, value).field("Location", location),
+            Reply::new(302, format!("{value} {key}"))
+                .field("Location", location)
+                .field("Retry-After", key),
         );
         let report = call(
             &j,
@@ -1107,11 +1116,15 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
             1,
         );
         report.says(&[expected, "GET /r?to=<masked>"]);
-        assert!(!report.err.contains(key), "{}", report.err);
+        // A credential that is a word of a fixed sentence shows there, once, and
+        // nowhere else.
+        let fixed = usize::from(expected.contains(key));
+        assert_eq!(report.err.matches(key).count(), fixed, "{}", report.err);
         assert!(!report.err.contains("echoscheme"), "{}", report.err);
         let error: serde_json::Value =
             serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-        assert_eq!(error["diagnostic"]["content"], "<masked>");
+        assert_eq!(error["diagnostic"]["content"], "<masked> <masked>");
+        assert_eq!(error["diagnostic"]["retryAfter"], "<masked>");
     }
     let value = "connection";
     host.expect(

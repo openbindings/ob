@@ -465,8 +465,9 @@ impl Record {
     }
 }
 
-/// Credentials apply throughout a sentence. Other sent values apply only
-/// inside the original byte ranges supplied by the provider.
+/// What hides the call's credentials and sent values in what ob says. Each
+/// value is masked where it enters a sentence, and ob's own words are not: a
+/// user name of one letter would else be cut out of them.
 #[derive(Default)]
 pub(super) struct MessageMask {
     credentials: Vec<Form>,
@@ -553,27 +554,57 @@ impl MessageMask {
         .text
     }
 
-    /// No ranges means no span information: search all bytes. An empty
-    /// slice denotes fixed wording. Compare both classes on the original
-    /// bytes, so replacements cannot split a credential across two spans.
-    pub(super) fn show(&self, text: &str, values: Option<&[Range<usize>]>, limit: usize) -> Shown {
-        let mut ranges = values.unwrap_or_default().iter().peekable();
+    /// A sentence of fixed words and values. No ranges means no span
+    /// information: search all bytes. An empty slice denotes fixed wording. A
+    /// credential that only begins or ends in a value is masked whole. Both
+    /// classes are compared on the original bytes, so replacements cannot split
+    /// a credential across two spans.
+    pub(super) fn sentence(
+        &self,
+        text: &str,
+        values: Option<&[Range<usize>]>,
+        limit: usize,
+    ) -> Shown {
+        let Some(values) = values else {
+            return self.show(text, None, limit);
+        };
         Shown::masked(text, limit, |at| {
-            while ranges.peek().is_some_and(|range| range.end <= at) {
-                ranges.next();
-            }
-            let tail = &text[at..];
-            let value = match values {
-                None => tail,
-                Some(_) => ranges
-                    .peek()
-                    .filter(|range| range.start <= at)
-                    .map_or("", |range| &text[at..range.end]),
-            };
-            diagnosed::match_length(&self.credentials, tail)
-                .max(diagnosed::match_length(&self.sent, value))
+            let credential = diagnosed::match_length(&self.credentials, &text[at..]);
+            let is_said = next(values, at).is_some_and(|range| range.start < at + credential);
+            (if is_said { credential } else { 0 }).max(diagnosed::match_length(
+                &self.sent,
+                value_at(text, values, at),
+            ))
         })
     }
+
+    /// Text that is not ob's: credentials are masked throughout, and other sent
+    /// values in the ranges, or everywhere without any.
+    pub(super) fn show(&self, text: &str, values: Option<&[Range<usize>]>, limit: usize) -> Shown {
+        Shown::masked(text, limit, |at| self.match_length(text, values, at))
+    }
+
+    /// How many bytes at `at` echo a credential, or in a value a sent one.
+    fn match_length(&self, text: &str, values: Option<&[Range<usize>]>, at: usize) -> usize {
+        let value = match values {
+            None => &text[at..],
+            Some(values) => value_at(text, values, at),
+        };
+        diagnosed::match_length(&self.credentials, &text[at..])
+            .max(diagnosed::match_length(&self.sent, value))
+    }
+}
+
+/// The first of `values`, which are in order, that does not end before `at`.
+fn next(values: &[Range<usize>], at: usize) -> Option<&Range<usize>> {
+    values.get(values.partition_point(|range| range.end <= at))
+}
+
+/// What is left from `at` on of the value there, if one of `values` is.
+fn value_at<'a>(text: &'a str, values: &[Range<usize>], at: usize) -> &'a str {
+    next(values, at)
+        .filter(|range| range.start <= at)
+        .map_or("", |range| &text[at..range.end])
 }
 
 /// Each string in `value`, at any depth, such as the username and the
@@ -1014,19 +1045,21 @@ impl Exchange {
         if error.context_required().is_some()
             && let Some(hop) = self.rejected()
         {
-            let schemes: Vec<_> = hop.credentials.iter().map(|c| c.scheme.as_str()).collect();
-            let names = match schemes.split_last() {
-                Some((last, [])) => (*last).to_owned(),
+            let mask = MessageMask::for_call(None);
+            let schemes = || hop.credentials.iter().map(|c| c.scheme.as_str());
+            let shown: Vec<_> = schemes().map(|name| mask.words(name)).collect();
+            let names = match shown.split_last() {
+                Some((last, [])) => last.clone(),
                 Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
                 None => String::new(),
             };
             explanation.rejected = Some(super::Rejected {
                 said: self.status_line(format!(
                     "the server at {} rejected the credentials for {names}, answering {}",
-                    self.shown_origin(&hop.origin, &MessageMask::for_call(None)),
+                    self.shown_origin(&hop.origin, &mask),
                     hop.status.expect("answered")
                 )),
-                carried: schemes.into_iter().map(str::to_owned).collect(),
+                carried: schemes().map(str::to_owned).collect(),
                 held: hop
                     .credentials
                     .iter()
@@ -1161,9 +1194,11 @@ impl Exchange {
 
     /// The first request's names and path come from the binding. In a
     /// redirect, the responder chose the whole target and can echo values
-    /// anywhere in it. Credentials are masked throughout either target.
+    /// anywhere in it. Credentials are masked throughout either target, and
+    /// not in the method before it, which is `method` bytes with its space.
     pub fn request_mask<'a>(
         text: &'a str,
+        method: usize,
         credentials: &str,
         values: Vec<Range<usize>>,
     ) -> impl Fn(usize) -> Shown + use<'a> {
@@ -1172,7 +1207,12 @@ impl Exchange {
             .try_with(|record| record.exchange.borrow().hops.is_empty())
             .unwrap_or(true)
             .then_some(values);
-        move |limit| mask.show(text, values.as_deref(), limit)
+        move |limit| {
+            Shown::masked(text, limit, |at| match at < method {
+                true => 0,
+                false => mask.match_length(text, values.as_deref(), at),
+            })
+        }
     }
 
     pub fn status_line(&self, message: String) -> String {
@@ -1289,7 +1329,10 @@ impl Exchange {
     pub fn content(&self) -> Option<String> {
         let diagnosed = self.diagnosed.as_ref()?;
         let whose = match &diagnosed.proxy {
-            Some(proxy) => format!(" from the proxy at {proxy}"),
+            Some(proxy) => {
+                let proxy = MessageMask::for_call(None).words(proxy);
+                format!(" from the proxy at {proxy}")
+            }
             None => self.redirect_source(&diagnosed.origin).unwrap_or_default(),
         };
         Some(match diagnosed.content.as_ref()? {
@@ -1341,7 +1384,7 @@ impl Exchange {
             }
             (None, Some(failure)) => {
                 let spans = last.failure_reason().map(|_| [].as_slice());
-                let failure = mask.show(failure, spans, CONTENT_SHOWN).line();
+                let failure = mask.sentence(failure, spans, CONTENT_SHOWN).line();
                 format!("{said}: {failure}")
             }
             (None, None) => said,
@@ -1568,7 +1611,8 @@ mod tests {
             .await;
             observe_attempt(false, None, async {
                 let target = "GET /read?earlier-value=1";
-                let shown = || Exchange::request_mask(target, "/credentials", vec![])(target.len());
+                let shown =
+                    || Exchange::request_mask(target, 4, "/credentials", vec![])(target.len());
                 assert_eq!(shown().text, target);
                 Exchange::record(hop("https://api.test", Some(302), true));
                 assert_eq!(shown().text, "GET /read?<masked>=1");

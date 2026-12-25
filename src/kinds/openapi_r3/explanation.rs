@@ -119,7 +119,7 @@ pub(super) fn explain<T: Transport>(
             if completed_without_output && let Some(note) = facts.empty_note.take() {
                 let sentence = exchange.status_line(note.sentence);
                 let mut fields = Map::from_iter([
-                    ("note".into(), mask.words(&sentence).into()),
+                    ("note".into(), sentence.clone().into()),
                     ("status".into(), note.status.into()),
                     ("statusDeclared".into(), note.declared.into()),
                     ("mediaType".into(), facts.media_type.take().into()),
@@ -190,7 +190,13 @@ pub(super) fn explain<T: Transport>(
                 }
                 explanation.details.extend_from_slice(&explanation.notes);
             }
-            explain_scope(&mut explanation, &exchange, error.is_none(), diagnostic);
+            explain_scope(
+                &mut explanation,
+                &exchange,
+                error.is_none(),
+                diagnostic,
+                &mask,
+            );
             explain_negotiation(
                 &mut explanation,
                 &exchange,
@@ -247,23 +253,6 @@ pub(super) fn explain<T: Transport>(
     {
         *label = said;
     }
-    // The host's own sentences can also contain a credential.
-    for line in explained
-        .words
-        .iter_mut()
-        .chain(&mut explained.outcome)
-        .chain(&mut explained.notes)
-        .chain(&mut explained.text_details)
-        .chain(&mut explained.missing_login)
-        .chain(&mut explained.open_choice)
-        .chain(&mut explained.context_note)
-        .chain(&mut explained.json_details)
-        .chain(&mut explained.details)
-        .chain(&mut explained.hints)
-        .chain(explained.rejected.as_mut().map(|r| &mut r.said))
-    {
-        *line = mask.words(line);
-    }
     explained
 }
 
@@ -303,7 +292,7 @@ fn masked_reason(
         }
         (at == text.len()).then_some(ranges)
     });
-    mask.show(&text[start..], ranges.as_deref(), limit)
+    mask.sentence(&text[start..], ranges.as_deref(), limit)
 }
 
 /// Why a response gave no value, and whether the reason began by saying that
@@ -331,13 +320,13 @@ fn diagnostic_message(
 ) -> crate::kinds::Shown {
     if diagnostic.limit() == Some("limits.redirects") && diagnostic.remedy().target() == "OA31-113"
     {
-        return mask.show(&diagnostic.to_string(), Some(&[]), bound);
+        return mask.sentence(&diagnostic.to_string(), Some(&[]), bound);
     }
     if diagnostic.limit() == Some("limits.body_bytes")
         && let Some(response) = diagnostic.response()
     {
         let message = body_limit(diagnostic, response.status());
-        return mask.show(&message, Some(&[]), bound);
+        return mask.sentence(&message, Some(&[]), bound);
     }
     if diagnostic.limit() == Some("limits.nodes")
         && let Some(response) = diagnostic.response()
@@ -348,7 +337,7 @@ fn diagnostic_message(
             limited(diagnostic),
             response.status()
         );
-        return mask.show(&message, Some(&[]), bound);
+        return mask.sentence(&message, Some(&[]), bound);
     }
     masked_reason(
         &diagnostic.to_string(),
@@ -862,7 +851,7 @@ fn logins(
 ) -> (Option<String>, Vec<String>) {
     let context = hints.and_then(CallHints::context);
     let operation = (hints.and_then(CallHints::binding))
-        .map(|binding| format!(" for operation {}", binding.operation_key()))
+        .map(|binding| format!(" for operation {}", mask.words(&binding.operation_key())))
         .unwrap_or_default();
     let schema = challenge.schema();
     let credentials = context.and_then(|c| c.get("credentials"));
@@ -1390,11 +1379,14 @@ fn explain_scope(
     exchange: &Exchange,
     success: bool,
     diagnostic: Option<&OpenApiDiagnostic>,
+    mask: &MessageMask,
 ) {
     let Some(scopes) = Exchange::response_facts().insufficient_scope else {
         return;
     };
-    let names: Vec<_> = scopes.iter().map(|s| crate::text::quoted(s)).collect();
+    let names: Vec<_> = (scopes.iter())
+        .map(|scope| crate::text::quoted(&mask.words(scope)))
+        .collect();
     let declared = (!names.is_empty()).then(|| format!("declared scopes: {}", names.join(", ")));
     let scope_remedy = diagnostic.is_some_and(|d| {
         d.remedy().kind() == "context" && d.response().is_some_and(|r| r.status() == 403)
@@ -1541,7 +1533,7 @@ fn stopped_redirect(
         json!({"code": code, "reason": reason, "message": cause}),
     );
     Explanation {
-        words: Some(mask.words(&words)),
+        words: Some(words),
         details: exchange.earlier_lines().collect(),
         hints: vec![hint.into()],
         diagnostic: Some(fields),
@@ -1573,9 +1565,10 @@ fn describe(
                 .and_then(CallHints::context)
                 .and_then(|context| super::invalid_credential_origins(context).next())
         {
-            explanation
-                .details
-                .push(format!("credentials key: {}", crate::text::quoted(&key)));
+            explanation.details.push(format!(
+                "credentials key: {}",
+                crate::text::quoted(&mask.words(&key))
+            ));
             fields.insert("credentialOrigin".into(), key.into());
         }
         if let Some(class) = diagnostic.class() {
@@ -1674,7 +1667,7 @@ fn describe(
     {
         let pointer = format!(
             "/bindings/{}/data/media",
-            binding.key().replace('~', "~0").replace('/', "~1")
+            pointer_key(&mask.words(binding.key()))
         );
         explanation.hints.insert(
             0,
@@ -1739,7 +1732,7 @@ fn describe(
             if reason == openbindings_openapi::ResponseReason::ResponseMediaUndeclared {
                 explanation
                     .hints
-                    .push(undeclared_media_hint(response.status(), hints));
+                    .push(undeclared_media_hint(response.status(), hints, mask));
             } else if reason == openbindings_openapi::ResponseReason::MalformedJson {
                 explanation.hints.push("the service labelled this content as JSON, but it is not well-formed JSON. The service needs to correct it. No binding member, including responseMedia, changes how labelled content is read".into());
             }
@@ -1813,10 +1806,11 @@ fn call_remedy(
     response: bool,
 ) -> Option<String> {
     let kind = remedy.kind();
-    let target = if kind == "resource" {
-        mask.words(&crate::text::resource_url(remedy.target()))
-    } else {
-        mask.words(remedy.target())
+    let target = match kind {
+        "resource" => mask.words(&crate::text::resource_url(remedy.target())),
+        // The names of ob's settings and of the rules.
+        "implementationLimit" | "ruledLimit" => remedy.target().to_owned(),
+        _ => mask.words(remedy.target()),
     };
     let binding = hints.and_then(CallHints::binding);
     let show = |part: &str| hints.and_then(|hints| hints.show(part));
@@ -1826,7 +1820,7 @@ fn call_remedy(
         && let (Some(command), Some(location)) =
             (hints.add_source(), hints.source_location("location"))
     {
-        return Some(embedding_hint(&location, |from| {
+        return Some(embedding_hint(&mask.words(&location), |from| {
             format!("{command}{from} --replace")
         }));
     }
@@ -1841,14 +1835,15 @@ fn call_remedy(
         return Some("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
     }
     if matches!(code, "credential-unsendable" | "credential-form-invalid")
-        && let Some(repair) = hints.and_then(|h| h.stored_credential_repair(remedy.target()))
+        && let Some(repair) =
+            hints.and_then(|h| h.stored_credential_repair(remedy.target(), &target))
     {
         return Some(repair);
     }
     Some(match kind {
         "description" => description_remedy(&target, show_source().as_deref()),
         "sourceData" => source_data_remedy(
-            binding.map(|b| b.source_key()).as_deref(),
+            binding.map(|b| mask.words(&b.source_key())).as_deref(),
             &target,
             show_source().as_deref(),
         ),
@@ -1856,7 +1851,10 @@ fn call_remedy(
             let part = binding.map(|b| format!("bindings/{}", b.key()));
             let pointer = binding.map_or_else(
                 || format!("binding data{target}"),
-                |b| format!("/bindings/{}/data{target}", pointer_key(b.key())),
+                |b| {
+                    let key = pointer_key(&mask.words(b.key()));
+                    format!("/bindings/{key}/data{target}")
+                },
             );
             let step = if code == "request-media-unchosen" {
                 let types = match binding.and_then(forms::open_form_has_file) {
@@ -1881,7 +1879,7 @@ fn call_remedy(
         }
         "obiDocument" => {
             let step = format!("correct {} in the OBI document", target_path(&target));
-            let part = target.strip_prefix('/').and_then(|pointer| {
+            let part = remedy.target().strip_prefix('/').and_then(|pointer| {
                 let (map, rest) = pointer.split_once('/')?;
                 let key = rest
                     .split('/')
@@ -1896,7 +1894,7 @@ fn call_remedy(
             }
         }
         "context" => {
-            let member = match target.as_str() {
+            let member = match remedy.target() {
                 "/server/baseUrl" => "context member server.baseUrl".into(),
                 "/security" => "the security choice".into(),
                 "" => "the context object".into(),
@@ -2000,7 +1998,7 @@ fn redirect_step(
         _ => None,
     }
 }
-fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
+fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>, mask: &MessageMask) -> String {
     let facts = Exchange::response_facts();
     let media = facts
         .media_type
@@ -2018,7 +2016,7 @@ fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>) -> String {
         let location = data
             .as_ref()
             .and_then(|data| data.get("location")?.as_str())
-            .map(|url| format!(" --location {}", crate::text::hint_url(&url)))
+            .map(|url| format!(" --location {}", mask.words(&crate::text::hint_url(&url))))
             .unwrap_or_default();
         if let Some(command) = hints.readd_source(&format!(" --from '<file>'{location} --replace"))
         {
@@ -2079,6 +2077,37 @@ mod tests {
                 usize::MAX,
             );
             assert_eq!(shown.text, "/payload/name <masked>");
+        })
+        .await;
+    }
+
+    /// A user name of one letter is hidden where a value repeats it, and does
+    /// not cut up the words around it. How short it is decides nothing.
+    #[tokio::test]
+    async fn a_credential_is_masked_in_values_and_not_in_fixed_words() {
+        use openbindings_openapi::MessageSpan::{Fixed, Value};
+        Exchange::observe(false, async {
+            Exchange::withhold(["t".into(), "key at".into()]);
+            let mask = MessageMask::for_call(None);
+            let shown = |text: &str, spans: Option<&[_]>| {
+                masked_reason(text, 0, spans, &mask, usize::MAX).text
+            };
+            let spans = [
+                Fixed("the status text "),
+                Value { start: 16, end: 20 },
+                Fixed(" at the end"),
+            ];
+            assert_eq!(
+                shown("the status text item at the end", Some(&spans)),
+                "the status text i<masked>em at the end"
+            );
+            // One that runs from a value into the words is hidden whole.
+            assert_eq!(
+                shown("the status text -key at the end", Some(&spans)),
+                "the status text -<masked> the end"
+            );
+            // Without spans it is not known which words are fixed.
+            assert_eq!(shown("a text", None), "a <masked>ex<masked>");
         })
         .await;
     }

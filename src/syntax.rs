@@ -57,8 +57,8 @@ fn edits_document(id: CommandId) -> bool {
 pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Result<(), String> {
     use CommandId::*;
     let usage = |message: &str| Err(message.to_owned());
-    if on(m, "native-draft") && id == Validate && (present(m, "at") || on(m, "kinds")) {
-        return usage("--native-draft cannot be combined with --at or --kinds");
+    if on(m, "native") && id == Validate && (present(m, "at") || on(m, "kinds")) {
+        return usage("--native cannot be combined with --at or --kinds");
     }
     if present(m, "schema-file") && !on(m, "examples") && !present(m, "operation") {
         return usage("--schema-file needs --examples or an operation value check");

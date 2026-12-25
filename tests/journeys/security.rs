@@ -80,7 +80,7 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
             );
             let step = "Use a binding for the redirect's destination";
             assert_eq!(result.err.matches(step).count(), 1, "{}", result.err);
-            assert!(!result.err.contains("Correct binding data at /failure"));
+            assert!(!result.err.contains("Correct binding data"));
             if flags.is_empty() {
                 result.says(&[
                     &detail,
@@ -1310,6 +1310,63 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     j.finish();
 }
 
+/// Credentials that are parts of ob's own words are hidden in every value that
+/// repeats them, and nowhere else.
+#[test]
+#[ignore = "requires loopback sockets for refused calls"]
+fn a_credential_of_one_letter_leaves_the_words_whole() {
+    let j = Journey::new("read a report when the user name is one letter", 1);
+    let host = &j.servers[0];
+    let mut read = empty("read");
+    read["parameters"] =
+        json!([{"name":"limit","in":"query","required":true,"schema":{"type":"integer"}}]);
+    let mut spec = api(
+        "3.1.0",
+        &host.url,
+        json!({"/read":{"get":read},"/put":{"get":empty("put")}}),
+    );
+    spec["components"] = json!({"securitySchemes":{"put":{"type":"http","scheme":"basic"}}});
+    spec["security"] = json!([{"put":[]}]);
+    add(&j, &spec);
+    let account = json!({"username":"u","password":"e"});
+    let context = json!({"credentials":{(&host.url):{"put":account}}});
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&context.to_string()), 0);
+    let sent = || Wire::new("GET", "/put", "*/*").field("authorization", "Basic dTpl");
+    let answered = |status| {
+        host.expect(
+            sent(),
+            Reply::new(status, "a queue").field("Content-Type", "text/plain"),
+        );
+        call(&j, "put", &[], if status == 401 { 3 } else { 1 })
+    };
+    let failed = answered(500);
+    failed.says(&[
+        "GET /p<masked>t: ",
+        " answered with status 500, so the call did not succeed",
+        "content: a q<masked>",
+    ]);
+    assert!(!failed.err.contains("queue"), "{}", failed.err);
+    let rejected = answered(401);
+    rejected.says(&[
+        " rejected the credentials for p<masked>t, answering 401",
+        "content: a q<masked>",
+    ]);
+    // A refusal before any request, in the adapter's words. It gives where the
+    // parameter goes as a value, so only that word is not whole.
+    let refused = call(&j, "read", &[], 3);
+    refused.says(&[
+        "parameter-required-absent: The ",
+        r#" parameter "limit" is required, and the request gives it no value"#,
+        "hint: correct /limit in the call input supplied with --input",
+    ]);
+    for report in [&failed, &rejected, &refused] {
+        for word in ["stat<", "answ<", "req<", "th<", "<masked>s "] {
+            assert!(!report.err.contains(word), "{word}: {}", report.err);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires loopback sockets for credential redirects"]
 fn combined_credentials() {
@@ -2282,12 +2339,22 @@ fn replacement_keeps_a_credential_only_for_the_use_it_had() {
     // one of which nothing can be told.
     let mut address = spec.clone();
     address["components"]["securitySchemes"]["staff"]["in"] = json!("query");
-    let mut unreadable = spec.clone();
-    unreadable["components"]["securitySchemes"]["staff"] = json!({"$ref":"other.json#/staff"});
+    let refers = |to: &str| {
+        let mut spec = spec.clone();
+        spec["components"]["securitySchemes"]["staff"] = json!({"$ref":to});
+        spec
+    };
+    // With no base, the reference leads nowhere. ob could be given the other file.
+    let incomplete = refers("other.json#/staff");
+    let unreadable = refers("https://files.example/other.json#/staff");
     for (next, why) in [
         (
             address,
             "it would be sent in an address, which services often keep",
+        ),
+        (
+            incomplete,
+            "the source asks for an incompletely described login there now",
         ),
         (unreadable, "ob cannot tell where it would be sent"),
     ] {
@@ -2307,7 +2374,8 @@ fn replacement_keeps_a_credential_only_for_the_use_it_had() {
     // A call that ob cannot read is no reason against the others, and other
     // scopes are only told.
     j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-    spec["components"]["securitySchemes"]["gone"] = json!({"$ref":"other.json#/gone"});
+    spec["components"]["securitySchemes"]["gone"] =
+        json!({"$ref":"https://files.example/other.json#/gone"});
     spec["paths"]["/broken"] = json!({"get":empty("broken")});
     spec["paths"]["/broken"]["get"]["security"] = json!([{"gone":[]}]);
     spec["security"] = json!([{"staff":["admin"]}]);
@@ -3844,8 +3912,13 @@ fn a_token_is_enough_where_the_description_breaks_its_sign_in() {
         "authorizationUrl":"https://login.example.test/authorize"});
     let two = json!({"type":"oauth2","flows":{
         "accessCode":{"scopes":{}},"implicit":{"scopes":{}}}});
+    let unnamed = json!({"type":"openIdConnect"});
+    let whole = "/components/securitySchemes/login";
     let at = "/components/securitySchemes/login/flows";
     for (edition, login, places) in [
+        ("3.0.4", unnamed.clone(), vec![whole.to_owned()]),
+        ("3.1.2", unnamed.clone(), vec![whole.to_owned()]),
+        ("3.2.0", unnamed, vec![whole.to_owned()]),
         (
             "2.0",
             swagger,
@@ -3867,14 +3940,19 @@ fn a_token_is_enough_where_the_description_breaks_its_sign_in() {
             vec![format!("{at}/accessCode"), format!("{at}/implicit")],
         ),
     ] {
+        let (code, broken) = match login["type"].as_str() {
+            Some("openIdConnect") => ("openid-url-unreadable", "OpenID Connect login"),
+            _ => ("oauth-flow-unreadable", "OAuth flow"),
+        };
+        let broken = format!("Nobody can sign in through the {broken} at");
         let mut j = Journey::new(format!("call past a broken sign-in, {edition}"), 1);
         j.protect(&[TOKEN]);
         let host = &j.servers[0];
         let added = add(&j, &with_login(edition, &host.url, &login));
-        added.says(&["oauth-flow-unreadable", "2 bindings"]);
+        added.says(&[code, "2 bindings"]);
         for place in &places {
             // Once for both operations, with what is wrong and what a call can do.
-            let said = format!("Nobody can sign in through the OAuth flow at \"{place}\": ");
+            let said = format!("{broken} \"{place}\": ");
             assert_eq!(added.err.matches(&said).count(), 1, "{}", added.err);
         }
         added.says(&["A call takes a token obtained another way."]);
@@ -3888,10 +3966,11 @@ fn a_token_is_enough_where_the_description_breaks_its_sign_in() {
                 continue;
             }
             let said = format!("{}{}", stopped.out, stopped.err);
-            for part in places.iter().map(|it| &**it).chain([
-                "Nobody can sign in through the OAuth flow at",
-                "Supply a token obtained another way.",
-            ]) {
+            for part in places
+                .iter()
+                .map(|it| &**it)
+                .chain([&*broken, "Supply a token obtained another way."])
+            {
                 assert!(said.contains(part), "{edition} {options:?} {part}: {said}");
             }
             assert!(!said.contains("login.example.test"), "{said}");

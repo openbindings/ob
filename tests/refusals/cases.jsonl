@@ -305,6 +305,8 @@
 {"name": "validate-external-ref", "args": ["validate", "ext.obi", "--operation", "read", "--input", "\"a\""], "files": {"ext.obi": "invoke-external-ref/ext.obi"}}
 {"name": "validate-false-schema", "args": ["validate", "rule.obi", "--operation", "read", "--input", "\"example\""], "files": {"rule.obi": "validate-false-schema/rule.obi"}}
 {"name": "validate-incomplete-pattern", "args": ["validate", "rule.obi", "--operation", "read", "--input", "\"example\""], "files": {"rule.obi": "validate-incomplete-pattern/rule.obi"}}
+{"name": "validate-value-work", "args": ["validate", "list.obi"], "heavy_example": true, "files": {"list.obi": "validate-value-work/list.obi"}}
+{"name": "validate-value-work-examples", "args": ["validate", "list.obi", "--examples"], "heavy_example": true, "files": {"list.obi": "validate-value-work/list.obi"}}
 {"name": "validate-input-file-missing", "args": ["validate", "doc.obi", "--operation", "read", "--input", "@missing.json"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "validate-input-wrong-type", "args": ["validate", "doc.obi", "--operation", "read", "--input", "12"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "validate-invalid-document", "args": ["validate", "invalid-shape.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"invalid-shape.obi": "validate-invalid-document/invalid-shape.obi"}}
@@ -725,3 +727,7 @@
 {"name": "runtime-update-piped", "args": ["runtime", "update", "acme"], "files": {"config/applications/acme.obi": "runtime-update/piped.obi"}}
 {"name": "runtime-update-shortened", "args": ["runtime", "update", "acme"], "files": {"config/applications/acme.obi": "runtime-update/shortened.obi"}}
 {"name": "runtime-update-bundled", "args": ["runtime", "update", "documents"], "files": {"config/applications/documents.obi": "runtime-update/bundled.obi"}}
+{"name": "runtime-reuse-unattended", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "setup": [["runtime", "register", "acme", "doc.obi", "--at", "papers"], ["runtime", "remove", "acme"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi"}}
+{"name": "runtime-reuse-declined", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "terminal": [["Go on?", "n\n"]], "setup": [["runtime", "register", "acme", "doc.obi", "--at", "papers"], ["runtime", "remove", "acme"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi"}}
+{"name": "runtime-reuse-damaged", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi", "config/applications/former-paths.json": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "runtime-describe-idle", "args": ["runtime", "describe", "acme"], "setup": [["runtime", "register", "acme", "doc.obi"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}

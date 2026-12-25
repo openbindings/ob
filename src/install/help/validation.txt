@@ -8,7 +8,7 @@ Checking documents, the default. The result for each document is one of:
                               not be decided
 
 Ordinary JSON reports keep format 1 and include all 16 rules. For a local
-file or standard input, --native-draft -F json also reports incomplete
+file or standard input, --native -F json also reports incomplete
 assessments, contradictions and reference chains in a separate format.
 See ob help native for resource options.
 
@@ -37,6 +37,7 @@ while something still names it, is a finding at each reference left behind
 reference). Warnings may follow a conformant document's result line,
 changing neither it nor the exit status: one when any example value fails
 its schema (examples are author claims; --examples lists each); one when
+ob's limit on the work left example values without a verdict; one when
 the data of a source or binding fails the check of a kind built into this
 ob (--kinds lists each, and asks delegates too); and one for each external
 schema the document references, one neither the document nor ob holds,
@@ -95,7 +96,9 @@ input 2, output 1) and is one of:
   undefined    whether it does is undefined, as for a pattern that is
                not an ECMA-262 regular expression with Unicode semantics
   no-verdict   ob could not decide, and says why: a limit reached (not a
-               failure), such as one pattern search's work; an external
+               failure), such as one pattern search's work, or the work
+               of all the values one check judges, which they share
+               equally and which is the same on every machine; an external
                schema, which ob never fetches (ob bundle embeds it); a
                capability the evaluator lacks; a cancellation; an
                evaluator failure; or an evaluation it could not show sound
@@ -120,11 +123,12 @@ a finding with a did-you-mean carries suggestion. A conformant document's
 entry lists the external schemas it references in externalSchemas, and
 counts what fails: example values in failingExampleValues, without
 --examples, and sources and bindings in failingKindData, without --kinds
-(0 when none); kinds adds one result per source and binding, examples one
-per example value. A no-verdict result carries reason, the SDK's category
-(an open set, such as limit-exceeded; a script treats one it does not know
-as no verdict), and code, the SDK's detail code, such as
-pattern-search-work-limit.
+(0 when none; failingExampleValues is absent when the limit on the work
+left values without a verdict); kinds adds one result per source and
+binding, examples one per example value. A no-verdict result carries
+reason, the SDK's category (an open set, such as limit-exceeded; a script
+treats one it does not know as no verdict), and code, the SDK's detail
+code, such as pattern-search-work-limit.
 
 When no alternative of an anyOf or oneOf accepts a value, ob uses the
 detail the schema evaluator gives to report failures from the alternative

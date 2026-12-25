@@ -8,4 +8,18 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "aa7bffa25ac9e4bf04134110f615536666403b97" }
+openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
+
+[dev-dependencies]
+# The kind's own reader has the last word on a description.
+ob-tool = { path = "../tool" }
+ob-usage = { path = "../usage" }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+# The program that the described callers start.
+[[bin]]
+name = "ob-expose-host"
+path = "tests/program/host.rs"
+test = false
+doc = false

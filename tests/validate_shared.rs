@@ -138,8 +138,15 @@ fn the_shared_decisions_answer_as_the_actual_cli() {
 }
 
 fn failing_examples(document: &openbindings::ConformantDocument) -> usize {
-    let Ok(count) = verdict::failing_examples(document, || Ok::<_, std::convert::Infallible>(()));
-    count
+    let found = checked_examples(document, document_limits::value_work(1));
+    assert_eq!(found.out_of_work, 0);
+    found.failing
+}
+
+fn checked_examples(document: &openbindings::ConformantDocument, work: usize) -> verdict::Examples {
+    let going_on = || Ok::<_, std::convert::Infallible>(());
+    let Ok(found) = verdict::failing_examples(document, work, going_on);
+    found
 }
 
 #[test]
@@ -148,6 +155,48 @@ fn a_version_outside_the_line_is_refused_not_judged() {
     let refusal = document_limits::validate(bytes).err().unwrap();
     assert_eq!(refusal.declared(), "0.3.0");
     assert_eq!(ob(bytes, &[]).1["conclusion"], "not-checked");
+}
+
+/// Work that runs out is counted apart, in preparing a schema as in judging a
+/// value, and is never a value that fails or passes.
+#[test]
+fn values_out_of_work_are_counted_apart() {
+    let validation = document_limits::validate(EXAMPLES.as_bytes()).unwrap();
+    let document = validation.conformant().unwrap();
+    let operations: Vec<_> = document.operations().into_iter().collect();
+    let all = verdict::example_values(&operations);
+    let settled = checked_examples(&document, document_limits::value_work(all));
+    assert_eq!((settled.failing, settled.out_of_work), (3, 0));
+    let none = checked_examples(&document, 0);
+    assert_eq!(none.failing, 0);
+    assert!(none.out_of_work > 0 && none.out_of_work <= all);
+}
+
+/// Many examples leave each a smaller part of the work, and still enough for one
+/// that costs more than any that was found in a real description (262,144 units).
+#[test]
+fn a_large_document_with_a_heavy_example_keeps_every_verdict() {
+    let items: Vec<_> = (0..5000)
+        .map(|id| serde_json::json!({"id": id, "name": "item"}))
+        .collect();
+    let mut examples: serde_json::Map<_, _> = (0..5000)
+        .map(|i| (format!("e{i}"), serde_json::json!({"output": []})))
+        .collect();
+    examples.insert("heavy".into(), serde_json::json!({"output": items}));
+    let item = serde_json::json!({
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {"id": {"type": "integer"}, "name": {"type": "string", "maxLength": 40}},
+    });
+    let bytes = serde_json::json!({"openbindings": "0.2.0", "operations": {"list": {
+        "output": {"type": "array", "items": item}, "examples": examples,
+    }}})
+    .to_string();
+    let validation = document_limits::validate(bytes.as_bytes()).unwrap();
+    let document = validation.conformant().unwrap();
+    assert_eq!(checked_examples(&document, 262_144).out_of_work, 1);
+    let found = checked_examples(&document, document_limits::value_work(5001));
+    assert_eq!((found.failing, found.out_of_work), (0, 0));
 }
 
 /// The count is of the values `--examples` lists as failing, and the external

@@ -598,6 +598,44 @@ def exercise(binary, stack, scenario):
         state.saw("Bearer access-one", "refresh")
         listed(False)
         return
+    if scenario == "oversized_sign_in":
+        # One that no store of this size can keep is used, and ob says so
+        # instead of the question whether to store it.
+        before, room = record(), len(record())
+        env["OB_TEST_RECORD_LIMIT"] = str(room)
+        state.initial_access = "access-one" + "a" * room
+        protected.append(state.initial_access.encode())
+        state.accepted = state.initial_access
+        state.expected = state.first
+        Path("empty.json").write_text("{}")
+        _, err = ob(*invoke, "--context", "@empty.json",
+                    steps=[("for login? [y/N] ", "y"), ("): ", "public-client")])
+        assert "the answer for source api serves this call alone: the context for" in err
+        assert f"the context store holds at most {room} in one" in err and "Store this" not in err
+        state.saw("authorize", "code", "Bearer " + state.initial_access)
+        assert record() == before
+
+        # Of one whose renewal token alone is too much, ob stores the rest. It
+        # says so before it asks, or once another process took the room.
+        state.initial_access = state.accepted = "access-one"
+        left = "the renewal token for api is not stored: with it the record would take "
+        Path("choice.json").write_text('{"security":["login"]}')
+        choose = ["ob", "context", "set", doc, "api", "--operation", "me", "@choice.json"]
+        run = "import os, subprocess, sys; os.environ['OB_TEST_RENEWAL_ARGS'] = sys.argv[1]; sys.exit(subprocess.call(sys.argv[2:]))"
+        choose = [sys.executable, "-c", run, json.dumps(choose),
+                  binary, "--exact", "oauth_renewal::cli", "--nocapture", "--quiet"]
+        for limit, answer in [(room - 1, "y"), (room, {"run": choose, "reply": "y"})]:
+            ob("context", "remove", doc, "api")
+            env["OB_TEST_RECORD_LIMIT"] = str(limit)
+            _, err = ob(*invoke, steps=[("for login? [y/N] ", "y"), ("): ", "public-client"),
+                                        ("once used? [Y/n] ", answer)])
+            asks = err.index("Store this for api" if limit < room else "Store this with a renewal token for api")
+            assert err.count(left) == 1 and (err.index(left) < asks) == (limit < room)
+            assert f"holds at most {limit} in one. Sign in again when the credential expires" in err
+            state.saw("authorize", "code", "Bearer access-one")
+            assert b"access-one" in record() and len(record()) <= limit
+            listed(False)
+        return
     if scenario == "oversized_rotation":
         env["OB_TEST_RECORD_LIMIT"] = "2560"
         state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated * 64})

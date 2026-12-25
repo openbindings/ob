@@ -242,7 +242,12 @@ pub(super) fn run(
     let control = CancellationToken::new();
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
-    let deadline = Rc::new(Deadline::new(duration));
+    let deadline = Rc::new(Deadline {
+        given: (opts.timeout)
+            .map(|timeout| format!("{} ", text::visible(timeout)))
+            .unwrap_or_default(),
+        ..Deadline::new(duration)
+    });
     let runtime = runtime()?;
     let ended = runtime
         .block_on(async {
@@ -255,7 +260,13 @@ pub(super) fn run(
                         if !opts.terminal_sent.get() {
                             deadline.checkpoint().await;
                         }
-                        result
+                        match (result, deadline.signalled()) {
+                            // It ended what ob did after the call.
+                            (Err(error), Some(status)) if error.code == "ERR_CANCELLED" => {
+                                Err(deadline.cancelled(status))
+                            }
+                            (result, _) => result,
+                        }
                     },
                 ),
             ));
@@ -275,22 +286,7 @@ pub(super) fn run(
                     control.cancel();
                     drop(work);
                     deadline.dispatches.interrupted();
-                    // The signal's own status (129, 130, 131, 143), as shells expect, whether or not
-                    // a request left; the message says which.
-                    let signal = match status { 129 => "SIGHUP", 131 => "SIGQUIT", 143 => "SIGTERM", _ => "SIGINT" };
-                    let (_, effect) = deadline.effect();
-                    let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled by {signal}{effect}"));
-                    if !deadline.dispatches.any() {
-                        let again = match deadline.runs.get() {
-                            true => "run the command again to make the call",
-                            false => "run the command again to send the call",
-                        };
-                        error.hints.push(again.into());
-                    }
-                    error.report.diagnostic = deadline.reprompt_diagnostic.take();
-                    deadline.describe_stop(&mut error);
-                    deadline.describe_in_flight(&mut error, None);
-                    break Err(error);
+                    break Err(deadline.cancelled(status));
                 }
                 _ = deadline.passed() => {
                     if deadline.dispatches.finish_on_deadline() {
@@ -397,7 +393,7 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
             // SAFETY: the handler performs only a lock-free atomic store.
             let _hook = Hook(unsafe {
                 signal_hook_registry::register(kind.as_raw_value(), move || {
-                    pending.store(true, std::sync::atomic::Ordering::Relaxed);
+                    pending.store(status, std::sync::atomic::Ordering::Relaxed);
                 })?
             });
             listener.recv().await;
@@ -854,12 +850,9 @@ fn operation_keys(proof: &ConformantDocument) -> Vec<std::borrow::Cow<'_, str>> 
 /// as it was given, and, once the call had opened, that it may have taken
 /// effect (choice 79).
 fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
-    let given = opts
-        .timeout
-        .map(|timeout| format!("{} ", text::visible(timeout)))
-        .unwrap_or_default();
-    if deadline.waiting_for_lock.get() {
-        return context_locked(deadline, &given);
+    let given = &deadline.given;
+    if deadline.waiting.get().is_some() {
+        return context_locked(deadline);
     }
     let (status, effect) = if opts.preflight {
         (4, "")
@@ -884,17 +877,33 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
     deadline.describe_timeout(&mut error, phase);
     error
 }
-fn context_locked(deadline: &Deadline, given: &str) -> Error {
+fn context_locked(deadline: &Deadline) -> Error {
+    let given = &deadline.given;
     let (status, effect) = deadline.effect();
-    let hint = if !deadline.dispatches.any() {
-        "the context store is busy. Run again when it is free, or give --timeout a longer deadline"
-    } else {
-        "the context store is busy. A longer --timeout gives ob more time to get the lock"
+    let what = deadline.waiting.get().unwrap_or(LOCK);
+    let asking = credentials::ASKING;
+    let (again, longer) = match cfg!(windows) {
+        true => ("Run again", "more time"),
+        false => ("Run again and answer it", "more time to answer it"),
+    };
+    let hint = match (what == LOCK, deadline.dispatches.any()) {
+        (true, false) => {
+            "the context store is busy. Run again when it is free, or give --timeout a longer deadline".to_owned()
+        }
+        (true, true) => {
+            "the context store is busy. A longer --timeout gives ob more time to get the lock".into()
+        }
+        (false, false) => format!(
+            "{what}{asking}. {again}, or give --context @FILE for this call"
+        ),
+        (false, true) => format!(
+            "{what}{asking}. A longer --timeout gives {longer}"
+        ),
     };
     let mut error = Error::new(
         status,
         "ERR_CONTEXT_LOCKED",
-        format!("the {given}deadline passed while waiting for the context store lock{effect}"),
+        format!("the {given}deadline passed while waiting for {what}{effect}"),
     )
     .hint(hint);
     deadline.describe_timeout(&mut error, "context-lock");
@@ -1093,12 +1102,57 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
             let left = deadline.remaining();
             if left == Some(Duration::ZERO) {
                 // Preserve the phase when the supervisor checks this synchronous error.
-                deadline.waiting_for_lock.set(true);
-                return Err(context_locked(deadline, ""));
+                if deadline.waiting.get().is_none() {
+                    deadline.waiting.set(Some(LOCK));
+                }
+                return Err(context_locked(deadline));
             }
             Ok(left)
         })
         .unwrap_or(Ok(None))
+}
+
+/// Whether a call that waits for a person outside ob goes on, asked between two
+/// looks. The outer select hears of the same stop, and says how the call ended.
+pub(super) fn going_on() -> Result<()> {
+    let stops = |deadline: &Rc<Deadline>| {
+        if let Some(status) = deadline.signalled() {
+            return Err(Error::new(status, "ERR_CANCELLED", "cancelled"));
+        }
+        // The clock stands while ob itself asks.
+        match deadline.holds.get() {
+            0 => lock_time_left().map(drop),
+            _ => Ok(()),
+        }
+    };
+    INVOKE_DEADLINE.try_with(stops).unwrap_or(Ok(()))
+}
+
+/// What a call waits for besides its own work, in words: the lock of the context
+/// store, or the system's store. The threads that read for the call share it.
+#[derive(Clone, Default)]
+pub(super) struct Waiting(std::sync::Arc<std::sync::Mutex<Option<&'static str>>>);
+pub(super) const LOCK: &str = "the context store lock";
+thread_local! {
+    static WAITING: RefCell<Waiting> = RefCell::default();
+}
+impl Waiting {
+    pub fn get(&self) -> Option<&'static str> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn set(&self, what: Option<&'static str>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = what;
+    }
+    /// What this thread waits for from now on is what the call waits for.
+    pub fn tell_here(self) {
+        WAITING.set(self);
+    }
+}
+/// Where the call that this thread works for is told what it waits for.
+pub(super) fn waiting() -> Waiting {
+    INVOKE_DEADLINE
+        .try_with(|deadline| deadline.waiting.clone())
+        .unwrap_or_else(|_| WAITING.with_borrow(Waiting::clone))
 }
 
 #[cfg(test)]
@@ -1173,11 +1227,17 @@ pub(crate) fn document_read_status(status: Option<u16>) {
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
 struct Deadline {
+    /// The status of a signal that came, and else 0.
     #[cfg(unix)]
-    signal_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    signal_pending: std::sync::Arc<std::sync::atomic::AtomicU8>,
     #[cfg(windows)]
     ctrl_c: RefCell<Option<tokio::signal::windows::CtrlC>>,
+    /// The listener tells of a signal once.
+    #[cfg(windows)]
+    ctrl_c_came: Cell<bool>,
     duration: Option<Duration>,
+    /// The duration as it was given, and a space, for the words of an error.
+    given: String,
     end: Cell<Option<Instant>>,
     holds: Cell<usize>,
     held_since: Cell<Option<Instant>>,
@@ -1186,7 +1246,7 @@ struct Deadline {
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
     read_status: Cell<Option<u16>>,
-    waiting_for_lock: Cell<bool>,
+    waiting: Waiting,
     /// The request whose complete response was in hand as the deadline passed.
     answered: RefCell<Option<kinds::InFlight>>,
     kind: RefCell<Option<String>>,
@@ -1328,6 +1388,31 @@ impl Deadline {
         }
     }
 
+    /// That a signal ended the call. It has the signal's own status (129, 130, 131,
+    /// 143), as shells expect, whether or not a request left; the message says which.
+    fn cancelled(&self, status: u8) -> Error {
+        let signal = match status {
+            129 => "SIGHUP",
+            131 => "SIGQUIT",
+            143 => "SIGTERM",
+            _ => "SIGINT",
+        };
+        let (_, effect) = self.effect();
+        let message = format!("cancelled by {signal}{effect}");
+        let mut error = Error::new(status, "ERR_CANCELLED", message);
+        if !self.dispatches.any() {
+            let again = match self.runs.get() {
+                true => "run the command again to make the call",
+                false => "run the command again to send the call",
+            };
+            error.hints.push(again.into());
+        }
+        error.report.diagnostic = self.reprompt_diagnostic.take();
+        self.describe_stop(&mut error);
+        self.describe_in_flight(&mut error, None);
+        error
+    }
+
     fn describe_in_flight(&self, error: &mut Error, timed_out: Option<&Options<'_>>) {
         let kind = self.kind.borrow();
         let (Some(kind), Some(flight)) = (kind.as_ref(), self.in_flight()) else {
@@ -1374,14 +1459,17 @@ impl Deadline {
             signal_pending: Default::default(),
             #[cfg(windows)]
             ctrl_c: Default::default(),
+            #[cfg(windows)]
+            ctrl_c_came: Default::default(),
             duration,
+            given: String::new(),
             end: Cell::new(duration.map(|d| Instant::now() + d)),
             holds: Cell::new(0),
             held_since: Cell::new(None),
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
             read_status: Cell::new(None),
-            waiting_for_lock: Cell::new(false),
+            waiting: Waiting::default(),
             answered: RefCell::default(),
             kind: RefCell::default(),
             runs: Cell::default(),
@@ -1409,24 +1497,37 @@ impl Deadline {
             .get()
             .map(|end| end.saturating_duration_since(Instant::now()))
     }
+    /// The status of a signal that ends the call, if one came.
+    fn signalled(&self) -> Option<u8> {
+        #[cfg(unix)]
+        let signalled = match (self.signal_pending).load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            status => Some(status),
+        };
+        #[cfg(windows)]
+        let signalled = {
+            let is_new = self.ctrl_c.borrow_mut().as_mut().is_some_and(|signal| {
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                signal.poll_recv(&mut cx).is_ready()
+            });
+            self.ctrl_c_came.set(is_new || self.ctrl_c_came.get());
+            self.ctrl_c_came.get().then_some(130)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let signalled = None;
+        signalled.or_else(|| Run::here().is_stopped().then_some(130))
+    }
+    /// Whether a signal or the deadline ends the call.
+    fn is_over(&self) -> bool {
+        self.signalled().is_some()
+            || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO)
+    }
     /// A single poll can include a whole transform and its result. If a
     /// signal or deadline intervened, let the outer select cancel and drop
     /// this future, retaining its dispatch evidence and the signal's status.
     async fn checkpoint(&self) {
-        #[cfg(unix)]
-        let signalled = self
-            .signal_pending
-            .load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(windows)]
-        let signalled = self.ctrl_c.borrow_mut().as_mut().is_some_and(|signal| {
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            signal.poll_recv(&mut cx).is_ready()
-        });
-        #[cfg(not(any(unix, windows)))]
-        let signalled = false;
         // The outer select hears of this stop too. A write that fails is no stop by itself.
-        let signalled = signalled || Run::here().is_stopped();
-        if signalled || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO) {
+        if self.is_over() {
             std::future::pending::<()>().await;
         }
     }
@@ -1533,7 +1634,7 @@ impl<'a> StartingContext<'a> {
         let unsure = |taken: &applications::Taken| {
             taken.stored(&source).is_none() && taken.since() != applications::Since::Same
         };
-        if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting_for_lock)
+        if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting)
             .await
             .map_err(|error| error.hint(HINT))?
             || run.taken().is_some_and(unsure)
@@ -1565,7 +1666,7 @@ impl<'a> StartingContext<'a> {
                 entry.into_mut()
             }
             Entry::Vacant(entry) => {
-                let waiting = &self.deadline.waiting_for_lock;
+                let waiting = &self.deadline.waiting;
                 let operation = operation.to_owned();
                 match store::Store::lookup_for_call(key.clone(), operation, waiting).await? {
                     store::CallLookup::Current(lookup) => entry.insert(lookup),
@@ -1749,6 +1850,7 @@ async fn select<'a, 'ctx: 'a>(
         other_entry: Default::default(),
         stored: Default::default(),
         stored_answer: Cell::new(false),
+        unsaved: RefCell::default(),
         choices: Default::default(),
         renewal_places: RefCell::default(),
         asked: Default::default(),
@@ -1824,6 +1926,8 @@ async fn execute(
                     initial_context: initial_context.as_ref(),
                     keep_context: false,
                 };
+                // A stop can end the call before what follows says it.
+                let _unsaved = Unsaved(call);
                 let result = crate::install::answer::run(
                     answer,
                     call.deadline
@@ -1838,24 +1942,23 @@ async fn execute(
                     if matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED") {
                         held.superseded = Some(pending);
                     } else if pending.was_used() {
-                        match (&result, pending.save(call)) {
-                            (Ok((None, _)), saved) => saved?,
-                            // How the call failed counts for more.
-                            (_, Err(error)) => call.warnings.warn(
-                                Warning::new(format!(
-                                    "the answer for source {} was not stored: {}",
-                                    text::visible(&call.binding.source_key()),
-                                    error.message
-                                ))
-                                .hints(error.hints),
-                            ),
-                            (_, Ok(())) => {}
+                        if let Err(error) = pending.save(call) {
+                            call.unsaved.replace(Some((error, false)));
                         }
                     } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
                         call.warnings.warn(Warning::new(
                             "the answer was not stored because no request carried it",
                         ));
                     }
+                }
+                // How the call failed, or that it was stopped, counts for more.
+                if !matches!(&result, Ok((None, _))) || call.deadline.is_over() {
+                    call.still_unsaved();
+                }
+                if let Some((error, _)) = call.unsaved.take()
+                    && matches!(&result, Ok((None, _)))
+                {
+                    return Err(error);
                 }
                 let (outcome, outputs) = result?;
                 if outcome.is_some() && kinds::openapi_runtime_media_repair(&observed) {
@@ -2787,6 +2890,10 @@ struct Call<'a> {
     stored: std::cell::OnceCell<Context>,
     /// The call stored an answer for this entry.
     stored_answer: Cell<bool>,
+    /// Why ob could not store one while the service still sends, and whether ob
+    /// has said so. Storing is no part of the operation, so the call goes on,
+    /// and ends as where storing fails after it.
+    unsaved: RefCell<Option<(Error, bool)>>,
     /// The choices stored for the source's operations, each used for its
     /// own operation alone.
     choices: std::cell::OnceCell<store::Choices>,
@@ -2883,6 +2990,10 @@ impl SaveContext {
             &self.acquired_renewals,
         )? {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
+            stored
+                .renewal_left
+                .into_iter()
+                .for_each(|it| call.warnings.warn(it));
             call.stored_answer.set(true);
         } else {
             let doc = copyable(call.opts.doc);
@@ -2894,6 +3005,34 @@ impl SaveContext {
             )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
         }
         Ok(())
+    }
+}
+
+impl Call<'_> {
+    fn say_unsaved(&self, error: &Error) {
+        self.warnings.warn(
+            Warning::new(format!(
+                "the answer for source {} was not stored: {}",
+                text::visible(&self.binding.source_key()),
+                error.message
+            ))
+            .hints(error.hints.clone()),
+        );
+    }
+    /// Says it once. A call that is over by then says it as its own end.
+    fn still_unsaved(&self) {
+        if let Some((error, said @ false)) = &mut *self.unsaved.borrow_mut() {
+            self.say_unsaved(error);
+            *said = true;
+        }
+    }
+}
+
+/// Says of an answer that it is not stored, where the call ends in between.
+struct Unsaved<'a>(&'a Call<'a>);
+impl Drop for Unsaved<'_> {
+    fn drop(&mut self) {
+        self.0.still_unsaved();
     }
 }
 
@@ -4357,7 +4496,6 @@ impl Call<'_> {
         if answer.acquired
             && let Some(key) = self.key()?
         {
-            let store = store::Store::configured()?;
             let when = if self.opts.preflight {
                 ""
             } else {
@@ -4392,20 +4530,37 @@ impl Call<'_> {
             answer
                 .acquired_renewals
                 .retain(|at, _| rest.value().value().at(at).is_some());
-            let (destination, limit) = store.destination_and_limit(&key)?;
-            let with = if store.offer_renewal(
-                &key,
-                &rest,
-                &answer.open,
-                choice.as_ref().map(|c| (self.operation.as_str(), c)),
-                &mut answer.acquired_renewals,
-                limit,
-            )? {
-                " with a renewal token"
-            } else {
-                ""
-            };
             let source = text::visible(&key.source);
+            // Asked first, a person would be told only after the call.
+            let own = choice.as_ref().map(|c| (self.operation.as_str(), c));
+            let renewals = &mut answer.acquired_renewals;
+            let room = store::Store::configured().and_then(|store| {
+                let room = store.room(&key, &rest, &answer.open, own, renewals)?;
+                Ok((store, room))
+            });
+            let (store, room) = match room {
+                Err(why) if self.deadline.is_over() => return Err(why),
+                // To store it is no part of the call, so the call has its answer.
+                Err(why) => {
+                    let warning = format!(
+                        "the answer for source {source} serves this call alone: {}",
+                        why.message
+                    );
+                    self.warnings.warn(Warning::new(warning).hints(why.hints));
+                    held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
+                    return held.answered(ch, answer, login);
+                }
+                Ok(room) => room,
+            };
+            let destination = room.destination;
+            let with = match room.renewal {
+                store::Renewable::Yes => " with a renewal token",
+                store::Renewable::No => "",
+                store::Renewable::Not(warning) => {
+                    self.warnings.warn(warning);
+                    ""
+                }
+            };
             // One question, whose answer also says which operations a choice
             // is for. Where the operation has a choice of the same thing, it
             // would win over the source's, so the new one replaces it.
@@ -4713,7 +4868,7 @@ impl kinds::CallHints for Advice<'_> {
             "the refused destination came from context member {at} in {from}. Correct that member if the service has moved"
         ))
     }
-    fn stored_credential_repair(&self, pointer: &str) -> Option<String> {
+    fn stored_credential_repair(&self, pointer: &str, shown: &str) -> Option<String> {
         let stored = self
             .call
             .stored
@@ -4732,7 +4887,7 @@ impl kinds::CallHints for Advice<'_> {
         let repair = self.call.set_stores(None, true);
         Some(format!(
             "correct {} in the replacement. {repair}. Or ob context remove {doc} {source} removes the stored object",
-            text::visible(pointer),
+            text::visible(shown),
         ))
     }
     fn show(&self, part: &str) -> Option<String> {
@@ -5101,7 +5256,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         kinds::Exchange::capture_key_input(&advice.call.binding);
     }
     let mut sending = std::pin::pin!(input::feed(inputs, input));
-    let mut done = false;
+    let (mut done, mut untold) = (false, false);
     let deadline = advice.call.deadline;
     // Input ob cannot read ends the live exchange, which may already have
     // taken effect.
@@ -5145,7 +5300,17 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 done = true;
                 continue;
             }
+            () = tokio::time::sleep(store::LOCK_NOTICE), if untold => {
+                advice.call.still_unsaved();
+                untold = false;
+                continue;
+            }
         };
+        if untold && !matches!(&event, Some(frame) if matches!(frame.event, OutputEvent::Complete))
+        {
+            advice.call.still_unsaved();
+            untold = false;
+        }
         if matches!(&event, Some(frame) if matches!(frame.event, OutputEvent::Output(_))) {
             advice.call.deadline.dispatches.output_arrived();
         }
@@ -5165,11 +5330,13 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     value + "\n"
                 };
                 let written = display(&mut out, line, advice.call.warnings);
-                let saved = match pending.take() {
-                    Some(answer) if answer.was_used() => answer.save(advice.call),
-                    _ => Ok(()),
-                };
-                saved?;
+                if let Some(answer) = pending.take()
+                    && answer.was_used()
+                    && let Err(error) = answer.save(advice.call)
+                {
+                    advice.call.unsaved.replace(Some((error, false)));
+                    untold = true;
+                }
                 written.map_err(Error::undelivered)?;
             }
             Some(OutputEvent::Complete) => {
@@ -5336,7 +5503,7 @@ mod tests {
                 let sent = kinds::dispatch_started("fixture", &request, false, None, || true);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
-                assert!(deadline.waiting_for_lock.get());
+                assert_eq!(deadline.waiting.get(), Some(LOCK));
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");
                 assert_eq!(error.status, 1);
                 assert!(error.message.ends_with(TAKEN_EFFECT));

@@ -1,7 +1,9 @@
 //! Admission of OBIs, source descriptions and schemas read by ob. The limits
 //! plain `ob validate` judges and walks a document under are `ob_validate`'s,
 //! so every command admits under one set of numbers.
-pub use ob_validate::document_limits::{BYTES, json, preparation, references, validate};
+pub use ob_validate::document_limits::{
+    BYTES, json, preparation, references, validate, value_work,
+};
 use openbindings::{Document, InputError, JsonValue};
 
 pub fn configure_graph(options: &mut openbindings_openapi::Options) {

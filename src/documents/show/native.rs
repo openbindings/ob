@@ -5,7 +5,7 @@ use crate::{
     json::{self, Json},
     native::{self, Chains},
 };
-use openbindings::native_draft::Entry;
+use openbindings::native_references::Entry;
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");
@@ -22,11 +22,7 @@ pub(super) fn show(
 ) -> Result<Status> {
     let path = arg(m, "obi");
     let raw = arg(m, "format") == "json";
-    let label = if native::enabled(m) {
-        "native draft"
-    } else {
-        "native references"
-    };
+    let label = "native references";
     let Some(part) = m.get_one::<String>("part") else {
         if raw {
             output::result(proof.as_bytes(), warnings)?;
@@ -143,7 +139,7 @@ pub(super) fn show(
             ("chainsTruncated", Json::Bool(chains.truncated)),
         ]);
         fields.extend(relations);
-        json::draft_report(fields, warnings)?;
+        json::native_report(fields, warnings)?;
     } else {
         let mut out = output::stdout();
         writeln!(out, "{map}/{} ({label})", text::visible(&key))?;

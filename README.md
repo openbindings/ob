@@ -8,7 +8,7 @@ The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` 
 
 A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/5b0cc94379e7ba2b3f56903b64bdcfb0397d710f/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/5b0cc94379e7ba2b3f56903b64bdcfb0397d710f/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/5b0cc94379e7ba2b3f56903b64bdcfb0397d710f/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
 
@@ -26,10 +26,10 @@ Keep the OBI and request file unchanged between steps. Inspect the validation re
 
 `ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
 
-Ordinary validation and `--native-draft` use the same
-[0.2 rules](https://github.com/openbindings/spec/tree/fb14d9f6d3464ad6b910a1fa493f456f8f3298ad).
+Ordinary validation and `--native` use the same
+[0.2 rules](https://github.com/openbindings/spec/tree/424df1ab89a2092d27be92c62ec532baa7e278ae).
 Names can be any nonempty string. An identifier can repeat on one operation.
-Local reference fragments need no flags. Use `ob validate file.json --native-draft -F json`
+Local reference fragments need no flags. Use `ob validate file.json --native -F json`
 for completeness, contradictions and reference chains or to register external
 resources. An unavailable resource can leave validation undetermined (exit 4).
 See `ob help native` for registration and command limits.
@@ -95,6 +95,7 @@ is a preview.
 ob runtime register tasks tasks.obi.json   # app:tasks now stands for a copy of it
 ob runtime expose tasks --at tasks         # every operation, below ob tasks
 ob tasks create-task --payload.title "Fix the gate"
+ob tasks --exact createTask --input -      # for scripts: the exact key, never a look-alike
 ob runtime expose tasks getTask --at task  # one operation, at a path of its own
 ob runtime unexpose tasks --at task        # takes that path away again
 ob runtime update tasks                    # what a new version changes; asks before it replaces
@@ -113,7 +114,7 @@ goes through these steps with the practice API.
 | Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `context` (`set`, `list`, `remove`) |
-| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |
+| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `describe`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |
 | Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or

@@ -182,7 +182,7 @@ fn leaf(
     }
     // Extend the generated pages and the tree together, including completion.
     let mut rows = String::from(
-        "      --native-draft         Resources and reports (see 'ob help native')
+        "      --native               Native references in detail (see 'ob help native')
       --native-file <uri> <file>  Register exact bytes (repeatable)
       --native-absent <uri>  Confirm absence (repeatable)
 ",
@@ -191,18 +191,18 @@ fn leaf(
         repeated(name)
             .num_args(2)
             .value_names(["uri", "file"])
-            .requires("native-draft")
+            .requires("native")
     };
-    let absent = |name| repeated(name).value_name("uri").requires("native-draft");
+    let absent = |name| repeated(name).value_name("uri").requires("native");
     let mut command = command
-        .arg(boolean("native-draft"))
+        .arg(boolean("native"))
         .arg(files("native-file"))
         .arg(absent("native-absent"));
     if name == "show" {
         rows.push_str("      --effective            Include selection and chain with -F json\n");
         rows.push_str("      --part-json            Read <part> as a JSON string\n");
-        command = command.arg(boolean("part-json").requires_all(["native-draft", "part"]));
-        command = command.arg(boolean("effective").requires_all(["native-draft", "part"]));
+        command = command.arg(boolean("part-json").requires_all(["native", "part"]));
+        command = command.arg(boolean("effective").requires_all(["native", "part"]));
     }
     if name == "validate" {
         rows.push_str(

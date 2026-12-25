@@ -73,24 +73,7 @@ pub(crate) fn name(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// JSON text without the layout between its tokens; every token keeps its
-/// exact spelling.
-pub(crate) fn compact(json: &str) -> String {
-    let (mut quoted, mut escaped) = (false, false);
-    json.chars()
-        .filter(|&c| {
-            let keep = quoted || !c.is_ascii_whitespace();
-            if escaped {
-                escaped = false;
-            } else if quoted && c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                quoted = !quoted;
-            }
-            keep
-        })
-        .collect()
-}
+pub(crate) use ob_expose::compact;
 
 /// A pointer in a line of text; the root, the empty pointer, shows as `/`,
 /// as the draft's sessions show it.

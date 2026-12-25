@@ -50,23 +50,22 @@ there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
 Preference and deprecation are shown, never used to choose; ob warns
 before a call through a deprecated operation or binding.
 
-Context: what a binding needs beyond the input, such as a credential,
-comes from what is stored for the binding's source (ob context --help says
-how ob asks, stores, and treats a delegate), or from --context for this
-call alone: a JSON object from @FILE or standard input, used in place of
-the stored context, never merged with it. Inline JSON is refused, since
-context holds secrets. A document read from standard input has no stored
-context: give --context. A binding that lacks something answers
-CONTEXT_REQUIRED, with a message and the schema of what to supply. A
-binding can ask for new context after the call starts. At a terminal
-ob asks for it, offers to store the answer once used, and tries again.
-ob stores a used answer on the first output or when the attempt ends
-without a new challenge. If the binding asks again, ob leaves that answer
-out of the store. Otherwise, or with --no-input, it stops (exit 3) and
-gives the ob context set command or --context for one call.
-Ending input at a context question gives CONTEXT_REQUIRED and the challenge.
-Since set replaces what is stored, the hint names the members the stored
-object lacks and those it holds that the challenge does not ask for.
+Context: what a binding needs beyond the input, such as a credential, comes from
+what is stored for the binding's source (ob context --help says how ob asks,
+stores, and treats a delegate), or from --context for this call alone: a JSON
+object from @FILE or standard input, used in place of the stored context, never
+merged with it. Inline JSON is refused, since context holds secrets. A document
+read from standard input has no stored context: give --context. A binding that
+lacks something answers CONTEXT_REQUIRED, with a message and the schema of what
+to supply. A binding can ask for new context after the call starts. At a
+terminal ob asks for it, offers to store the answer once used, and tries again.
+ob stores a used answer on the first output or when the attempt ends without a
+new challenge. If the binding asks again, ob leaves that answer out of the
+store. Otherwise, or with --no-input, it stops (exit 3) and gives the ob context
+set command or --context for one call. Ending input at a context question gives
+CONTEXT_REQUIRED and the challenge. Since set replaces what is stored, the hint
+names the members the stored object lacks and those it holds that the challenge
+does not ask for.
 
 See the kind's help for how sign-in uses remembered client IDs.
 
@@ -74,14 +73,15 @@ Some calls run a program here. If ob fetched the OBI from a URL, it shows
 what would run and asks. --yes grants that approval. See 'ob help programs'.
 A kind may ask for approvals --yes does not give. Its help says which.
 
---timeout covers the whole call, including document reads and delegates.
-The clock pauses for a person answering a challenge, confirming execution
-or typing --context - at a terminal. A deadline reading the document
-means ob could not read it (exit 2). ob reports a wait for the context
-store lock. A deadline waiting for that lock gives ERR_CONTEXT_LOCKED.
-A call that ends before anything was sent exits 2 and says so. ob says it
-only when it knows. After that a deadline gives ERR_CANCELLED and exits 1.
-A deadline awaiting a preflight answer exits 4.
+--timeout covers the whole call, including document reads and delegates. The
+clock pauses for a person answering a challenge, confirming execution or typing
+--context - at a terminal. A deadline reading the document means ob could not
+read it (exit 2). ob reports a wait for the context store lock, and for a system
+store that may be asking a person. A deadline while ob waits for the lock or to
+read gives ERR_CONTEXT_LOCKED. Once ob changes a system store, it waits for that
+to end, also after the deadline or Ctrl-C. A call that ends before anything was
+sent exits 2 and says so, if ob knows it. After that a deadline gives
+ERR_CANCELLED and exits 1. A deadline awaiting a preflight answer exits 4.
 
 Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
 SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same,
@@ -103,29 +103,28 @@ bindings. Argument errors may have no code. ob names the chosen binding
 on standard error.
 
 With --frames, ob prints one frame per line as JSON on standard output.
-input_closed means the binding accepts no more input. Outputs can follow.
-Read through the final complete or error frame. Neither input_closed
-nor complete proves the service received the entire request.
-A failure before completion ends in an error frame even if no call opened.
-The frame carries the code and any data, such as a CONTEXT_REQUIRED
-challenge. Standard error describes the failure,
-including a context store failure after completion.
+input_closed means the binding accepts no more input. Outputs can follow. Read
+through the final complete or error frame. Neither input_closed nor complete
+proves the service received the entire request. A failure before completion ends
+in an error frame even if no call opened. The frame carries the code and any
+data, such as a CONTEXT_REQUIRED challenge. Standard error describes the
+failure, including a context store failure after completion. An answer that ob
+cannot store is reported, and fails the call only at its end.
 
-With -F json, a failure ends standard error with one JSON error object.
-It gives the call's code, or ob's own code for an error such as malformed
-input. challenge gives the binding's message and schema. contextRejected is true
-when the binding asks for context again after the call supplied it.
-mayHaveTakenEffect stays true while any attempt could have made a change.
-It concerns only the change the call requested. False means the binding
-refused the call, ob knows that nothing was sent, or each attempt asked for no
-change or was rejected. A server may still have received, logged or counted a
-request, as against a quota.
-A selected binding is named with its source. Problems describe binding
-selection failures.
-candidates lists the binding keys ob suggests, and suggestion gives a close
-name. The kind can add a diagnostic block labelled with its kind. These
-details stay on standard error with --frames. A success with a kind's
-note report also ends standard error with a JSON object. See 'ob help output'.
+With -F json, a failure ends standard error with one JSON error object. It gives
+the call's code, or ob's own code for an error such as malformed input.
+challenge gives the binding's message and schema. contextRejected is true when
+the binding asks for context again after the call supplied it.
+mayHaveTakenEffect stays true while any attempt could have made a change. It
+concerns only the change the call requested. False means the binding refused the
+call, ob knows that nothing was sent, or each attempt asked for no change or was
+rejected. A server may still have received, logged or counted a request, as
+against a quota. A selected binding is named with its source. Problems describe
+binding selection failures. candidates lists the binding keys ob suggests, and
+suggestion gives a close name. The kind can add a diagnostic block labelled with
+its kind. These details stay on standard error with --frames. A success with a
+kind's note report also ends standard error with a JSON object. See
+'ob help output'.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the
