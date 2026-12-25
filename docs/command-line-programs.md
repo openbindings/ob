@@ -151,6 +151,8 @@ member of the operation's input.
 - On Windows, never give `cmd` a word from the input. It reads its words again by
   rules of its own, and `ob` cannot quote for them. A value such as
   `x" & del notes.txt & "` would run `del`.
+- On every system, a shell runs a word that it takes as code, as in `sh -c` and
+  `powershell -Command`. Never give it one from the input there.
 
 ### From the program to the output
 
