@@ -425,6 +425,46 @@ mod tests {
         done(backend.remove(&id));
         assert!(done(backend.read(&id)).is_none());
     }
+
+    /// With a real service, whose collection it locks and leaves so: run it
+    /// alone, in a session made for it. No window can open there, so a request
+    /// to unlock ends as where a person closes it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "locks the default collection of the session's Secret Service"]
+    fn a_locked_native_credential_store_is_not_taken_for_an_empty_one() {
+        let backend = Backend::default_for_user();
+        assert!(backend == Backend::SecretService, "no Secret Service");
+        let id = format!("ob-credential-test-{:016x}", getrandom::u64().unwrap());
+        let failure = |done: Result<()>| done.err().map(|error| error.message);
+        assert_eq!(failure(backend.write(&id, b"kept")), None);
+        let service = |method: &str, argument: &str| {
+            let called = std::process::Command::new("/usr/bin/gdbus")
+                .args(["call", "--session", "--dest", "org.freedesktop.secrets"])
+                .args(["--object-path", "/org/freedesktop/secrets", "--method"])
+                .arg(format!("org.freedesktop.Secret.Service.{method}"))
+                .arg(argument)
+                .output()
+                .unwrap();
+            assert!(called.status.success(), "{called:?}");
+            String::from_utf8(called.stdout).unwrap()
+        };
+        let alias = service("ReadAlias", "default");
+        let collection = alias.split('\'').nth(1).unwrap();
+        let locked = service("Lock", &format!("['{collection}']"));
+        assert!(locked.contains(collection), "{collection}: {locked}");
+        // The second read shows that the removal, which failed, removed nothing.
+        let read = || failure(backend.read(&id).map(drop));
+        for (action, says) in [
+            ("read", read()),
+            ("remove", failure(backend.remove(&id))),
+            ("replace", failure(backend.write(&id, b"new"))),
+            ("read again", read()),
+        ] {
+            let says = says.unwrap_or_else(|| panic!("{action} did not fail"));
+            assert!(says.contains("Secret Service"), "{action}: {says}");
+        }
+    }
 }
 
 #[cfg(any(test, target_os = "macos"))]
