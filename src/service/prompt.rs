@@ -1694,14 +1694,17 @@ fn unavailable_terminal_echo_offers_private_file_input() {
     let Err(error) = hidden(true) else {
         panic!("expected non-terminal input")
     };
-    assert!(
-        error.message.contains(if cfg!(windows) {
-            "cannot disable console echo"
-        } else {
-            "cannot disable terminal echo"
-        }) && error
-            .hints
-            .iter()
-            .any(|hint| hint.contains("supply context with --context @FILE"))
-    );
+    let (says, hint) = if cfg!(windows) {
+        (
+            "cannot disable console echo",
+            "give the context from a private file with --context @FILE",
+        )
+    } else {
+        (
+            "cannot disable terminal echo",
+            "supply context with --context @FILE",
+        )
+    };
+    assert!(error.message.contains(says), "{}", error.message);
+    assert_eq!(error.hints, [hint]);
 }
