@@ -63,8 +63,8 @@ pub(crate) fn writes() {
 }
 
 /// Counts a command that a call of ob enters, and does to it what the record
-/// asks: `hold` holds it for as long as it is there, and `crash`, `overflow` and
-/// `memory` end it. The next call itself takes `hold-call`, once it has read its
+/// asks: `hold` holds it for as long as it is there, `crash`, `overflow` and
+/// `memory` end it, and with `gives-up` it is one that gave up on a stop. The next call itself takes `hold-call`, once it has read its
 /// registration and before anything else, and is held while `held` is there.
 pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
@@ -83,6 +83,9 @@ pub(crate) fn entered(words: &[OsString], run: &Run) {
         true => env::current_dir().unwrap(),
         false => run.path(".").components().collect(),
     };
+    if record.join("gives-up").exists() {
+        run.gives_up();
+    }
     append(
         &record.join("runs"),
         &format!("{delivery}\t{:?} in {}\n", &words[1..], folder.display()),
@@ -2516,6 +2519,72 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
             assert!(ends[0].contains(stopped), "{ends:?}");
             assert_eq!(ends[0].replace(stopped, inside), ends[1]);
         }
+    }
+}
+
+/// The command inside this ob is held and never hears of the stop, so ob gives up
+/// on it. Then ob must not say that it stopped it.
+#[test]
+fn a_call_says_that_something_may_still_run_where_ob_gave_up() {
+    let desk = Desk::two();
+    desk.write("record/hold", "");
+    let calls = ["text", "json"].map(|format| {
+        let rest = ["one.list", "--timeout", "3s", "-F", format];
+        desk.command(By::Itself, CALLER, &rest).spawn().unwrap()
+    });
+    let [text, json] = calls.map(|call| {
+        let ended = ends(call);
+        assert_eq!((ended.status.code(), &*ended.stdout), (Some(1), &b""[..]));
+        String::from_utf8(ended.stderr).unwrap()
+    });
+    says_that_ob_gave_up(&text, &json);
+    let runs = fs::read_to_string(desk.at("record/runs")).unwrap();
+    assert_eq!(runs.matches("memory\t").count(), 2, "{runs}");
+}
+
+/// Here the command inside this ob gives up on a program of its own. What it says
+/// after its stop is dropped, so the call has to say it, whether it stops the
+/// command because of Ctrl-C or because of too much output.
+#[test]
+fn a_call_says_that_something_may_still_run_where_its_command_gave_up() {
+    let desk = Desk::two();
+    desk.write("record/gives-up", "");
+    desk.script("own/acme", Does::Ticks("record/ticks"));
+    let [text, json] = ["text", "json"].map(|format| {
+        let _ = fs::remove_file(desk.at("record/ticks"));
+        let call = desk
+            .command_with_ctrl_c(By::Itself, CALLER, &["one.list", "-F", format])
+            .spawn()
+            .unwrap();
+        wait(|| desk.at("record/ticks").exists());
+        desk.press_ctrl_c(&call);
+        let left = desk.left(call);
+        assert_eq!((left.code, left.by()), (Some(130), vec!["memory"]));
+        left.err
+    });
+    says_that_ob_gave_up(&text, &json);
+
+    desk.write("too-much", &too_many_lines());
+    desk.script("own/acme", Does::Gives { ticks: false });
+    let [text, json] = ["text", "json"].map(|format| {
+        let left = desk.call(By::Itself, CALLER, &["one.whole", "-F", format]);
+        assert_eq!((left.code, left.by()), (Some(1), vec!["memory"]));
+        assert!(left.err.contains("it wrote too much output"), "{left:?}");
+        left.err
+    });
+    says_that_ob_gave_up(&text, &json);
+}
+
+fn says_that_ob_gave_up(text: &str, json: &str) {
+    let gave_up =
+        "ob gave up before everything that it tried to stop had ended, so some of it may still run";
+    let report = json.lines().find(|line| line.starts_with('{')).unwrap();
+    let report: Value = serde_json::from_str(report).unwrap();
+    let details = report["details"].as_array().unwrap();
+    assert!(details.contains(&json!(gave_up)), "{report}");
+    for said in [text, json] {
+        assert_eq!(said.matches(gave_up).count(), 1, "{said}");
+        assert!(!said.contains("ob stopped"), "{said}");
     }
 }
 
