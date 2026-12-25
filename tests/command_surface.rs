@@ -1130,7 +1130,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, invoking, _) = run_in(path, &["help", "invoking"]);
     assert!(invoking.contains("SIGHUP (exit 129)"));
     assert!(
-        invoking.contains(
+        invoking.replace('\n', " ").contains(
             "Ending input at a context question gives CONTEXT_REQUIRED and the challenge."
         )
     );
