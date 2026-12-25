@@ -8,7 +8,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-ob-runner = { path = "../runner" }
+ob-runner = { version = "=0.0.0", path = "../runner" }
 tokio = { version = "1.54.1", features = ["sync"] }
 
 [target.'cfg(windows)'.dependencies]

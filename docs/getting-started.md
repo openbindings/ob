@@ -27,6 +27,10 @@ cargo build --locked --release
 The build ends with a line like ``Finished `release` profile [optimized]``.
 Expect it to take several minutes. The program is `target/release/ob`.
 
+Windows does not replace a program while it runs. If a later build or copy ends
+with `Access is denied`, end each `ob` that is still running, for example a call
+that waits in another window, and try again. Task Manager lists them as `ob.exe`.
+
 Now make a practice folder beside the checkout. Its `OB_CONFIG_DIR` keeps
 anything `ob` stores inside that folder, away from your own settings.
 

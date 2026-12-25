@@ -4,11 +4,12 @@ name: Distribution check
 # runner and rehearses staging, installation, upgrade and rollback there.
 # Upgrade and rollback switch builds only within the tool's own staging
 # layout, a same-version alias included. They exercise no release channel,
-# no binary in use and no system compatibility. Archives carry the
-# first-party LICENSE and no third-party notices. On the five targets the ob
+# no binary in use and no system compatibility. Archives carry
+# the license, third-party and standard library notices. On the five targets the ob
 # v0.1.0 release covered, each job also fetches that public archive, checks
 # it against its pin and rehearses the move from 0.1.0 to the candidate.
-# Every file stays on the runner.
+# The programs and archives stay on the runner. Only the report, the provenance
+# and the checksums of the candidate are kept.
 on:
   pull_request:
     branches: [release/0.2]
@@ -24,6 +25,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - LICENSE
+      - THIRD-PARTY-NOTICES.txt
       - src/**
       - crates/**
 
@@ -171,6 +173,17 @@ jobs:
             --predecessor "../predecessor/$binary" \
             --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native \
             --commit "$COMMIT" --head-commit "$HEAD_COMMIT"
+      # Three texts that say what was built and checked. No program or archive.
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distribution-report-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/ob-distribution/report.json
+            ${{ runner.temp }}/ob-distribution/stage/candidate/provenance.json
+            ${{ runner.temp }}/ob-distribution/stage/candidate/SHA256SUMS
+          if-no-files-found: warn
       # On the arm64 macOS runner, the preinstalled Homebrew installs the
       # archive staged above through a temporary formula in a local tap made
       # for this run, tests its version, then removes both. The checksums are

@@ -139,6 +139,7 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo fetch --locked --manifest-path crates/usage-reader/guest/Cargo.toml
       - run: python -B tools/attribution.py --check
+      - run: python -B tools/test_packages.py
 
   ci:
     if: always()

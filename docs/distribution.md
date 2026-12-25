@@ -65,8 +65,10 @@ otherwise, and 2 when it cannot start, for example with an unusable `--work`.
 - With `--built-here`, `rustc` is the toolchain `rust-toolchain.toml` pins.
 - Staging the same build twice gives identical archive, provenance and
   checksum bytes. Archives are `.tar.gz` on macOS and Linux and `.zip` on
-  Windows. Each holds `ob` or `ob.exe` and `LICENSE` under one top directory
-  with fixed timestamps and owners.
+  Windows. Each holds `ob` or `ob.exe`, `LICENSE`,
+  `THIRD-PARTY-NOTICES.txt` and the Rust standard library's
+  `COPYRIGHT-library.html` under one top directory with fixed timestamps and
+  owners.
 - A tampered archive and a version that `SHA256SUMS` does not list are
   refused, and the refused installs write nothing.
 - A clean install into a new prefix verifies the checksum, unpacks only the
@@ -89,6 +91,12 @@ folder it names (`ob context --help`). `HOME`, `USERPROFILE`, `APPDATA`,
 `--work` as well. No other `OB_` variable and no proxy variable is passed.
 The caller's `OB_CONFIG_DIR` is replaced, and the tool never writes to it.
 
+Windows does not replace a program that runs, and can refuse for a moment after
+it has ended. When a replacement is refused there, the tool lists the processes.
+If one runs the program, the step fails and names it. If none does, the tool
+tries again for up to 6.3 seconds. Each upgrade check says how many tries were
+refused.
+
 An install keeps each version in `versions/<label>` and copies the active one
 to `bin` with one rename. `state.json` records the active and previous
 versions, which rollback swaps. A predecessor that prints the candidate's
@@ -100,13 +108,13 @@ builds as expected. The limits below list what they leave untested.
 
 The `Distribution check` workflow runs on pull requests to `release/0.2`
 that change `src/`, `crates/`, the Cargo manifest or lock file, the toolchain pin,
-`LICENSE`, the tool, its tests, the workflow or `ci.yml`, whose action pins
+`LICENSE`, `THIRD-PARTY-NOTICES.txt`, the tool, its tests, the workflow or `ci.yml`, whose action pins
 the tests compare. It reads the repository with read-only permissions, uses
-no secrets, uploads nothing and pins its actions to the commits `ci.yml`
-uses. Each target builds in-tree with `cargo build --locked --release
---target <target>` on its own runner and runs the rehearsal with
-`--built-here` and `--require-native`. The report stays on the runner, and
-the job log carries it in full.
+no secrets and pins its actions to fixed commits. Each target builds in-tree
+with `cargo build --locked --release --target <target>` on its own runner and runs the rehearsal with
+`--built-here` and `--require-native`. Each job keeps `report.json`, and the
+candidate's `provenance.json` and `SHA256SUMS`, as an artifact of the run. The
+programs and archives stay on the runner.
 
 Each job checks out the candidate into `candidate` and the public commit
 `788a0d87dadb7085ecf1c0d76d5b6fb61299093a` into `predecessor` beside it,
@@ -167,17 +175,14 @@ inspection, with `report.json` at its top. Delete it when you are done.
 ## Limits
 
 - Nothing is signed, and no signature is verified.
-- The archive carries the first-party `LICENSE` only. It bundles no
-  dependency licenses or third-party notices. `THIRD-PARTY-NOTICES.txt` in the
-  repository holds the license and notice files found for the dependencies, and
-  no archive includes it. It leaves out notices found only in source comments
-  and those of the Rust standard library.
+- `THIRD-PARTY-NOTICES.txt` holds the license and notice files found for the
+  dependencies. It leaves out notices found only in source comments.
 - The 0.1 document, settings and project are synthetic sentinels. The Go 0.1
   release wrote none of them.
 - Without `--predecessor`, the upgrade replaces the build with a copy of
   itself under another label, so it exercises the switch alone.
 - A predecessor's source, lock file, declared license and build are
-  unrecorded, and its archive carries the candidate checkout's `LICENSE`. Its
+  unrecorded, and its archive carries the candidate checkout's license files. Its
   provenance names the version it prints and its SHA-256, which alone tells it
   from a candidate of the same version.
 - Upgrade and rollback exercise only this tool's own staging layout, the
