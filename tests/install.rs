@@ -752,27 +752,40 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
 #[test]
 fn a_delegate_may_also_offer_a_command_line_tool() {
     let api: Value = serde_json::from_str(&callable(job_contract::pull())).unwrap();
-    let mut both = api.clone();
-    both["sources"]["cli"] =
-        json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\""}});
-    for key in api["operations"].as_object().unwrap().keys() {
-        both["bindings"][format!("{key}.cli")] =
-            json!({"operation": key, "source": "cli", "preference": 1});
-    }
-    let mut only = both.clone();
-    let bindings = only["bindings"].as_object_mut().unwrap();
-    bindings.retain(|_, binding| binding["source"] == "cli");
+    // A graph can run programs too.
+    let tool = json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\""}});
+    let graphs = json!({"kind": "local.operation-graph.r1"});
+    let steps =
+        json!({"nodes": {"step": "step"}, "edges": [["$input", "step"], ["step", "$output"]]});
+    for (source, data) in [(tool, None), (graphs, Some(steps))] {
+        let mut both = api.clone();
+        both["sources"]["other"] = source.clone();
+        for key in api["operations"].as_object().unwrap().keys() {
+            let mut binding = json!({"operation": key, "source": "other", "preference": 1});
+            if let Some(data) = &data {
+                binding["data"] = data.clone();
+            }
+            both["bindings"][format!("{key}.other")] = binding;
+        }
+        both["operations"]["step"] = json!({});
+        let mut only = both.clone();
+        let bindings = only["bindings"].as_object_mut().unwrap();
+        bindings.retain(|_, binding| binding["source"] == "other");
 
-    let s = Install::new();
-    let add = ["delegate", "add", "-", "--job", "pull"];
-    s.input(&add, both.to_string().as_bytes(), 0);
-    let refused = s.input(&add, only.to_string().as_bytes(), 3);
-    let why = "is bound through local.usage-7.7.r1, whose calls execute, and ob runs nothing to ask a delegate";
-    assert!(
-        text(&refused.stderr).contains(why),
-        "{}",
-        text(&refused.stderr)
-    );
+        let s = Install::new();
+        let add = ["delegate", "add", "-", "--job", "pull"];
+        s.input(&add, both.to_string().as_bytes(), 0);
+        let refused = s.input(&add, only.to_string().as_bytes(), 3);
+        let why = format!(
+            "is bound through {}, whose calls execute, and ob runs nothing to ask a delegate",
+            source["kind"].as_str().unwrap()
+        );
+        assert!(
+            text(&refused.stderr).contains(&why),
+            "{}",
+            text(&refused.stderr)
+        );
+    }
 }
 
 /// Choice 76: delegate add's report carries each warning it prints: the

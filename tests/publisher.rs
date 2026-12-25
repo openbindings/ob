@@ -327,7 +327,13 @@ fn a_successor_does_not_lend_its_sign_in_to_a_run() {
     );
     let end = deploy(&desk, "harbor");
     assert_eq!(end.code, Some(1), "{end:?} {}", desk.read("did"));
-    assert_eq!(end.graph()["calls"]["write"], json!({"noEffect": 1}));
+    let report = end.graph();
+    // It is ob that lets the write not begin (OG-018, OG-037).
+    assert_eq!(
+        (&report["cause"], &report["node"]),
+        (&json!("host"), &json!("write"))
+    );
+    assert_eq!(report["calls"].get("write"), None, "{end:?}");
     assert_eq!(asked(&harbor), ALL[..1]);
     // It was a sign-in that works.
     std::fs::remove_file(desk.path("meanwhile")).unwrap();
@@ -367,7 +373,7 @@ fn steps_at_the_same_time_wait_for_the_login_store_in_turn() {
 
     desk.write(
         "meanwhile",
-        "while [ ! -f \"$here/go\" ]; do sleep 0.02; done\n",
+        "echo 'waiting for an answer' >&2; while [ ! -f \"$here/go\" ]; do sleep 0.02; done\n",
     );
     let words = [
         "harbor",
@@ -401,6 +407,18 @@ fn steps_at_the_same_time_wait_for_the_login_store_in_turn() {
     assert_eq!(run.code, Some(0), "{run:?}");
     assert_eq!(run.out.lines().count(), 2, "{run:?}");
     assert_eq!(asked(&harbor), ["PUT web release"; 2]);
+    // The person hears why it takes long, once for each step, and which step it is.
+    // What a program writes for itself is no such notice of ob's.
+    let waits: Vec<_> = (run.err.lines())
+        .filter(|line| line.contains("waiting for"))
+        .collect();
+    assert!(!waits.is_empty(), "{run:?}");
+    for (at, line) in waits.iter().enumerate() {
+        let step = line.strip_suffix(": waiting for the context store lock");
+        let known = ["step \"one\"", "step \"two\"", "step \"keep\""];
+        assert!(step.is_some_and(|step| known.contains(&step)), "{run:?}");
+        assert!(!waits[..at].contains(line), "{run:?}");
+    }
     // The login that a step stored is there.
     std::fs::remove_file(desk.path("meanwhile")).unwrap();
     assert_eq!(deploy(&desk, "dock").code, Some(0));

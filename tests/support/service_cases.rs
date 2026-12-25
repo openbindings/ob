@@ -4815,7 +4815,9 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
         fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
         let words = ["invoke", "graph.obi.json", "watch", "-F", "json"];
         let mut command = d.command(&[&words[..], more].concat());
-        command.env("OB_SERVICE_FIXTURE_PAUSED", "1");
+        let _ = fs::remove_file(d.path("begun"));
+        let begun = if feed == "echo" { "begun" } else { "" };
+        command.env("OB_SERVICE_FIXTURE_PAUSED", begun);
         // Its input stays open until it has ended.
         let mut child = command.spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
@@ -4889,6 +4891,107 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
         );
         assert!(!message.contains("24 hours"), "{message}");
     }
+}
+
+/// A yes is for what was named. A kind that says only at the call of a step that it
+/// runs something is not called, where ob asks about the document.
+#[test]
+fn a_step_runs_nothing_that_was_not_named_before_the_first_one() {
+    let d = Dir::new();
+    let write = |kind: &str| {
+        let document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"all": {}, "first": {}, "then": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "s": {"kind": kind},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {
+                "first.echo": {"operation": "first", "source": "echo", "data": "gather"},
+                "then.s": {"operation": "then", "source": "s", "data": "echo"},
+                "all.graph": {"operation": "all", "source": "graph", "data": {
+                    "nodes": {"first": "first", "then": "then"},
+                    "edges": [["$input", "first"], ["first", "then"], ["then", "$output"]]
+                }}
+            }
+        });
+        fs::write(d.path("echo"), document.to_string()).unwrap();
+    };
+    let call = |document: &str, more: &[&str]| {
+        let words = ["invoke", document, "all", "--input", "7", "-F", "json"];
+        let run = d.run(&[&words[..], more].concat(), "");
+        let report = run.err.lines().last().map(serde_json::from_str);
+        let report: Option<serde_json::Value> = report.and_then(Result::ok);
+        let gathered = fs::remove_file(d.path("gathered")).is_ok();
+        (run, report.unwrap_or_default()["graph"].take(), gathered)
+    };
+    write("fixture.late");
+    // Nobody asks about a file.
+    let (run, _, _) = call("echo", &[]);
+    assert_eq!((run.code, &*run.out), (0, "[7]\n"), "{}", run.err);
+    let (run, mut report, _) = call(ECHO_URL, &["--yes"]);
+    assert_eq!((run.code, &*run.out), (1, ""), "{}", run.err);
+    let message = report.as_object_mut().unwrap().remove("message");
+    assert!(message.unwrap().as_str().unwrap().contains("then.s"));
+    assert_eq!(
+        report,
+        serde_json::json!({"cause": "host", "node": "then", "calls": {"first": {"completed": 1}}})
+    );
+
+    // One that says it in time is in the question.
+    write("fixture.exec");
+    let (run, _, gathered) = call(ECHO_URL, &[]);
+    assert_eq!((run.code, gathered), (3, false), "{}", run.err);
+    let says = "fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n    for \"then\"";
+    assert!(run.err.contains(says), "{}", run.err);
+    let (run, _, _) = call(ECHO_URL, &["--yes"]);
+    assert_eq!((run.code, &*run.out), (0, "[7]\n"), "{}", run.err);
+}
+
+/// A call that wants no more input is left to end when another one fails, though
+/// more could come for it (OG-033).
+#[test]
+fn a_step_that_takes_no_more_input_is_left_to_end() {
+    let d = Dir::new();
+    let bind = |operation: &str, data: &str| serde_json::json!({"operation": operation, "source": "echo", "data": data});
+    let document = serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"both": {}, "work": {}, "fails": {}},
+        "sources": {
+            "echo": {"kind": "fixture.echo"},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {
+            "work.echo": bind("work", "close-and-finish"),
+            "fails.echo": bind("fails", "output-then-fail"),
+            "both.graph": {"operation": "both", "source": "graph", "data": {
+                "nodes": {"work": "work", "fails": "fails"},
+                "edges": [["$input", "work"], ["$input", "fails"]]
+            }}
+        }
+    });
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let words = [
+        "invoke",
+        "graph.obi.json",
+        "both",
+        "--input",
+        "-",
+        "-F",
+        "json",
+    ];
+    let mut child = d.command(&words).spawn().unwrap();
+    // It stays open.
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"7\n").unwrap();
+    let run = Run::from_output(child.wait_with_output().unwrap());
+    drop(input);
+    assert_eq!(run.code, 1, "{}", run.err);
+    assert!(d.path("finished").exists(), "it was cut off: {}", run.err);
+    let report: serde_json::Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+    let calls = serde_json::json!({"work": {"completed": 1}, "fails": {"mayHaveActed": 1}});
+    assert_eq!(report["graph"]["calls"], calls, "{}", run.err);
 }
 
 /// A step that takes several values gets them as other steps give them, and the end

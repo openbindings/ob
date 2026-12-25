@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::TcpListener,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -103,6 +103,13 @@ impl Shop {
         let call = ["invoke", "shop.obi.json", "order", "--input", "\"o1\""];
         self.run(&[&call[..], more].concat())
     }
+    /// Starts `order` with input that stays open until `End::of` has its end.
+    fn begins(&self, more: &[&str]) -> Child {
+        let call = ["invoke", "shop.obi.json", "order", "--input", "-"];
+        let mut ob = self.ob(&[&call[..], more].concat());
+        let ob = ob.stdin(Stdio::piped()).stdout(Stdio::piped());
+        ob.stderr(Stdio::piped()).spawn().unwrap()
+    }
     /// The report of an `order` that does not end in success.
     #[track_caller]
     fn fails(&self, code: i32) -> Value {
@@ -176,6 +183,11 @@ fn a_graph_that_cannot_run_starts_nothing() {
         assert_eq!(desk.order(&["--preflight"]).code, Some(3));
         assert!(desk.log().is_empty(), "{report}");
     }
+    // The document can prefer one of two, as for every call.
+    let mut one = obi(&[("order", graph(ORDER))]);
+    one["bindings"]["pay.other"] = one["bindings"]["pay.cli"].clone();
+    one["bindings"]["pay.other"]["preference"] = json!(1);
+    assert_eq!(Shop::of(&one).order(&[]).code, Some(0));
     // Neither does a program that is not there, though it is the last of them.
     let mut other = obi(&[("order", graph(ORDER))]);
     let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
@@ -258,10 +270,20 @@ fn a_look_shows_the_programs_and_runs_none() {
     assert_eq!(end.code, Some(0), "{end:?}");
     let shown: Value = serde_json::from_str(&end.out).unwrap();
     assert_eq!(shown["challenge"], Value::Null);
-    let program = desk.path("shop");
-    let runs = ["check", "pay", "reserve"].map(|it| format!("{} for \"{it}\"", program.display()));
+    // The words that do not depend on the input, and what makes the others.
+    let made = json!({"expression": "{'args': {'word': $string($)}}"});
+    let runs = ["check", "pay", "reserve"].map(|it| {
+        json!({
+            "operation": it, "file": desk.path("shop"), "words": [it, made],
+            "folder": folder(&desk), "environment": null, "stdin": made
+        })
+    });
     assert_eq!(shown["programs"], json!(runs));
     assert!(desk.log().is_empty());
+}
+fn folder(desk: &Desk) -> String {
+    let folder = desk.path("shop").parent().unwrap().to_owned();
+    folder.into_os_string().into_string().unwrap()
 }
 
 /// A program can write its answer and fail after that.
@@ -335,6 +357,193 @@ fn a_filter_that_lets_nothing_through_ends_the_graph_well() {
     assert_eq!(desk.log(), ["feed o1"]);
 }
 
+/// Nothing came, so nothing is called, and that is no failure.
+#[test]
+fn with_each_a_graph_without_input_ends_well() {
+    let mut each = graph(ORDER);
+    each["each"] = json!(true);
+    let desk = Shop::new(&each);
+    let end = desk.run(&["invoke", "shop.obi.json", "order"]);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    assert_eq!(end.err, "using binding order.graph\n");
+    assert!(desk.log().is_empty());
+}
+
+/// Input that cannot be read further lets nothing new begin, and cuts off nothing
+/// that is at work: it could be a payment.
+#[test]
+fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
+    let mut each = graph(&[("$input", "pay"), ("pay", "tell"), ("tell", "$output")]);
+    each["each"] = json!(true);
+    let mut around = graph(&[("$input", "pay"), ("pay", "$output")]);
+    around["nodes"]["pay"] = json!("payEach");
+    let ways = [
+        obi(&[("order", each.clone())]),
+        obi(&[("order", around), ("payEach", each)]),
+    ];
+    for (outside, obi) in ways.iter().enumerate() {
+        let desk = Shop::of(obi);
+        desk.write(
+            "pay.before",
+            "touch \"$here/paying\"; sleep 1; touch \"$here/paid\"",
+        );
+        let mut ob = desk.begins(&["-F", "json"]);
+        let mut input = ob.stdin.take().unwrap();
+        input.write_all(b"\"r1\"\n").unwrap();
+        until("the payment starts", || desk.path("paying").exists());
+        input.write_all(b"\"r2\" no JSON\n").unwrap();
+        let end = End::of(ob.wait_with_output().unwrap());
+        assert_eq!(end.code, Some(1), "{end:?}");
+        assert!(desk.path("paid").exists(), "the payment was cut off");
+        assert_eq!(end.json()["code"], "local.operation-graph.r1.failed");
+        assert!(end.err.contains("--input"), "{end:?}");
+        let report = end.graph();
+        assert_eq!(report["cause"], "input", "{end:?}");
+        let own = json!({"pay": {"completed": 1}, "tell": {"completed": 1}});
+        if outside == 0 {
+            assert_eq!(report["calls"], own, "{end:?}");
+            assert_eq!(end.out, "\"r1\"\n");
+            assert_eq!(desk.log(), ["pay r1", "tell r1"]);
+        } else {
+            assert_eq!(report["within"][0]["node"], "pay", "{end:?}");
+            let paid = &report["within"][0]["report"]["calls"]["pay"];
+            assert_eq!(paid, &own["pay"], "{end:?}");
+        }
+        drop(input);
+    }
+
+    // Nothing had begun, so nothing was done.
+    let desk = Shop::new(&graph(ORDER));
+    let mut ob = desk.begins(&["-F", "json"]);
+    let mut input = ob.stdin.take().unwrap();
+    input.write_all(b"\"o1\"\n\"o2\" no JSON\n").unwrap();
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!(
+        (end.code, end.graph()),
+        (Some(3), json!({"cause": "input"}))
+    );
+    assert_eq!(end.json()["mayHaveTakenEffect"], false, "{end:?}");
+    assert!(
+        end.err.contains("--input") && desk.log().is_empty(),
+        "{end:?}"
+    );
+    drop(input);
+}
+
+/// As JSON, a text can be longer than what ob reads as JSON from others.
+#[test]
+fn a_step_can_give_a_very_long_text() {
+    let edges = [
+        ("$input", "check"),
+        ("check", "restart"),
+        ("check", "$output"),
+    ];
+    let desk = Shop::new(&graph(&edges));
+    let long = 6_000_000;
+    desk.write("check.out", &"\u{1}".repeat(long));
+    let end = desk.order(&[]);
+    assert_eq!(end.code, Some(0), "{}", first(&end.err));
+    assert_eq!(end.out.len(), 6 * long + 3);
+    assert_eq!(desk.log(), ["check o1", "restart "]);
+}
+fn first(text: &str) -> String {
+    text.chars().take(2000).collect()
+}
+
+/// The end can carry only so much. Then the report is shorter and says so, and the
+/// ending is the same.
+#[test]
+fn a_long_report_is_shortened_and_not_lost() {
+    let name = |at: usize| format!("{at}-{}", "n".repeat(3000));
+    let mut nodes = json!({"last": "pay"});
+    let mut edges = vec![json!(["$input", name(0)])];
+    for at in 0..30 {
+        nodes[name(at)] = json!("check");
+        let next = if at == 29 {
+            "last".into()
+        } else {
+            name(at + 1)
+        };
+        edges.push(json!([name(at), next]));
+    }
+    let desk = Shop::new(&json!({"nodes": nodes, "edges": edges}));
+    desk.write("pay.after", "exit 4");
+    let end = desk.order(&["-F", "json"]);
+    let said = first(&end.err);
+    assert_eq!(end.code, Some(1), "{said}");
+    assert_eq!(
+        end.json()["code"],
+        "local.operation-graph.r1.failed",
+        "{said}"
+    );
+    let report = &end.json()["graph"];
+    assert_eq!(
+        (&report["cause"], &report["node"]),
+        (&json!("call"), &json!("last"))
+    );
+    assert!(
+        report["message"].as_str().unwrap().contains("shortened"),
+        "{report}"
+    );
+    let person = desk.order(&[]).err;
+    assert!(person.contains("exit status 4"), "{}", first(&person));
+    for at in 0..30 {
+        assert!(
+            person.contains(&format!("step \"{}\" completed", name(at))),
+            "{at}"
+        );
+    }
+
+    // A refusal stays one.
+    let long = "n".repeat(70_000);
+    let mut nobody = obi(&[(
+        "order",
+        json!({
+            "nodes": {&long: "gone"}, "edges": [["$input", long]]
+        }),
+    )]);
+    nobody["operations"]["gone"] = json!({});
+    let desk = Shop::of(&nobody);
+    let end = desk.order(&["-F", "json"]);
+    assert_eq!(end.code, Some(3), "{}", first(&end.err));
+    assert_eq!(
+        end.json()["graph"]["cause"],
+        "supplier",
+        "{}",
+        first(&end.err)
+    );
+}
+
+/// Whoever reads the output can go away. What the steps did is said all the same.
+#[test]
+fn output_that_nobody_takes_does_not_hide_what_was_done() {
+    let desk = Shop::new(&graph(ORDER));
+    let mut ob = desk.ob(&[
+        "invoke",
+        "shop.obi.json",
+        "order",
+        "--input",
+        "\"o1\"",
+        "-F",
+        "json",
+    ]);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let ob = ob.stdout(writer).stderr(Stdio::piped()).spawn().unwrap();
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!(end.code, Some(1), "{end:?}");
+    assert_eq!(desk.log(), ["check o1", "reserve o1", "pay o1"]);
+    let calls = end.graph()["calls"].take();
+    assert_eq!(calls["check"], json!({"completed": 1}), "{end:?}");
+    assert_eq!(calls["reserve"], json!({"completed": 1}), "{end:?}");
+    let details = end.json()["details"].take();
+    let details = details.as_array().unwrap();
+    assert!(
+        details.contains(&json!("step \"check\" completed")),
+        "{end:?}"
+    );
+}
+
 /// One run for each value, one after another, while the feed is still open.
 #[test]
 fn with_each_a_graph_runs_for_each_value() {
@@ -364,6 +573,17 @@ fn with_each_a_graph_runs_for_each_value() {
     let counted = json!({"pay": {"completed": 1, "mayHaveActed": 1}});
     assert_eq!(report["data"]["calls"], counted);
     assert_eq!(desk.log(), ["feed o1", "pay r1", "pay r2"]);
+    // A person hears of both, and not only of the one that completed.
+    let mut ob = desk.ob(&["invoke", "shop.obi.json", "payEach", "--input", "-"]);
+    let ob = ob.stdin(Stdio::piped()).stderr(Stdio::piped());
+    let mut ob = ob.stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = ob.stdin.take().unwrap();
+    input.write_all(b"\"r1\" \"r2\" \"r3\"").unwrap();
+    drop(input);
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!(end.code, Some(1), "{end:?}");
+    let both = "step \"pay\" completed once and may have acted once";
+    assert!(end.err.contains(both), "{end:?}");
 }
 
 #[test]
@@ -504,12 +724,12 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
     let (end, log) = then("runtime remove store");
     assert_eq!(end.code, Some(1), "{end:?} {}", desk.read("did"));
     assert_eq!(log, ["check o1"]);
-    let calls = json!({"check": {"completed": 1}, "reserve": {"noEffect": 1}});
-    assert_eq!(end.graph()["calls"], calls);
+    // It is ob that lets it not begin, and no word of the step (OG-018, OG-037).
+    let report = json!({"cause": "host", "node": "reserve", "calls": {"check": {"completed": 1}}});
+    assert_eq!(end.graph(), report, "{end:?}");
     let error = end.json();
     assert_eq!(error["code"], "local.operation-graph.r1.failed", "{error}");
     assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
-    assert_eq!(error["graph"]["outcome"], "refused", "{error}");
     let why = "app:store was removed while the graph ran, so nothing more of it starts";
     let said = error["message"].as_str().unwrap();
     assert!(said.contains(why), "{said}");
@@ -532,6 +752,22 @@ fn a_change_of_the_file_during_a_run_does_not_reach_it() {
     // The next call reads the new one.
     assert_eq!(desk.order(&[]).code, Some(0));
     assert_eq!(desk.log()[3..], ["check o1", "reserve o1", "tell o1"]);
+    // Neither does what a person stores for the new one. Its sign-in is not used.
+    let mut newer = new.clone();
+    let usage = format!("{USAGE}// Another version.\n");
+    newer["sources"]["cli"]["data"]["document"] = json!(usage);
+    desk.write("shop.obi.json", &new.to_string());
+    desk.write("new.obi.json", &newer.to_string());
+    desk.write("who.json", r#"{"environment":{"WHO":"new"}}"#);
+    desk.write("check.after", "cp \"$here/new.obi.json\" \"$here/shop.obi.json\"\n\"$OB\" context set shop.obi.json cli @who.json > \"$here/did\" 2>&1 || exit 9");
+    desk.write("tell.before", "echo \"for $WHO\" >> \"$here/log\"");
+    fs::remove_file(desk.path("log")).unwrap();
+    let end = desk.order(&[]);
+    assert_eq!(end.code, Some(0), "{end:?} {}", desk.read("did"));
+    let all = ["check o1", "reserve o1", "tell o1", "for "];
+    assert_eq!(desk.log(), all);
+    fs::remove_file(desk.path("check.after")).unwrap();
+    fs::remove_file(desk.path("tell.before")).unwrap();
     // A file that is gone or broken changes nothing either.
     for change in ["rm", "echo no >"] {
         desk.write("shop.obi.json", &new.to_string());
@@ -579,10 +815,15 @@ fn a_graph_from_an_address_asks_once_for_all_of_its_programs() {
     assert!(desk.log().is_empty());
     let asks = |end: &End| end.err.matches("runs programs on this computer").count();
     assert_eq!(asks(&end), 1, "{end:?}");
+    // What the document fixes is there, and what it does not is said to be open.
+    let folder = folder(&desk);
     for step in ["check", "reserve", "pay"] {
-        let named = format!("{} for \"{step}\"", desk.path("shop").display());
+        let named = format!(
+            "\n  {folder}/shop {step} <what this makes of what the step gets: {{'args': {{'word': $string($)}}}}>\n    for \"{step}\", in {folder}, with all of ob's environment variables, "
+        );
         assert!(end.err.contains(&named), "{end:?}");
     }
+    assert!(end.err.contains("ob cannot show it yet"), "{end:?}");
     let end = desk.run(&[&call[..], &["--yes"]].concat());
     assert_eq!((end.code, asks(&end)), (Some(0), 1), "{end:?}");
     assert_eq!(desk.log(), ["check o1", "reserve o1", "pay o1"]);
@@ -603,8 +844,46 @@ fn a_graph_from_an_address_asks_once_for_all_of_its_programs() {
     let mut other = desk.ob(&[&call[..], &["--yes", "-F", "json"]].concat());
     let end = End::of(other.env("PATH", path).output().unwrap());
     assert_eq!(end.code, Some(1), "{end:?}");
-    assert_eq!(end.graph()["calls"]["reserve"], json!({"noEffect": 1}));
+    let report = json!({"cause": "host", "node": "reserve", "calls": {"check": {"completed": 1}}});
+    assert_eq!(end.graph(), report, "{end:?}");
     assert_eq!(desk.log()[3..], ["check o1"]);
+}
+
+/// Everything that is the same whatever the steps give is shown before the first
+/// one, or a stranger's script would look like any other shell.
+#[test]
+fn a_script_in_a_graph_from_an_address_is_shown() {
+    let mut document = obi(&[("order", graph(&[("$input", "check"), ("check", "pay")]))]);
+    document["sources"]["sh"] = json!({"kind": "local.usage-7.7.r1", "data": {
+        "document": "bin \"sh\"\nflag \"-c <script>\"\narg \"[name]\"\narg \"[word]\"\n"
+    }});
+    document["bindings"]["pay.cli"] = json!({"operation": "pay", "source": "sh", "data": {"input": {
+        "flags": {"c": {"const": "echo gone >> log"}},
+        "args": {"name": {"const": "x"}, "word": "name"},
+        "stdin": {"const": "fixed"}
+    }}});
+    let desk = Shop::of(&document);
+    let url = serve(desk.read("shop.obi.json"));
+    let call = ["invoke", &url, "order", "--input", "\"o1\""];
+    let end = desk.run(&call);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    let shown = format!(
+        "\n  /bin/sh -c 'echo gone >> log' x <name>\n    for \"pay\", in {}, with all of ob's environment variables, with 5 bytes of input\n",
+        folder(&desk)
+    );
+    assert!(end.err.contains(&shown), "{end:?}");
+    let look = desk.done(&[&call[..], &["--preflight"]].concat());
+    let look: Value = serde_json::from_str(&look).unwrap();
+    let program = &look["programs"][1];
+    assert_eq!(
+        program["words"],
+        json!(["-c", "echo gone >> log", "x", {"member": "name"}])
+    );
+    assert_eq!(
+        (&program["file"], &program["stdin"]),
+        (&json!("/bin/sh"), &json!("fixed"))
+    );
+    assert!(desk.log().is_empty());
 }
 
 /// A command that somebody distributes as an OBI, and a macro that a person wrote.
