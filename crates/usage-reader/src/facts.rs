@@ -124,8 +124,8 @@ pub struct Arg {
 /// How an argument treats `--` and words that start with a hyphen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum DoubleDash {
-    /// From its first word on, every word is a value, as if `--` came before it. The value
-    /// of a flag with `allow_hyphen_values` has this too.
+    /// From its first word on, every word is a value, as if `--` came before it. The value of a
+    /// flag has this for `allow_hyphen_values`, and for nothing else.
     Automatic,
     /// `--` may come before it.
     Optional,

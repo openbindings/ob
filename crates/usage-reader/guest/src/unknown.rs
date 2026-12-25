@@ -9,7 +9,7 @@ use crate::{at_line, flag_name};
 use std::collections::HashSet;
 use usage::Spec;
 use usage::error::UsageErr;
-use usage::kdl::{KdlDocument, KdlNode};
+use usage::kdl::{KdlDocument, KdlEntry, KdlNode};
 
 /// Nodes that take only plain values, among those the kind uses or refuses. Usage does not look
 /// at what else is in most of them.
@@ -68,6 +68,14 @@ fn unused(parent: &str, name: &str) -> bool {
             | ("prop", "choices" | "example")
             | ("output", "schema")
     )
+}
+
+/// Whether this is `double_dash="automatic"`, as a node or a property. On the value of a flag it
+/// says nothing. But Usage's parser would keep it as the flag's `allow_hyphen_values`, which
+/// allows words that this does not, so it goes.
+fn automatic(parent: &str, name: &str, values: &[KdlEntry]) -> bool {
+    let is_automatic = |value: &KdlEntry| value.value().as_string() == Some("automatic");
+    (parent, name) == ("arg", "double_dash") && values.len() == 1 && is_automatic(&values[0])
 }
 
 /// Words that say one thing about the node they stand in, as a node or as a property. Of two
@@ -215,7 +223,7 @@ fn unknown(document: &KdlDocument, error: &UsageErr) -> Option<Word> {
     let (parent, node) = node.filter(|_| names)?;
     let properties = node.entries().iter().filter_map(|e| Some((e, e.name()?)));
     let mut properties = properties.filter(|(_, name)| ends(name.value()));
-    let here = |e: &usage::kdl::KdlEntry| holds(e.span().offset(), e.span().len());
+    let here = |e: &KdlEntry| holds(e.span().offset(), e.span().len());
     let word = |parent: &str, name: &str, property| {
         Some(Word::Named {
             parent: parent.into(),
@@ -244,7 +252,7 @@ fn take_out<'a>(
     let above = around.iter().rev().nth(1).map_or("", |n| n.name().value());
     for node in document.nodes() {
         let own = node.name().value();
-        if unused(parent, own) {
+        if unused(parent, own) || above == "flag" && automatic(parent, own, node.entries()) {
             blank_node(text, node);
             continue;
         }
@@ -271,6 +279,10 @@ fn take_out<'a>(
             let Some(property) = entry.name().map(|name| name.value()) else {
                 continue;
             };
+            if parent == "flag" && automatic(own, property, std::slice::from_ref(entry)) {
+                blank(text, entry.span().offset(), entry.span().len());
+                continue;
+            }
             let taken = match word {
                 Word::Short => {
                     let has = matches!(

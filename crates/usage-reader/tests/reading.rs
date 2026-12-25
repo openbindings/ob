@@ -94,6 +94,41 @@ fn rg_and_curl_repeat_flags_whose_values_may_start_with_a_hyphen() {
     assert_eq!(names(command(&curl, &[])), declared);
 }
 
+/// Usage's parser keeps both words in one place.
+#[test]
+fn only_allow_hyphen_values_lets_the_value_of_a_flag_start_with_a_hyphen() {
+    for (flag, expected) in [
+        (
+            r#"{ arg "<v>" double_dash="automatic"; }"#,
+            DoubleDash::Optional,
+        ),
+        (
+            r#"{ arg "<v>" { double_dash "automatic"; }; }"#,
+            DoubleDash::Optional,
+        ),
+        (r#"{ arg "<v>"; }"#, DoubleDash::Optional),
+        (
+            r#"allow_hyphen_values=#true { arg "<v>"; }"#,
+            DoubleDash::Automatic,
+        ),
+        (
+            r#"allow_hyphen_values=#true { arg "<v>" double_dash="automatic"; }"#,
+            DoubleDash::Automatic,
+        ),
+    ] {
+        let cli = cli(&format!(
+            "bin \"x\"\nflag \"--f\" {flag}\narg \"<a>\" double_dash=\"automatic\"\n"
+        ));
+        let root = command(&cli, &[]);
+        assert_eq!(flag_value(root).double_dash, expected, "{flag}");
+        assert_eq!(root.args[0].double_dash, DoubleDash::Automatic);
+    }
+}
+
+fn flag_value(command: &Command) -> &ob_usage_reader::Arg {
+    command.flags[0].arg.as_ref().unwrap()
+}
+
 #[test]
 fn jq_writes_json_lines_when_a_switch_selects_them() {
     let cli = cli(include_str!("files/jq.usage.kdl"));
@@ -705,8 +740,7 @@ fn every_fact_of_a_command_is_there() {
                 "env": ["LEVEL"], "config": ["level"], "overrides": ["--color"],
                 "exclusive": true,
                 "arg": with(&arg, json!({
-                    "name": "n", "required": true, "delimiter": ",",
-                    "double_dash": "Automatic", "env": ["N"],
+                    "name": "n", "required": true, "delimiter": ",", "env": ["N"],
                 })),
             })),
             with(&flag, json!({

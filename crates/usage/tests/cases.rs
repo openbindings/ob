@@ -477,6 +477,33 @@ async fn a_real_program_gives_the_same_ends() {
     assert!(started > 95, "{started}");
 }
 
+/// By Usage's pages a program need not take `-x` as a value after `--k`, whatever the `double_dash`
+/// of that value. `allow_hyphen_values` says that it does.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_program_gets_a_value_with_a_hyphen_attached_unless_its_flag_allows_one() {
+    for (flag, words) in [
+        (r#"{ arg "<k>" double_dash="automatic"; }"#, r#"["--k=-x"]"#),
+        (
+            r#"{ arg "<k>" { double_dash "automatic"; }; }"#,
+            r#"["--k=-x"]"#,
+        ),
+        (
+            r#"allow_hyphen_values=#true { arg "<k>"; }"#,
+            r#"["--k","-x"]"#,
+        ),
+    ] {
+        let file = JsonValue::string(&format!("bin \"a\"\nflag \"--k\" {flag}")).unwrap();
+        let case = format!(
+            r#"{{"id": "", "source": {{"document": {}}}, "input": {{"flags": {{"k": "-x"}}}},
+                "run": {{}}, "expect": {{"words": {words}, "output": {{"value": ""}}}}}}"#,
+            file.view().text()
+        );
+        let case = JsonValue::parse(case.into_bytes()).unwrap();
+        assert_eq!(with_a_program(&case).await, Ok(()), "{flag}");
+    }
+}
+
 #[cfg(unix)]
 async fn with_a_program(case: &JsonValue) -> Result<(), String> {
     use std::collections::BTreeSet;
