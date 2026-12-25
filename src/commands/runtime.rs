@@ -327,6 +327,9 @@ starts with a command of ob, and one that equals, begins or continues the
 path of another command. A path that an application has stays its own when
 a later ob gains a command of that name.
 
+At a terminal, ob asks for each required option that is left out, before it
+calls anything. Without one, or with --no-input, it refuses the command.
+
 ob's own options, such as --timeout, go before the path. For one operation
 ob saves the key, so another never takes its place. Below a path for all of
 them, a changed application may give a spelled name to another operation. A

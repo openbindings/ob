@@ -5,7 +5,7 @@
 //! statuses is that command's. Help and refusals are given here, and need no
 //! more than the document.
 use super::{
-    Registration, Store, Taken, Unreadable, argument, bundled,
+    Registration, Store, Taken, Unreadable, argument, ask, bundled,
     commands::{leads, registered},
     exactly,
     exposure::{Address, Exposure as Exposed},
@@ -20,7 +20,7 @@ use crate::{
     kinds::{
         BindingCheck, CallEnd, InvocationBindingCheck, KeptContext, Provider, Recalled, Registry,
     },
-    service::{carry::Stored, store as contexts},
+    service::{carry::Stored, prompt, store as contexts},
     syntax::Usage,
     text,
 };
@@ -193,7 +193,8 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     return among(root, args, applications);
                 }
                 let document = bytes.and_then(conformant);
-                command(facts, document, exposed, own, after, help)
+                let asks = prompt::interactive() && !options.iter().any(|it| it == "--no-input");
+                command(facts, document, exposed, own, after, help, asks)
                     .map(|asked| (asked, exactly(&facts.registration), taken))
             }
         }
@@ -565,7 +566,8 @@ pub(super) fn described(
 }
 
 /// Reads the words after an accepted path. `help` is for `ob help <path>`: no
-/// word of it, which could also be a command's name, says that it asks.
+/// word of it, which could also be a command's name, says that it asks. With
+/// `asks`, a person at a terminal is asked for what the words leave out.
 fn command(
     facts: &Facts,
     document: Option<ConformantDocument>,
@@ -573,6 +575,7 @@ fn command(
     invoke: &Command,
     words: &[String],
     help: bool,
+    asks: bool,
 ) -> Result<Asked, Usage> {
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
@@ -660,6 +663,8 @@ fn command(
     let key = command.entry.key.clone();
     let read = if help {
         Ok(Read::Help(key.clone()))
+    } else if asks {
+        ask::read(&facts.registration, &shown, &command, words)
     } else {
         command.read(words)
     };
@@ -1174,7 +1179,7 @@ fn page(
     page
 }
 
-fn row(option: &Opt, unused: bool) -> Vec<String> {
+pub(super) fn row(option: &Opt, unused: bool) -> Vec<String> {
     let takes = match option.takes {
         Takes::Boolean if !option.many => "[=true|false]",
         Takes::Boolean => " <true|false>",
@@ -1274,7 +1279,7 @@ mod tests {
                 operation: Some(key.into()),
             };
             let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
-            match command(&all[0], document, &exposed, invoke, &words, false) {
+            match command(&all[0], document, &exposed, invoke, &words, false, false) {
                 Ok(Asked::Call(key, input)) => (key.unwrap(), input),
                 Ok(Asked::Page(page)) => panic!("{page}"),
                 Err(refused) => panic!("{}", refused.message),

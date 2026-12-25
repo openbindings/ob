@@ -469,6 +469,14 @@ pub(crate) fn ask(question: &str) -> std::result::Result<bool, Problem> {
     answer.map_err(|error| Problem::new(Status::Trouble, "", error.message))
 }
 
+/// What a person types at a terminal after `question`, which hides it if asked
+/// to. An error is also where they end the input.
+pub(crate) fn typed(question: &str, hide: bool) -> std::result::Result<String, Problem> {
+    runtime()
+        .and_then(|runtime| runtime.block_on(prompt::line(question, hide, "")))
+        .map_err(|error| Problem::new(Status::Refused, "", error.message))
+}
+
 /// Removes a registered interface by `save` and what is stored for it, for its
 /// `sources` and for any other: how many records that were, and why some are
 /// left. `document` is the store's key for it.
