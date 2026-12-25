@@ -794,7 +794,7 @@ def rehearse(args):
         'build': build,
         'licenses': {'declared': manifest.get('license'), 'included': [*TERMS]},
     }
-    candidate = {**provenance, 'role': 'candidate'}
+    candidate = {**provenance, 'role': 'current'}
     staged = stages / 'candidate'
     archive = attempt('staging the candidate',
                       lambda: stage(binary, version, target, source, staged, args.epoch, candidate))
