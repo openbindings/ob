@@ -850,6 +850,12 @@ mod tests {
         fs::write(&file, b"as read").unwrap();
         (temp, file)
     }
+    fn symlink(to: &str, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(to, link).unwrap();
+    }
     fn edit(file: &Path) -> Result<()> {
         replace(file.to_str().unwrap(), b"as read", b"edited")
     }
@@ -1103,12 +1109,11 @@ mod tests {
 
     /// A save that puts a file where a symlink was leaves the link's target
     /// as ob read it: the name no longer reaches it.
-    #[cfg(unix)]
     #[test]
     fn a_save_over_a_symlink_is_kept_and_the_edit_refused() {
         let (temp, target) = document();
         let link = temp.path().join("link");
-        std::os::unix::fs::symlink("doc.obi.json", &link).unwrap();
+        symlink("doc.obi.json", &link);
         seam::at(seam::Step::Compared, seam::save(&link, b"saved", true));
         refused(edit(&link));
         assert_eq!(fs::read(&link).unwrap(), b"saved");
@@ -1116,7 +1121,7 @@ mod tests {
         // With no save, an edit reaches the document through its link, with
         // the exchange and without it.
         fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink("doc.obi.json", &link).unwrap();
+        symlink("doc.obi.json", &link);
         for exchanged in [true, false] {
             fs::write(&target, b"as read").unwrap();
             if !exchanged {

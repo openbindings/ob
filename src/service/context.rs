@@ -42,13 +42,15 @@ pub(crate) async fn supplied(arg: &str, option: &'static str, doc: &str) -> Resu
         prompt::reading("the context object", ", not echoed")?;
     }
     let arg = arg.to_owned();
-    read_on_worker(move || {
+    let read = move || {
         let text = values::referenced(&arg, option, openbindings::JsonLimits::default().max_bytes)?
             .ok_or_else(|| Error::usage(format!("{option} takes @FILE or -")))?;
         let label = values::label(option, None, &arg);
         object(values::parse(text, &label)?, &label)
-    })
-    .await
+    };
+    #[cfg(windows)]
+    let read = super::windows::counted(typed, read);
+    read_on_worker(read).await
 }
 /// The document `doc`, read as every context command reads one, each
 /// failure keeping its own status and code, as every other command's read

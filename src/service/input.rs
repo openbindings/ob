@@ -37,19 +37,23 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
                 label,
             ))
         } else if let Some(path) = values::file(arg) {
-            let meta = std::fs::metadata(path)
-                .map_err(|e| Error::from(values::unreadable("--input", path, &e)))?;
-            if meta.is_dir() {
-                return Err(Error::usage(format!(
-                    "cannot read {}: it is a directory",
-                    text::visible(path)
-                ))
-                .hint("give the path of a readable file"));
-            }
-            if meta.is_file() {
-                holds |= scan(path, &label).await?;
-            } else {
+            if obi::is_device(path) {
                 streams.push(i);
+            } else {
+                let meta = std::fs::metadata(path)
+                    .map_err(|e| Error::from(values::unreadable("--input", path, &e)))?;
+                if meta.is_dir() {
+                    return Err(Error::usage(format!(
+                        "cannot read {}: it is a directory",
+                        text::visible(path)
+                    ))
+                    .hint("give the path of a readable file"));
+                }
+                if meta.is_file() {
+                    holds |= scan(path, &label).await?;
+                } else {
+                    streams.push(i);
+                }
             }
             Input::Stream(Stream::new(Source::Open(Some(path.into())), label))
         } else {

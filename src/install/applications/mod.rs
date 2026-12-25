@@ -115,7 +115,7 @@ impl Taken {
             Some(all) => all.into_iter().collect(),
             None => own.collect(),
         };
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         crate::loopback::begins();
         // A call whose document has native references uses nothing stored. It
         // asks only whether there is something.
@@ -489,7 +489,10 @@ pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Result<Origin> {
     }
     // A pipe or a device, such as the /dev/fd path a shell gives a command's
     // output, says nothing of where its bytes came from.
-    if argument == "-" || std::fs::metadata(argument).is_ok_and(|meta| !meta.is_file()) {
+    if argument == "-"
+        || obi::is_device(argument)
+        || std::fs::metadata(argument).is_ok_and(|meta| !meta.is_file())
+    {
         return Ok(Origin::Piped);
     }
     let path = std::path::absolute(argument).unwrap_or_else(|_| argument.into());

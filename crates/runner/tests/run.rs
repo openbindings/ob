@@ -1,16 +1,24 @@
 //! Real runs of the probe, the small program in tests/program. It records
 //! every start, so each test knows the processes it caused and looks at, or
 //! stops, no other. What a failed test leaves ends by itself.
-#![cfg(unix)]
+mod common;
+#[cfg(windows)]
+#[path = "run/windows.rs"]
+mod windows;
+use common::Folder;
 use ob_runner::{Cause, Ended, Failure, Limits, NotStarted, Program, run};
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs, io,
-    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
+};
+#[cfg(unix)]
+use {
+    common::pid,
+    rustix::process::{Signal, kill_process},
+    std::os::unix::{fs::PermissionsExt, process::ExitStatusExt},
 };
 
 const PROBE: &str = env!("CARGO_BIN_EXE_ob-runner-probe");
@@ -23,42 +31,9 @@ const PATIENT: Limits = Limits {
 };
 const SOON: Duration = Duration::from_secs(5);
 
-/// A folder for one test's program to run in.
-struct Folder(tempfile::TempDir);
-impl Folder {
-    fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
-    }
-    fn path(&self) -> &Path {
-        self.0.path()
-    }
-    /// The process each start recorded, in order.
-    fn started(&self) -> Vec<Pid> {
-        let starts = fs::read_to_string(self.path().join("starts")).unwrap_or_default();
-        let complete = starts.split_inclusive('\n').filter(|l| l.ends_with('\n'));
-        complete
-            .map(|line| Pid::from_raw(line.trim().parse().unwrap()).unwrap())
-            .collect()
-    }
-    fn alive(&self) -> Vec<Pid> {
-        let mut started = self.started();
-        started.retain(|&process| test_kill_process(process).is_ok());
-        started
-    }
-    /// Nothing that started here is left, give or take the moment the system
-    /// takes to collect a process whose parent has gone.
-    fn assert_gone(&self, starts: usize) {
-        assert_eq!(self.started().len(), starts);
-        let limit = Instant::now() + Duration::from_secs(2);
-        while !self.alive().is_empty() {
-            assert!(Instant::now() < limit, "left: {:?}", self.alive());
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-    async fn wait_for(&self, starts: usize) {
-        while self.started().len() < starts {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+async fn wait_for(folder: &Folder, starts: usize) {
+    while folder.started().len() < starts {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -110,7 +85,7 @@ async fn drop_midway(
 ) -> Duration {
     let mut call = Box::pin(probe(folder, words, stdin, limits));
     let midway = async {
-        folder.wait_for(starts).await;
+        wait_for(folder, starts).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     tokio::select! {
@@ -239,6 +214,11 @@ fn no_input_is_not_an_empty_input() {
     });
 }
 
+#[cfg(unix)]
+const PRINTS_VARIABLES: (&str, &str) = ("/usr/bin/env", "-0");
+#[cfg(windows)]
+const PRINTS_VARIABLES: (&str, &str) = (PROBE, "variables");
+
 #[test]
 fn a_given_environment_is_all_the_program_sees() {
     test(|| async {
@@ -268,8 +248,8 @@ fn a_given_environment_is_all_the_program_sees() {
             (None, Some(("EMPTY", "mark")), listed(marked)),
         ] {
             let program = Program {
-                file: Path::new("/usr/bin/env"),
-                words: &words(&["-0"]),
+                file: Path::new(PRINTS_VARIABLES.0),
+                words: &words(&[PRINTS_VARIABLES.1]),
                 stdin: None,
                 folder: folder.path(),
                 environment,
@@ -279,16 +259,27 @@ fn a_given_environment_is_all_the_program_sees() {
             let mut seen: Vec<_> = ended.stdout.split_inclusive(|&byte| byte == 0).collect();
             seen.retain(|line| !line.starts_with(b"DYLD_"));
             seen.sort_unstable();
-            assert!(seen.concat() == expected, "{environment:?}");
+            // An own variable can be a secret, so not both sides are shown.
+            assert!(
+                seen.concat() == expected,
+                "{environment:?} {mark:?}: {} seen, {} expected",
+                seen.len(),
+                expected.iter().filter(|&&byte| byte == 0).count()
+            );
         }
     });
 }
 
-/// Variables as `env -0` prints them, sorted.
+/// Variables as they are printed, sorted.
 fn listed(variables: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<u8> {
-    use std::os::unix::ffi::OsStringExt;
     let line = |(name, value): (std::ffi::OsString, std::ffi::OsString)| {
-        [name.into_vec(), b"=".into(), value.into_vec(), b"\0".into()].concat()
+        [
+            name.as_encoded_bytes(),
+            b"=",
+            value.as_encoded_bytes(),
+            b"\0",
+        ]
+        .concat()
     };
     let mut lines: Vec<_> = variables.into_iter().map(line).collect();
     lines.sort_unstable();
@@ -323,19 +314,27 @@ fn dropping_the_call_leaves_no_process() {
 fn a_child_that_ignores_the_request_to_end_is_killed() {
     test(|| async {
         let folder = Folder::new();
+        // Windows kills at once, and nothing is asked before.
+        let asked = if cfg!(windows) {
+            Duration::ZERO
+        } else {
+            Limits::default().stop
+        };
         let steps = ["child=deaf,sleep", "sleep"];
         let took = drop_midway(&folder, &steps, b"", Limits::default(), 2).await;
         folder.assert_gone(2);
-        assert!(took >= Limits::default().stop && took < SOON, "{took:?}");
+        assert!(took >= asked && took < SOON, "{took:?}");
         // So is one that holds no output and outlives the program.
         let steps = ["child-apart=deaf,sleep", "sleep"];
         let took = drop_midway(&folder, &steps, b"", Limits::default(), 4).await;
         folder.assert_gone(4);
-        assert!(took >= Limits::default().stop && took < SOON, "{took:?}");
+        assert!(took >= asked && took < SOON, "{took:?}");
     });
 }
 
 /// The program ends at once, and the time is there for what it leaves too.
+/// Unix only: Windows has no request to end that every program hears.
+#[cfg(unix)]
 #[test]
 fn a_child_that_holds_no_output_has_time_to_end() {
     test(|| async {
@@ -345,7 +344,7 @@ fn a_child_that_holds_no_output_has_time_to_end() {
         let mut call = Box::pin(sh(&folder, script, &PATIENT));
         tokio::select! {
             ended = &mut call => panic!("ended by itself: {ended:?}"),
-            () = folder.wait_for(1) => {}
+            () = wait_for(&folder, 1) => {}
         }
         let begun = Instant::now();
         drop(call);
@@ -382,6 +381,19 @@ fn output_that_something_left_behind_holds_is_no_answer() {
     });
 }
 
+/// End a process that outlived its test's program.
+fn end(process: u32) {
+    #[cfg(unix)]
+    kill_process(pid(process), Signal::KILL).unwrap();
+    #[cfg(windows)]
+    {
+        let mut end = std::process::Command::new("taskkill");
+        let end = end.args(["/F", "/PID", &process.to_string()]).output();
+        let end = end.unwrap();
+        assert!(end.status.success(), "{end:?}");
+    }
+}
+
 #[test]
 fn what_holds_no_standard_output_may_outlive_an_answer() {
     test(|| async {
@@ -395,23 +407,25 @@ fn what_holds_no_standard_output_may_outlive_an_answer() {
             let ended = probe(&folder, &[child, "say=done"], b"", limits).await;
             assert_eq!(ended.unwrap().stdout, b"done", "{child}");
             assert!(begun.elapsed() < SOON, "{child}");
-            folder.wait_for(2).await;
+            wait_for(&folder, 2).await;
             let left = folder.alive();
             assert_eq!(left.len(), 1, "{child}");
-            kill_process(left[0], Signal::KILL).unwrap();
+            end(left[0]);
             folder.assert_gone(2);
         }
     });
 }
 
+/// Unix only: on Windows every end has a status.
+#[cfg(unix)]
 #[test]
 fn an_end_by_a_signal_has_no_exit_code() {
     test(|| async {
         let folder = Folder::new();
         let call = probe(&folder, &["say=part", "sleep"], b"", Limits::default());
         let kill = async {
-            folder.wait_for(1).await;
-            kill_process(folder.started()[0], Signal::KILL).unwrap();
+            wait_for(&folder, 1).await;
+            kill_process(pid(folder.started()[0]), Signal::KILL).unwrap();
         };
         let (ended, ()) = tokio::join!(call, kill);
         let status = ended.unwrap().status;
@@ -420,6 +434,9 @@ fn an_end_by_a_signal_has_no_exit_code() {
     });
 }
 
+/// Unix only: sessions and `/dev/tty`. On Windows the program has a console
+/// of its own, which has a test there.
+#[cfg(unix)]
 #[test]
 fn the_program_has_no_terminal_to_ask_at() {
     test(|| async {
@@ -463,7 +480,7 @@ fn what_cannot_start_says_so() {
         );
         let copy: PathBuf = here.join("copy");
         fs::copy(PROBE, &copy).unwrap();
-        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+        forbid(&copy, 0o644);
         for not_executable in [&copy, here] {
             assert_eq!(
                 file(&refused(not_executable, &[], here).await),
@@ -492,21 +509,37 @@ fn what_cannot_start_says_so() {
     });
 }
 
+/// Nobody may execute this file or enter this folder any more.
+#[cfg(unix)]
+fn forbid(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+#[cfg(windows)]
+fn forbid(path: &Path, _: u32) {
+    let mut deny = std::process::Command::new("icacls");
+    // Everyone, by the number that has no language.
+    let deny = deny.arg(path).args(["/deny", "*S-1-1-0:(X)"]).output();
+    let deny = deny.unwrap();
+    assert!(deny.status.success(), "{deny:?}");
+}
+
 /// A file of `text` that this user may execute.
 fn executable(folder: &Folder, name: &str, text: &[u8]) -> PathBuf {
     let file = folder.path().join(name);
     fs::write(&file, text).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     file
 }
 
+#[cfg(unix)]
 /// The process that the script `sh` starts noted in the file `noted`.
-fn noted(folder: &Folder) -> Option<Pid> {
+fn noted(folder: &Folder) -> Option<rustix::process::Pid> {
     let text = fs::read_to_string(folder.path().join("noted")).ok()?;
-    let id = text.strip_suffix('\n')?.parse().unwrap();
-    Pid::from_raw(id)
+    Some(pid(text.strip_suffix('\n')?.parse().unwrap()))
 }
 
+#[cfg(unix)]
 async fn sh(folder: &Folder, script: &str, limits: &Limits) -> Result<Ended, Failure> {
     let words = words(&["-c", script]);
     let program = Program {
@@ -525,14 +558,22 @@ async fn sh(folder: &Folder, script: &str, limits: &Limits) -> Result<Ended, Fai
 fn a_file_that_is_no_program_is_refused() {
     test(|| async {
         let folder = Folder::new();
+        // Windows says it of a program for a processor that nobody has.
+        #[cfg(windows)]
+        let other = {
+            let mut other = fs::read(PROBE).unwrap();
+            let header = u32::from_le_bytes(other[60..64].try_into().unwrap()) as usize;
+            assert_eq!(&other[header..header + 4], b"PE\0\0");
+            other[header + 4..header + 6].copy_from_slice(&[0xfe, 0xff]);
+            other
+        };
+        // The start of a Linux program for such a processor.
+        #[cfg(unix)]
+        let other = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\xff\xfe\x01\0\0\0";
         for (name, text) in [
             ("lines", &b"echo ran > proof\n"[..]),
             ("empty", b""),
-            // The start of a Linux program for a processor that nobody has.
-            (
-                "other",
-                b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\xff\xfe\x01\0\0\0",
-            ),
+            ("other", &other[..]),
         ] {
             let program = Program {
                 file: &executable(&folder, name, text),
@@ -549,7 +590,15 @@ fn a_file_that_is_no_program_is_refused() {
             );
         }
         assert!(!folder.path().join("proof").exists());
-        // A script that names its interpreter is one.
+    });
+}
+
+/// Unix only: no script is a program on Windows.
+#[cfg(unix)]
+#[test]
+fn a_script_that_names_its_interpreter_is_a_program() {
+    test(|| async {
+        let folder = Folder::new();
         let program = Program {
             file: &executable(&folder, "script", b"#!/bin/sh\necho \"$0|$1|$X\"\n"),
             words: &words(&["a b"]),
@@ -570,7 +619,7 @@ fn a_folder_this_user_may_not_enter_is_to_blame() {
         let folder = Folder::new();
         let closed = folder.path().join("closed");
         fs::create_dir(&closed).unwrap();
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+        forbid(&closed, 0o600);
         let program = Program {
             file: Path::new(PROBE),
             words: &[],
@@ -590,6 +639,8 @@ fn a_folder_this_user_may_not_enter_is_to_blame() {
 
 /// The documented limit of a stop: ob stops the program and its group.
 /// macOS reports a paused program where only an ended one is asked for.
+/// Unix only: Windows pauses threads, not processes, and reports no end for it.
+#[cfg(unix)]
 #[test]
 fn a_paused_program_has_not_ended() {
     test(|| async {
@@ -603,7 +654,7 @@ fn a_paused_program_has_not_ended() {
         for goes_on in [true, false] {
             let mut call = Box::pin(sh(&folder, script, &brief));
             let paused = async {
-                folder.wait_for(1).await;
+                wait_for(&folder, 1).await;
                 // Several times as long as the runner waits before it looks again.
                 tokio::time::sleep(Duration::from_secs(1)).await;
             };
@@ -612,7 +663,7 @@ fn a_paused_program_has_not_ended() {
                 () = paused => {}
             }
             if goes_on {
-                kill_process(folder.started()[0], Signal::CONT).unwrap();
+                kill_process(pid(folder.started()[0]), Signal::CONT).unwrap();
                 let ended = call.await.unwrap();
                 assert_eq!(
                     (ended.status.code(), &*ended.stdout),
@@ -625,6 +676,8 @@ fn a_paused_program_has_not_ended() {
     });
 }
 
+/// Unix only: nothing leaves a job on Windows, which has a test there.
+#[cfg(unix)]
 #[test]
 fn what_has_a_group_of_its_own_outlives_the_stop() {
     test(|| async {
@@ -656,46 +709,72 @@ fn what_has_a_group_of_its_own_outlives_the_stop() {
     });
 }
 
-/// Each of many starts the next and ends, for at most three seconds, all in the
-/// group of one program. A signal to the group misses some of them each time.
+/// A program that starts so many processes and then sleeps. Each of them starts
+/// the next and ends, for at most three seconds, all in the group or job of the
+/// program, and one that got to the end of that adds to `survived`.
+#[cfg(unix)]
+async fn hopping(folder: &Folder, count: usize, limits: &Limits) -> Result<Ended, Failure> {
+    let hop =
+        br#"$SIG{TERM} = "IGNORE"; $end = time + 3; open(F, ">>starts"); print F "$$\n"; close F;
+        while (time < $end) { my $next = fork; next unless defined $next; exit 0 if $next; }
+        open(F, ">>survived"); print F "x";"#;
+    fs::write(folder.path().join("hop.pl"), hop).unwrap();
+    let one = "perl hop.pl >/dev/null 2>&1 </dev/null &\n";
+    sh(folder, &(one.repeat(count) + "exec sleep 20"), limits).await
+}
+#[cfg(windows)]
+async fn hopping(folder: &Folder, count: usize, limits: &Limits) -> Result<Ended, Failure> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let end = since.unwrap().as_millis() + 3000;
+    let one = format!("child-apart=hop={end}");
+    let mut steps = vec![one.as_str(); count];
+    steps.push("sleep");
+    probe(folder, &steps, b"", *limits).await
+}
+fn survived(folder: &Folder) -> usize {
+    let survived = fs::metadata(folder.path().join("survived"));
+    survived.map_or(0, |survived| survived.len() as usize)
+}
+
+/// A signal to the group misses some of them each time.
 #[test]
 fn many_processes_that_keep_starting_others_are_stopped() {
     test(|| async {
-        let hop = br#"$SIG{TERM} = "IGNORE"; $end = time + 3; open(F, ">>starts"); print F "$$\n"; close F;
-            while (time < $end) { my $next = fork; next unless defined $next; exit 0 if $next; }
-            open(F, ">>survived"); print F "$$\n";"#;
-        let script = "for one in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-            perl hop.pl >/dev/null 2>&1 </dev/null & done; exec sleep 20";
         let folder = Folder::new();
-        fs::write(folder.path().join("hop.pl"), hop).unwrap();
         let limits = Limits::default();
-        let mut call = Box::pin(sh(&folder, script, &limits));
+        let mut call = Box::pin(hopping(&folder, 20, &limits));
         tokio::select! {
             ended = &mut call => panic!("ended by itself: {ended:?}"),
-            () = folder.wait_for(20) => {}
+            () = wait_for(&folder, 20) => {}
         }
         drop(call);
         tokio::time::sleep(Duration::from_millis(4500)).await;
-        let survived = fs::read_to_string(folder.path().join("survived")).unwrap_or_default();
-        assert_eq!(survived.lines().count(), 0);
+        assert_eq!(survived(&folder), 0);
     });
 }
 
-/// Each generation starts the next and ends, for at most three seconds.
 #[test]
 fn a_process_that_keeps_starting_another_is_stopped() {
     test(|| async {
-        let hop = br#"$SIG{TERM} = "IGNORE"; $end = time + 3; open(F, ">>starts"); print F "$$\n"; close F;
-            while (time < $end) { my $next = fork; next unless defined $next; exit 0 if $next; }
-            open(F, ">survived");"#;
-        let script = "perl hop.pl >/dev/null 2>&1 </dev/null & exec sleep 20";
+        // It would get to its end if nobody stopped it.
+        let left = Folder::new();
+        let limits = Limits::default();
+        let mut left_alone = Box::pin(hopping(&left, 1, &limits));
+        let get_there = async {
+            while survived(&left) == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            ended = &mut left_alone => panic!("ended by itself: {ended:?}"),
+            () = get_there => {}
+        }
         let folders: Vec<_> = (0..6).map(|_| Folder::new()).collect();
         for folder in &folders {
-            fs::write(folder.path().join("hop.pl"), hop).unwrap();
-            let limits = Limits::default();
-            let mut call = Box::pin(sh(folder, script, &limits));
+            let mut call = Box::pin(hopping(folder, 1, &limits));
             let midway = async {
-                folder.wait_for(1).await;
+                // The program notes itself only on Windows.
+                wait_for(folder, if cfg!(windows) { 2 } else { 1 }).await;
                 tokio::time::sleep(Duration::from_millis(150)).await;
             };
             tokio::select! {
@@ -705,7 +784,20 @@ fn a_process_that_keeps_starting_another_is_stopped() {
             drop(call);
         }
         tokio::time::sleep(Duration::from_millis(4500)).await;
-        let survived = |folder: &&Folder| folder.path().join("survived").exists();
-        assert_eq!(folders.iter().filter(survived).count(), 0);
+        let survived: usize = folders.iter().map(survived).sum();
+        assert_eq!(survived, 0);
+    });
+}
+
+/// A read of no bytes is not the end of an output.
+#[test]
+fn a_write_of_nothing_does_not_end_an_output() {
+    test(|| async {
+        let folder = Folder::new();
+        let mut steps = vec!["say=a"];
+        steps.extend(["pause=50", "nothing", "nothing", "pause=50", "say=b"].repeat(3));
+        let ended = probe(&folder, &steps, b"", Limits::default()).await;
+        assert_eq!(ended.unwrap().stdout, b"abbb");
+        folder.assert_gone(1);
     });
 }

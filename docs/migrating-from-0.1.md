@@ -16,7 +16,7 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 | If you use 0.1 for | In 0.2 |
 | --- | --- |
 | HTTP APIs described with OpenAPI 3.x | Works, as a preview. Swagger 2.0 works too. |
-| Command-line programs described with Usage | Works on macOS and Linux, as a preview. 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
+| Command-line programs described with Usage | Works, as a preview. 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
 | AsyncAPI, gRPC, Connect, GraphQL, MCP, Workers RPC or operation graph sources | Cannot be called. No built-in support. |
 | `ob serve`, `ob mcp`, `ob codegen`, `ob conform`, `ob demo` | No such command. |
 | Delegates in `.openbindings/config.json`, `exec:` ones included | Not read. 0.2 has a different kind of delegate, described in `ob help delegation`. |
@@ -99,12 +99,20 @@ ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)
 
 The rest of this page uses the practice service from [Getting
 started](getting-started.md#from-an-openapi-description-to-a-call), so you can
-try every step before touching your own project. With `tasks.openapi.json` in
-an empty folder and the service running, these commands make a 0.1 project.
-Without `--yes`, `create` asks several questions first.
+try every step before touching your own project. Start the service as that page
+says, and wait for its line. If you changed its port there, use your number
+wherever this page shows 4010. Then copy `tasks.openapi.json` from the service's
+folder into an empty one. There two commands make a 0.1 project. Paste each
+command of `ob-0.1` by itself, since it can swallow a line that you paste after
+it.
 
 ```sh
 ob-0.1 init
+```
+
+Without `--yes`, the second one asks several questions first:
+
+```sh
 ob-0.1 create tasks.openapi.json -o interface.json --yes
 ```
 
@@ -230,6 +238,11 @@ the body under `payload`.
 ```console
 $ ob-0.1 operation exec interface.json createTask --input '{"title":"Water the beds"}'
 {"id":"t_2","title":"Water the beds"}
+```
+
+The same call with 0.2:
+
+```console
 $ ob invoke tasks.obi.json createTask --input '{"payload":{"title":"Water the beds"}}'
 using binding createTask.api
 sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
@@ -275,6 +288,7 @@ Ask what the call needs:
 $ ob invoke tasks.obi.json whoAmI --no-input
 using binding whoAmI.api
 error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
+  missing login for operation whoAmI: bearerAuth (no credential)
 hint: ob invoke tasks.obi.json whoAmI --no-input --preflight prints what to supply; ob context set tasks.obi.json api - stores it
 ```
 
@@ -401,6 +415,11 @@ Operations (4)  — 4 managed
 Bindings (4)  — 4 managed
 
 All sources in sync.
+```
+
+A call works as before:
+
+```console
 $ ob-0.1 operation exec interface.json getTask --input '{"id":"t_1"}'
 {"id":"t_1","title":"Fix the gate"}
 ```

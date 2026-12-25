@@ -1091,7 +1091,7 @@ pub(crate) fn expire_invocation() {
 }
 
 /// Does `work` as one call of an OBI that a person's own file holds.
-#[cfg(all(unix, test))]
+#[cfg(test)]
 pub(crate) async fn in_a_call<T>(work: impl Future<Output = T>) -> T {
     let deadline = Rc::new(Deadline::new(None));
     deadline.approval.set(Some(Approval {
@@ -1294,6 +1294,9 @@ impl Deadline {
                 Some(Ok(true)) => "The command ran inside this ob and changes nothing",
                 Some(Ok(false)) => {
                     "ob stopped the command, which ran inside this ob. Something the command started separately may still run"
+                }
+                _ if cfg!(windows) => {
+                    "ob stopped the program and all that it had started. Something that another program started for it, such as a Windows service, may still run"
                 }
                 _ => {
                     "ob stopped the program and its process group. Something the program started separately may still run"

@@ -61,8 +61,7 @@ and is not kept.
   and `--yes` allows it. `--preflight` shows what would run. A tool that
   writes JSON Lines gives one output per line while it runs. Where the tool is
   this very `ob`, some of its commands run inside it, with the same result and
-  no second process (`ob help programs`). This works on
-  macOS and Linux. [Calling a command-line program with
+  no second process (`ob help programs`). [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - A binding of a Swagger 2.0, OpenAPI 3.0 or 3.1 operation can give one output value for each
@@ -754,6 +753,8 @@ and is not kept.
 
 ### Fixed
 
+- An option that a command takes, given before the command's name, is no longer
+  called unknown. `ob` says that options follow the command and shows where.
 - `ob invoke` says that nothing was sent only when it knows. A call that gave an
   output value, or whose kind does not tell `ob` what it sends, may have taken
   effect. `ob` then says so, and does not advise to run it again. The OpenAPI and

@@ -8,7 +8,7 @@ ob offers --input values in order until input closes or values run out.
   --input @FILE   each JSON value in the file, parsed before
                   the call opens (a pipe or device is read as - is)
   --input -       each JSON value read from standard input, as it
-                  arrives, until it ends (Ctrl-D on Unix terminals)
+                  arrives, until it ends (Ctrl-D, on Windows Ctrl-Z)
   no --input      nothing; ob closes the input at once
 
 ob reads inline JSON, regular files and the first value available from a

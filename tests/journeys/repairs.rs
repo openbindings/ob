@@ -1,6 +1,7 @@
 use super::{
     http::{Reply, Wire},
     openapi::*,
+    programs,
     runner::{DOC, Journey, Report},
 };
 use serde_json::{Value, json};
@@ -257,7 +258,6 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
     };
     let wire = |method: &str| Wire::new(method, "/items", "*/*");
     let refuse = |method: &str| host.expect(wire(method), Reply::new(401, ""));
-    #[cfg(unix)]
     let accept = |method: &str| {
         host.expect(wire(method).field("x-example", key), Reply::new(204, ""));
     };
@@ -285,7 +285,6 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
             ])
         );
         refused.says(&["refused the anonymous request with status 401"]);
-        #[cfg(unix)]
         {
             let args = ["invoke", DOC, operation];
             let question =
@@ -317,7 +316,6 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
         refused.says(&["refused the anonymous request with status 401", &every]);
         assert!(!refused.err.contains("auth replaces"), "{}", refused.err);
     }
-    #[cfg(unix)]
     {
         refuse("GET");
         accept("GET");
@@ -440,7 +438,6 @@ fn an_unoffered_operation_choice_stops_before_sending_a_stored_key() {
 }
 
 /// The choice a person stores by answering ob's menu is the same choice.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback to count the requests an anonymous choice sends"]
 fn an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection() {
@@ -477,7 +474,6 @@ fn an_anonymous_choice_picked_from_the_menu_is_not_replaced_after_a_rejection() 
 /// What a person picks after a rejection governs the rest of the call. When
 /// the service rejects that too, ob asks for its keys again and never sends
 /// another alternative. A request more would fail the recorder's count.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback to count the requests after a choice is picked"]
 fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
@@ -601,7 +597,6 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
 
 /// Empty input is refused before ob waits for context at a terminal, and a
 /// value read ahead of that context is still the one sent.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback to receive the input read ahead of the context"]
 fn empty_input_is_refused_before_context_is_read_from_the_terminal() {
@@ -627,18 +622,16 @@ fn empty_input_is_refused_before_context_is_read_from_the_terminal() {
         refused.says(&["no JSON value", "leave --input out to call with no input"]);
         assert!(!refused.err.contains("context object"), "{}", refused.err);
     }
-    let pipe = j.path("pipe");
-    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.unwrap().success());
-    let writer =
-        std::thread::spawn(move || std::fs::write(pipe, r#"{"payload":{"pot":1}}"#).unwrap());
+    let pipe = programs::Pipe::new(&j.path(""), "pipe");
+    let input = format!("@{}", pipe.name);
+    let writer = std::thread::spawn(move || pipe.gives(r#"{"payload":{"pot":1}}"#, || {}));
     host.expect(
         Wire::new("POST", "/pots", "*/*").body(JSON, r#"{"pot":1}"#),
         Reply::new(204, ""),
     );
     let context = json!({"server":{"baseUrl":host.url}}).to_string();
     j.terminal(
-        &["invoke", DOC, "write", "--input", "@pipe", "--context", "-"],
+        &["invoke", DOC, "write", "--input", &input, "--context", "-"],
         &[("<paste until EOF>", &context)],
         0,
     );
@@ -869,7 +862,6 @@ fn a_wide_document_path_leaves_room_for_context_members() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a terminal and loopback for the metadata and token fallback"]
 fn sign_in_names_the_metadata_url_before_the_token_fallback() {

@@ -472,6 +472,30 @@ impl BindingInvoker for Fixture {
                     }
                     io.send(first).await?;
                 }
+                // A challenge for one secret, after the first input value and
+                // once the file `typed` says that more was typed.
+                "secret-after-input" => {
+                    let first = io
+                        .next()
+                        .await
+                        .ok_or_else(InvocationError::execution_failed)?;
+                    let Some(context) = &r.context else {
+                        while !std::path::Path::new("typed").exists() {
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                        return Err(challenge_of(serde_json::json!({
+                            "message": "Sign in.",
+                            "schema": {
+                                "type": "object",
+                                "properties": {"apiKey": {"type": "string", "writeOnly": true}},
+                                "required": ["apiKey"],
+                            }
+                        })));
+                    };
+                    let key = context.value().value().get("apiKey").unwrap();
+                    assert_eq!(key.as_str().unwrap(), "private-fixture-key");
+                    io.send(first).await?;
+                }
                 // A challenge, after the first input value, that the
                 // schema answers whole, so ob answers it unasked and calls
                 // again, without a terminal: the call gets the value again.

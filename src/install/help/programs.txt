@@ -42,10 +42,23 @@ ob takes the first program of the tool's name in the folders of PATH. Where
 there is none, or to use another, supply program in context: the absolute path
 of its file. In context, folder is where it runs instead of ob's own folder, and
 environment is an object that holds all of its variables instead of ob's own.
+Many programs for Windows need SystemRoot among them.
 
 The program must be one that the system can start itself. ob gives no file to a
 shell, so a script needs a first line that names its interpreter, such as
-#!/bin/sh.
+#!/bin/sh. Windows starts no scripts. There ob takes an .exe or .com file, and
+the name of the tool can leave that ending out. It refuses .cmd and .bat files,
+since the shell that runs those can change the words.
+
+On Windows, never give cmd a word from the input. It reads its words again by
+rules of its own, and ob cannot quote for them. A value such as
+x" & del notes.txt & " would run del.
+
+On every system, a shell runs a word that it takes as code, as in sh -c and
+powershell -Command. Never give it one from the input there.
+
+A program has no terminal to ask at. On Windows it has a console that nobody
+sees, so one that asks a question there waits until --timeout or Ctrl-C.
 
 Commands of ob itself
 A binding can name ob as its tool. If the program file is the one this ob runs
@@ -74,6 +87,17 @@ At the --timeout deadline or Ctrl-C, ob asks the program and its process group
 to stop, and kills them a second later, so ob can end up to two seconds late. It
 says that the call may have taken effect. Something the program started
 separately may still run, such as the background jobs of a script with set -m.
+If ob itself is killed, the program goes on.
+
+On Windows ob kills the program and all that it has started, at once, and they
+also end if ob is killed. Only what another program started for it may still
+run, such as a Windows service or a scheduled task.
+
+A program can end and leave another one running. ob does not wait for that one,
+but the call fails if it still holds the program's standard output a second
+later, and ob stops it. Give it an output of its own. On Windows it holds the
+first one even then, unless the program starts it without handles to inherit.
+
 A command that ob does inside itself is asked to stop as well. ob waits for it
 for three seconds at most, and not at all if the command only reads.
 The program of an ob inside another, or of a command that ob does inside itself,

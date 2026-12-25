@@ -141,9 +141,10 @@ fn shape(value: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({"type": "object", "properties": properties, "required": required})
 }
 
-// On Linux the platform verifier reads SSL_CERT_FILE. macOS uses the Keychain,
-// so give only the test process the fixture root, keeping TLS verification on.
-#[cfg(target_os = "macos")]
+// On Linux the platform verifier reads SSL_CERT_FILE. macOS and Windows have
+// their own store, so give only the test process the fixture root, keeping TLS
+// verification on.
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn test_root() -> Option<reqwest::Certificate> {
     env::var_os("OB_TEST_RENEWAL_ARGS")?;
     let pem = std::fs::read(env::var_os("SSL_CERT_FILE").unwrap()).unwrap();
@@ -151,7 +152,7 @@ pub(crate) fn test_root() -> Option<reqwest::Certificate> {
 }
 
 fn scenario(name: &str) {
-    let status = Command::new("python3")
+    let status = Command::new(crate::loopback::programs::python())
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/oauth_renewal.py"

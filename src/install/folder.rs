@@ -178,7 +178,7 @@ impl Folder {
         let mut file = private_file(&tmp, true)?;
         let result = write(&mut file).and_then(|()| file.sync_all());
         drop(file);
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         crate::loopback::writes();
         if let Err(e) = result.and_then(|()| fs::rename(&tmp, path)) {
             let _ = fs::remove_file(&tmp);
@@ -188,7 +188,7 @@ impl Folder {
     }
     /// Remove a file; false when there is none.
     pub fn remove(&self, path: &Path) -> Result<bool> {
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         crate::loopback::writes();
         match fs::remove_file(path) {
             Ok(()) => {

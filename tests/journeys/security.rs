@@ -1,6 +1,7 @@
 use super::{
     http::{Reply, Wire},
     openapi::*,
+    programs,
     runner::{DOC, Journey, Report},
 };
 use serde_json::{Value, json};
@@ -105,7 +106,6 @@ fn a_same_origin_redirect_explains_a_dropped_query_credential() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback for two credentialed attempts"]
 fn a_second_rejection_masks_the_first_attempts_credential() {
@@ -271,7 +271,6 @@ fn a_rejected_operation_choice_does_not_switch_credentials() {
     ]);
     assert!(!explicit.err.contains("ob context set"));
 
-    #[cfg(unix)]
     {
         reject();
         check_repairs(j.terminal(&[&request[..], &["--no-input"]].concat(), &[], 3));
@@ -311,7 +310,6 @@ fn add_bearer_read(j: &Journey) {
     add(j, &spec);
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a terminal and a loopback origin for bearer credentials"]
 fn an_unsendable_terminal_answer_reports_it_was_not_stored() {
@@ -440,7 +438,6 @@ fn context_and_schemes() {
     assert_eq!(pre.json()["binding"], "machine.kiln");
     pre.says(&["machine", "CONTEXT_REQUIRED"]);
     assert!(!pre.err.contains("open a browser"));
-    #[cfg(unix)]
     {
         let report = j.terminal(
             &["invoke", DOC, "machine", "--preflight"],
@@ -759,7 +756,6 @@ fn redirected_operations() {
                 moved(status, format!("{}/new", other.url)),
             );
             if matches!(status, 307 | 308) {
-                #[cfg(unix)]
                 if status == 307 {
                     let ended = j.terminal(
                         &["invoke", DOC, "write", "--input", r#"{"payload":8}"#],
@@ -838,9 +834,8 @@ fn redirected_operations() {
     }
 }
 
-#[cfg(unix)]
 #[test]
-#[ignore = "requires a loopback socket and a Unix pseudo-terminal for credential prompts"]
+#[ignore = "requires a loopback socket and a terminal for credential prompts"]
 fn terminal_credential() {
     let mut j = Journey::new("answer a real terminal credential challenge", 1);
     j.protect(&[TOKEN]);
@@ -920,7 +915,6 @@ fn terminal_credential() {
     j.finish();
 }
 
-#[cfg(unix)]
 fn answer_stored_choice(wrong_origin: bool) {
     const STAFF: &str = "private-staff-key";
     const LEGACY: &str = "private-legacy-key";
@@ -1037,14 +1031,12 @@ fn answer_stored_choice(wrong_origin: bool) {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "answers a stored choice's missing credential at a terminal on loopback"]
 fn a_source_choice_stays_after_answering_the_teams_challenge() {
     answer_stored_choice(false);
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "answers an origin-specific credential challenge at a terminal on loopback"]
 fn a_stored_choice_needs_a_credential_for_the_request_origin() {
@@ -1122,7 +1114,6 @@ fn elect_servers() {
     for options in [&[][..], &["--preflight"][..]] {
         call(&j, "read", options, 3).says(&["needs different context", detail]);
     }
-    #[cfg(unix)]
     for preflight in [true, false] {
         let mut args = vec!["invoke", DOC, "read"];
         if preflight {
@@ -1511,7 +1502,6 @@ fn move_and_refresh_context() {
             assert!(!report.to_string().contains(DOC));
         }
     }
-    #[cfg(unix)]
     {
         let warning = format!(
             "warning: context for this entry is stored for {DOC}. Invoke the original document or use ob context set to store context for this copy"
@@ -1592,7 +1582,6 @@ fn move_and_refresh_context() {
         .find("1 binding of source kiln would need context because the replacement would remove stored context")
         .unwrap();
     assert!(preview.starts_with("would replace source kiln") && warning < hint && hint < count);
-    #[cfg(unix)]
     j.terminal(
         &replace[..replace.len() - 1],
         &[("for the new entry? [y/N]", "<Ctrl-D>")],
@@ -1632,7 +1621,6 @@ fn move_and_refresh_context() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 fn replacement_consent_eof_preserves_the_json_refusal() {
     let j = Journey::new("read a replacement refusal in JSON", 0);
@@ -1736,7 +1724,6 @@ fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a terminal and a loopback service for credential prompts"]
 fn pulled_sign_in_and_basic_prompts() {
@@ -1805,6 +1792,7 @@ fn pulled_sign_in_and_basic_prompts() {
         0,
     )
     .says(&["Sign in through your browser at 127.0.0.1"]);
+    let browser = format!("{} browser.py", programs::PYTHON);
     j.file(
         "browser.py",
         r#"import http.client
@@ -1840,7 +1828,7 @@ assert connection.getresponse().status == 200
             ("(Enter to cancel): ", "journey-public-client"),
         ],
         3,
-        &[("BROWSER", "python3 browser.py")],
+        &[("BROWSER", &browser)],
     )
     .says(&[
         r#"authorization was declined ("access_denied")"#,
@@ -1876,10 +1864,7 @@ assert connection.getresponse().status == 200
                 ("once used? [Y/n] ", "n"),
             ],
             0,
-            &[
-                ("BROWSER", "python3 browser.py"),
-                ("JOURNEY_OAUTH_CLIENT", id),
-            ],
+            &[("BROWSER", &browser), ("JOURNEY_OAUTH_CLIENT", id)],
         );
     }
 
@@ -1905,7 +1890,7 @@ assert connection.getresponse().status == 200
         ],
         0,
         &[
-            ("BROWSER", "python3 browser.py"),
+            ("BROWSER", &browser),
             ("JOURNEY_OAUTH_CLIENT", "other-client"),
         ],
     )
@@ -1934,7 +1919,7 @@ assert connection.getresponse().status == 200
             ("login (not echoed):", "<Ctrl-D>"),
         ],
         3,
-        &[("BROWSER", "python3 browser.py"), ("JOURNEY_OAUTH_CLIENT", "other-client")],
+        &[("BROWSER", &browser), ("JOURNEY_OAUTH_CLIENT", "other-client")],
     )
     .says(&[r#"answered HTTP 400; error="invalid_grant"; error_description="The code <masked> expired.\nTry again.""#]);
 
@@ -1977,7 +1962,7 @@ assert connection.getresponse().status == 200
         ],
         0,
         &[
-            ("BROWSER", "python3 browser.py"),
+            ("BROWSER", &browser),
             ("JOURNEY_OAUTH_CLIENT", "other-client"),
         ],
     );
@@ -2008,7 +1993,7 @@ assert connection.getresponse().status == 200
             &["invoke", DOC, "login"],
             &[("for login? [y/N] ", "y"), ("(Enter to cancel): ", "")],
             3,
-            &[("BROWSER", "python3 browser.py")],
+            &[("BROWSER", &browser)],
         )
         .says(&["browser sign-in was cancelled"]);
     }
@@ -2485,7 +2470,6 @@ fn replacement_names_the_operations_that_lose_a_kept_login() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a terminal and loopback OpenID discovery"]
 fn failed_discovery_offers_the_token_prompt() {
@@ -2933,7 +2917,6 @@ fn a_source_choice_is_replaced_by_no_optional_login() {
             let refused = j.run(&["invoke", DOC, "open", "--no-input"], refused);
             assert!(!refused.err.contains(admin), "{}", refused.err);
         }
-        #[cfg(unix)]
         {
             pull(&either);
             store(&one, &host.url, &["user", "admin"]);
@@ -3371,7 +3354,6 @@ fn no_call_goes_to_a_server_that_leaves_out_what_was_chosen() {
                         call(&j, "read", options, 3);
                         assert!(!host.has_received(), "{edition} {at} {more:?} {options:?}");
                     }
-                    #[cfg(unix)]
                     j.terminal(&["invoke", DOC, "read"], &[], 3);
                     assert!(!host.has_received(), "{edition} {at} {more:?}");
                 }
@@ -3444,7 +3426,6 @@ fn an_optional_login_without_a_choice_is_used_when_all_of_it_is_stored() {
 
 /// An answer about a server settles no login: the call goes on with the one that
 /// was chosen, and asks where one is only stored, also where none is needed.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback to see what the call carries"]
 fn a_server_that_is_asked_for_leaves_the_login_as_it_was() {
@@ -3546,7 +3527,6 @@ fn a_source_choice_that_is_set_aside_chooses_no_other_login() {
             let refused = call(&j, "read", &["--context", "@elsewhere.json"], 3);
             refused.says(&["CONTEXT_REQUIRED"]);
             assert!(!refused.err.contains(ELSEWHERE), "{}", refused.err);
-            #[cfg(unix)]
             {
                 let question = "Use it? [y/N]";
                 let ask = ["invoke", DOC, "read"];
@@ -3572,7 +3552,6 @@ fn a_source_choice_that_is_set_aside_chooses_no_other_login() {
 
 /// The same after a server was asked for, whose answer carries no login: a
 /// source's choice is set aside, and an operation's own is still refused.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires loopback to check that nothing is sent"]
 fn a_choice_not_offered_is_no_choice_after_a_server_is_chosen() {
@@ -3648,7 +3627,6 @@ fn a_source_choice_not_offered_is_no_choice_of_the_only_login() {
         };
         stops(&[]);
         stops(&["--preflight"]);
-        #[cfg(unix)]
         {
             let question = "Use it? [y/N]";
             let ask = ["invoke", DOC, "read"];
@@ -3918,7 +3896,6 @@ fn a_token_is_enough_where_the_description_breaks_its_sign_in() {
             }
             assert!(!said.contains("login.example.test"), "{said}");
         }
-        #[cfg(unix)]
         {
             let asked = ["invoke", DOC, "read"];
             let shown = j.terminal(&asked, &[("not echoed):", "<Ctrl-C>")], 130);
