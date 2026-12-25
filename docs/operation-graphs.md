@@ -212,7 +212,8 @@ much as it must, in this order, also in the reports inside it:
 5. `node`, `outcome` and `identifier`
 
 So if a shortened report has no `calls`, that does not say that nothing was called.
-The exit status and the code of the error are never left out.
+The exit status and the code of the error are never left out. The description of a
+sign-in or a program that is missing is shortened above 60 KiB too, and says so.
 
 If something of a step may still run, because `ob` could not stop it, that is said
 too, with the name of the step.

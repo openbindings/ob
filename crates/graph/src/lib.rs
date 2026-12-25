@@ -20,7 +20,7 @@ pub use report::{Cause, Count, Ending, Needs, Outcome, Report, Stop};
 pub use run::{Calls, Input, Ledger, Pace, Tells, run};
 
 pub const KIND: &str = "local.operation-graph.r1";
-/// The code of a run that failed (OG-036), which is the kind's own.
+/// The code of a run that failed (OG-034), which is the kind's own.
 pub const FAILED: &str = "local.operation-graph.r1.failed";
 /// The ends of a graph, as an edge names them.
 pub const INPUT: &str = "$input";

@@ -651,7 +651,8 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
         return Some(format!("it said that it needs {got:?}"));
     }
     // A caller of ob gets that as a challenge, whose schema leads to the call's own.
-    let challenge = loose(&report.and_then(|report| report.challenge()).unwrap());
+    let (challenge, _) = report.and_then(|report| report.challenge()).unwrap();
+    let challenge = loose(&challenge);
     let mut schema = &challenge["schema"];
     for node in names(&needs["nodes"]) {
         schema = &schema["properties"]["nodes"]["properties"][node];

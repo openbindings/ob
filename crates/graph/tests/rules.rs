@@ -478,7 +478,8 @@ async fn a_need_that_is_known_before_the_first_call_names_the_node_at_every_leve
         .unwrap_err();
     let begins = r#"{"cause":"call","node":"inner","outcome":"contextRequired","needs":{"#;
     assert!(report.json().text().starts_with(begins));
-    let challenge = report.challenge().unwrap();
+    let (challenge, shortened) = report.challenge().unwrap();
+    assert!(!shortened);
     let view = challenge.view();
     assert_eq!(
         view.get("message").unwrap().as_str().unwrap(),
@@ -1193,9 +1194,14 @@ fn a_report_that_would_be_too_long_is_shortened_and_says_so() {
     for (description, node) in [(&schema, "s"), (&said, "s"), (&schema, &*long)] {
         let mut stop = Stop::needs(json(description));
         stop.needs.as_mut().unwrap().nodes = vec![node.into()];
-        let challenge = Report::refused(stop).challenge().unwrap();
+        let (challenge, shortened) = Report::refused(stop).challenge().unwrap();
         let text = challenge.text();
-        assert!(text.len() < 64 << 10 && challenge.view().get("schema").is_some());
+        assert!(shortened && text.contains("this description is shortened"));
+        let schema = challenge.view().get("schema").unwrap();
+        assert!(
+            text.len() < 64 << 10 && schema.members().is_some(),
+            "{text}"
+        );
         let at_its_place = text.contains(r#""required":["nodes"]"#);
         assert_eq!(at_its_place, node == "s", "{text}");
     }

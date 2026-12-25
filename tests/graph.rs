@@ -986,7 +986,6 @@ fn a_script_in_a_graph_from_an_address_is_shown() {
     assert!(desk.log().is_empty());
 }
 
-/// A command that somebody distributes as an OBI, and a macro that a person wrote.
 /// A step can be there for what it does. Its answer goes nowhere, and it is called,
 /// waited for and reported like any other.
 #[test]
@@ -1022,6 +1021,35 @@ fn a_binding_can_leave_a_part_of_a_value_out() {
     assert_eq!((&*out, desk.log()), ("\"r1\"\n", vec!["pay r1".to_owned()]));
 }
 
+/// The same for the description of what a step needs, with a schema that is dropped
+/// at the place of its step, and without a place at all.
+#[test]
+fn a_need_that_would_be_too_long_is_shortened_and_says_so() {
+    for (length, shortened) in [(10, false), (21_000, true), (70_000, true)] {
+        let step = "n".repeat(length);
+        let nodes = json!({&step: "pay"});
+        let edges = json!([["$input", step]]);
+        let mut obi = obi(&[("order", json!({"nodes": nodes, "edges": edges}))]);
+        let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
+        obi["sources"]["cli"]["data"]["document"] = json!(usage);
+        let desk = Shop::of(&obi);
+        let end = desk.order(&["-F", "json"]);
+        let error = end.json();
+        assert_eq!(end.code, Some(3), "{}", first(&end.err));
+        assert_eq!(error["code"], "CONTEXT_REQUIRED");
+        let message = error["challenge"]["message"].as_str().unwrap();
+        let says = message.ends_with("(this description is shortened, as it would be too long)");
+        assert_eq!(says, shortened, "{}", first(message));
+        let place = &error["challenge"]["schema"]["properties"]["nodes"];
+        assert_eq!(place.is_object(), length < 70_000);
+        let line = "the description of what it needs is shortened, as it would be too long";
+        for err in [&end.err, &desk.order(&[]).err] {
+            assert_eq!(err.contains(line), shortened, "{}", first(err));
+        }
+    }
+}
+
+/// A command that somebody distributes as an OBI, and a macro that a person wrote.
 /// The programs are those of the system and this `ob`.
 #[test]
 fn the_documented_examples_work() {
