@@ -926,6 +926,7 @@ fn only_forms_that_usages_pages_or_its_own_tools_write_are_read() {
         (r#"flag "--as" { arg "n"; }"#, "n (write <n> or [n])"),
         (r#"arg "<my file> <to>""#, "<my file> <to>"),
         (r#"arg "[my file] [to]…""#, "[my file] [to]…"),
+        (r#"arg "<my file>  <to>""#, "<my file>  <to>"),
         (r#"arg "n""#, "n (write <n> or [n])"),
         (r#"arg "n...""#, "n... (write <n>... or [n]...)"),
         (r#"arg "-- <n>""#, "-- <n>"),

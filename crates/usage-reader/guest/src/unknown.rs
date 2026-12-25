@@ -323,6 +323,7 @@ fn odd_form(own: &str, form: &str) -> Option<String> {
             || text.strip_prefix('[').is_some_and(|rest| rest.ends_with(']'))
     };
     let once = |text| str::strip_suffix(text, "...").unwrap_or(text);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let usual = if own == "flag" {
         plain.split_whitespace().all(|part| match part.chars().next() {
             Some('-') => !part.contains(['=', '<', '[']) && !part.ends_with(',') && !part.contains(",-"),
@@ -334,7 +335,7 @@ fn odd_form(own: &str, form: &str) -> Option<String> {
         // Several names of which one holds a space cannot be told from one name.
         let between = if plain.starts_with('<') { "> <" } else { "] [" };
         names.clone().count() > 1 && names.clone().all(in_brackets)
-            || in_brackets(once(&plain)) && !plain.contains(between)
+            || in_brackets(once(&plain)) && !words(&plain).contains(between)
     };
     if usual {
         return None;
