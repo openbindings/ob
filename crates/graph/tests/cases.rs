@@ -453,6 +453,7 @@ async fn play(lab: &Lab<'_>) -> Saw {
             Duration::from_millis(time.unwrap_or(100_000_000)),
             "it is late",
         )),
+        size: (usize::MAX, "it is too much"),
     };
     let after = |what: &str| lab.run[what].as_u64();
     let (cancels, gone) = (after("cancelAfterOutputs"), after("goneAfterOutputs"));

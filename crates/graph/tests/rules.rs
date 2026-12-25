@@ -132,6 +132,7 @@ fn pace(at_once: usize) -> Pace {
         at_once,
         patience: Duration::from_millis(100),
         time: None,
+        size: (usize::MAX, "it is too much"),
     }
 }
 impl Suppliers for Lab {
@@ -716,6 +717,148 @@ async fn an_input_that_breaks_off_never_looks_closed() {
         assert_eq!((ending, report.stop.cause), (Ending::Failed, Cause::Input));
         assert_eq!(outputs, 0, "it answers only once its input has closed");
     }
+}
+
+/// Input that breaks off stops a run, and what is at work then has the host's time to
+/// end (OG-053). A run of a graph with `each` is not stopped by that: it goes on to its
+/// end, however long it takes, and only then the whole ends (OG-027).
+#[tokio::test(start_paused = true)]
+async fn input_that_breaks_off_sets_no_limit_for_a_run_of_each() {
+    let pay = Does {
+        takes: Takes::NotSaid,
+        before: 1000,
+        closes: true,
+        ..does(&["1"])
+    };
+    let edges = [("$input", "pay"), ("pay", "$output")];
+    let around = graph(&[("$input", "payEach"), ("payEach", "$output")]);
+    for (called, end, took) in [
+        (each(&edges), "completed", 1005),
+        (graph(&edges), "may have acted", 105),
+        // Its caller is the run around it, and that one has stopped (OG-033).
+        (around, "may have acted within", 105),
+    ] {
+        let lab = Lab::of(&[("pay", pay.clone())]).with("payEach", each(&edges));
+        let nest = lab.look(called, LIMITS).await.unwrap();
+        let (ledger, began) = (Ledger::default(), tokio::time::Instant::now());
+        let mut first = Some(json("1"));
+        let input = async || {
+            if first.is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            first.take().map(Some).ok_or(Stop::of(Cause::Input))
+        };
+        let out = async |_| Continue(());
+        let ended = run(&nest, &lab, pace(9), &ledger, input, out).await;
+        let (ending, report) = ended.unwrap_err();
+        assert_eq!((ending, report.stop.cause), (Ending::Failed, Cause::Input));
+        assert_eq!(began.elapsed(), Duration::from_millis(took), "{end}");
+        let calls = ledger.cancelled(&nest).calls;
+        let one = match end {
+            "completed" => Count {
+                completed: 1,
+                ..Count::default()
+            },
+            _ => Count {
+                may_have_acted: 1,
+                ..Count::default()
+            },
+        };
+        assert_eq!(calls[0].1, one);
+    }
+}
+
+/// What waits in front of steps has a limit of size, for all of them together.
+#[tokio::test(start_paused = true)]
+async fn values_that_wait_together_are_no_more_than_allowed() {
+    let lab = Lab::of(&[("a", does(&["12345"])), ("s", stream())]);
+    let three = [("$input", "a"), ("a", "b1"), ("a", "b2"), ("a", "b3")];
+    let nest = lab.look(graph(&three), LIMITS).await.unwrap();
+    // One value of five bytes waits in front of three steps.
+    for (most, fits) in [(15, true), (14, false)] {
+        let mut pace = pace(9);
+        pace.size.0 = most;
+        let (ledger, mut first) = (Ledger::default(), Some(json("0")));
+        let input = async || Ok(first.take());
+        let ended = run(&nest, &lab, pace, &ledger, input, async |_| Continue(())).await;
+        let begun = lab.said();
+        if fits {
+            ended.unwrap();
+            assert_eq!(begun.len(), 4, "{begun:?}");
+            continue;
+        }
+        let (ending, report) = ended.unwrap_err();
+        assert_eq!((ending, report.stop.cause), (Ending::Failed, Cause::Host));
+        assert_eq!(report.node.as_deref(), Some("b3"));
+        assert_eq!(report.stop.message.as_deref(), Some("it is too much"));
+        assert_eq!(begun, ["a gets 0"], "nothing begins after that");
+    }
+
+    // What has gone on no longer counts. At most 64 values wait on each of the two ways,
+    // and one at the step itself.
+    let pipe = graph(&[("$input", "s"), ("s", "$output")]);
+    let nest = lab.look(pipe, LIMITS).await.unwrap();
+    let mut pace = pace(9);
+    pace.size.0 = (2 * 64 + 1) * 3;
+    let (mut left, mut got) = (100..1000, 0);
+    let input = async || Ok(left.next().map(|it: i32| json(&it.to_string())));
+    let out = async |_| {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        got += 1;
+        Continue(())
+    };
+    let ended = run(&nest, &lab, pace, &Ledger::default(), input, out).await;
+    ended.unwrap();
+    assert_eq!(got, 900);
+}
+
+/// Large values that a slow reader has not taken hold back whoever gives them, and
+/// are no reason to stop.
+#[tokio::test(start_paused = true)]
+async fn a_megabyte_waits_in_front_of_a_step_and_then_its_giver_waits() {
+    let text = |bytes: usize| -> &'static str {
+        let text = format!("\"{}\"", "a".repeat(bytes - 2));
+        Box::leak(text.into_boxed_str())
+    };
+    let half = 512 << 10;
+    // The caller has the first one, and is slow. The others wait, if they can.
+    for (last, waits) in [(half, false), (half + 1, true), (4 * half, true)] {
+        let feed = Does {
+            gives: Gives::Several,
+            ..does(&[text(half), text(half), text(last)])
+        };
+        let lab = Lab::of(&[("feed", feed)]);
+        let edges = [("$input", "feed"), ("feed", "$output")];
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        let (mut first, mut open) = (Some(json("0")), Vec::new());
+        let input = async || Ok(first.take());
+        let out = async |_| {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            open.push(lab.open.get());
+            Continue(())
+        };
+        let ended = run(&nest, &lab, pace(9), &Ledger::default(), input, out).await;
+        ended.unwrap();
+        assert_eq!((open.len(), open[0]), (3, usize::from(waits)), "{last}");
+    }
+}
+
+/// A step that uses no input lets a long feed go by.
+#[tokio::test(start_paused = true)]
+async fn what_nobody_uses_does_not_wait() {
+    let restart = Does {
+        takes: Takes::Nothing,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("restart", restart)]);
+    let nest = lab.look(graph(&[("$input", "restart")]), LIMITS).await;
+    let (nest, mut left, mut pace) = (nest.unwrap(), 100..1000, pace(9));
+    pace.size.0 = 65 * 3;
+    let input = async || Ok(left.next().map(|it: i32| json(&it.to_string())));
+    let out = async |_| Continue(());
+    let ended = run(&nest, &lab, pace, &Ledger::default(), input, out).await;
+    ended.unwrap();
+    assert_eq!(lab.said(), ["restart gets nothing"]);
 }
 
 #[tokio::test(start_paused = true)]

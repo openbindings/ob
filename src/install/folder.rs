@@ -1,6 +1,7 @@
 //! A private folder of ob's own records, one file each, in ob's per-user
 //! state. One rename saves a record whole, so a reader finds the one before
-//! or the one after, never a part.
+//! or the one after, never a part. On Windows a reader without the lock can
+//! find none for a moment.
 use super::{Problem, Result, state_dir};
 use crate::{
     exit::Status,
@@ -46,6 +47,10 @@ impl Folder {
             dir: state.join(records.folder),
             of: records,
         })
+    }
+    #[cfg(test)]
+    pub fn at(dir: PathBuf, of: &'static Records) -> Self {
+        Self { dir, of }
     }
     fn trouble(&self, message: String) -> Problem {
         Problem::new(Status::Trouble, self.of.code, message)
