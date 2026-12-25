@@ -1,5 +1,6 @@
 //! Applications registered with this ob: what `app:<name>` means wherever a
 //! command takes an OBI, and the `ob runtime` commands.
+mod ask;
 mod bundled;
 pub(super) mod commands;
 mod differences;

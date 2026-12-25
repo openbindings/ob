@@ -490,6 +490,11 @@ sending POST to http://127.0.0.1:4010, the description's server. No context is s
 {"id":"t_4","title":"Sweep the path"}
 ```
 
+At a terminal, `ob` asks for each required option that you leave out, one by
+one, before it calls anything. It does not show what you type for a password.
+A script gets an error that names the options instead, as does
+`ob --no-input tasks create-task`.
+
 `ob`'s own options go before the path, such as `ob --preflight tasks list-tasks`.
 `--at` with `register` does both steps in one.
 
