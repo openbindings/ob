@@ -150,7 +150,7 @@ fn register(input: &Input) -> Answered {
     let command = format!("ob validate {}", super::argument(&name));
     let kind_data = crate::validate::kind_data_warning("-", &document, &loaded, &command)
         .map_err(|e| trouble(obi::reason(&e)))?;
-    let (facts, mut warnings) = keep(&name, &document, Origin::Supplied, vec![])?;
+    let (facts, mut warnings) = keep(&name, &document, Origin::Supplied, vec![], &|_| false)?;
     warnings.extend(kind_data.map(Warning::new));
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     Ok(Json::Object(vec![
@@ -215,7 +215,7 @@ fn restore(input: &Input) -> Answered {
         return refused("unknown-application", message);
     };
     let agreed = |saved: &str| replacing.as_deref() == Some(saved);
-    match restored(bundled, &bundled.exposures(), agreed)? {
+    match restored(bundled, &bundled.exposures(), agreed, &|_| false)? {
         Restored::Done(back) => Ok(Json::Object(vec![
             ("outcome", Json::string("restored")),
             ("application", application(&back.facts)),

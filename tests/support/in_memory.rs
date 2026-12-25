@@ -535,6 +535,7 @@ fn ob_runs_these_commands_inside_itself_and_no_other() {
         "runtime call other",
         "runtime list",
         "runtime show a",
+        "runtime describe a",
         "runtime register a a.json",
         "runtime remove a",
         "runtime expose a --at a",

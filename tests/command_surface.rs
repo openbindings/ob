@@ -1275,6 +1275,9 @@ fn only_one_writer_writes_to_each_standard_stream() {
         if path == *"output.rs" {
             continue;
         }
+        // An example in a comment is a program of somebody else.
+        let own = |line: &&str| !line.trim_start().starts_with("//");
+        let code: String = code.split_inclusive('\n').filter(own).collect();
         for stream in ["stdout()", "stderr()"] {
             let direct = code.matches(&format!("io::{stream}")).count();
             let asked = code.matches(&format!("io::{stream}.is_terminal()")).count();

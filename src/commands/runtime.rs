@@ -15,6 +15,7 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_register())
     .subcommand(cmd_list())
     .subcommand(cmd_show())
+    .subcommand(cmd_describe())
     .subcommand(cmd_remove())
     .subcommand(cmd_expose())
     .subcommand(cmd_unexpose())
@@ -35,7 +36,8 @@ page changes. ob runtime update puts a new version in place after a review.
 An application has no command until you give it one. ob runtime expose
 puts all its operations below a path you choose, or one operation at the
 path itself. ob --help then lists the path, and --help after it shows what
-it takes.
+it takes. ob runtime describe prints an OBI of these commands, for programs
+and people that call them on this computer.
 
 ob keeps an exact copy of the document. What you store for app:<name>
 with ob context set, or at a prompt during a call, belongs to that
@@ -53,6 +55,7 @@ Commands:
   register   Register an application
   list       List the registered applications
   show       Show what ob knows of an application
+  describe   Print an OBI of an application's commands
   remove     Remove an application and what is stored for it
   expose     Give an application a command
   unexpose   Take a command of an application away
@@ -74,6 +77,8 @@ fn cmd_register() -> Command {
     .arg(positional("name", true, false))
     .arg(positional("obi", true, false))
     .arg(text("at").value_name("path"))
+    .arg(boolean("reuse"))
+    .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_REGISTER: &str = r####"Register an application
@@ -87,7 +92,8 @@ you ask for one with --at.
 
 A name is up to 64 lowercase letters, digits and hyphens, and starts with
 a letter. A name that is taken is refused: ob runtime update gives that
-interface another document.
+interface another document, and shows what changes, such as the addresses
+it calls. Removing it and registering its file again shows no such change.
 
 ob records where the document came from: the file's absolute path, or the
 URL without its credentials, query and fragment. A document from standard
@@ -105,6 +111,9 @@ Arguments:
 Options:
       --at <path>          Also give it commands below this path, as ob
                            runtime expose does
+      --reuse              Take a path that saved calls may still use for
+                           something else, without a question
+      --no-input           Ask nothing, even at a terminal
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
@@ -121,7 +130,8 @@ Exit status:
   1    no OBI is published at the URL given
   2    bad arguments, a file that does not exist, or a document ob cannot
        read
-  3    refused, nothing registered: the name or the path is taken
+  3    refused, nothing registered: the name or the path is taken, or a
+       call saved for another application could now reach this one
        (ERR_APPLICATION), or the OBI declares another OpenBindings line
        (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
@@ -201,6 +211,53 @@ Exit status:
        read
   See 'ob help exit-codes'."####;
 
+fn cmd_describe() -> Command {
+    page(
+        "describe",
+        "Print an OBI of an application's commands",
+        PAGE_DESCRIBE,
+        "ob runtime describe <name>",
+    )
+    .arg(positional("name", true, false))
+}
+const PAGE_DESCRIBE: &str = r####"Print an OBI of an application's commands
+
+Usage: ob runtime describe <name>
+
+Print an OBI that says how to call the commands an application has in ob
+now. Its operations are the application's, with their inputs and outputs,
+and each is bound to its command. A caller needs this OBI and an ob that
+has the commands, and nothing of the application's own document, address or
+sign-in. It calls and saves nothing.
+
+It names each command by the operation's exact key. So a caller that has
+an older OBI reaches the same operation after others are added, or is told
+that there is no such command.
+
+A warning names what callers are not told, such as an operation that ob
+cannot call, or a member that is not OpenBindings' own. Where an operation
+requires an input, a call without one is refused before it starts anything.
+So is one that is too large for the binding. Up to 5,000 values and 200 KB
+arrived in the forms tested. Very long numbers reach the limit sooner: a
+list of 2,000 64-bit IDs arrived, and one of 3,000 did not.
+
+Arguments:
+  <name>    The application's name, as ob runtime list shows it
+
+Options:
+  -h, --help    Print help (see a summary with '-h')
+
+Examples:
+  # Give a program the commands of an application
+  ob runtime describe tasks > tasks-commands.obi.json
+  ob invoke tasks-commands.obi.json getTask --input '{"id":"t_1"}'
+
+Exit status:
+  0    printed
+  2    bad arguments, no such application, one without a command, or one
+       whose commands ob cannot describe
+  See 'ob help exit-codes'."####;
+
 fn cmd_remove() -> Command {
     page(
         "remove",
@@ -244,6 +301,8 @@ fn cmd_expose() -> Command {
     .arg(positional("name", true, false))
     .arg(positional("operation", false, false))
     .arg(text("at").value_name("path").required(true))
+    .arg(boolean("reuse"))
+    .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_EXPOSE: &str = r####"Give an application a command
@@ -262,8 +321,20 @@ starts with a command of ob, and one that equals, begins or continues the
 path of another command. A path that an application has stays its own when
 a later ob gains a command of that name.
 
-ob's own options, such as --timeout, go before the path. ob saves the
-operation's key, so another operation never takes its place.
+ob's own options, such as --timeout, go before the path. For one operation
+ob saves the key, so another never takes its place. Below a path for all of
+them, a changed application may give a spelled name to another operation. A
+script is safe from that with --exact before the name, which takes only a
+key or an alias: ob tasks --exact getTask. The path of one operation carries
+no name, and another application may have the same key. There only the
+question below stands between an old call and another operation.
+
+A script or an OBI may still call a path that an application gave up. If
+such a call could now reach something else, ob asks first, and without a
+terminal it refuses unless you give --reuse. An application that comes back
+is no such case, unless a name leads to another operation now. ob knows only
+of paths given up here: it cannot ask about a call that comes from another
+computer, or once its directory of applications was deleted.
 
 A command gives nobody a permission, and an operation without one can
 still be called with ob invoke app:<name>.
@@ -275,6 +346,9 @@ Arguments:
 
 Options:
       --at <path>          The words after ob, such as tasks or "notes check"
+      --reuse              Take a path that saved calls may still use for
+                           something else, without a question
+      --no-input           Ask nothing, even at a terminal
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
@@ -289,8 +363,8 @@ Exit status:
   0    the command is there, also when it was before
   2    bad arguments, no such application or operation, or a registration ob
        cannot read
-  3    refused, nothing changed: the path is ob's own or overlaps another
-       (ERR_APPLICATION)
+  3    refused, nothing changed: the path is ob's own or overlaps another,
+       or a saved call could now reach something else (ERR_APPLICATION)
   See 'ob help exit-codes'."####;
 
 fn cmd_unexpose() -> Command {
@@ -337,6 +411,7 @@ fn cmd_restore() -> Command {
     .arg(positional("name", true, false))
     .arg(text("at").value_name("path"))
     .arg(boolean("yes"))
+    .arg(boolean("reuse"))
     .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
@@ -369,6 +444,8 @@ Options:
       --at <path>          Give it commands below this path, and not the
                            ones it starts with
       --yes                Replace a whole document with another version
+      --reuse              Take a path that saved calls may still use for
+                           something else, without a question
       --no-input           Ask nothing, even at a terminal
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
@@ -385,8 +462,9 @@ Exit status:
   2    bad arguments, no such application comes with ob, or ob cannot open
        or read a file it needs, and then nothing is changed
   3    refused, nothing changed: its name or a command it starts with
-       belongs to another application, or the saved document is whole and
-       another version (ERR_APPLICATION)
+       belongs to another application, a call saved for another could now
+       reach this one, or the saved document is whole and another version
+       (ERR_APPLICATION)
   See 'ob help exit-codes'."####;
 
 fn cmd_update() -> Command {

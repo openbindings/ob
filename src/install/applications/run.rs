@@ -9,6 +9,7 @@ use super::{
     commands::{leads, registered},
     exactly,
     exposure::{Address, Exposure as Exposed},
+    former::Names,
     key_of, names,
     paths::{self, Path},
     review::{Command as Called, Through, Unoffered, Use, Version},
@@ -24,8 +25,8 @@ use crate::{
     text,
 };
 use clap::Command;
-use ob_expose::{Candidate, Exposure, Input, Opt, Read, Refusal, Takes};
-use openbindings::{Binding, ConformantDocument};
+use ob_expose::{Candidate, EXACT, Exposure, Input, Opt, Read, Refusal, Takes};
+use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
 use openbindings_invocation::{BindingRequest, CancellationToken};
 use std::{
     cell::RefCell,
@@ -280,16 +281,14 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
 fn within(
     facts: &Facts,
     exposed: &Exposed<Path>,
-    mut words: Vec<String>,
+    words: Vec<String>,
     help: bool,
 ) -> Vec<Candidate> {
     let group = exposed.operation.is_none();
-    // After -- a word names a command, as it does in a call.
-    if group && words.len() > 1 && words[0] == "--" {
-        words.remove(0);
-    }
     // Help takes the command's name and nothing after it.
-    if help && !(group && words.len() == 1) {
+    let before_name = |word: &&String| *word == EXACT || *word == "--";
+    let before = words.iter().take_while(before_name).count();
+    if help && !(group && words.len() <= before + 1) {
         return vec![];
     }
     let taken = Taken::by(&exactly(&facts.registration));
@@ -301,7 +300,7 @@ fn within(
         return vec![];
     };
     let limits = document_limits::preparation();
-    let any = |_: &Binding| Ok(());
+    let any = |_: &Operation| Ok(());
     match &exposed.operation {
         Some(key) => ob_expose::Command::new(&document, key, &limits, any)
             .map_or_else(Vec::new, |command| command.complete(&words)),
@@ -489,7 +488,7 @@ enum Asked {
     Call(Option<String>, Vec<String>),
 }
 
-fn conformant(bytes: &[u8]) -> Option<ConformantDocument> {
+pub(super) fn conformant(bytes: &[u8]) -> Option<ConformantDocument> {
     document_limits::validate(bytes).ok()?.conformant()
 }
 
@@ -507,9 +506,57 @@ pub(super) fn operation(
         &document,
         &key,
         &document_limits::preparation(),
-        |binding| supported.binding(binding),
+        |operation| supported.operation(operation),
     )?;
     Some((key, command.entry.unavailable))
+}
+
+/// What each word that names an operation below a path leads to. A key or an
+/// alias goes before the way that ob spells another operation.
+pub(super) fn named(document: &ConformantDocument) -> Names {
+    let limits = document_limits::preparation();
+    let commands = Exposure::new(document, limits, |_| Ok(()));
+    let entries = commands.entries().iter();
+    let spelled = entries.clone().map(|entry| (&entry.name, &entry.key));
+    let exact = entries.flat_map(|entry| {
+        let names = std::iter::once(&entry.key).chain(&entry.aliases);
+        names.map(|name| (name, &entry.key))
+    });
+    let all = spelled.chain(exact);
+    all.map(|(name, key)| (name.clone(), key.clone())).collect()
+}
+
+/// The commands of a registration as an OBI for others, and what it leaves out.
+/// The kind's own reader has the last word on it. Nothing is called or asked.
+pub(super) fn described(
+    registration: &Registration,
+    exposures: &[Exposed<Path>],
+    bytes: &[u8],
+) -> Result<(ConformantDocument, Vec<String>), String> {
+    let document = conformant(bytes).ok_or("its document cannot be read")?;
+    let supported = Supported::new(registration);
+    let limits = document_limits::preparation();
+    let commands = Exposure::new(&document, limits, |operation| {
+        supported.operation(operation)
+    })
+    .bare_is_no_input();
+    let mounts = exposures.iter().map(|exposed| ob_expose::Mount {
+        words: exposed.address.words(),
+        operation: exposed.operation.as_deref(),
+    });
+    let told = commands.describe("ob", &mounts.collect::<Vec<_>>())?;
+    for source in told.document.sources().into_iter().flatten() {
+        let data = source.data();
+        let data = data.as_ref().map(JsonValue::view);
+        let file = ob_usage::document(data).map_err(|refusal| refusal.message)?;
+        let cli = ob_usage::read(file.as_bytes()).map_err(|refusal| refusal.message)?;
+        for binding in told.document.bindings().into_iter().flatten() {
+            let data = binding.data();
+            ob_usage::Binding::new(&cli, data.as_ref().map(JsonValue::view))
+                .map_err(|refusal| refusal.message)?;
+        }
+    }
+    Ok((told.document, told.left_out))
 }
 
 /// Reads the words after an accepted path. `help` is for `ob help <path>`: no
@@ -524,10 +571,15 @@ fn command(
 ) -> Result<Asked, Usage> {
     let path = &exposed.address;
     let key = exposed.operation.as_ref();
-    // After -- a word names a command, whatever it starts with.
+    let given = words;
+    let (exact, words) = match words {
+        [first, rest @ ..] if key.is_none() && first == EXACT => (true, rest),
+        _ => (false, words),
+    };
+    // After either of the two a word names a command, whatever it starts with.
     let (named, words) = match words {
         [first, rest @ ..] if key.is_none() && first == "--" => (true, rest),
-        _ => (false, words),
+        _ => (exact, words),
     };
     let Some(document) = document else {
         // ob invoke has what was read here, and says what is wrong with it.
@@ -537,7 +589,10 @@ fn command(
     let supported = Supported::new(&facts.registration);
     // A call asks no more than this: ob invoke has more to go by, such as a
     // context that names the program, and says or asks what is missing.
-    let callable = |binding: &Binding| supported.kind(&binding.source().kind()).map(drop);
+    let callable = |operation: &Operation| {
+        let kind = |binding: &Binding| supported.kind(&binding.source().kind()).map(drop);
+        usable(operation, kind)
+    };
     let limits = document_limits::preparation();
     let refused = |message: String, hint: String| Usage {
         message: text::visible(&message).into_owned(),
@@ -554,20 +609,21 @@ fn command(
             // ob invoke says that the document has no such operation.
             return Ok(Asked::Call(Some(key.clone()), vec![]));
         };
-        (command, path.to_string(), words)
+        (command.bare_is_no_input(), path.to_string(), words)
     } else {
         let lists = format!("ob {path} --help lists the commands");
-        let exposure = Exposure::new(&document, limits, callable);
+        // A binding can pass the whole input on, where {} is not no input.
+        let exposure = Exposure::new(&document, limits, callable).bare_is_no_input();
         match words.first().map(String::as_str) {
             word if (word.is_none() && help)
                 || (matches!(word, Some("--help" | "-h")) && !named) =>
             {
-                let exposure = Exposure::new(&document, limits, |b| supported.binding(b));
+                let exposure = Exposure::new(&document, limits, |o| supported.operation(o));
                 return Ok(Asked::Page(listing(facts, path, invoke, &exposure)));
             }
             None => return Err(refused(format!("ob {path} needs a command"), lists)),
             Some(word) if !named && like_an_option(word) => {
-                let message = format!("ob {path} takes no option before the command");
+                let message = format!("ob {path} takes only {EXACT} before the command");
                 let hint = match own(word) {
                     Some(option) => first_of_all(&option),
                     None if exposure.command(word).is_some() => {
@@ -578,8 +634,12 @@ fn command(
                 return Err(refused(message, hint));
             }
             Some(word) => {
-                let Some(command) = exposure.command(word) else {
-                    let refusal = exposure.read(words).err();
+                let command = match exact {
+                    true => exposure.exact(word),
+                    false => exposure.command(word),
+                };
+                let Some(command) = command else {
+                    let refusal = exposure.read(given).err();
                     let refusal = refusal.map_or(String::new(), |refusal| refusal.to_string());
                     return Err(refused(format!("ob {path}: {refusal}"), lists));
                 };
@@ -600,8 +660,9 @@ fn command(
                 None => format!("{path} {}", typed(&command.entry.name)),
             };
             let command =
-                ob_expose::Command::new(&document, &key, &limits, |b| supported.binding(b))
-                    .unwrap_or(command);
+                ob_expose::Command::new(&document, &key, &limits, |o| supported.operation(o))
+                    .unwrap_or(command)
+                    .bare_is_no_input();
             let used = supported.used(&document, &key);
             Ok(Asked::Page(page(
                 &facts.registration,
@@ -644,10 +705,12 @@ pub(super) fn version(
     let supported = Supported::new(registration);
     let limits = document_limits::preparation();
     let callable = RefCell::new(BTreeMap::new());
-    let commands = Exposure::new(document, limits, |binding| {
-        let found = supported.binding(binding);
-        (callable.borrow_mut()).insert(binding.key().to_owned(), found.is_ok());
-        found
+    let commands = Exposure::new(document, limits, |operation| {
+        usable(operation, |binding| {
+            let found = supported.binding(binding);
+            (callable.borrow_mut()).insert(binding.key().to_owned(), found.is_ok());
+            found
+        })
     });
     // As ob invoke takes one: the only binding, or the only one it can call.
     let mut taken = BTreeMap::new();
@@ -847,6 +910,25 @@ pub(super) fn call_name(
     (builtins.for_invoke(&binding.source().kind())?).call_name(data.view())
 }
 
+/// Whether one of an operation's bindings can be called, or why none can.
+fn usable(
+    operation: &Operation,
+    callable: impl Fn(&Binding) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut reasons: Vec<String> = vec![];
+    for binding in operation.bindings() {
+        match callable(&binding) {
+            Ok(()) => return Ok(()),
+            Err(reason) if reasons.contains(&reason) => {}
+            Err(reason) => reasons.push(reason),
+        }
+    }
+    if reasons.is_empty() {
+        reasons.push("the document has no binding for it".into());
+    }
+    Err(reasons.join("; "))
+}
+
 /// What ob can say of a binding without starting or asking anything.
 struct Supported<'a> {
     registration: &'a Registration,
@@ -897,6 +979,10 @@ impl<'a> Supported<'a> {
             InvocationBindingCheck::Checked(BindingCheck::Met)
             | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
         }
+    }
+    /// The same of an operation, which one such binding is enough for.
+    fn operation(&self, operation: &Operation) -> Result<(), String> {
+        usable(operation, |binding| self.binding(binding))
     }
     /// The input members that some binding ob can call uses, or none where one
     /// uses all of them, ob cannot tell, or there is no such binding.
@@ -958,7 +1044,7 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         format!(", which calls itself {title}")
     });
     let mut page = format!(
-        "The registered application {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} <command> [options]\n",
+        "The registered application {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} [{EXACT}] <command> [options]\n",
         registered(&facts.registration)
     );
     let (can, cannot): (Vec<_>, Vec<_>) =
@@ -989,6 +1075,12 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         .filter(|option| !matches!(*option, "input" | "native") && !option.starts_with("native-"))
         .map(|option| format!("--{option}"))
         .collect();
+    page.push_str(
+        "\nBefore the command:
+  --exact   Take the name only as an operation's exact key or alias. Use it in
+            scripts: a changed application may give a spelled name to another
+            operation.\n",
+    );
     page.push_str(&format!(
         "\nob's options go first, and 'ob invoke --help' describes them:\n  {}\n\nRun 'ob {path} <command> --help' for the options of a command.\n",
         own.join(", ")
@@ -1042,6 +1134,13 @@ fn page(
     ]);
     page.push_str("\nOptions:\n");
     page.push_str(&rows_of(rows));
+    let bare = matches!(command.read(&[]), Ok(Read::Call(_, Input::None)));
+    if bare && !(members.options.is_empty() && without.is_empty()) {
+        page.push_str(&format!(
+            "\nWithout options the call has no input. --input {} gives an empty object.\n",
+            text::shell("{}")
+        ));
+    }
     if cut {
         page.push_str("\nThere are more options than these, and each of them works.\n");
     }

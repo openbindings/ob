@@ -1,4 +1,4 @@
-"""Package the crates that read and run Usage tools: python3 -B tools/test_packages.py
+"""Package the crates that read, run and describe Usage tools: python3 -B tools/test_packages.py
 
 Each must package from its manifest and carry its license, and ob-usage-reader the notices of
 the module it embeds. This packages without compiling. No crate is published.
@@ -11,7 +11,7 @@ import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATES = ['runner', 'tool', 'usage-reader', 'usage']
+CRATES = ['expose', 'runner', 'tool', 'usage-reader', 'usage']
 
 
 class Packages(unittest.TestCase):

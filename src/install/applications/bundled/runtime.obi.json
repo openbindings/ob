@@ -296,7 +296,7 @@
       }
     },
     "restoreBundledApplication": {
-      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the application already has is left out, with a warning. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the application already has is left out, with a warning. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with address-used-before when a call saved for another application could now reach a shipped address, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
       "input": {
         "type": "object",
         "properties": {

@@ -7,6 +7,7 @@
 //! other way around.
 use super::{
     exposure::Exposure,
+    former::Former,
     names,
     paths::Path,
     registration::{Origin, Registration, fingerprint},
@@ -55,6 +56,16 @@ struct Line<F> {
     facts: F,
 }
 
+/// The paths that applications gave up, in a file of their own: no record of an
+/// application says it, and most of those applications are gone.
+const FORMER: &str = "former-paths.json";
+/// Far more than a person comes to. It keeps ob from reading a file without end.
+const MOST_FORMER: u64 = 64 << 20;
+#[derive(Serialize, Deserialize)]
+struct Paths {
+    paths: Vec<Former>,
+}
+
 /// What a record starts with. The fingerprint of the rest of its first line
 /// follows, so that a changed letter of an ID, a path or an origin is damage
 /// that ob sees, as one of the document is.
@@ -66,6 +77,14 @@ fn checked(line: &[u8]) -> Option<Vec<u8>> {
     let facts = rest[end..].strip_prefix(b"\",")?;
     let facts = [b"{", facts].concat();
     (fingerprint(&facts).as_bytes() == &rest[..end]).then_some(facts)
+}
+
+/// A first line of these facts, without its end.
+fn written(facts: &impl Serialize) -> io::Result<Vec<u8>> {
+    let version = RecordVersion;
+    let line = serde_json::to_vec(&Line { version, facts })?;
+    let check = fingerprint(&line);
+    Ok([CHECK.as_bytes(), check.as_bytes(), b"\",", &line[1..]].concat())
 }
 
 /// Whether a newer ob wrote this first line. One whose check holds for this
@@ -108,6 +127,27 @@ impl Store {
     }
     pub fn path(&self, name: &str) -> PathBuf {
         self.0.dir.join(format!("{name}.obi"))
+    }
+    /// The paths that applications gave up.
+    pub fn former(&self) -> Record<Vec<Former>> {
+        let file = (self.0.open(&self.former_paths())).map_err(Unreadable::Exposed)?;
+        let file = match file {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            file => file.map_err(Unreadable::Io)?,
+        };
+        let mut line = Vec::new();
+        (file.take(MOST_FORMER).read_to_end(&mut line)).map_err(Unreadable::Io)?;
+        line.pop_if(|end| *end == b'\n');
+        if newer(&line) {
+            return Err(Unreadable::Newer);
+        }
+        checked(&line)
+            .and_then(|line| serde_json::from_slice::<Line<Paths>>(&line).ok())
+            .map(|line| line.facts.paths)
+            .ok_or(Unreadable::Invalid)
+    }
+    pub fn former_paths(&self) -> PathBuf {
+        self.0.dir.join(FORMER)
     }
     pub fn holds(&self, name: &str) -> Result<bool> {
         let path = self.path(name);
@@ -314,14 +354,24 @@ impl Writing {
         let folder = &self.store.0;
         folder
             .replace(&self.path(&facts.registration.name), |file| {
-                let version = RecordVersion;
-                let line = serde_json::to_vec(&Line { version, facts })?;
-                write!(file, "{CHECK}{}\",", fingerprint(&line))?;
-                file.write_all(&line[1..])?;
+                file.write_all(&written(facts)?)?;
                 file.write_all(b"\n")?;
                 file.write_all(document)
             })
             .map_err(folder.failed(&folder.dir, WRITE))
+    }
+    pub fn save_former(&self, paths: Vec<Former>) -> Result<()> {
+        let folder = &self.store.0;
+        let path = self.former_paths();
+        if paths.is_empty() {
+            return folder.remove(&path).map(drop);
+        }
+        folder
+            .replace(&path, |file| {
+                file.write_all(&written(&Paths { paths })?)?;
+                file.write_all(b"\n")
+            })
+            .map_err(folder.failed(&path, WRITE))
     }
     /// Keeps the file of a registration ob cannot read under another name as
     /// well, beside the one that is about to take its place.

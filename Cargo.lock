@@ -1156,7 +1156,11 @@ dependencies = [
 name = "ob-expose"
 version = "0.0.0"
 dependencies = [
+ "ob-tool",
+ "ob-usage",
  "openbindings",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

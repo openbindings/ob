@@ -3,8 +3,7 @@ use crate::shape::{Node, Reader, Shape, Types};
 use crate::value::{Fault, Word, like_an_option};
 use crate::{Candidate, Entry, Input, Members, Opt, Read, Refusal, Takes, spellings};
 use openbindings::{
-    Binding, ConformantDocument, ExternalSchemas, JsonValue, NeverCancelled, Operation,
-    PreparationLimits,
+    ConformantDocument, ExternalSchemas, JsonValue, NeverCancelled, Operation, PreparationLimits,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -22,6 +21,7 @@ pub struct Command {
     /// Why the input schema could not be read. Only `--input` can then give an input.
     pub unread: Option<String>,
     input: Option<Reader>,
+    pub(crate) bare: bool,
 }
 
 /// One place in the input.
@@ -59,7 +59,7 @@ impl Command {
         document: &ConformantDocument,
         key: &str,
         limits: &PreparationLimits,
-        callable: impl Fn(&Binding) -> Result<(), String>,
+        callable: impl Fn(&Operation) -> Result<(), String>,
     ) -> Option<Self> {
         let operations = document.operations();
         let at = operations.iter().position(|o| o.key() == key)?;
@@ -84,7 +84,14 @@ impl Command {
             entry,
             unread: unread.or(beyond.then(|| "it is too large".into())),
             input: input.filter(|_| !beyond),
+            bare: false,
         }
+    }
+    /// As [`Exposure::bare_is_no_input`](crate::Exposure::bare_is_no_input), for this command.
+    #[must_use]
+    pub fn bare_is_no_input(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     /// What the command takes: at the top of its input, or below the option with this name.
@@ -241,7 +248,8 @@ impl Command {
             return Err(Refusal::Missing(missing));
         }
         let shape = input.shape(&top.node, &mut { usize::MAX });
-        if given.is_empty() && !shape.is_some_and(|shape| shape.types.only(Types::OBJECT)) {
+        let object = shape.is_some_and(|shape| shape.types.only(Types::OBJECT));
+        if given.is_empty() && (self.bare || !object) {
             return Ok(Some(Input::None));
         }
         let mut text = String::new();
