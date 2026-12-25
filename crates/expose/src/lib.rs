@@ -173,8 +173,7 @@
 //!   program has called should then be cancelled too, as far as it can be. How the stop arrives, such
 //!   as by which signal, and how long the program then has is for whoever makes the call. So is the
 //!   environment and the folder that the program gets. A description says nothing of either. The
-//!   rules of `local.usage-7.7.r1` have both, in 3.1 and 2.4, and `ob help programs` says what `ob`
-//!   does.
+//!   kind's text has both, in US77-031 and US77-084.
 //! - **An old description never reaches something else in silence.** Callers keep theirs. After a
 //!   mount moves, an operation goes, or another application takes its place, the same words can lead
 //!   elsewhere. With `--exact`, a call below a group reaches its operation or none, as long as the
@@ -234,6 +233,7 @@
 //! - an operation that cannot be called here;
 //! - an operation whose key a binding cannot name, because it is empty, has a control character in
 //!   it, or starts with a hyphen. A mount of its own, with other words, helps;
+//! - a mount of one operation that the document no longer has;
 //! - an operation that is in the document only by a native reference, or whose schemas lead outside
 //!   the document's shared schemas;
 //! - extensions of operations.
@@ -254,7 +254,9 @@
 //! The evaluator also refuses an input where it cannot tell two large numbers apart, such as
 //! `[10000000000000000000,10000000000000000001]`.
 //!
-//! Private to the ob workspace (`publish = false`), not an API commitment.
+//! A document with more than 100,000 schemas cannot be described, also where its commands work.
+//!
+//! This crate is not published and is no API commitment.
 #![warn(missing_docs)]
 mod answer;
 mod command;

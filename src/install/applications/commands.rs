@@ -266,15 +266,23 @@ fn give_up(
         .then(|| run::conformant(document))
         .flatten();
     let now = utc(SystemTime::now());
-    let new = |path| Former::of(facts, path, document.as_ref(), &now);
+    let given = commands(paths);
     let (why, hint) = match store.former() {
         Ok(all) => {
-            let all = former::with(all, paths.iter().map(new).collect());
-            (store.save_former(all).err()?.message, None)
+            let (new, many) = former::given_up(facts, paths, document.as_ref(), &now);
+            match store.save_former(former::with(all, new)) {
+                Err(problem) => (problem.message, None),
+                Ok(()) => {
+                    return many.then(|| {
+                        Warning::new(format!(
+                            "ob did not note which operations {given} led to, since their names are too many. It will ask before another document gets the path"
+                        ))
+                    });
+                }
+            }
         }
         Err(unread) => (unusable_paths(store, &unread), forgetting(store, &unread)),
     };
-    let given = commands(paths);
     let warning = Warning::new(format!(
         "ob will not ask before another application gets the path {given}, where a saved call could reach it: {why}"
     ));

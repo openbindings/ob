@@ -14,10 +14,15 @@ use openbindings::ConformantDocument;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Each word that names an operation below a path, and the operation's key.
-pub(super) type Names = BTreeMap<String, String>;
+/// The key of each operation below a path, and each word that names it there.
+/// The key stands once, however many aliases it has.
+pub(super) type Names = BTreeMap<String, Vec<String>>;
 /// The words of each call that a path receives, and the operation's key.
-type Calls = BTreeMap<Vec<String>, String>;
+type Calls<'a> = BTreeMap<Vec<&'a str>, &'a str>;
+/// How much text the names of one application may take on record, in bytes. An
+/// interface with ten thousand operations takes less. It leaves room for the
+/// paths of others.
+const MOST_NAMES: usize = 1 << 20;
 
 /// One path that an application gave up.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -26,7 +31,7 @@ pub(super) struct Former {
     exposure: Exposure<Path>,
     /// What the names below the path led to, but for those that lead somewhere
     /// again. None for a single operation, and where the document could not be
-    /// read.
+    /// read or has too many names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     names: Option<Names>,
     /// The registration it led to, which may be gone.
@@ -57,17 +62,19 @@ struct Question {
     arrives: String,
 }
 
-fn below(path: &[String], name: &String) -> Vec<String> {
-    [path, std::slice::from_ref(name)].concat()
+fn below<'a>(path: &'a [String], name: Option<&'a String>) -> Vec<&'a str> {
+    path.iter().chain(name).map(String::as_str).collect()
 }
-fn calls(at: &Exposure<Path>, names: &Names) -> Calls {
+fn calls<'a>(at: &'a Exposure<Path>, names: Option<&'a Names>) -> Calls<'a> {
     let path = at.address.words();
-    match &at.operation {
-        Some(key) => Calls::from([(path.to_vec(), key.clone())]),
-        None => (names.iter())
-            .map(|(name, key)| (below(path, name), key.clone()))
-            .collect(),
+    if let Some(key) = &at.operation {
+        return Calls::from([(below(path, None), &**key)]);
     }
+    let named = names.into_iter().flatten();
+    named
+        .flat_map(|(key, names)| names.iter().map(move |name| (key, name)))
+        .map(|(key, name)| (below(path, Some(name)), &**key))
+        .collect()
 }
 /// Whether one call could arrive at both, whatever names there are. A path
 /// takes only options after its own words and, where it leads to a whole
@@ -83,18 +90,35 @@ fn meet(one: &Exposure<Path>, other: &Exposure<Path>) -> bool {
     }
 }
 
+/// The records of the paths that an application gives up together, and whether
+/// the names below them are too many to keep. Then ob knows only the paths, and
+/// asks before one leads to any other document.
+pub(super) fn given_up(
+    facts: &Facts,
+    paths: &[Exposure<Path>],
+    document: Option<&ConformantDocument>,
+    until: &str,
+) -> (Vec<Former>, bool) {
+    let groups = paths.iter().filter(|path| path.operation.is_none()).count();
+    let names = document.filter(|_| groups > 0).map(run::named);
+    let size = |names: &Names| -> usize {
+        let words = names
+            .iter()
+            .flat_map(|(key, names)| names.iter().chain([key]));
+        words.map(String::len).sum()
+    };
+    let many = (names.as_ref()).is_some_and(|names| size(names) > MOST_NAMES / groups);
+    let names = names.filter(|_| !many);
+    let new = |path| Former::of(facts, path, names.as_ref(), until);
+    (paths.iter().map(new).collect(), many)
+}
+
 impl Former {
-    pub fn of(
-        facts: &Facts,
-        exposure: &Exposure<Path>,
-        document: Option<&ConformantDocument>,
-        until: &str,
-    ) -> Self {
+    fn of(facts: &Facts, exposure: &Exposure<Path>, names: Option<&Names>, until: &str) -> Self {
         let its = &facts.registration;
-        let names = document.filter(|_| exposure.operation.is_none());
         Self {
             exposure: exposure.clone(),
-            names: names.map(run::named),
+            names: names.filter(|_| exposure.operation.is_none()).cloned(),
             name: its.name.clone(),
             id: its.id.clone(),
             origin: its.origin.clone(),
@@ -125,30 +149,33 @@ impl Former {
                 _ => false,
             }
     }
-    /// Whether ob knows only the path and not the names that were below it.
-    fn unknown(&self) -> bool {
+    /// Whether the record has only the path and not the names that were below it.
+    fn nameless(&self) -> bool {
         self.exposure.operation.is_none() && self.names.is_none()
     }
-    fn calls(&self) -> Calls {
-        let none = Names::new();
-        calls(&self.exposure, self.names.as_ref().unwrap_or(&none))
+    fn calls(&self) -> Calls<'_> {
+        calls(&self.exposure, self.names.as_ref())
     }
     /// The record once these calls are of no more concern, if it says anything
     /// then.
-    fn without(mut self, settled: &Calls) -> Option<Self> {
+    fn without(mut self, settled: &Calls<'_>) -> Option<Self> {
         let path = self.exposure.address.words();
         if self.exposure.operation.is_some() {
-            return (!settled.contains_key(path)).then_some(self);
+            return (!settled.contains_key(&below(path, None))).then_some(self);
         }
-        let Some(names) = &mut self.names else {
+        let Some(keys) = &mut self.names else {
             return Some(self);
         };
-        names.retain(|name, _| !settled.contains_key(&below(path, name)));
-        (!names.is_empty()).then_some(self)
+        keys.retain(|_, names| {
+            names.retain(|name| !settled.contains_key(&below(path, Some(name))));
+            !names.is_empty()
+        });
+        (!keys.is_empty()).then_some(self)
     }
     /// What to ask before `new` has this path as well, and what is left to say
-    /// afterwards.
-    fn met(mut self, new: &New<'_>, to: &Exposure<Path>) -> Met {
+    /// afterwards. `names` are those of the new document, and `now` is what the
+    /// path receives then.
+    fn met(self, new: &New<'_>, names: &Names, to: &Exposure<Path>, now: &Calls<'_>) -> Met {
         if !meet(&self.exposure, to) {
             return Met {
                 question: None,
@@ -157,20 +184,27 @@ impl Former {
         }
         let its = new.registration;
         let same = self.id == its.id || self.is(&its.origin, &its.digest);
-        let names = run::named(new.document);
-        if self.unknown() && self.digest == its.digest {
-            self.names = Some(names.clone());
-        }
-        let now = calls(to, &names);
-        // An alias says that it is the same operation, as its key does.
-        let is = |was: &str| Some(new.document.operation_identified_by(was)?.key().to_owned());
-        let other: Vec<_> = (self.calls().into_iter())
-            .filter_map(|(words, was)| Some((now.get(&words)?, words, was)))
-            .filter(|(key, _, was)| !same || is(was).as_ref() != Some(*key))
+        let nameless = self.nameless();
+        let its_own = nameless && self.digest == its.digest;
+        let had = if its_own {
+            Some(names)
+        } else {
+            self.names.as_ref()
+        };
+        // An alias says that it is the same operation, as its key does. A key
+        // is looked up once, however many names it had.
+        let mut keys = BTreeMap::new();
+        let mut is = |was| {
+            let found = || Some(new.document.operation_identified_by(was)?.key().to_owned());
+            keys.entry(was).or_insert_with(found).clone()
+        };
+        let other: Vec<_> = (calls(&self.exposure, had).into_iter())
+            .filter_map(|(words, was)| Some((*now.get(&words)?, words, was)))
+            .filter(|(key, _, was)| !same || is(was).as_deref() != Some(*key))
             .collect();
         let whole = to.operation.is_none();
         // An update can give another application any name later.
-        let any = self.unknown() || (whole && !same);
+        let any = (nameless && !its_own) || (whole && !same);
         let question = match &other[..] {
             [(key, words, was), more @ ..] if same && !any => {
                 let words: Vec<_> = words.iter().map(|word| text::shell(word)).collect();
@@ -193,9 +227,9 @@ impl Former {
                 arrives: self.arrives(its, to.operation.as_deref()),
             }),
         };
-        let left = match any && whole {
+        let left = match whole && (any || nameless) {
             true => None,
-            false => self.without(&now),
+            false => self.without(now),
         };
         Met { question, left }
     }
@@ -228,11 +262,16 @@ pub(super) fn concerned(
     paths: &[Exposure<Path>],
 ) -> (Option<String>, Vec<Former>) {
     let mut left = all.to_vec();
+    if !(paths.iter()).any(|to| all.iter().any(|former| meet(&former.exposure, to))) {
+        return (None, left);
+    }
+    let names = run::named(new.document);
     let mut led: Vec<(String, String)> = Vec::new();
     let mut arrives = None;
     for to in paths {
+        let now = calls(to, Some(&names));
         let mut after = Vec::new();
-        for met in left.into_iter().map(|former| former.met(new, to)) {
+        for met in (left.into_iter()).map(|former| former.met(new, &names, to, &now)) {
             after.extend(met.left);
             let Some(question) = met.question else {
                 continue;
@@ -261,9 +300,9 @@ pub(super) fn concerned(
 /// The records with these added. What an earlier one says of the same calls
 /// gives way.
 pub(super) fn with(all: Vec<Former>, more: Vec<Former>) -> Vec<Former> {
-    let settled: Calls = more.iter().flat_map(Former::calls).collect();
+    let settled: Calls<'_> = more.iter().flat_map(Former::calls).collect();
     let again = |old: &Former| more.iter().any(|new| new.exposure == old.exposure);
-    let left = (all.into_iter()).filter(|old| !(old.unknown() && again(old)));
+    let left = (all.into_iter()).filter(|old| !(old.nameless() && again(old)));
     let mut all: Vec<_> = left.filter_map(|old| old.without(&settled)).collect();
     all.extend(more);
     all
@@ -307,12 +346,12 @@ mod tests {
             exposures: vec![],
         };
         let day = "2026-12-24T01:02:03Z";
-        let former = Former::of(&facts, &at(was.0, was.1), Some(&old), day);
+        let (all, _) = given_up(&facts, &[at(was.0, was.1)], Some(&old), day);
         let new = New {
             registration: &registration("2", if same { "/old" } else { "/new" }, &new),
             document: &new,
         };
-        former.met(&new, &at(is.0, is.1)).question.is_some()
+        concerned(&all, &new, &[at(is.0, is.1)]).0.is_some()
     }
 
     /// Each pair here is one that a saved call can really get through, as
@@ -403,7 +442,7 @@ mod tests {
                 registration: old,
                 exposures: vec![],
             };
-            let former = Former::of(&facts, &at("shop", None), Some(&one), "");
+            let (all, _) = given_up(&facts, &[at("shop", None)], Some(&one), "");
             let mut new = registration("2", "", document);
             new.origin = is;
             let new = New {
@@ -411,7 +450,7 @@ mod tests {
                 document,
             };
             let to = at("shop", None);
-            let asked = former.met(&new, &to).question.is_some();
+            let asked = concerned(&all, &new, &[to]).0.is_some();
             assert_eq!(!asked, same, "{was:?}");
         }
     }
@@ -447,7 +486,10 @@ mod tests {
             registration: registration("1", "/it", document),
             exposures: vec![],
         };
-        Former::of(&facts, &at(path.0, path.1), Some(document), "2026-12-24T")
+        let paths = [at(path.0, path.1)];
+        let (mut all, many) = given_up(&facts, &paths, Some(document), "2026-12-24T");
+        assert!(!many);
+        all.remove(0)
     }
 
     #[test]
@@ -525,5 +567,48 @@ mod tests {
                 .starts_with("ob shop led to every operation of app:it until ")
         );
         assert!(left.is_empty());
+    }
+    /// A key stands once on record, not once for each alias. Where the names
+    /// are still too many, the path stays without them, and ob asks.
+    #[test]
+    fn a_long_key_with_many_aliases_takes_no_more_than_its_document() {
+        let long = |letters: usize, aliases: usize| {
+            let key = "k".repeat(letters);
+            let aliases: Vec<_> = (0..aliases).map(|at| format!("\"a{at}\"")).collect();
+            let aliases = aliases.join(",");
+            let text = format!(
+                r#"{{"openbindings":"0.2.0","operations":{{"{key}":{{"aliases":[{aliases}]}}}}}}"#
+            );
+            let read = openbindings::validate_document(text).unwrap();
+            read.conformant().unwrap()
+        };
+        let paths = [
+            at("shop", None),
+            at("shop now", None),
+            at("one", Some("a1")),
+        ];
+        let given = |document: &ConformantDocument, paths: &[Exposure<Path>]| {
+            let facts = Facts {
+                registration: registration("1", "/it", document),
+                exposures: vec![],
+            };
+            given_up(&facts, paths, Some(document), "2026-12-24T")
+        };
+        let known =
+            |all: &[Former]| -> Vec<_> { all.iter().map(|it| it.names.is_some()).collect() };
+        let document = long(100_000, 700);
+        let (all, many) = given(&document, &paths);
+        assert_eq!((known(&all), many), (vec![true, true, false], false));
+        let written = serde_json::to_vec(&all).unwrap().len();
+        assert!(written < 500_000, "{written}");
+        assert_eq!(all[0].calls().len(), 701);
+        // The bound counts what all the paths of the application take.
+        let more = (0..9).map(|count| at(&format!("p{count}"), None));
+        let (all, many) = given(&document, &more.collect::<Vec<_>>());
+        assert_eq!((known(&all), many), (vec![false; 9], true));
+        // It is still asked about, but not for the document that it had.
+        let other = now(&[("two", "x")]);
+        assert!(next(all.clone(), &other, ("p1", None)).0.is_some());
+        assert_eq!(next(all, &document, ("p1", None)).0, None);
     }
 }

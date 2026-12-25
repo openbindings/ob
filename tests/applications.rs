@@ -5190,6 +5190,47 @@ fn an_old_path_leads_to_another_application_only_after_a_yes() {
     }
 }
 
+/// Names that ob cannot keep, or that would take much more room than their
+/// document, stop no removal and take no other application's protection.
+#[test]
+fn many_long_names_leave_the_old_paths_of_others_on_record() {
+    let work = two("http://127.0.0.1:9");
+    let aliases: Vec<_> = (0..700).map(|at| format!("a{at}")).collect();
+    let mut long = json!({"openbindings": "0.2.0", "operations": {}});
+    long["operations"]["k".repeat(100_000)] = json!({"aliases": aliases});
+    work.file("long.obi", long.to_string());
+    put(&work, "one", ("mine", false), &[], 0);
+    work.run(&["runtime", "unexpose", "one", "--at", "mine"], 0);
+    let asked = |path: &str, of: &str| {
+        let refused = put(&work, "two", (path, false), &[], 3);
+        let led = format!("error: ob {path} led to every operation of app:{of} until ");
+        assert!(refused.err.starts_with(&led), "{refused:?}");
+    };
+
+    work.run(
+        &["runtime", "register", "long", "long.obi", "--at", "shop"],
+        0,
+    );
+    let gone = work.run(&["runtime", "unexpose", "long", "--at", "shop"], 0);
+    assert!(!gone.err.contains("warning"), "{gone:?}");
+    let record = work.path("config/applications/former-paths.json");
+    assert!(fs::metadata(&record).unwrap().len() < 500_000);
+    asked("shop", "long");
+    asked("mine", "one");
+
+    for path in ["p1", "p2", "p3", "p4", "p5", "p6"] {
+        work.run(&["runtime", "expose", "long", "--at", path], 0);
+    }
+    let gone = work.run(&["runtime", "remove", "long"], 0);
+    let many =
+        "led to, since their names are too many. It will ask before another document gets the path";
+    assert!(gone.err.contains(many), "{gone:?}");
+    asked("p1", "long");
+    asked("shop", "long");
+    asked("mine", "one");
+    put(&work, "two", ("fresh", false), &[], 0);
+}
+
 /// Operations without input: the key and the aliases of each, and the path
 /// that its call goes to.
 #[cfg(unix)]
@@ -5437,6 +5478,36 @@ fn the_exact_name_is_asked_for_before_it() {
         assert_eq!(line["run"]["words"], words);
     }
     assert!(seen.try_recv().is_err());
+}
+
+/// An update can take away the operation of a path. That path is named, and
+/// the others are described.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_path_whose_operation_went_is_left_out_of_the_description() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let stays: (&str, &[&str], &str) = ("stays", &[], "/s");
+    let goes: (&str, &[&str], &str) = ("goes", &[], "/g");
+    work.file("acme.obi", operations(&origin, &[stays, goes]));
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    work.run(&["runtime", "expose", "acme", "goes", "--at", "one"], 0);
+    work.file("acme.obi", operations(&origin, &[stays]));
+    accept(&work, "acme", "acme.obi");
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    let left_out = "warning: left out ob one: there is no operation \"goes\"\n";
+    assert_eq!(told.err, left_out);
+    work.file("told.obi", &told.out);
+    caller(&work, &["invoke", "told.obi", "stays", "--no-input"], 0);
+    let sent = arrived(&seen);
+    assert!(
+        sent.len() == 1 && sent[0].0.starts_with("GET /s "),
+        "{sent:?}"
+    );
 }
 
 /// A key with a space is one name, for a person who quotes it and for a

@@ -516,14 +516,19 @@ pub(super) fn operation(
 pub(super) fn named(document: &ConformantDocument) -> Names {
     let limits = document_limits::preparation();
     let commands = Exposure::new(document, limits, |_| Ok(()));
-    let entries = commands.entries().iter();
-    let spelled = entries.clone().map(|entry| (&entry.name, &entry.key));
-    let exact = entries.flat_map(|entry| {
+    let entries = || commands.entries().iter().enumerate();
+    let spelled = entries().map(|(at, entry)| (&entry.name, at));
+    let exact = entries().flat_map(|(at, entry)| {
         let names = std::iter::once(&entry.key).chain(&entry.aliases);
-        names.map(|name| (name, &entry.key))
+        names.map(move |name| (name, at))
     });
-    let all = spelled.chain(exact);
-    all.map(|(name, key)| (name.clone(), key.clone())).collect()
+    let leads: BTreeMap<_, _> = spelled.chain(exact).collect();
+    let mut names = vec![vec![]; commands.entries().len()];
+    for (name, at) in leads {
+        names[at].push(name.clone());
+    }
+    let keys = commands.entries().iter().map(|entry| entry.key.clone());
+    keys.zip(names).collect()
 }
 
 /// The commands of a registration as an OBI for others, and what it leaves out.
@@ -605,7 +610,12 @@ fn command(
     let first_of_all = |option: &str| format!("ob's own options go first: ob {option} ... {path}");
     // The one operation, or the one of the group that the first word names.
     let (command, shown, words) = if let Some(key) = key {
-        let Some(command) = ob_expose::Command::new(&document, key, &limits, callable) else {
+        // A document can have the key as an alias by now.
+        let now = document.operation_identified_by(key);
+        let command = now.and_then(|operation| {
+            ob_expose::Command::new(&document, operation.key(), &limits, callable)
+        });
+        let Some(command) = command else {
             // ob invoke says that the document has no such operation.
             return Ok(Asked::Call(Some(key.clone()), vec![]));
         };
@@ -1239,6 +1249,38 @@ mod tests {
     fn read(root: &Command, words: &[&str]) -> Words {
         let args = std::iter::once("ob").chain(words.iter().copied());
         among(root, args.map(OsString::from).collect(), applications)
+    }
+
+    /// A saved key can be an alias in a later document of the application. The
+    /// call is of that operation, with its input, and a gone one calls nothing.
+    #[test]
+    fn a_saved_key_that_is_an_alias_keeps_the_input() {
+        let (all, _) = applications();
+        let root = commands::root();
+        let invoke = root.find_subcommand("invoke").unwrap();
+        let called = |key: &str, words: &[&str]| {
+            let document = conformant(
+                br#"{"openbindings":"0.2.0","operations":{"new":{"aliases":["old"],"input":{}}},
+                    "sources":{"s":{"kind":"local.usage-7.7.r1","data":{"document":"bin \"b\""}}},
+                    "bindings":{"b":{"operation":"new","source":"s","data":{}}}}"#,
+            );
+            let exposed = Exposed {
+                address: Path::read("one").unwrap(),
+                operation: Some(key.into()),
+            };
+            let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
+            match command(&all[0], document, &exposed, invoke, &words, false) {
+                Ok(Asked::Call(key, input)) => (key.unwrap(), input),
+                Ok(Asked::Page(page)) => panic!("{page}"),
+                Err(refused) => panic!("{}", refused.message),
+            }
+        };
+        for key in ["old", "new"] {
+            assert_eq!(called(key, &[]), ("new".into(), vec![]));
+            let given = called(key, &["--input", "[1]"]);
+            assert_eq!(given, ("new".into(), vec!["[1]".into()]));
+        }
+        assert_eq!(called("gone", &["--input", "[1]"]).0, "gone");
     }
 
     /// A later ob may gain a command where a person has one. Theirs stays,

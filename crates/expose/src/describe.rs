@@ -39,8 +39,8 @@ const REFUSED: &str = r#"$error("this command needs an input")"#;
 pub struct Mount<'a> {
     /// The words after the program's name. None at all where they are the program's own commands.
     pub words: &'a [String],
-    /// The exact key of the one operation that these words call. Without it, every operation has
-    /// a command below them.
+    /// The exact key or an alias of the one operation that these words call. Without it, every
+    /// operation has a command below them.
     pub operation: Option<&'a str>,
 }
 
@@ -86,8 +86,14 @@ impl Exposure {
             let entries = match mount.operation {
                 None => self.entries(),
                 Some(key) => {
-                    let at = self.entries.iter().position(|entry| entry.key == key);
-                    let at = at.ok_or_else(|| format!("there is no operation {key:?}"))?;
+                    let now = self.document.operation_identified_by(key);
+                    let is = |entry: &Entry| now.as_ref().is_some_and(|now| now.key() == entry.key);
+                    let Some(at) = self.entries.iter().position(is) else {
+                        // A later document can lack it. The other places still work.
+                        let place = mount.words.join(" ");
+                        left_out.push(format!("{program} {place}: there is no operation {key:?}"));
+                        continue;
+                    };
                     &self.entries[at..=at]
                 }
             };

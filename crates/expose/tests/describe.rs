@@ -471,6 +471,25 @@ async fn an_operation_with_a_place_of_its_own_needs_no_name() {
     }
 }
 
+/// A place whose operation went is named, and the others are described. An alias still leads to
+/// its operation.
+#[test]
+fn a_place_without_its_operation_leaves_the_others() {
+    let own = r#""operations":{"op":{"aliases":["was"]},"two":{}}"#;
+    let told = Program::new(own, "all\none now=gone\nold=was\n").described();
+    let gone = r#"tool one now: there is no operation "gone""#;
+    assert_eq!(told.left_out, [gone]);
+    let commands = told
+        .commands
+        .iter()
+        .map(|(words, key)| (words.join(" "), &**key));
+    let all = [("all op", "op"), ("all two", "two"), ("old", "op")];
+    assert_eq!(
+        commands.collect::<Vec<_>>(),
+        all.map(|(at, key)| (at.to_owned(), key))
+    );
+}
+
 /// A name with a space is another command than two names, and has another binding.
 #[tokio::test(flavor = "current_thread")]
 async fn a_name_with_a_space_is_one_name() {
@@ -504,7 +523,6 @@ fn places_that_cannot_all_be_described_are_refused() {
         assert!(refused(program, "a\n").contains("not the name of a program"));
     }
     assert!(refused("tool", "a -b\n").contains("cannot name the word"));
-    assert!(refused("tool", "a=other\n").contains("no operation"));
     assert!(refused("tool", "a=op\na=o2\n").contains("have the command"));
     assert!(refused("tool", "a\na\n").contains("have the command"));
     assert!(refused("tool", "a\na b\n").contains("is below the group"));

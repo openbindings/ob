@@ -59,7 +59,8 @@ struct Line<F> {
 /// The paths that applications gave up, in a file of their own: no record of an
 /// application says it, and most of those applications are gone.
 const FORMER: &str = "former-paths.json";
-/// Far more than a person comes to. It keeps ob from reading a file without end.
+/// Far more than a person comes to. It keeps ob from reading a file without end,
+/// and from writing one that it would not read whole.
 const MOST_FORMER: u64 = 64 << 20;
 #[derive(Serialize, Deserialize)]
 struct Paths {
@@ -85,6 +86,16 @@ fn written(facts: &impl Serialize) -> io::Result<Vec<u8>> {
     let line = serde_json::to_vec(&Line { version, facts })?;
     let check = fingerprint(&line);
     Ok([CHECK.as_bytes(), check.as_bytes(), b"\",", &line[1..]].concat())
+}
+
+/// The line, if a reader that takes `most` bytes gets it and its end.
+fn bounded(line: Vec<u8>, most: u64) -> io::Result<Vec<u8>> {
+    match (line.len() as u64) < most {
+        true => Ok(line),
+        false => Err(io::Error::other(
+            "it would hold more old paths than ob reads",
+        )),
+    }
 }
 
 /// Whether a newer ob wrote this first line. One whose check holds for this
@@ -368,7 +379,7 @@ impl Writing {
         }
         folder
             .replace(&path, |file| {
-                file.write_all(&written(&Paths { paths })?)?;
+                file.write_all(&bounded(written(&Paths { paths })?, MOST_FORMER)?)?;
                 file.write_all(b"\n")
             })
             .map_err(folder.failed(&path, WRITE))
@@ -394,5 +405,17 @@ impl Writing {
     }
     pub fn remove(&self, name: &str) -> Result<bool> {
         self.store.0.remove(&self.path(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With its line end the longest line is what a reader takes whole.
+    #[test]
+    fn no_line_is_written_that_a_reader_would_cut() {
+        assert_eq!(bounded(vec![b'x'; 7], 8).unwrap().len(), 7);
+        assert!(bounded(vec![b'x'; 8], 8).is_err());
     }
 }
