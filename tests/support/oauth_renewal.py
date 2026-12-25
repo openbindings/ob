@@ -588,7 +588,8 @@ def exercise(binary, stack, scenario):
         left = "the renewal token for api is not stored: with it the record would take "
         Path("choice.json").write_text('{"security":["login"]}')
         choose = ["ob", "context", "set", doc, "api", "--operation", "me", "@choice.json"]
-        choose = ["env", "OB_TEST_RENEWAL_ARGS=" + json.dumps(choose),
+        run = "import os, subprocess, sys; os.environ['OB_TEST_RENEWAL_ARGS'] = sys.argv[1]; sys.exit(subprocess.call(sys.argv[2:]))"
+        choose = [sys.executable, "-c", run, json.dumps(choose),
                   binary, "--exact", "oauth_renewal::cli", "--nocapture", "--quiet"]
         for limit, answer in [(room - 1, "y"), (room, {"run": choose, "reply": "y"})]:
             ob("context", "remove", doc, "api")

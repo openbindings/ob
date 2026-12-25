@@ -1725,9 +1725,13 @@ fn a_call_asks_for_no_sign_in_of_another_document() {
             shop.asks();
         }
         for id in shop.stored().iter().filter(|_| open) {
-            use std::os::unix::fs::PermissionsExt;
             let file = desk.at("config/contexts").join(id);
-            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+            let mut opens = Command::new(if cfg!(windows) { "icacls" } else { "chmod" });
+            match cfg!(windows) {
+                true => opens.arg(file).args(["/grant", "*S-1-1-0:(R)"]),
+                false => opens.arg("644").arg(file),
+            };
+            assert!(opens.output().unwrap().status.success());
         }
         for (file, code, sent, says) in [
             (
@@ -1764,7 +1768,8 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
         shop.asks();
         shop.desk.write("config/asks/open", "");
         let words = [&ORDERS[..4], timeout].concat();
-        let call = shop.desk.ob(By::Itself, &words).spawn().unwrap();
+        let mut call = shop.desk.ob_with_ctrl_c(By::Itself, &words);
+        let call = call.spawn().unwrap();
         wait(|| shop.asked() == 1);
         (shop, call)
     };
@@ -1784,7 +1789,7 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
     assert!(left.err.contains(says), "{left:?}");
 
     let (shop, call) = begun(&[]);
-    interrupt(&call);
+    shop.desk.press_ctrl_c(&call);
     let left = shop.desk.left(call);
     assert_eq!((left.code, shop.got().len()), (Some(130), 0), "{left:?}");
     assert!(left.err.contains("cancelled by SIGINT"), "{left:?}");
