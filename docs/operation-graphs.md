@@ -153,10 +153,14 @@ branches cannot come together in one step that needs both of their values.
 
 The first failure ends the graph. Steps that are at work may take up to 30 more
 seconds to end, because a payment that is on its way is better finished than cut
-off. The same holds if the input breaks off, for example with a line that is no
-JSON. Ctrl-C and `--timeout` stop everything at once. A graph ends with
-`ERR_CANCELLED` then, also if it had only waited so far. If a step had waited for a
-sign-in, the end says so, and whether that step had sent anything.
+off. Input that breaks off, for example with a line that is no JSON, ends the graph
+in the same way. If the graph that you called has [`each`](#several-values), its run
+at work then goes on to its end, however long it takes, and no other one begins. A
+graph with `each` inside another one has the 30 seconds.
+
+Ctrl-C and `--timeout` stop everything at once. A graph ends with `ERR_CANCELLED`
+then, also if it had only waited so far. If a step had waited for a sign-in, the end
+says so, and whether that step had sent anything.
 
 `ob` names the step, says why, and lists what became of each step that began:
 
@@ -186,6 +190,21 @@ too, with the name of the step.
 A new call starts from the beginning and makes every step again, also those that
 had completed. Look at the list before you repeat it.
 
+### If `ob` itself is killed
+
+After `kill -9`, a crash or a loss of power, `ob` cannot say what became of the
+steps, and it keeps no record of them. No further step of this graph begins. What was
+done stays done: `ob` neither undoes nor repeats anything, also not at its next start.
+
+On macOS and Linux, a program that was at work is not stopped. It can still end early
+when it next writes, and its input ends, which it may take as complete. If it is
+another `ob` that runs a graph, that graph goes on. On Windows the program ends with
+`ob`. A request may have arrived, though nobody got the answer.
+
+So count every step as one that may have acted. To see what ran, look where the
+steps leave something: at the service, in the files, or in a program's own log. `ps`
+shows a program that is still at work. Then decide whether to call again.
+
 ## Limits
 
 A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs
@@ -197,9 +216,19 @@ graph that needs more at once is refused before its first step.
 `ob` cannot choose yet who carries out a dependency, so a step that names one is
 refused.
 
+`ob` looks at a graph for at most 2 minutes. If it has not been through all of it by
+then, the call is refused, and no step has begun. If your own `--timeout` passes
+during the look, nothing was sent either, and the exit status is 2.
+
+The values that wait at the same time, in front of steps and for whoever reads the
+output, can have 256 MiB in all. They are counted as JSON, and a value that waits in
+front of two steps counts twice. If there would be more, the graph ends as after a
+failure, and the report names the step. It names none if the values wait for the
+reader of the output.
+
 A graph may run for 24 hours. Then `ob` ends it, also if it only hands on a feed
 that never ends, such as a live log. `--timeout` sets another limit for the whole
-call, a shorter or a longer one:
+call, a shorter or a longer one. It also replaces the 2 minutes:
 
 ```sh
 ob invoke logs.obi.json watch --timeout 72h
@@ -217,11 +246,11 @@ graph can decide otherwise:
 - `--context` is refused for a graph. Each step uses what is stored for its source.
 - A node cannot say which binding it uses. If `ob` can call several bindings of an
   operation, the graph is refused, also if the document prefers one of them.
-- The whole run may take 24 hours, and steps at work get 30 seconds to end after
-  another one failed.
-- At most 64 values wait in front of a step. Then whoever gives them waits.
+- The look at a graph may take 2 minutes, the whole run 24 hours, and steps at work
+  get 30 seconds to end after another one failed.
+- At most 64 values or 1 MiB wait in front of a step. Then whoever gives them waits.
+  A larger value waits there alone. All values that wait can have 256 MiB.
 - A failed step that only read something counts as one that may have acted, unless
   it is known not to have been carried out.
-- There is no limit yet for the size of the values that wait, for how long `ob` looks
-  at a graph before its first step, or for how many graphs a step's program starts
-  in all. `--timeout` covers the time.
+- There is no limit yet for how many graphs a step's program starts in all.
+  `--timeout` covers the time.

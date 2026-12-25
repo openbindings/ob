@@ -91,7 +91,9 @@ taken effect. Something the program started separately may still run, such as
 the background jobs of a script with set -m. On macOS some of the group may too,
 if it starts others faster than ob can stop them for five seconds. Where ob
 gives up, it says so. In a sandbox that hides the list of processes on macOS, ob
-can miss one and not know it. If ob itself is killed, the program goes on.
+can miss one and not know it. If ob itself is killed, the program is not
+stopped. It can still end early when it next writes, and its input ends, which
+it may take as complete.
 
 On Windows ob kills the program and all that it has started, at once, and they
 also end if ob is killed. Only what another program started for it may still

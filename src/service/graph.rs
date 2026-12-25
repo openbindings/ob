@@ -55,6 +55,17 @@ const TIME: (Duration, &str) = (
     Duration::from_secs(24 * 60 * 60),
     "ob ended the graph, as it was still at work after 24 hours. Set another limit with --timeout, such as --timeout 72h",
 );
+/// How long ob may look through a graph before its first step, where the caller gives
+/// no `--timeout`.
+const LOOK: (Duration, &str) = (
+    Duration::from_secs(2 * 60),
+    "ob had not looked through the whole graph after 2 minutes. No step has begun. Set another limit with --timeout, such as --timeout 10m",
+);
+/// How many bytes the values of a graph can have that wait for a step or the caller.
+const SIZE: (usize, &str) = (
+    256 << 20,
+    "more than 256 MiB of values would wait at the same time, and ob allows no more",
+);
 /// How long the steps at work may take to end after a failure.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// A graph that a step of another one calls has half as many calls, so that those
@@ -461,7 +472,12 @@ impl Graphs {
             return Err(refused(Cause::Host, why));
         }
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
-        let looked = look(&session.binding, graph, session, limits()).await;
+        #[cfg(test)]
+        if env::var_os("OB_SERVICE_FIXTURE_PAUSED").is_some_and(|it| it == "look") {
+            tokio::time::pause();
+        }
+        let looked = look(&session.binding, graph, session, limits());
+        let looked = in_time(looked, (!invoke::has_deadline()).then_some(LOOK)).await;
         let nest = looked.map_err(|report| {
             let ending = match report.challenge() {
                 Some(_) => Ending::ContextRequired,
@@ -512,9 +528,10 @@ impl Graphs {
             at_once: limits().calls,
             patience: PATIENCE,
             time: (!invoke::has_deadline()).then_some(TIME),
+            size: SIZE,
         };
         #[cfg(test)]
-        if let Some(begun) = env::var_os("OB_SERVICE_FIXTURE_PAUSED") {
+        if let Some(begun) = env::var_os("OB_SERVICE_FIXTURE_PAUSED").filter(|it| it != "look") {
             // A clock that jumps would be over before the step has its first turn.
             tokio::spawn(async move {
                 while !begun.is_empty() && !Path::new(&begun).exists() {
@@ -528,6 +545,17 @@ impl Graphs {
         session.nothing_done();
         ended.map_err(|(ending, report)| session.end(ending, &report))
     }
+}
+/// What `look` finds, if it is over in time.
+async fn in_time(
+    look: impl Future<Output = Result<Nest, Box<Report>>>,
+    limit: Option<(Duration, &str)>,
+) -> Result<Nest, Box<Report>> {
+    let Some((limit, why)) = limit else {
+        return look.await;
+    };
+    let looked = tokio::time::timeout(limit, look).await;
+    looked.unwrap_or_else(|_| Err(Report::refused(Stop::said(Cause::Host, why))))
 }
 /// What became of each step that began, for a person.
 fn lines(calls: &[(String, Count)]) -> Vec<String> {
@@ -1096,4 +1124,23 @@ fn binding_data() -> serde_json::Value {
         "required": ["nodes", "edges"],
         "additionalProperties": false
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At the limit, and a millisecond over.
+    #[tokio::test(start_paused = true)]
+    async fn a_look_may_take_as_long_as_ob_says() {
+        let (limit, why) = LOOK;
+        for (over, says) in [(0, "found"), (1, why)] {
+            let look = async {
+                tokio::time::sleep(limit + Duration::from_millis(over)).await;
+                Err(Report::refused(Stop::said(Cause::Graph, "found")))
+            };
+            let report = in_time(look, Some(LOOK)).await.unwrap_err();
+            assert_eq!(report.stop.message.as_deref(), Some(says));
+        }
+    }
 }
