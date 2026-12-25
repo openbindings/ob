@@ -294,7 +294,7 @@ impl Lab<'_> {
     /// A script that is late takes a step only when nothing else can happen.
     async fn step(&self, name: &str) {
         let place = names(&self.run["late"]).position(|late| late == name);
-        let pause = place.map_or(0, |place| 1000 * (place as u64 + 1));
+        let pause = place.map_or(0, |place| 300 * (place as u64 + 1));
         tokio::time::sleep(Duration::from_millis(pause)).await;
     }
     /// Answers to a value, or to the list of all of them.
@@ -599,8 +599,13 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
                     cancelled: RefCell::default(),
                 };
                 let name = format!("{file}: {} {}", case["id"], run["name"]);
-                let saw = tokio::time::timeout(Duration::from_secs(60), play(&lab)).await;
-                let saw = saw.unwrap_or_else(|_| panic!("{name} does not end"));
+                ran += 1;
+                // The clock is not a real one, and a late script can take hundreds of steps.
+                let saw = tokio::time::timeout(Duration::from_secs(3600), play(&lab)).await;
+                let Ok(saw) = saw else {
+                    wrong.push(format!("{name} does not end"));
+                    continue;
+                };
                 let expect = &run["expect"];
                 let all = expect.as_array();
                 let all = all.map_or(std::slice::from_ref(expect), Vec::as_slice);
@@ -608,7 +613,6 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
                 if why.iter().all(Option::is_some) {
                     wrong.push(format!("{name}: {why:?}"));
                 }
-                ran += 1;
             }
         }
     }
