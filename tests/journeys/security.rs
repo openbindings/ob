@@ -3297,8 +3297,13 @@ fn a_call_names_a_preflight_only_where_it_answers_the_same() {
 
                 let mut unnamed = vec!["invoke", DOC, name, "--no-input", "--preflight"];
                 unnamed.extend(given.iter().filter(|_| !is_stored));
+                // PowerShell needs quotes around `@given.json`, so ob writes them on Windows.
                 let command = match named {
-                    Some(named) => named.split(' ').skip(1).collect(),
+                    Some(named) => named
+                        .split(' ')
+                        .skip(1)
+                        .map(|word| word.trim_matches('\''))
+                        .collect(),
                     None => unnamed,
                 };
                 let has_nothing = name == "board";
