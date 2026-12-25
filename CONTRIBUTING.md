@@ -49,6 +49,17 @@ confirms that the committed module is what its source and lock file build. Rust'
 output also depends on the host, so do both on an Apple silicon Mac, as CI does.
 CI also reads that lock file for license notices and advisories.
 
+To change the Rust release:
+
+1. Change `channel` in `rust-toolchain.toml` and install that toolchain.
+2. Move `crates/usage-reader/rust-<old>` to `rust-<new>`, and replace the
+   `COPYRIGHT-library.html` in it with the file from
+   `$(rustc --print sysroot)/share/doc/rust/`. It holds the notices of the
+   standard library, which is part of `ob` and of `guest.wasm`. The archive and
+   the crate carry it, and staging an archive fails without it.
+3. Build the module and write the notices again, as described above.
+4. Run `python3 tools/test_packages.py`.
+
 The Rust command tree and its help pages live in `src/commands/`, with
 argument-only rules in `src/syntax.rs` and the dispatch from each command to its
 handler in `src/main.rs`. [The surface notes](docs/rust-command-surface.md) say
