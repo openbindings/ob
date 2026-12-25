@@ -340,7 +340,7 @@ fn a_child_that_ignores_the_request_to_end_is_killed() {
 fn a_child_that_holds_no_output_has_time_to_end() {
     test(|| async {
         let folder = Folder::new();
-        let script = r#"(trap 'sleep 0.4; echo > tidied; exit' TERM; echo > ready; while :; do sleep 0.05; done) >/dev/null 2>&1 &
+        let script = r#"(trap 'sleep 0.4; echo > tidied; exit' TERM; echo > ready; while [ -e ready ]; do sleep 0.05; done) >/dev/null 2>&1 &
             until [ -e ready ]; do sleep 0.01; done; echo $$ > starts; exec sleep 20"#;
         let mut call = Box::pin(sh(&folder, script, &PATIENT));
         tokio::select! {
@@ -352,22 +352,6 @@ fn a_child_that_holds_no_output_has_time_to_end() {
         let took = begun.elapsed();
         assert!(folder.path().join("tidied").exists(), "{took:?}");
         assert!(took < SOON, "{took:?}");
-    });
-}
-
-/// Nobody is waited for where nobody is left.
-#[test]
-fn a_program_alone_that_ends_when_asked_holds_up_nobody() {
-    test(|| async {
-        let mut quickest = Duration::MAX;
-        for _ in 0..5 {
-            let folder = Folder::new();
-            let took = drop_midway(&folder, &["sleep"], b"", PATIENT, 1).await;
-            folder.assert_gone(1);
-            quickest = quickest.min(took);
-        }
-        // Mostly the five signals to kill, with 5 ms between them.
-        assert!(quickest < Duration::from_millis(100), "{quickest:?}");
     });
 }
 

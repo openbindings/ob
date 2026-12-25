@@ -2,6 +2,7 @@
 //! while the tool writes it. The witness is the tool.
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Stream};
 use std::{
+    cell::Cell,
     fs,
     ops::ControlFlow::{Break, Continue},
     path::Path,
@@ -111,14 +112,24 @@ async fn a_dropped_stream_is_stopped(delivery: &impl Stream, run: impl Fn(&Path,
     let folder = tempfile::tempdir().unwrap();
     let limits = Limits::default();
     let ticks = || fs::read(folder.path().join("ticks")).map_or(0, |ticks| ticks.len());
-    // The caller has a piece, and does nothing with it any more.
-    let call = delivery.stream(run(folder.path(), &["last"]), &limits, async |_| {
-        std::future::pending().await
-    });
-    let ended = tokio::time::timeout(Duration::from_millis(300), call).await;
-    assert!(ended.is_err(), "{ended:?}");
+    let has_a_piece = Cell::new(false);
+    {
+        // The caller has a piece, and does nothing with it any more.
+        let call = delivery.stream(run(folder.path(), &["last"]), &limits, async |_| {
+            has_a_piece.set(true);
+            std::future::pending().await
+        });
+        let midway = async {
+            while !has_a_piece.get() || ticks() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            ended = std::pin::pin!(call) => panic!("ended by itself: {ended:?}"),
+            () = midway => {}
+        }
+    }
     let before = ticks();
-    assert!(before > 0);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(ticks(), before);
 }

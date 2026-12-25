@@ -533,6 +533,30 @@ mod tests {
         });
     }
 
+    /// Nobody is waited for where nobody is left. Each signal has much time here,
+    /// so that one which needs all of it is told apart on a slow computer too.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_program_alone_that_ends_when_asked_holds_up_nobody() {
+        let much = Duration::from_secs(20);
+        let folder = tempfile::tempdir().unwrap();
+        let program = Program {
+            file: Path::new("/bin/sleep"),
+            words: &["300".to_owned()],
+            stdin: None,
+            folder: folder.path(),
+            environment: None,
+            mark: None,
+        };
+        for (signal, times) in [(Signal::TERM, 1), (Signal::KILL, KILLS)] {
+            let mut running = Running::start(&program, Limits::default().stop).unwrap();
+            let begun = Instant::now();
+            running.signal_until_quiet(signal, much, times);
+            let took = begun.elapsed();
+            assert!(has_ended(&running.child), "{signal:?}");
+            assert!(took < much / 2, "{signal:?}: {took:?}");
+        }
+    }
+
     /// The system may have given the program's number to another by then.
     #[tokio::test(flavor = "current_thread")]
     async fn a_program_that_something_else_collected_is_not_signalled() {

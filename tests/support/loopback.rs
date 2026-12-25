@@ -321,6 +321,10 @@ impl Desk {
     fn write(&self, name: &str, text: &str) {
         fs::write(self.at(name), text).unwrap();
     }
+    /// Whether a command was counted, all of the line and not only its file.
+    fn entered(&self) -> bool {
+        fs::read(self.at("record/runs")).is_ok_and(|runs| runs.ends_with(b"\n"))
+    }
     /// `--context` takes no value on the command line.
     fn context(&self, value: &Value) -> String {
         let file = self.at("context.json");
@@ -1053,7 +1057,7 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
         let held = |changes: &dyn Fn()| {
             desk.write("record/hold", "");
             let call = desk.command(by, CALLER, &[operation]).spawn().unwrap();
-            wait(|| desk.at("record/runs").exists());
+            wait(|| desk.entered());
             changes();
             fs::remove_file(desk.at("record/hold")).unwrap();
             let left = desk.left(call);
@@ -2348,11 +2352,11 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
                 if timeout {
                     rest.extend(["--timeout", "3s"]);
                 }
-                let begun = Instant::now();
                 let mut call = desk.command(by, obi, &rest).spawn().unwrap();
-                wait(|| desk.at("record/runs").exists());
+                wait(|| desk.entered());
                 if timeout {
-                    thread::sleep(Duration::from_millis(3500).saturating_sub(begun.elapsed()));
+                    // Its time began before the command did, so it is over.
+                    thread::sleep(Duration::from_millis(3500));
                 } else {
                     interrupt(&call);
                 }
@@ -2381,10 +2385,11 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
 fn a_registered_command_stops_what_it_waits_for() {
     let desk = Desk::two();
     let ticks = desk.at("record/ticks");
+    // It ends with the folder at the latest, if a test fails.
     desk.script(
         "own/acme",
         &format!(
-            "while :; do echo . >> '{}'; /bin/sleep 0.05; done",
+            "while echo . >> '{}'; do /bin/sleep 0.05; done",
             ticks.display()
         ),
     );
@@ -2414,7 +2419,7 @@ fn a_registered_command_stops_what_it_waits_for() {
         .command(By::Itself, CALLER, &["one.list"])
         .spawn()
         .unwrap();
-    wait(|| desk.at("record/runs").exists());
+    wait(|| desk.entered());
     lock.lock().unwrap();
     fs::remove_file(desk.at("record/hold")).unwrap();
     thread::sleep(Duration::from_millis(500));
