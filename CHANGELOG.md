@@ -1230,6 +1230,12 @@ and is not kept.
 - On Unix, SIGTERM ends an invocation with a final cancellation frame and
   exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
 
+- A call looks for context stored for another document only where the system's
+  store answers without a question. With the Secret Service on Linux it cannot,
+  so there ob neither mentions such context nor offers to move it. On macOS that
+  is so while the Keychain does not know the ob that asks. ob context list shows
+  what is stored.
+
 - Context store readers and writers report a contended lock after 250 ms, and
   a system store that takes as long, since it may be asking a person.
   Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).

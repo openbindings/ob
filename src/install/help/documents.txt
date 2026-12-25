@@ -71,6 +71,11 @@ applications): %APPDATA%\ob on Windows; elsewhere, macOS included,
 $XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
 Windows Credential Manager holds at most 2,560 bytes for one source of a
 document. ob refuses to store more, and then stores no part of it.
+A call can say that context is stored for another document with the same
+source entry, and offer to move it. ob looks for that only where the system
+answers without asking you. The Secret Service on Linux cannot, so ob neither
+says it nor offers it there, nor on macOS while the Keychain does not know
+this ob. ob context list shows what is stored.
 OB_CONFIG_DIR points ob at another directory for all of it, kept there
 as plain files.
 
