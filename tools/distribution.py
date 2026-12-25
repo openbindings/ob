@@ -45,6 +45,9 @@ ARCHES = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'x64': 'x86_64', 'arm64': 'arm6
 # What every archive carries beside the program: ob's license, the notices of its
 # dependencies, and those of the standard library of the pinned Rust release.
 TERMS = ('LICENSE', 'THIRD-PARTY-NOTICES.txt', 'COPYRIGHT-library.html')
+# Windows can refuse for a moment to replace a program that has just ended. Seconds between tries.
+WAITS = (0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
+ON_WINDOWS = os.name == 'nt'
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]*')
 SUM_LINE = re.compile(r'([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]*)')
 COMMIT = re.compile(r'[0-9a-f]{7,40}')
@@ -571,9 +574,44 @@ def replace_file(path, data):
     os.replace(incoming, path)
 
 
+def running_from(path):
+    """The processes on this Windows computer that run the program at path."""
+    listed = subprocess.run(
+        ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+         'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | Select-Object ProcessId, ExecutablePath, CommandLine)'],
+        stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
+    if listed.returncode:
+        raise Failure(f'{path} cannot be replaced, and the processes cannot be listed: {listed.stderr.strip()}')
+    same = os.path.normcase(os.path.realpath(path))
+    return [f"process {process['ProcessId']}, {process['CommandLine']}" for process in json.loads(listed.stdout)
+            if process['ExecutablePath'] and os.path.normcase(os.path.realpath(process['ExecutablePath'])) == same]
+
+
+def replace_program(incoming, path, waits=WAITS):
+    """Rename incoming over the program at path, and return how many tries
+    were refused before. Windows refuses while a process runs the program,
+    which is a failure here. It can also refuse for a moment after the last
+    one ended, while the system or a virus scanner still holds the file. Only
+    when no process runs it is the rename tried again, after each wait."""
+    for refused, wait in enumerate((*waits, None)):
+        try:
+            os.replace(incoming, path)
+            return refused
+        except PermissionError as error:
+            if not ON_WINDOWS:
+                raise
+            running = running_from(path)
+            if running:
+                raise Failure(f'{path} is still running: ' + '; '.join(running)) from error
+            if wait is None:
+                raise Failure(f'{path} stayed locked for {sum(waits):g} s, and no process runs it: {error}') from error
+        time.sleep(wait)
+
+
 def activate(prefix, label, target):
     """Make an installed version the one prefix/bin runs, with one rename of
-    a copy, and record the version it replaces for rollback."""
+    a copy, and record the version it replaces for rollback. Returns how many
+    tries of the rename were refused."""
     name = program(target)
     chosen = prefix / 'versions' / label / name
     if not chosen.is_file():
@@ -583,16 +621,17 @@ def activate(prefix, label, target):
     bin_dir.mkdir(exist_ok=True)
     incoming = bin_dir / f'.{name}.new'
     shutil.copy2(chosen, incoming)
-    os.replace(incoming, bin_dir / name)
+    refused = replace_program(incoming, bin_dir / name)
     record = {'active': label, 'previous': state.get('active')}
     replace_file(prefix / 'state.json', (json.dumps(record, sort_keys=True) + '\n').encode())
+    return refused
 
 
 def rollback(prefix, target):
     previous = read_state(prefix).get('previous')
     if not previous:
         raise Failure(f'{prefix} records no previous version')
-    activate(prefix, previous, target)
+    return activate(prefix, previous, target)
 
 
 def run(binary, args, env, cwd):
@@ -692,24 +731,20 @@ def upgrade(checks, prefix, stages, expected, target, env, cwd):
     active = prefix / 'bin' / program(target)
     fresh_prefix(prefix)
 
-    def runs(label, step):
+    def runs(label, step, refused):
         digest, version = expected[label]
         shown = version_of(run(active, ['--version'], env, cwd).stdout)
         checks.record(f'{step}, bin runs {label}', sha256(active) == digest and shown == version,
-                      f'ob --version names {shown}')
+                      f'ob --version names {shown}, {refused} refused tries to replace the program')
 
     install(stages[old], old, target, prefix)
-    activate(prefix, old, target)
-    runs(old, 'after installing the predecessor')
+    runs(old, 'after installing the predecessor', activate(prefix, old, target))
     install(stages[new], new, target, prefix)
-    activate(prefix, new, target)
-    runs(new, 'after upgrading')
+    runs(new, 'after upgrading', activate(prefix, new, target))
     checks.record('the upgrade keeps the predecessor installed',
                   (prefix / 'versions' / old / program(target)).is_file())
-    rollback(prefix, target)
-    runs(old, 'after rolling back')
-    rollback(prefix, target)
-    runs(new, 'after rolling forward again')
+    runs(old, 'after rolling back', rollback(prefix, target))
+    runs(new, 'after rolling forward again', rollback(prefix, target))
 
 
 def rehearse(args):

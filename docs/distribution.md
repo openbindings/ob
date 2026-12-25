@@ -91,6 +91,12 @@ folder it names (`ob context --help`). `HOME`, `USERPROFILE`, `APPDATA`,
 `--work` as well. No other `OB_` variable and no proxy variable is passed.
 The caller's `OB_CONFIG_DIR` is replaced, and the tool never writes to it.
 
+Windows does not replace a program that runs, and can refuse for a moment after
+it has ended. When a replacement is refused there, the tool lists the processes.
+If one runs the program, the step fails and names it. If none does, the tool
+tries again for up to 6.3 seconds. Each upgrade check says how many tries were
+refused.
+
 An install keeps each version in `versions/<label>` and copies the active one
 to `bin` with one rename. `state.json` records the active and previous
 versions, which rollback swaps. A predecessor that prints the candidate's

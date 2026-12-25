@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -343,6 +346,63 @@ class Installing(Scratch):
         prefix = d.fresh_prefix(self.dir / 'prefix')
         with self.assertRaisesRegex(d.Failure, 'not installed'):
             d.activate(prefix, '1.0.0', LINUX)
+
+
+class Replacing(Scratch):
+    """Windows refuses to replace a program that runs, and sometimes one that has just ended."""
+    def setUp(self):
+        super().setUp()
+        self.active, self.incoming = self.dir / 'ob.exe', self.dir / '.ob.exe.new'
+        self.active.write_bytes(b'old build')
+        self.incoming.write_bytes(b'new build')
+
+    def replace(self, refusals, running=(), windows=True):
+        """Replace with this many refused tries, and return the result and the waits."""
+        rename = mock.Mock(side_effect=[PermissionError(5, 'Access is denied')] * refusals + [None])
+        with mock.patch.object(d.os, 'replace', rename), mock.patch.object(d.time, 'sleep') as sleep, \
+                mock.patch.object(d, 'running_from', return_value=list(running)), \
+                mock.patch.object(d, 'ON_WINDOWS', windows):
+            return d.replace_program(self.incoming, self.active), [call.args[0] for call in sleep.call_args_list]
+
+    def test_a_file_held_for_a_moment_is_tried_again_and_counted(self):
+        self.assertEqual(self.replace(0), (0, []))
+        self.assertEqual(self.replace(2), (2, [0.1, 0.2]))
+
+    def test_a_running_program_fails_at_once(self):
+        with self.assertRaisesRegex(d.Failure, 'still running: process 7, ob invoke'):
+            self.replace(1, ['process 7, ob invoke'])
+
+    def test_the_waits_end(self):
+        with self.assertRaisesRegex(d.Failure, 'stayed locked for 6.3 s, and no process runs it'):
+            self.replace(len(d.WAITS) + 1)
+
+    def test_other_systems_do_not_wait(self):
+        with self.assertRaises(PermissionError):
+            self.replace(1, windows=False)
+
+    @unittest.skipUnless(os.name == 'nt', 'needs Windows')
+    def test_windows_names_the_process_that_runs_the_program(self):
+        shutil.copy2(Path(os.environ['SystemRoot'], 'System32', 'PING.EXE'), self.active)
+        process = subprocess.Popen([str(self.active), '-n', '60', '127.0.0.1'], stdout=subprocess.DEVNULL)
+        try:
+            with self.assertRaisesRegex(d.Failure, f'still running: process {process.pid}, .*127[.]0[.]0[.]1'):
+                d.replace_program(self.incoming, self.active)
+        finally:
+            process.kill()
+            process.wait()
+        d.replace_program(self.incoming, self.active)
+        self.assertEqual(self.active.read_bytes(), b'new build')
+
+    @unittest.skipUnless(os.name == 'nt', 'needs Windows')
+    def test_windows_waits_for_a_file_that_no_program_runs(self):
+        held = open(self.active, 'rb')
+        timer = threading.Timer(0.5, held.close)
+        timer.start()
+        try:
+            self.assertGreater(d.replace_program(self.incoming, self.active), 0)
+        finally:
+            timer.join()
+        self.assertEqual(self.active.read_bytes(), b'new build')
 
 
 class Predecessor(Scratch):
