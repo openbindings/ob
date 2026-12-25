@@ -2,13 +2,14 @@
 //! those of the candidate text.
 use ob_graph::{
     Calls, Cause, Count, Ending, Found, Gives, Graph, Input, Ledger, Limits, Names, Nest, Node,
-    Outcome, Pace, Report, Stop, Suppliers, Takes, look, run,
+    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
 };
 use openbindings::JsonValue;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ops::ControlFlow::{self, Break, Continue},
+    sync::Arc,
     time::Duration,
 };
 
@@ -53,6 +54,8 @@ struct Does {
     ends: fn() -> Result<(), Stop>,
     /// It gives back each value that it reads.
     echoes: bool,
+    /// It says that it takes no other value than its first.
+    closes: bool,
 }
 fn does(values: &[&'static str]) -> Does {
     Does {
@@ -63,6 +66,7 @@ fn does(values: &[&'static str]) -> Does {
         after: 0,
         ends: || Ok(()),
         echoes: false,
+        closes: false,
     }
 }
 /// It takes and gives any number of values, and its kind does not say so.
@@ -95,6 +99,7 @@ struct Lab {
     suppliers: HashMap<&'static str, Does>,
     graphs: HashMap<&'static str, Graph>,
     log: RefCell<Vec<String>>,
+    tells: RefCell<HashMap<String, Arc<Tells>>>,
     open: Cell<usize>,
     most: Cell<usize>,
 }
@@ -170,6 +175,8 @@ impl Calls for Lab {
         };
         lab.open.set(lab.open.get() + 1);
         lab.most.set(lab.most.get().max(lab.open.get()));
+        let tells = (node.name.clone(), input.tells());
+        lab.tells.borrow_mut().extend([tells]);
         let mut open = Open(lab, &node.name, false);
         let say = |what: String| lab.log.borrow_mut().push(format!("{} {what}", node.name));
         let does = lab.suppliers.get(&**key).cloned().unwrap_or(does(&["1"]));
@@ -189,6 +196,9 @@ impl Calls for Lab {
             ));
             // One that is known to take several answers once its input has closed.
             while does.takes == Takes::Several && input.next().await.is_some() {}
+            if does.closes {
+                input.tells().takes_no_more();
+            }
         }
         tokio::time::sleep(Duration::from_millis(does.before)).await;
         for value in does.values {
@@ -784,6 +794,34 @@ async fn after_the_first_failure_nothing_begins_and_only_what_may_act_goes_on() 
     assert!(!said.iter().any(|said| said.starts_with("next")));
 }
 
+/// It has what it needs, although more could come (OG-033).
+#[tokio::test(start_paused = true)]
+async fn a_call_that_takes_no_more_input_is_left_to_end() {
+    let bad = Does {
+        before: 5,
+        ends: failed,
+        ..does(&[])
+    };
+    let feed = Does {
+        gives: Gives::Several,
+        after: 500,
+        ..does(&["1"])
+    };
+    for (closes, counted) in [(true, "completed"), (false, "mayHaveActed")] {
+        let pay = Does {
+            takes: Takes::NotSaid,
+            before: 50,
+            closes,
+            ..does(&[])
+        };
+        let lab = Lab::of(&[("bad", bad.clone()), ("feed", feed.clone()), ("pay", pay)]);
+        let edges = [("$input", "bad"), ("$input", "feed"), ("feed", "pay")];
+        let (_, report) = ran(graph(&edges), &["1"], &lab).await.failed();
+        let pay = format!(r#""pay":{{"{counted}":1}}"#);
+        assert!(report.contains(&pay), "{report}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_graph_within_a_stopped_run_ends_what_it_began_and_begins_nothing() {
     let slow = |before| Does {
@@ -938,7 +976,7 @@ async fn the_ending_says_whether_anything_was_done() {
     assert_eq!((gave.out.len(), gave.failed().0), (1, Ending::Failed));
     // The host says that a call did not begin.
     let not_begun = Does {
-        ends: || Err(Stop::of(Cause::Host)),
+        ends: || Err(Stop::not_begun("not here")),
         ..does(&[])
     };
     let lab = Lab::of(&[("a", not_begun)]);
@@ -947,6 +985,77 @@ async fn the_ending_says_whether_anything_was_done() {
         not_begun.failed(),
         (Ending::Refused, r#"{"cause":"host","node":"a"}"#.into())
     );
+    // Or that it stopped one that had begun, and then nobody knows how far it got.
+    let stopped = Does {
+        ends: || Err(Stop::said(Cause::Host, "too much")),
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("a", stopped)]);
+    let (ending, report) = ran(graph(PIPE), &[], &lab).await.failed();
+    let counted = r#"{"cause":"host","node":"a","calls":{"a":{"mayHaveActed":1}}}"#;
+    assert_eq!((ending, &*report), (Ending::Failed, counted));
+}
+
+/// What a call ends with can be as long and as deep as it likes. The ending and who did
+/// what are told all the same.
+#[test]
+fn a_report_that_would_be_too_long_is_shortened_and_says_so() {
+    let long = "a".repeat(70_000);
+    let count = Count {
+        completed: 1,
+        ..Count::default()
+    };
+    let deep = JsonValue::parse(format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)));
+    let data = [
+        json(&format!("{long:?}")),
+        deep.expect("it is as deep as a value may be"),
+    ];
+    for data in data {
+        let mut report = Report::refused(Stop {
+            outcome: Some(Outcome::Failed),
+            data: Some(data),
+            message: Some(long.clone()),
+            ..Stop::of(Cause::Call)
+        });
+        report.node = Some("pay".into());
+        report.calls = vec![("check".into(), count)];
+        let within = Report::refused(Stop {
+            report: Some(report.clone()),
+            ..Stop::of(Cause::Call)
+        });
+        for report in [&report, &within] {
+            let text = report.json().text().into_owned();
+            assert!(text.len() < 64 << 10, "{}", text.len());
+            assert!(
+                text.contains(r#""calls":{"check":{"completed":1}}"#),
+                "{text}"
+            );
+            assert!(text.contains("this report is shortened"), "{text}");
+            assert!(!text.contains(&long[..2000]));
+        }
+        // Then who did what goes too, and the cause stays.
+        report.calls = vec![(long.clone(), count)];
+        let text = report.json().text().into_owned();
+        assert!(text.contains(r#""node":"pay""#) && !text.contains("calls"));
+        report.node = Some(long.clone());
+        let text = report.json().text().into_owned();
+        assert!(text.starts_with(r#"{"cause":"call","message":"#), "{text}");
+    }
+    let short = Report::refused(Stop::said(Cause::Host, "no"));
+    assert_eq!(short.json().text(), r#"{"cause":"host","message":"no"}"#);
+
+    // A need stays one that a caller can read.
+    let schema = format!(r#"{{"message":"sign in","schema":{{"description":{long:?}}}}}"#);
+    let said = format!(r#"{{"message":{long:?},"schema":{{}}}}"#);
+    for (description, node) in [(&schema, "s"), (&said, "s"), (&schema, &*long)] {
+        let mut stop = Stop::needs(json(description));
+        stop.needs.as_mut().unwrap().nodes = vec![node.into()];
+        let challenge = Report::refused(stop).challenge().unwrap();
+        let text = challenge.text();
+        assert!(text.len() < 64 << 10 && challenge.view().get("schema").is_some());
+        let at_its_place = text.contains(r#""required":["nodes"]"#);
+        assert_eq!(at_its_place, node == "s", "{text}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1225,6 +1334,12 @@ async fn a_run_that_is_cut_off_leaves_what_is_known_of_its_calls() {
     assert_eq!(
         plain(&ledger.cancelled(&nest)),
         r#"{"cause":"cancelled","calls":{"a":{"completed":1},"b":{"mayHaveActed":1}}}"#
+    );
+    // Whoever stopped the call can know better.
+    lab.tells.borrow()["b"].did_nothing();
+    assert_eq!(
+        plain(&ledger.cancelled(&nest)),
+        r#"{"cause":"cancelled","calls":{"a":{"completed":1},"b":{"noEffect":1}}}"#
     );
 }
 

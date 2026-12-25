@@ -185,8 +185,9 @@ fn accepted(value: &JsonValue) {
         step.accepted();
     }
 }
-/// Write every input value in order.
-pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Result<()> {
+/// Write every input value in order. If one cannot be read, the input stays open:
+/// whoever has `sink` decides what becomes of the call.
+pub(super) async fn feed(inputs: &mut [Input], sink: &mut InvocationInput) -> Result<()> {
     for input in inputs {
         if sink.is_closed() {
             break;
@@ -198,7 +199,7 @@ pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Res
                 }
                 accepted(value);
             }
-            Input::Stream(stream) => stream.send(&mut sink).await?,
+            Input::Stream(stream) => stream.send(sink).await?,
         }
     }
     sink.close();

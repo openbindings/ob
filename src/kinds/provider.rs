@@ -96,7 +96,7 @@ type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// Whether a call of a binding can give several output values, if it can tell.
 type SeveralOutputs = Rc<dyn Fn(&Binding) -> Option<bool>>;
 /// The program file that a call would start.
-type Starts = Rc<dyn Fn(&BindingRequest) -> Option<std::path::PathBuf>>;
+type OutlineOf = Rc<dyn Fn(&BindingRequest) -> Option<super::Outlined>>;
 /// What a call with these input values would run on this computer, or the end
 /// that the call would have instead.
 type Plan = Rc<
@@ -435,7 +435,7 @@ pub struct Provider {
     explain: Option<Explain>,
     plan: Option<Plan>,
     several_outputs: Option<SeveralOutputs>,
-    starts: Option<Starts>,
+    outline: Option<OutlineOf>,
     reach: Option<ReachOf>,
     held: Option<HeldBy>,
     recall: Option<Recall>,
@@ -587,7 +587,7 @@ impl Provider {
             explain: None,
             plan: None,
             several_outputs: None,
-            starts: None,
+            outline: None,
             reach: None,
             held: None,
             recall: None,
@@ -680,15 +680,15 @@ impl Provider {
 
     /// Attach what finds the program file that a call would start.
     #[must_use]
-    pub(super) fn with_starts(mut self, starts: Starts) -> Self {
-        self.starts = Some(starts);
+    pub(super) fn with_outline(mut self, outline: OutlineOf) -> Self {
+        self.outline = Some(outline);
         self
     }
 
-    /// The program file that a call with this context would start, if it starts
-    /// one and the kind finds it.
-    pub fn starts(&self, request: &BindingRequest) -> Option<std::path::PathBuf> {
-        self.starts.as_ref()?(request)
+    /// The program that a call with this context would start, and what is known of
+    /// it whatever the input, if it starts one and the kind finds it.
+    pub fn outline(&self, request: &BindingRequest) -> Option<super::Outlined> {
+        self.outline.as_ref()?(request)
     }
 
     #[must_use]

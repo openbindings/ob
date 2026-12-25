@@ -10,12 +10,13 @@ use crate::{
         Explanation, InvocationBindingCheck, Provider, Registry,
     },
     output::Warning,
+    programs::Runs,
     run::Run,
     text,
 };
 use ob_graph::{
     Calls, Cause, Count, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names,
-    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, look, run,
+    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
 };
 use ob_tool::{Code, NotStarted, Together};
 use openbindings::{Binding, ConformantDocument, JsonLimits, JsonRef, JsonValue};
@@ -29,8 +30,8 @@ use openbindings_kind_description::{
 };
 use serde_json::json;
 use std::{
-    cell::{Cell, RefCell},
-    collections::{BTreeSet, HashMap},
+    cell::{Cell, OnceCell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     future::{Future, Ready, pending, ready},
     io::{self, Read},
@@ -40,7 +41,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -70,11 +71,19 @@ fn limits() -> Limits {
 
 /// What one step's call of ob invoke has of the graph that makes it.
 pub(crate) struct Step {
+    /// How ob names it to a person.
+    name: String,
+    /// The run of the graph.
+    around: Run,
     /// The one copy that everything in the graph is of.
     document: ConformantDocument,
-    /// The program files that a person allowed. None where nobody was asked.
-    allowed: Option<BTreeSet<PathBuf>>,
+    /// None where ob does not ask about the document.
+    allowed: Option<Arc<Allowed>>,
     seen: Mutex<Option<Seen>>,
+    tells: Arc<Tells>,
+    waits: OnceLock<invoke::Waiting>,
+    /// Something was sent or started, or may have been.
+    acted: Arc<AtomicBool>,
     /// The input values that the current attempt has.
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
@@ -84,11 +93,16 @@ pub(crate) struct Step {
     gave_up: OnceLock<bool>,
 }
 impl Step {
-    fn new(document: ConformantDocument, allowed: Option<BTreeSet<PathBuf>>) -> Self {
+    fn new(name: String, tells: Arc<Tells>, session: &Session) -> Self {
         Self {
-            document,
-            allowed,
+            name,
+            around: Run::here(),
+            document: session.document.clone(),
+            allowed: session.allowed.clone(),
             seen: Mutex::default(),
+            tells,
+            waits: OnceLock::new(),
+            acted: Arc::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
             gave_up: OnceLock::new(),
@@ -98,7 +112,23 @@ impl Step {
         &self.document
     }
     pub(super) fn may_start(&self, file: &Path) -> bool {
-        (self.allowed.as_ref()).is_none_or(|allowed| allowed.contains(file))
+        (self.allowed.as_ref()).is_none_or(|allowed| allowed.files.contains(file))
+    }
+    /// Whether what a kind says of the call is what it said before the first step.
+    pub(super) fn may_do(&self, says: &str) -> bool {
+        (self.allowed.as_ref()).is_none_or(|allowed| allowed.says.contains(says))
+    }
+    pub(crate) fn notice(&self, line: &str) {
+        self.around.notice(&format!("{}: {line}", self.name));
+    }
+    /// Notes where the call says what it waits for, and gives what tells here that
+    /// it sent something.
+    pub(super) fn starts(&self, waits: invoke::Waiting) -> Arc<AtomicBool> {
+        let _ = self.waits.set(waits);
+        self.acted.clone()
+    }
+    pub(super) fn takes_no_more(&self) {
+        self.tells.takes_no_more();
     }
     pub(super) fn saw(&self, seen: Seen) {
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(seen);
@@ -112,10 +142,45 @@ impl Step {
     fn may_go_on(&self) -> bool {
         self.gave_up.get() != Some(&false)
     }
+    /// Of a call that was cut off: what it was still waiting for, for a person.
+    fn waited(&self) -> Option<String> {
+        let what = self.waits.get()?.get()?;
+        let sent = match self.acted.load(Ordering::SeqCst) {
+            true => "",
+            false => ". It had sent nothing",
+        };
+        let name = &self.name;
+        Some(match what {
+            invoke::LOCK => format!("{name} was still waiting for {what}{sent}"),
+            asks => {
+                let asking = super::credentials::ASKING;
+                format!("{name} was still waiting: {asks}{asking}{sent}")
+            }
+        })
+    }
     pub(super) fn ended_well(&self, untaken: usize) {
         let accepted = self.accepted.load(Ordering::Relaxed);
         self.taken
             .store(accepted.saturating_sub(untaken), Ordering::Relaxed);
+    }
+}
+
+/// What a person allowed the steps of a graph, before the first one.
+#[derive(Default)]
+struct Allowed {
+    files: BTreeSet<PathBuf>,
+    says: BTreeSet<String>,
+}
+impl Allowed {
+    fn of(runs: BTreeMap<String, Runs>) -> Self {
+        let mut allowed = Self::default();
+        for runs in runs.into_values() {
+            match runs {
+                Runs::Program(it) => drop(allowed.files.insert(it.file)),
+                Runs::Says(says) => drop(allowed.says.insert(says)),
+            }
+        }
+        allowed
     }
 }
 
@@ -127,10 +192,8 @@ pub(super) struct Seen {
     pub graph: bool,
     pub takes: Takes,
     pub gives: Gives,
-    /// The program file that it would start.
-    pub starts: Option<PathBuf>,
-    /// What a kind that ob cannot look into says that it runs.
-    pub says: Option<String>,
+    /// What it would run on this computer.
+    pub runs: Option<Runs>,
 }
 impl Seen {
     pub fn graph(binding: &Binding) -> Self {
@@ -139,8 +202,7 @@ impl Seen {
             graph: true,
             takes: Takes::NotSaid,
             gives: Gives::NotSaid,
-            starts: None,
-            says: None,
+            runs: None,
         }
     }
 }
@@ -162,6 +224,8 @@ struct Failed {
     data: Option<JsonValue>,
     /// ob knows that nothing was sent or run.
     nothing_done: bool,
+    /// ob let nothing begin.
+    not_begun: bool,
     said: Said,
 }
 impl From<Error> for Failed {
@@ -170,6 +234,7 @@ impl From<Error> for Failed {
         details.extend(error.report.text_details);
         Self {
             nothing_done: error.status == 2 && error.report.may_have_taken_effect != Some(true),
+            not_begun: error.report.not_begun,
             code: match error.code.is_empty() {
                 true => error.report.code.unwrap_or("ERR_INVOKE_FAILED").into(),
                 false => error.code,
@@ -185,6 +250,10 @@ impl From<Error> for Failed {
 }
 impl Failed {
     fn stop(self) -> Stop {
+        if self.not_begun {
+            // That is no word of the call's own (OG-018, OG-044).
+            return Stop::not_begun(self.said.message);
+        }
         let stop = match (&*self.code, self.data) {
             ("CONTEXT_REQUIRED", Some(description)) => Stop::needs(description),
             ("CONTEXT_REQUIRED" | "ERR_REFUSED", data) => Stop::refused(data),
@@ -214,10 +283,10 @@ impl Failed {
 
 /// What ob tells a person of an end. A caller gets the report.
 #[derive(Clone, Debug, Default)]
-struct Said {
-    message: String,
-    details: Vec<String>,
-    hints: Vec<String>,
+pub(super) struct Said {
+    pub message: String,
+    pub details: Vec<String>,
+    pub hints: Vec<String>,
 }
 impl std::fmt::Display for Said {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -376,7 +445,9 @@ type End = (InvocationError, Said);
 
 impl Graphs {
     /// Goes through the whole graph, and notes the programs that it would start.
-    async fn look(&self, session: &Session) -> Result<Nest, End> {
+    async fn look(&self, session: &Session) -> Result<Rc<Nest>, End> {
+        // For an end from outside. There can already be one while this looks.
+        invoke::steps_tell(session.so_far());
         let refused = |cause, why: &str| {
             let report = Report::refused(Stop::said(cause, why));
             session.end(Ending::Refused, &report)
@@ -398,6 +469,8 @@ impl Graphs {
             session.end(ending, &report)
         })?;
         invoke::steps_start(session.programs());
+        let nest = Rc::new(nest);
+        let _ = session.nest.set(nest.clone());
         Ok(nest)
     }
 
@@ -408,30 +481,25 @@ impl Graphs {
         output: &mut ProviderOutput,
     ) -> Result<(), End> {
         let mut session = Session::new(request);
-        let nest = Rc::new(self.look(&session).await?);
+        let nest = self.look(&session).await?;
         // Nothing has begun, so a no is the end of all of it.
         let asked = invoke::allow_steps().await.map_err(|why| {
             let report = Report::refused(Stop::said(Cause::Host, why));
             session.end(Ending::Refused, &report)
         })?;
         if asked {
-            let seen = session.seen.get_mut().values();
-            session.allowed = Some(seen.filter_map(|seen| seen.starts.clone()).collect());
+            session.allowed = Some(Arc::new(Allowed::of(session.programs())));
         }
-        let ledger = Rc::new(Ledger::default());
-        let (counts, looked) = (ledger.clone(), nest.clone());
-        // Also at the end of --timeout, which is the caller's own limit.
-        invoke::steps_tell(move || {
-            let report = counts.cancelled(&looked);
-            SoFar {
-                lines: lines(&report.calls),
-                report: report.json(),
-            }
-        });
         let input = async || {
+            // Nothing begins any more once the input has broken off, also not with a
+            // value that had come before (OG-027).
             tokio::select! { biased;
+                said = invoke::input_breaks_off() => {
+                    let stop = Stop::said(Cause::Input, &*said.message);
+                    session.failed.borrow_mut().push((None, said));
+                    Err(stop)
+                }
                 value = input.next() => Ok(value),
-                why = invoke::input_breaks_off() => Err(Stop::said(Cause::Input, why)),
             }
         };
         // A caller that is gone has cancelled the call, and hears nothing of this.
@@ -445,25 +513,39 @@ impl Graphs {
             time: (!invoke::has_deadline()).then_some(TIME),
         };
         #[cfg(test)]
-        if env::var_os("OB_SERVICE_FIXTURE_PAUSED").is_some() {
-            tokio::time::pause();
+        if let Some(begun) = env::var_os("OB_SERVICE_FIXTURE_PAUSED") {
+            // A clock that jumps would be over before the step has its first turn.
+            tokio::spawn(async move {
+                while !begun.is_empty() && !Path::new(&begun).exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::pause();
+            });
         }
-        let ended = run(&nest, &session, pace, &ledger, input, out).await;
-        if ledger.is_clean() {
-            session.nothing_done();
-        }
+        let ended = run(&nest, &session, pace, &session.ledger, input, out).await;
+        session.over.set(true);
+        session.nothing_done();
         ended.map_err(|(ending, report)| session.end(ending, &report))
     }
 }
 /// What became of each step that began, for a person.
 fn lines(calls: &[(String, Count)]) -> Vec<String> {
     let line = |(node, count): &(String, Count)| {
-        let how = match (count.completed, count.no_effect) {
-            (1.., _) => "completed",
-            (0, 1..) => "had no effect",
-            (0, 0) => "may have acted",
-        };
-        format!("step {} {how}", quoted(node))
+        let all = [
+            (count.completed, "completed"),
+            (count.no_effect, "had no effect"),
+            (count.may_have_acted, "may have acted"),
+        ];
+        // More than one only with `each`, where a run can end otherwise than others.
+        let once = all.iter().map(|(count, _)| count).sum::<usize>() == 1;
+        let said = all.iter().filter(|(count, _)| *count > 0);
+        let said = said.map(|(count, how)| match count {
+            _ if once => (*how).to_owned(),
+            1 => format!("{how} once"),
+            count => format!("{how} {count} times"),
+        });
+        let said: Vec<_> = said.collect();
+        format!("step {} {}", quoted(node), text::series(&said, "and"))
     };
     calls.iter().map(line).collect()
 }
@@ -476,36 +558,56 @@ struct Session {
     /// How the call names the document.
     argument: String,
     seen: RefCell<HashMap<Names, Seen>>,
-    allowed: Option<BTreeSet<PathBuf>>,
+    /// The graph, once it was looked through.
+    nest: Rc<OnceCell<Rc<Nest>>>,
+    ledger: Rc<Ledger>,
+    /// The run has ended by itself.
+    over: Cell<bool>,
+    allowed: Option<Arc<Allowed>>,
     /// What ob says beside the message of each step that failed, with the node of
     /// the outermost graph that it is in. A look does not know that node.
     failed: RefCell<Vec<(Option<String>, Said)>>,
     /// Takes back that the call may have had an effect.
     begun: Cell<Option<Box<dyn FnOnce()>>>,
     together: Together,
-    /// The calls that had not said yet, as they were left, that nothing of them goes
-    /// on, each with the node of the outermost graph that it is in.
-    left: RefCell<Vec<(String, Arc<Step>)>>,
+    /// The calls that were cut off, or may go on.
+    left: RefCell<Vec<Arc<Step>>>,
+    /// What those of them that were cut off waited for, in lines.
+    waited: Rc<RefCell<Vec<String>>>,
 }
 impl Drop for Session {
     /// Nothing of a run goes on after its end, as far as ob can stop it.
     fn drop(&mut self) {
         self.together.wait();
-        let left = self.left.take().into_iter();
-        let left = left.filter(|(_, step)| step.may_go_on());
-        let nodes: BTreeSet<_> = left.map(|(node, _)| node).collect();
-        if !nodes.is_empty() {
-            invoke::steps_outlive(nodes.into_iter().collect());
+        // A run that ended by itself has said how its calls count.
+        let cut_off = !self.over.get();
+        let mut go_on = BTreeSet::new();
+        for step in self.left.take() {
+            if step.may_go_on() {
+                go_on.insert(step.name.clone());
+            } else if cut_off && !step.acted.load(Ordering::SeqCst) {
+                step.tells.did_nothing();
+            }
+            self.waited.borrow_mut().extend(step.waited());
+        }
+        if cut_off {
+            self.nothing_done();
+        }
+        if !go_on.is_empty() {
+            invoke::steps_outlive(go_on.into_iter().collect());
         }
     }
 }
 /// The call of one step, for as long as the graph waits for it.
-struct Open<'a>(&'a Session, &'a str, Arc<Step>);
+struct Open<'a> {
+    session: &'a Session,
+    step: Arc<Step>,
+    ended: Cell<bool>,
+}
 impl Drop for Open<'_> {
     fn drop(&mut self) {
-        if self.2.may_go_on() {
-            let left = (self.1.to_owned(), self.2.clone());
-            self.0.left.borrow_mut().push(left);
+        if !self.ended.get() || self.step.may_go_on() {
+            self.session.left.borrow_mut().push(self.step.clone());
         }
     }
 }
@@ -517,11 +619,33 @@ impl Session {
             has_context: request.context.is_some(),
             argument: invoke::document_argument(),
             seen: RefCell::default(),
+            nest: Rc::default(),
+            ledger: Rc::default(),
+            over: Cell::default(),
             allowed: None,
             failed: RefCell::default(),
             begun: Cell::default(),
             together: Together::default(),
             left: RefCell::default(),
+            waited: Rc::default(),
+        }
+    }
+
+    /// What tells how far this got, also once it was dropped.
+    fn so_far(&self) -> impl Fn() -> SoFar + 'static {
+        let (ledger, nest) = (self.ledger.clone(), self.nest.clone());
+        let waited = self.waited.clone();
+        move || {
+            let report = match nest.get() {
+                Some(nest) => ledger.cancelled(nest),
+                None => Report::refused(Stop::said(Cause::Cancelled, "it was cancelled")),
+            };
+            let mut lines = lines(&report.calls);
+            lines.extend_from_slice(&waited.borrow());
+            SoFar {
+                report: report.json(),
+                lines,
+            }
         }
     }
 
@@ -530,27 +654,23 @@ impl Session {
         let begun = begun.unwrap_or_else(|| Box::new(kinds::program_starting()));
         self.begun.set(Some(begun));
     }
+    /// Takes that back if it is sure now that nothing was done.
     fn nothing_done(&self) {
-        if let Some(take_back) = self.begun.take() {
+        if self.ledger.is_clean()
+            && let Some(take_back) = self.begun.take()
+        {
             take_back();
         }
     }
 
-    /// What the steps would run on this computer, each once.
-    fn programs(&self) -> Vec<String> {
-        let mut runs = BTreeSet::new();
-        for (names, seen) in &*self.seen.borrow() {
-            let Names::Operation(operation) = names else {
-                continue;
-            };
-            let file = seen.starts.as_ref().map(|file| {
-                let file = text::shell(&file.display().to_string()).into_owned();
-                text::visible(&file).into_owned()
-            });
-            let what = file.or_else(|| seen.says.clone());
-            runs.extend(what.map(|what| format!("{what} for {}", quoted(operation))));
-        }
-        runs.into_iter().collect()
+    /// What the operations of the steps would run on this computer.
+    fn programs(&self) -> BTreeMap<String, Runs> {
+        let seen = self.seen.borrow();
+        let runs = seen.iter().filter_map(|(names, seen)| match names {
+            Names::Operation(operation) => Some((operation.clone(), seen.runs.clone()?)),
+            Names::Dependency(_) => None,
+        });
+        runs.collect()
     }
 
     /// The end of the whole call, for its caller and in words.
@@ -571,8 +691,10 @@ impl Session {
             (Ending::Cancelled, _) => ("ERR_CANCELLED", report.json()),
             _ => ("ERR_REFUSED", report.json()),
         };
-        let error = InvocationError::new(code, Some(data));
-        (error.expect("the challenge of a step stays one"), said)
+        let error = InvocationError::new(code, Some(data))
+            // What a step called a challenge is none. It did nothing all the same.
+            .or_else(|_| InvocationError::new("ERR_REFUSED", Some(report.json())));
+        (error.unwrap_or_else(|_| InvocationError::refused()), said)
     }
 
     /// Makes one call of ob invoke for `operation`, with these options, and gives
@@ -585,6 +707,11 @@ impl Session {
         step: &Arc<Step>,
         take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Ended, String> {
+        let open = Open {
+            session: self,
+            step: step.clone(),
+            ended: Cell::default(),
+        };
         let words: Vec<_> = (["ob", "invoke", "-F", "json", "--no-input"].into_iter())
             .map(str::to_owned)
             .chain(options)
@@ -618,6 +745,9 @@ impl Session {
         let folder = env::current_dir().map_err(|error| error.to_string())?;
         let limits = ob_tool::Limits::default();
         let started = ob_tool::enter(operation, code, folder, &limits, &self.together, take).await;
+        // One that wrote what nobody could take was cut off too.
+        open.ended
+            .set(open.step.gave_up.get().is_some() || started.is_err());
         if let Err(NotStarted::Refused(why)) = started {
             return Err(why);
         }
@@ -628,6 +758,7 @@ impl Session {
                 code: "ERR_INVOKE_FAILED".into(),
                 data: None,
                 nothing_done: false,
+                not_begun: false,
                 said: Said {
                     message: "its call ended in a way that is not known".into(),
                     ..Said::default()
@@ -662,19 +793,33 @@ impl Session {
                 sent.expect("there is room for the first of them");
             }
         }
-        let step = Arc::new(Step::new(self.document.clone(), self.allowed.clone()));
+        let mut name = format!("step {}", quoted(&node.name));
+        if outer != node.name {
+            name = format!("step {}: {name}", quoted(outer));
+        }
+        let step = Arc::new(Step::new(name, input.tells(), self));
         let stdin = Values {
             values: stdin,
             line: io::Cursor::default(),
         };
-        let mut line = Vec::new();
+        let (mut line, mut unread) = (Vec::new(), None);
+        // ob wrote it from a value that it had. As JSON, a text can be longer than
+        // what ob takes from others.
+        let mut limits = JsonLimits::default();
+        limits.max_bytes = usize::MAX;
         let take = async |mut piece: &[u8]| {
             while let Some(end) = piece.iter().position(|byte| *byte == b'\n') {
                 line.extend_from_slice(&piece[..end]);
                 piece = &piece[end + 1..];
-                let value = JsonValue::parse_with_limits(&line, JsonLimits::default());
+                let value = JsonValue::parse_with_limits(&line, limits);
                 line.clear();
-                let value = value.expect("ob writes each output value as one line of JSON");
+                let value = match value {
+                    Ok(value) => value,
+                    Err(why) => {
+                        unread = Some(why);
+                        return Break(());
+                    }
+                };
                 if give(value).await.is_break() {
                     return Break(());
                 }
@@ -683,7 +828,6 @@ impl Session {
             Continue(())
         };
         self.begins();
-        let _open = Open(self, outer, step.clone());
         let feed = async {
             while let Some(value) = input.next().await {
                 given += 1;
@@ -700,10 +844,12 @@ impl Session {
             ended = self.invoke(operation, options, stdin, &step, take) => ended,
             () = feed => unreachable!("it waits for the end of the call"),
         };
-        let ended = ended.map_err(|why| Stop {
-            message: Some(why),
-            ..Stop::refused(None)
-        })?;
+        // It has not started (OG-045).
+        let ended = ended.map_err(Stop::not_begun)?;
+        if let Some(why) = unread {
+            let why = format!("ob cannot hand on what it gave: {why}");
+            return Err(Stop::said(Cause::Host, why));
+        }
         let name = format!("step {}", quoted(&node.name));
         invoke::step_warns(ended.warnings.into_iter().map(|it| it.of(&name)).collect());
         match ended.failed {
@@ -765,7 +911,8 @@ impl Suppliers for Session {
             let why = "this version of ob has no way to choose what carries out a dependency";
             return Err(Stop::said(Cause::Supplier, why));
         };
-        let step = Arc::new(Step::new(self.document.clone(), None));
+        let name = format!("operation {}", quoted(operation));
+        let step = Arc::new(Step::new(name, Arc::default(), self));
         let words = vec!["--preflight".into()];
         let nothing = async |_: &[u8]| Continue(());
         let ended = self.invoke(operation, words, io::empty(), &step, nothing);

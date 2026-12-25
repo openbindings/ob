@@ -298,7 +298,7 @@ impl Calls for Lab<'_> {
         let (name, supplier) = self.supplier(&place);
         if names(&self.run["host"]["consentRefusedOnTheWay"]).any(|not| not == name) {
             // A person was asked just now, and it does not begin.
-            return Err(Stop::of(Cause::Host));
+            return Err(Stop::not_begun("nobody allowed it"));
         }
         let mut open = Open::new(self, name);
         let ended = self.play(name, supplier, input, &mut give).await;

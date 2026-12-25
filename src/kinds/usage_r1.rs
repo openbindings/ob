@@ -6,7 +6,7 @@ use super::{
     Recalled, Registry, Uncallable, Unchecked,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
-use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Refusal};
+use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Outline, Refusal};
 use openbindings::{ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
@@ -57,6 +57,16 @@ pub struct Planned {
     pub in_memory: Result<(), String>,
 }
 
+/// What is known of a call's program before there is an input value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outlined {
+    pub file: PathBuf,
+    pub folder: PathBuf,
+    /// The names of all its variables, or none if it gets ob's own.
+    pub environment: Option<Vec<String>>,
+    pub fixed: Outline,
+}
+
 /// `programs` tells of each program before it starts ([super::program_starting]).
 pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let usage = Rc::new(Usage {
@@ -67,7 +77,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let (check, used) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
     let (reach, recall) = (usage.clone(), usage.clone());
-    let (framing, starts) = (usage.clone(), usage.clone());
+    let (framing, outline) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_invoker(usage, 0)
@@ -90,7 +100,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             let read = framing.with_binding(binding.document(), binding.key(), by_line);
             read.ok()
         }))
-        .with_starts(Rc::new(move |request| starts.starts(request)))
+        .with_outline(Rc::new(move |request| outline.outlined(request)))
         .with_plan(Rc::new(move |request, input| {
             let planned = plan.plan(request, input);
             planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
@@ -251,12 +261,20 @@ impl<P: Programs> Usage<P> {
         placed.map(drop).map_err(|why| not_started(&run, why))
     }
 
-    /// The program file that a call would start, whatever its input.
-    fn starts(&self, request: &BindingRequest) -> Option<PathBuf> {
+    /// What a call would start, as far as that is the same for every input.
+    fn outlined(&self, request: &BindingRequest) -> Option<Outlined> {
         let context = request.context.as_ref().map(context);
-        let look = |usage: &ob_usage::Binding<'_>| usage.surroundings(context);
-        let run = self.with_binding(&request.interface, &request.binding, look);
-        Some(self.programs.place(&run.ok()?).ok()?.0)
+        let look =
+            |usage: &ob_usage::Binding<'_>| Ok((usage.surroundings(context)?, usage.outline()));
+        let found = self.with_binding(&request.interface, &request.binding, look);
+        let (run, fixed) = found.ok()?;
+        let (file, folder) = self.programs.place(&run).ok()?;
+        Some(Outlined {
+            file,
+            folder,
+            environment: names(run.environment),
+            fixed,
+        })
     }
 
     /// The program of a source. A file that context names is not looked at.
@@ -319,8 +337,7 @@ impl<P: Programs> Usage<P> {
             in_memory: self.programs.delivery(&run, &file, &folder),
             file,
             folder,
-            environment: (run.environment)
-                .map(|variables| variables.into_iter().map(|(name, _)| name).collect()),
+            environment: names(run.environment),
             input: (run.input).map(|input| String::from_utf8_lossy(&input).into_owned()),
             words: run.words,
         })
@@ -405,6 +422,10 @@ impl<P: Programs> Usage<P> {
             Err(failure) => Err(failed(failure, &named.tool.name, &outcome.messages).into()),
         }
     }
+}
+
+fn names(environment: Option<Vec<(String, String)>>) -> Option<Vec<String>> {
+    environment.map(|variables| variables.into_iter().map(|(name, _)| name).collect())
 }
 
 /// Why a tool was stopped before all of its lines were used.

@@ -85,6 +85,16 @@ impl Run {
     pub(crate) fn step(&self) -> Option<&Step> {
         self.2.as_deref()
     }
+    /// Tells the person who waits for this run what it waits for. A step of a graph
+    /// says it through the call of the graph, with its name. What a program is
+    /// given to run in this process says it to that program's caller.
+    pub(crate) fn notice(&self, line: &str) {
+        match self.step() {
+            Some(step) => step.notice(line),
+            // As with every notice, nothing depends on who reads it.
+            None => drop(writeln!(self.stderr(), "{line}")),
+        }
+    }
     pub(crate) fn taken(&self) -> Option<&Taken> {
         self.1.as_deref()
     }

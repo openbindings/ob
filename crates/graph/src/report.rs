@@ -2,6 +2,37 @@
 use crate::FAILED;
 use openbindings::{JsonRef, JsonValue};
 
+/// The most bytes of a report or a challenge. An error of the SDK takes 64 KiB in
+/// all, and one that is longer loses its code too.
+const MOST: usize = 60 << 10;
+/// The most characters of a message in one that is shortened.
+const MESSAGE: usize = 1000;
+const SHORTENED: &str = "(this report is shortened, as it would be too long)";
+
+/// What a report that would be too long leaves out, each of them also what stands
+/// before it. Who did what comes last.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum LeftOut {
+    Nothing,
+    /// What the calls said, and the ends of long messages.
+    Values,
+    Within,
+    Inner,
+    Calls,
+    /// All but the cause and the message.
+    Names,
+}
+impl LeftOut {
+    const ALL: [Self; 6] = [
+        Self::Nothing,
+        Self::Values,
+        Self::Within,
+        Self::Inner,
+        Self::Calls,
+        Self::Names,
+    ];
+}
+
 /// Why a run ended without success (OG-037).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -95,6 +126,13 @@ impl Stop {
         Self {
             message: Some(message.into()),
             ..Self::of(cause)
+        }
+    }
+    /// The host lets no call begin here, or cannot begin it.
+    pub fn not_begun(why: impl Into<String>) -> Self {
+        Self {
+            no_effect: true,
+            ..Self::said(Cause::Host, why)
         }
     }
     /// A call that was refused, without having done anything.
@@ -220,16 +258,14 @@ impl Report {
     }
 
     /// What the whole run needs, if it ended because a call needs a context: the
-    /// description that the call gave, at the place of its node (OG-042).
-    ///
-    /// # Panics
-    /// Never: it is written as JSON here.
+    /// description that the call gave, at the place of its node (OG-042). One that
+    /// would be too long says only what is missing.
     pub fn challenge(&self) -> Option<JsonValue> {
         let Needs { nodes, description } = self.stop.needs.as_deref()?;
         let own = description.view();
         let said = own.get("message").and_then(JsonRef::as_str);
         let said = said.as_deref().unwrap_or("needs a context");
-        let message = quoted(&format!("{}: {said}", nodes.join(": ")));
+        let message = format!("{}: {said}", nodes.join(": "));
         let schema = own.get("schema").map(|schema| match schema.members() {
             // With an identifier of its own, a reference in it still leads to it.
             Some(members) if schema.get("$id").is_none() => {
@@ -243,50 +279,72 @@ impl Report {
             let name = quoted(name);
             format!(r#"{{"type":"object","required":[{name}],"properties":{{{name}:{schema}}}}}"#)
         };
-        let schema = nodes
-            .iter()
-            .rfold(schema.unwrap_or("true".into()), |schema, node| {
-                around(around(schema, node), "nodes")
-            });
-        let text = format!(r#"{{"message":{message},"schema":{schema}}}"#);
-        Some(JsonValue::parse(text).expect("a challenge is JSON"))
+        let any = || "true".to_owned();
+        let at_its_place = |schema: String| {
+            let nodes = nodes.iter();
+            nodes.rfold(schema, |schema, node| around(around(schema, node), "nodes"))
+        };
+        let whole = (quoted(&message), at_its_place(schema.unwrap_or_else(any)));
+        let short = quoted(&cut(&message));
+        let forms = [whole, (short.clone(), at_its_place(any())), (short, any())];
+        let mut forms = forms.into_iter();
+        forms.find_map(|(message, schema)| {
+            fits(format!(r#"{{"message":{message},"schema":{schema}}}"#))
+        })
     }
 
-    /// The report as a value.
-    ///
-    /// # Panics
-    /// Never: it is written as JSON here.
+    /// The report as a value. One that would be too long is shortened, and says so
+    /// in its message.
     pub fn json(&self) -> JsonValue {
-        JsonValue::parse(self.text()).expect("a report is JSON")
+        let form = |left_out| match left_out {
+            LeftOut::Nothing => self.text(left_out),
+            _ => {
+                let mut short = self.clone();
+                let said = short.stop.message.as_deref().map(cut).unwrap_or_default();
+                short.stop.message = Some(format!("{said} {SHORTENED}").trim_start().into());
+                short.text(left_out)
+            }
+        };
+        let mut forms = LeftOut::ALL.into_iter().map(form);
+        // The last of them always fits.
+        forms.find_map(fits).unwrap_or_else(JsonValue::null)
     }
-    fn text(&self) -> String {
+    fn text(&self, left_out: LeftOut) -> String {
         let stop = &self.stop;
-        let word = |word: Option<&str>| word.map(quoted);
-        let value = |value: &Option<JsonValue>| Some(value.as_ref()?.text().into_owned());
-        let needs = stop.needs.as_ref().map(|needs| {
+        let keeps = |what| left_out < what;
+        let (values, names) = (keeps(LeftOut::Values), keeps(LeftOut::Names));
+        let word = |word: Option<&str>| word.filter(|_| names).map(quoted);
+        let value = |value: &Option<JsonValue>| {
+            let value = value.as_ref().filter(|_| values)?;
+            Some(value.text().into_owned())
+        };
+        let message = stop.message.as_deref();
+        let needs = stop.needs.as_ref().filter(|_| values).map(|needs| {
             let nodes: Vec<_> = needs.nodes.iter().map(|node| quoted(node)).collect();
             let description = needs.description.text();
             let nodes = nodes.join(",");
             format!(r#"{{"nodes":[{nodes}],"description":{description}}}"#)
         });
         let within = (self.within.iter())
+            .filter(|_| keeps(LeftOut::Within))
             .map(|(node, report)| {
                 let node = quoted(node);
-                format!(r#"{{"node":{node},"report":{}}}"#, report.text())
+                format!(r#"{{"node":{node},"report":{}}}"#, report.text(left_out))
             })
             .collect::<Vec<_>>();
         let calls = self.calls.iter();
         let calls = calls.map(|(node, count)| (quoted(node), count.json()));
         let members = [
-            ("cause", word(Some(stop.cause.word()))),
+            ("cause", Some(quoted(stop.cause.word()))),
             ("node", word(self.node.as_deref())),
             ("outcome", word(stop.outcome.map(Outcome::word))),
             ("identifier", word(stop.identifier.as_deref())),
             (
                 "data",
-                stop.report
-                    .as_ref()
-                    .map_or_else(|| value(&stop.data), |it| Some(it.text())),
+                match stop.report.as_ref() {
+                    None => value(&stop.data),
+                    Some(it) => keeps(LeftOut::Inner).then(|| it.text(left_out)),
+                },
             ),
             ("reason", value(&stop.reason)),
             ("needs", needs),
@@ -298,15 +356,38 @@ impl Report {
                 "finishedRuns",
                 self.finished_runs.map(|runs| runs.to_string()),
             ),
-            ("message", word(stop.message.as_deref())),
-            ("calls", (!self.calls.is_empty()).then(|| object(calls))),
+            (
+                "message",
+                message.map(|said| match values || said.ends_with(SHORTENED) {
+                    true => quoted(said),
+                    false => quoted(&cut(said)),
+                }),
+            ),
+            (
+                "calls",
+                (keeps(LeftOut::Calls) && !self.calls.is_empty()).then(|| object(calls)),
+            ),
         ];
         object((members.into_iter()).filter_map(|(name, value)| Some((quoted(name), value?))))
     }
 }
+/// The text as a value, if it is not too long, and not nested too deep.
+fn fits(text: String) -> Option<JsonValue> {
+    (text.len() <= MOST).then(|| JsonValue::parse(text).ok())?
+}
+/// Its first characters, if there are too many.
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(MESSAGE) {
+        None => text.into(),
+        Some((end, _)) => format!("{}...", &text[..end]),
+    }
+}
 fn quoted(text: &str) -> String {
-    let text = JsonValue::string(text).expect("text is a JSON string");
-    text.text().into_owned()
+    match JsonValue::string(text) {
+        Ok(text) => text.text().into_owned(),
+        // It has megabytes, so nothing with it fits anyway.
+        Err(_) => quoted(&cut(text)),
+    }
 }
 fn object(members: impl Iterator<Item = (String, String)>) -> String {
     let members: Vec<_> = members

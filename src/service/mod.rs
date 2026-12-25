@@ -140,6 +140,8 @@ struct ReportFacts {
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
     context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,
+    /// It is ob that lets nothing begin, and not the binding.
+    not_begun: bool,
     /// What a graph says of a run that did not end in success.
     graph: Option<openbindings::JsonValue>,
     problems: Vec<crate::json::Json>,
@@ -213,6 +215,12 @@ impl Error {
     }
     fn usage(message: impl Into<String>) -> Self {
         Self::new(2, "", message)
+    }
+    /// ob lets the call not begin, by what a person decided.
+    fn not_begun(message: impl Into<String>) -> Self {
+        let mut error = Self::new(3, "ERR_REFUSED", message);
+        error.report.not_begun = true;
+        error
     }
     fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hints.push(hint.into());

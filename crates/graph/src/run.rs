@@ -15,6 +15,10 @@ use std::{
     ops::ControlFlow::{self, Break, Continue},
     pin::{Pin, pin},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::Duration,
 };
 use tokio::{
@@ -31,8 +35,8 @@ pub trait Calls {
     /// a while: a host waits for it before it says that the run has ended.
     ///
     /// # Errors
-    /// How the call ended, if not in success. With [`Cause::Host`] it has not
-    /// begun, and with [`Cause::NotTaken`] it left a value unread.
+    /// How the call ended, if not in success. With [`Stop::not_begun`] it does not
+    /// count as a call, and with [`Cause::NotTaken`] it left a value unread.
     fn call(
         &self,
         node: &Node,
@@ -42,6 +46,24 @@ pub trait Calls {
     ) -> impl Future<Output = Result<(), Stop>>;
 }
 
+/// What a host tells of a call that is still open, from whichever thread.
+#[derive(Debug, Default)]
+pub struct Tells {
+    takes_no_more: AtomicBool,
+    did_nothing: AtomicBool,
+}
+impl Tells {
+    /// The call takes no more input. So a stop leaves it to end (OG-033).
+    pub fn takes_no_more(&self) {
+        self.takes_no_more.store(true, SeqCst);
+    }
+    /// The call was cut off, and nothing of it goes on. It is sure that it had done
+    /// nothing until then (OG-035).
+    pub fn did_nothing(&self) {
+        self.did_nothing.store(true, SeqCst);
+    }
+}
+
 /// The input of one call.
 pub struct Input {
     first: VecDeque<JsonValue>,
@@ -49,6 +71,7 @@ pub struct Input {
     more: Option<mpsc::Receiver<JsonValue>>,
     /// How many edges to the node have not ended.
     open: Rc<Cell<usize>>,
+    tells: Arc<Tells>,
 }
 impl Input {
     /// The next value, or none once the input has closed.
@@ -66,6 +89,10 @@ impl Input {
     /// Whether it is known now that no other value comes.
     pub fn is_whole(&self) -> bool {
         self.more.is_none() && self.first.is_empty()
+    }
+    /// Where the host tells of the call that this is the input of.
+    pub fn tells(&self) -> Arc<Tells> {
+        self.tells.clone()
     }
 }
 
@@ -90,8 +117,8 @@ const HELD: usize = 64;
 /// What became of the calls of a run. It outlives a run that is cut off.
 #[derive(Debug, Default)]
 pub struct Ledger {
-    /// What the calls of each node counted as, and how many are open.
-    counts: RefCell<Vec<(Count, usize)>>,
+    /// What the calls of each node counted as, and the one that is open.
+    counts: RefCell<Vec<(Count, Option<Arc<Tells>>)>>,
     /// The caller has got a value.
     given: Cell<bool>,
     /// The nodes whose suppliers are graphs, once they were called.
@@ -106,16 +133,18 @@ struct Within {
     report: Option<Box<Report>>,
 }
 impl Ledger {
-    fn change(&self, node: usize, change: impl FnOnce(&mut Count, &mut usize)) {
+    fn change(&self, node: usize, change: impl FnOnce(&mut Count, &mut Option<Arc<Tells>>)) {
         let mut counts = self.counts.borrow_mut();
         let places = counts.len().max(node + 1);
         counts.resize(places, Default::default());
         let (count, open) = &mut counts[node];
         change(count, open);
     }
+    fn open(&self, node: usize) -> Option<Arc<Tells>> {
+        self.counts.borrow().get(node)?.1.clone()
+    }
     fn is_open(&self, node: usize) -> bool {
-        let counts = self.counts.borrow();
-        counts.get(node).is_some_and(|(_, open)| *open > 0)
+        self.open(node).is_some()
     }
     /// What the caller hears of a run of `nest` that was dropped.
     pub fn cancelled(&self, nest: &Nest) -> Box<Report> {
@@ -160,11 +189,15 @@ impl Ledger {
     /// What the calls of a node count as if those that are open are cut off now.
     fn count(&self, node: usize) -> Count {
         let counts = self.counts.borrow();
-        let (mut count, open) = counts.get(node).copied().unwrap_or_default();
+        let (mut count, open) = counts.get(node).cloned().unwrap_or_default();
+        let Some(open) = open else {
+            return count;
+        };
         let within = self.within.borrow();
-        match within.get(&node).is_some_and(|it| it.ledger.is_clean()) {
-            true => count.no_effect += open,
-            false => count.may_have_acted += open,
+        let within_did_nothing = within.get(&node).is_some_and(|it| it.ledger.is_clean());
+        match within_did_nothing || open.did_nothing.load(SeqCst) {
+            true => count.no_effect += 1,
+            false => count.may_have_acted += 1,
         }
         count
     }
@@ -179,13 +212,13 @@ impl Ledger {
 /// Counts a call, also one that is dropped before its end.
 struct Open<'a>(&'a Ledger, usize);
 impl<'a> Open<'a> {
-    fn new(ledger: &'a Ledger, node: usize) -> Self {
-        ledger.change(node, |_, open| *open += 1);
+    fn new(ledger: &'a Ledger, node: usize, tells: Arc<Tells>) -> Self {
+        ledger.change(node, |_, open| *open = Some(tells));
         Self(ledger, node)
     }
     fn ended(self, how: impl FnOnce(&mut Count)) {
         self.0.change(self.1, |count, open| {
-            *open -= 1;
+            *open = None;
             how(count);
         });
     }
@@ -516,9 +549,11 @@ impl<'a, C: Calls> Once<'a, C> {
         fault.map_or(Ok(()), Err)
     }
 
-    /// Whether the node has all that it can get, and is called.
+    /// Whether the node is called, and has all that it can get or takes no more.
     fn is_at_work(&self, at: usize) -> bool {
-        self.ledger.is_open(at) && self.open[at].get() == 0
+        let has_all = self.open[at].get() == 0;
+        let open = self.ledger.open(at);
+        open.is_some_and(|tells| has_all || tells.takes_no_more.load(SeqCst))
     }
     /// The nodes that a stop ends: those that have not begun, and those that wait for
     /// further values. What is not here is a call that may act already, or a graph,
@@ -553,6 +588,7 @@ impl<'a, C: Calls> Once<'a, C> {
             first: VecDeque::new(),
             more: Some(values),
             open: self.open[at].clone(),
+            tells: Arc::default(),
         };
         let (whole, kept) = (self.whole, self.whole.needs.kept[at]);
         let first = input.next().await;
@@ -587,7 +623,7 @@ impl<'a, C: Calls> Once<'a, C> {
             held.clear();
         }
         input.first = held;
-        let open = Open::new(self.ledger, at);
+        let open = Open::new(self.ledger, at, input.tells());
         let (mut one, mut fault) = (Vec::new(), None);
         let give = async |value| {
             if gives_one {
@@ -625,7 +661,7 @@ impl<'a, C: Calls> Once<'a, C> {
                     stop.outcome = Some(Outcome::Refused);
                 }
                 match (stop.cause, stop.no_effect) {
-                    (Cause::Host, _) => open.ended(|_| ()),
+                    (Cause::Host, true) => open.ended(|_| ()),
                     (_, true) => open.ended(|count| count.no_effect += 1),
                     (Cause::NotTaken, _) => open.ended(|count| count.completed += 1),
                     _ => open.ended(|count| count.may_have_acted += 1),
