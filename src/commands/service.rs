@@ -197,15 +197,13 @@ credentials and choices.
 
 Stored context lives in the OS keychain where there is one (macOS
 Keychain, Windows Credential Manager, the Secret Service), otherwise in
-files under ob's per-user config directory, with the directory mode 0700,
-files 0600 and no access list. ob refuses the store, or a file in it, that
-another user owns or that its mode or an access list opens to others,
-with the chmod that repairs it; the directories above it are not checked.
-Windows has no modes: there an access list gives each to the user alone, and
-the repair is an icacls command for PowerShell.
-OB_CONFIG_DIR points ob at another directory for all its per-user state
-(stored context, delegate registrations and client IDs a kind's sign-in
-remembers), so a CI job can use a throwaway store.
+files under ob's per-user config directory, for the user alone: directory
+mode 0700, file mode 0600 and no access list, or on Windows a list for
+that user. ob refuses the store, or a file in it, that another user owns
+or that is open to others, with the chmod or icacls that repairs it; it
+checks no directory above. OB_CONFIG_DIR points ob at another directory
+for all its per-user state (stored context, delegate registrations and a
+sign-in's client IDs), such as a throwaway store for a CI job.
 
 Stored context and --context are never sent to a delegate, which
 acquires its own context (ob help delegation), so context stored for a
