@@ -333,27 +333,7 @@ fn a_bundle_that_wrote_its_file_says_so() {
 #[test]
 fn a_registration_made_is_said_when_its_id_cannot_be_written() {
     let dir = Dir::new();
-    let mut obi: Value = serde_json::from_str(job_contract::pull()).unwrap();
-    let any = json!({"content": {"application/json": {"schema": {}}}});
-    let mut paths = json!({});
-    for key in obi["operations"].as_object().unwrap().clone().keys() {
-        let name = key.rsplit('.').next().unwrap();
-        let mut post = json!({"responses": {"200": any}});
-        post["responses"]["200"]["description"] = "ok".into();
-        if name != "listKinds" {
-            post["requestBody"] = any.clone();
-        }
-        paths[format!("/{name}")] = json!({ "post": post });
-        let mut data = json!({"path": format!("/{name}"), "method": "post"});
-        if name != "listKinds" {
-            data["input"] = json!({"body": "*"});
-        }
-        obi["bindings"][name] = json!({"operation": key, "source": "http", "data": data});
-    }
-    obi["sources"] = json!({"http": {"kind": "local.openapi-3.1.r3", "data": {"document": {
-        "openapi": "3.1.0", "info": {"title": "Puller", "version": "1"},
-        "servers": [{"url": "http://127.0.0.1:9"}], "paths": paths}}}});
-    dir.put("delegate.obi.json", &obi.to_string());
+    dir.put("delegate.obi.json", &job_contract::callable_pull());
     let add = ["delegate", "add", "--job", "pull", "delegate.obi.json"];
     dir.fails(&add, "", "; delegate d_0001 was registered");
     let json = [&add[..], &["-F", "json"]].concat();

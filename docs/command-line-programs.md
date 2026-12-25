@@ -77,6 +77,8 @@ cmd "export" help="Print every note, one line of JSON for each" {
 `bin` is the program that `ob` looks for in the folders of `PATH`. `var=#true`
 lets an option be given more than once. `output` names a form the program can
 write, and `select` names the option that chooses it.
+`docs/examples/ob.usage.kdl` in a checkout is a larger file, made from the
+commands of `ob` itself.
 
 Put the file in an OBI with `ob source add`:
 
