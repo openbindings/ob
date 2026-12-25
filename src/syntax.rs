@@ -1084,9 +1084,17 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
 
 /// An option the command does not take: a mistyped option gets the one it
 /// is close to, `--json` gets `-F json`, and a word that looks like a file
-/// name gets the two ways to name a file that starts with `-`.
+/// name gets the two ways to name a file that starts with `-`. One that the
+/// command does take was typed before its name, as in `ob --quiet show`, and
+/// options follow the command (`ob <command> [options]`).
 fn unknown_option(path: &str, leaf: &Command, typed: &str) -> Usage {
     let shown = crate::text::visible(typed);
+    if takes(leaf, typed) {
+        return Usage::new(
+            format!("{shown} is given before the command that takes it"),
+            Some(format!("options follow the command: {path} {shown} ...")),
+        );
+    }
     let message = format!("{path} takes no {shown} option");
     let has_format = leaf.get_arguments().any(|a| a.get_long() == Some("format"));
     let longs: Vec<&str> = leaf.get_arguments().filter_map(|a| a.get_long()).collect();

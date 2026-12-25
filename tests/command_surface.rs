@@ -555,6 +555,16 @@ fn usage_errors_are_obs_own_lines() {
             vec!["validate", "tasks.obi.json", "--exam"],
             "error: ob validate takes no --exam option\nhint: did you mean --examples?\n",
         ),
+        // ob's options follow the command, so one typed before it is not
+        // called unknown.
+        (
+            vec!["--no-input", "runtime", "update", "tasks"],
+            "error: --no-input is given before the command that takes it\nhint: options follow the command: ob runtime update --no-input ...\n",
+        ),
+        (
+            vec!["source", "--check", "pull", "tasks.obi.json"],
+            "error: --check is given before the command that takes it\nhint: options follow the command: ob source pull --check ...\n",
+        ),
         (
             vec!["help", "source", "ad"],
             "error: ob help has no topic or command named \"source ad\"\nhint: did you mean help source add?\n",

@@ -275,6 +275,7 @@ Ask what the call needs:
 $ ob invoke tasks.obi.json whoAmI --no-input
 using binding whoAmI.api
 error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
+  missing login for operation whoAmI: bearerAuth (no credential)
 hint: ob invoke tasks.obi.json whoAmI --no-input --preflight prints what to supply; ob context set tasks.obi.json api - stores it
 ```
 
