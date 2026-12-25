@@ -9,8 +9,9 @@ import json
 import os
 import socket
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
 tasks = [{"id": "t_1", "title": "Fix the gate"}]
@@ -67,7 +68,7 @@ class Tasks(BaseHTTPRequestHandler):
         self.answer(404, {"error": "no such task"})
 
 
-class Server(HTTPServer):
+class Server(TCPServer):  # HTTPServer would first look up this computer's name, which can take a minute.
     # On Windows this setting would let two programs have the same port.
     allow_reuse_address = os.name != "nt"
 
