@@ -340,8 +340,8 @@ and is not kept.
   the exit status its pull gives. It gave 0.
 - `ob validate` has one fixed limit on the work of checking all the values of
   a document against their schemas, the same on every machine. The values share
-  it equally. A document made to be slow ends in about a minute at most, and
-  each value the limit stopped gets no verdict. `--examples` and `--operation`
+  it equally. The largest real descriptions we measured stay far below it. Each
+  value the limit stopped gets no verdict. `--examples` and `--operation`
   with values then exit 4. The plain check warns how many example values have
   no verdict and leaves `failingExampleValues` out of its report. The document's
   own conclusion never rested on its examples and stays as it is.

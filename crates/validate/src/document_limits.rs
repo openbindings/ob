@@ -19,7 +19,13 @@ pub fn preparation() -> openbindings::PreparationLimits {
 
 /// The work ob gives the schema evaluator for all the values of one document
 /// that one check judges, in the SDK's units: a count and not a time, so a
-/// document gets one answer on every machine.
+/// document gets one answer on every machine. Preparing the schemas may take
+/// as much again.
+///
+/// Measured in optimized builds with SDK 8ff289d1: GitHub's description, which
+/// comes nearest with 1,084 example values, takes at most 1/17 of one value's
+/// part to prepare a schema and 1/70 to judge a value, and the slowest document
+/// made for the purpose stops after 12 seconds on an Apple computer.
 pub const VALUE_WORK: u64 = 10_000_000_000;
 
 /// One value's part of [VALUE_WORK] when a check judges `values` of them.
