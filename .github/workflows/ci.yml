@@ -100,11 +100,12 @@ jobs:
           --skip native_credential_store_
       # With random names and dummy values, on this machine alone. On macOS the
       # step has a keychain of its own, unlocked, so that no window asks, and
-      # puts the machine's back. Linux has no Secret Service here: it would need
+      # puts the machine's and its search list back. It runs on GitHub's machines
+      # alone, since any other could hold a person's own logins. Linux has no Secret Service here: it would need
       # a session bus, secret-tool, and a keyring service with an open collection.
       # A filter that matches no test passes, so the two are counted.
       - name: Store a login in the system's credential store
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && runner.environment == 'github-hosted'
         timeout-minutes: 10
         shell: bash
         run: |
@@ -112,10 +113,15 @@ jobs:
             keychain="$RUNNER_TEMP/ob-test.keychain-db"
             password="$(openssl rand -hex 16)"
             before="$(security default-keychain -d user | sed 's/^ *"//; s/"$//')"
+            searched=()
+            while IFS= read -r one; do searched+=("$one"); done \
+              < <(security list-keychains -d user | sed 's/^ *"//; s/"$//')
             back() {
-              security default-keychain -d user -s "$before"
-              security list-keychains -d user -s "$before"
-              security delete-keychain "$keychain"
+              status=$?
+              security default-keychain -d user -s "$before" || status=1
+              security list-keychains -d user -s "${searched[@]}" || status=1
+              security delete-keychain "$keychain" || status=1
+              exit "$status"
             }
             security create-keychain -p "$password" "$keychain"
             trap back EXIT

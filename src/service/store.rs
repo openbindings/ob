@@ -4,6 +4,7 @@ use super::carry::Keep;
 use super::credentials::Backend;
 use super::*;
 use crate::install::applications::{self, Since, Taken};
+use crate::output::Warning;
 use crate::storage::{Part, RecordVersion};
 use openbindings::{ConformantDocument, Source};
 use openbindings_context::Context;
@@ -73,9 +74,35 @@ impl RecordWrite {
     fn save(&self, store: &Store) -> Result<()> {
         store.write_record(&self.record, self.backend, self.has_marker)
     }
-    /// Whether the store it goes to has room for it.
-    fn check(&self) -> Result<()> {
-        check_record_size(&self.record, self.record.bytes()?.len(), self.backend)
+    /// Whether a store with this `limit` has room for it.
+    fn check(&self, limit: Option<u64>) -> Result<()> {
+        check_record_size(
+            &self.record,
+            self.record.bytes()?.len(),
+            limit,
+            self.backend,
+        )
+    }
+    /// Takes out the renewal tokens that came with new credentials where there is
+    /// no room for them, and says so.
+    fn leave_renewals(
+        &mut self,
+        acquired: &AcquiredRenewals,
+        limit: Option<u64>,
+    ) -> Result<Option<Warning>> {
+        let bytes = self.record.bytes()?.len() as u64;
+        let Some(limit) = limit.filter(|limit| bytes > *limit) else {
+            return Ok(None);
+        };
+        let before = self.record.renewals.len();
+        (self.record.renewals).retain(|place, _| !acquired.contains_key(place));
+        Ok((self.record.renewals.len() < before).then(|| {
+            Warning::new(format!(
+                "the renewal token for {} is not stored: with it the record would take {bytes} bytes, and {} holds at most {limit} in one. Sign in again when the credential expires",
+                text::visible(&self.record.source),
+                self.backend.name()
+            ))
+        }))
     }
 }
 impl Record {
@@ -255,6 +282,9 @@ impl Unread {
     }
 }
 type Read<T> = std::result::Result<T, Unread>;
+/// How to read a system's store: [Backend::read], which can ask a person, or
+/// [Backend::read_without_prompt].
+type Native = fn(Backend, &str) -> Result<Option<Vec<u8>>>;
 /// A record ob cannot read, and why. Nothing else in the store stops for it,
 /// and it is removed, or replaced by what is stored anew, unread, unless a
 /// newer ob wrote it ([Unread::Newer]).
@@ -514,6 +544,20 @@ pub(crate) struct Stored {
     pub own_choices: Vec<String>,
     /// Nothing was stored before; `added` names every member.
     pub first: bool,
+    /// That there was no room for a renewal token.
+    pub renewal_left: Option<Warning>,
+}
+/// Where an answer can be stored ([Store::room]).
+pub(super) struct Room {
+    pub destination: String,
+    pub renewal: Renewable,
+}
+/// Whether what is stored of an answer can be renewed.
+pub(super) enum Renewable {
+    Yes,
+    No,
+    /// There is no room for the token that does it.
+    Not(Warning),
 }
 /// What of a record goes on, if anything ([super::carry]).
 pub(crate) type Rule<'a> = Box<dyn Fn(&Found) -> Option<Keep> + 'a>;
@@ -640,7 +684,7 @@ pub(crate) fn at_the_start(
                 return None;
             }
             let id = record_id(&document, source.key());
-            if store.record_file(&id).ok()?.is_none() {
+            if (store.record_file(&id, Backend::read_without_prompt).ok()?).is_none() {
                 return Some((None, Lookup::Absent));
             }
             let read = opens.then(|| store.read_with(&id, Backend::read_without_prompt));
@@ -787,8 +831,13 @@ pub(super) fn record_limit() -> u64 {
     openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536
 }
 
-fn check_record_size(record: &Record, bytes: usize, backend: Backend) -> Result<()> {
-    match backend.record_limit() {
+fn check_record_size(
+    record: &Record,
+    bytes: usize,
+    limit: Option<u64>,
+    backend: Backend,
+) -> Result<()> {
+    match limit {
         Some(limit) if bytes as u64 > limit => Err(over_limit(record, bytes, limit, backend)),
         _ => Ok(()),
     }
@@ -930,7 +979,7 @@ impl Store {
     pub(super) fn destination_and_limit(&self, key: &Key) -> Result<(String, Option<u64>)> {
         let id = record_id(&key.document, &key.source);
         let found = match self.lock(false)? {
-            Some(_lock) => match self.record_file(&id) {
+            Some(_lock) => match self.record_file(&id, Backend::read) {
                 Ok(found) => found.map(|(backend, _)| backend),
                 Err(Unread::Record(_)) => None,
                 Err(unread) => return Err(unread.stored_for(&key.document, &key.source)),
@@ -1026,9 +1075,9 @@ impl Store {
         }
         Ok(backend)
     }
-    fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
+    fn record_file(&self, id: &str, native: Native) -> Read<Option<(Backend, Vec<u8>)>> {
         let bytes = match self.bytes(id, false) {
-            Err(Unread::Record(record)) => return Err(self.withheld(id, record)),
+            Err(Unread::Record(record)) => return Err(self.withheld(id, record, native)),
             bytes => bytes?,
         };
         let Some(bytes) = bytes else {
@@ -1038,15 +1087,17 @@ impl Store {
     }
     /// Why ob does not use a record whose file it refused. Other users could
     /// have written it, but a newer ob may have too, and what is stored anew
-    /// must not replace that one.
-    fn withheld(&self, id: &str, record: Unreadable) -> Unread {
+    /// must not replace that one. One that `native` cannot read is not known to be
+    /// newer.
+    fn withheld(&self, id: &str, record: Unreadable, native: Native) -> Unread {
         let Ok(Some(bytes)) = self.bytes(id, true) else {
             return record.into();
         };
         let newer = match self.backend(id, &bytes) {
             Ok(Backend::Files) => crate::storage::newer(&bytes),
             Ok(backend) => {
-                (backend.read(id).ok().flatten()).is_some_and(|bytes| crate::storage::newer(&bytes))
+                let bytes = native(backend, id).ok().flatten();
+                bytes.is_some_and(|bytes| crate::storage::newer(&bytes))
             }
             Err(unread) => matches!(unread, Unread::Newer(_)),
         };
@@ -1060,12 +1111,8 @@ impl Store {
     fn read(&self, id: &str) -> Read<Option<(Record, Place)>> {
         self.read_with(id, Backend::read)
     }
-    fn read_with(
-        &self,
-        id: &str,
-        native: impl FnOnce(Backend, &str) -> Result<Option<Vec<u8>>>,
-    ) -> Read<Option<(Record, Place)>> {
-        let Some((backend, bytes)) = self.record_file(id)? else {
+    fn read_with(&self, id: &str, native: Native) -> Read<Option<(Record, Place)>> {
+        let Some((backend, bytes)) = self.record_file(id, native)? else {
             return Ok(None);
         };
         let bytes = if backend == Backend::Files {
@@ -1528,24 +1575,59 @@ impl Store {
         if self.destination_and_limit(key)?.1.is_none() {
             return Ok(());
         }
-        (self.prepare_record(key, value, Some(choices), |_| {})?).map_or(Ok(()), |it| it.check())
+        (self.prepare_record(key, value, Some(choices), |_| {})?)
+            .map_or(Ok(()), |it| it.check(it.backend.record_limit()))
     }
-    /// Why an answer cannot be stored, asked before a person is.
-    pub(super) fn no_room(
+    /// Where an answer would go and what of it, looked at before a person is asked
+    /// whether to store it. An error says why it cannot be stored. Renewal tokens
+    /// that do not fit beside their credentials are taken out of
+    /// `acquired_renewals`.
+    pub(super) fn room(
         &self,
         key: &Key,
         value: &Context,
         open: &[String],
         choice: Option<(&str, &Context)>,
+        acquired_renewals: &mut AcquiredRenewals,
+    ) -> Result<Room> {
+        let (destination, limit) = self.destination_and_limit(key)?;
+        self.room_within(limit, key, value, open, choice, acquired_renewals)
+            .map(|renewal| Room {
+                destination,
+                renewal,
+            })
+    }
+    fn room_within(
+        &self,
         limit: Option<u64>,
-    ) -> Result<Option<Error>> {
+        key: &Key,
+        value: &Context,
+        open: &[String],
+        choice: Option<(&str, &Context)>,
+        acquired_renewals: &mut AcquiredRenewals,
+    ) -> Result<Renewable> {
+        let renewable = match acquired_renewals.values().any(Option::is_some) {
+            true => Renewable::Yes,
+            false => Renewable::No,
+        };
         if limit.is_none() {
-            return Ok(None);
+            return Ok(renewable);
         }
         let _lock = self.lock(false)?;
-        let none = AcquiredRenewals::new();
-        let (_, write) = self.prepare_store(key, value, Some(open), choice, &none, false)?;
-        Ok(write.and_then(|write| write.check().err()))
+        let (_, write) =
+            self.prepare_store(key, value, Some(open), choice, acquired_renewals, false)?;
+        let Some(mut write) = write else {
+            return Ok(renewable);
+        };
+        let left = write.leave_renewals(acquired_renewals, limit)?;
+        write.check(limit)?;
+        Ok(match left {
+            None => renewable,
+            Some(warning) => {
+                (acquired_renewals.values_mut()).for_each(|renewal| *renewal = None);
+                Renewable::Not(warning)
+            }
+        })
     }
     /// Store `value` as the whole choice object for `operation`, in place
     /// of what is stored for it (ob context set --operation), keeping the
@@ -1672,52 +1754,15 @@ impl Store {
         if !key.current() || found && !self.has(key) {
             return Ok(None);
         }
-        let (stored, write) =
+        let (mut stored, write) =
             self.prepare_store(key, value, Some(open), choice, acquired_renewals, false)?;
         if let Some(mut write) = write {
             // Another process can add to the record while the question is open.
-            if acquired_renewals.values().any(Option::is_some)
-                && let Some(limit) = write.backend.record_limit()
-                && !write.record.fits(limit)?
-            {
-                write
-                    .record
-                    .renewals
-                    .retain(|p, _| !acquired_renewals.contains_key(p));
-            }
+            let limit = write.backend.record_limit();
+            stored.renewal_left = write.leave_renewals(acquired_renewals, limit)?;
             write.save(self)?;
         }
         Ok(Some(stored))
-    }
-
-    /// Use the same merged record for the size decision and the eventual write.
-    pub(super) fn offer_renewal(
-        &self,
-        key: &Key,
-        value: &Context,
-        open: &[String],
-        choice: Option<(&str, &Context)>,
-        acquired_renewals: &mut AcquiredRenewals,
-        limit: Option<u64>,
-    ) -> Result<bool> {
-        if !acquired_renewals.values().any(Option::is_some) {
-            return Ok(false);
-        }
-        let Some(limit) = limit else {
-            return Ok(true);
-        };
-        let _lock = self.lock(false)?;
-        let (_, write) =
-            self.prepare_store(key, value, Some(open), choice, acquired_renewals, false)?;
-        if let Some(write) = write
-            && !write.record.fits(limit)?
-        {
-            acquired_renewals
-                .values_mut()
-                .for_each(|renewal| *renewal = None);
-            return Ok(false);
-        }
-        Ok(true)
     }
     /// `open`: whether `value` is merged, and where.
     fn prepare_store(
@@ -1863,7 +1908,7 @@ impl Store {
         self.in_place(&key.document, &key.source)?;
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
-        let existing = match self.record_file(&id) {
+        let existing = match self.record_file(&id, Backend::read) {
             Err(Unread::Record(record)) if !record.directory() => None,
             found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
         };
@@ -1934,7 +1979,7 @@ impl Store {
     fn write_record(&self, record: &Record, backend: Backend, has_marker: bool) -> Result<()> {
         let id = record_id(&record.document, &record.source);
         let bytes = record.bytes()?;
-        check_record_size(record, bytes.len(), backend)?;
+        check_record_size(record, bytes.len(), backend.record_limit(), backend)?;
         match backend.marker() {
             None => self.persist(&id, &bytes)?,
             Some(marker) => {
@@ -2356,7 +2401,7 @@ impl Store {
     /// now, and drops what is for one that never was.
     fn put_in_place(&self, id: &str, may_ask: bool) -> Read<()> {
         let next = self.next();
-        let read = match may_ask {
+        let read: Native = match may_ask {
             true => Backend::read,
             false => Backend::read_without_prompt,
         };
@@ -2945,13 +2990,16 @@ mod records {
 
         for (limit, expected) in [(size, true), (size - 1, false)] {
             let mut offered = acquired_renewals.clone();
-            assert_eq!(
-                store
-                    .offer_renewal(&key, &access, &[], None, &mut offered, Some(limit))
-                    .ok()
-                    .unwrap(),
-                expected
-            );
+            let room = store.room_within(Some(limit), &key, &access, &[], None, &mut offered);
+            match room.ok().unwrap() {
+                Renewable::Yes => assert!(expected),
+                Renewable::Not(warning) => {
+                    assert!(!expected);
+                    let says = format!("would take {size} bytes");
+                    assert!(warning.message().contains(&says), "{}", warning.message());
+                }
+                Renewable::No => panic!(),
+            }
             assert!(fs::read(&path).unwrap() == before);
             assert_eq!(offered["/access"].is_some(), expected);
             if !expected {
@@ -3516,7 +3564,8 @@ fn oversized_context_identifies_the_record_and_what_to_remove() {
     )
     .unwrap();
     let size = record.bytes().ok().unwrap().len();
-    assert!(check_record_size(&record, size, Backend::Files).is_ok());
+    let limit = Backend::Files.record_limit();
+    assert!(check_record_size(&record, size, limit, Backend::Files).is_ok());
     let error = over_limit(&record, size, 7, Backend::Files);
     assert!(error.message.contains(&format!(
         "the context for https://fixture.example/doc src is not stored: with it the record would take {size} bytes, and the context store holds at most 7 in one"

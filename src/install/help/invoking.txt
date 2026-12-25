@@ -79,7 +79,9 @@ The clock pauses for a person answering a challenge, confirming execution
 or typing --context - at a terminal. A deadline reading the document
 means ob could not read it (exit 2). ob reports a wait for the context
 store lock, and for a system store that may be asking a person. A deadline
-in either wait gives ERR_CONTEXT_LOCKED.
+while ob waits for the lock or to read gives ERR_CONTEXT_LOCKED. Once ob
+stores or removes something in a system store, it waits for that to end,
+also after the deadline or Ctrl-C.
 A call that ends before anything was sent exits 2 and says so. ob says it
 only when it knows. After that a deadline gives ERR_CANCELLED and exits 1.
 A deadline awaiting a preflight answer exits 4.

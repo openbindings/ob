@@ -252,7 +252,13 @@ pub(super) fn run(
                         if !opts.terminal_sent.get() {
                             deadline.checkpoint().await;
                         }
-                        result
+                        match (result, deadline.signalled()) {
+                            // It ended what ob did after the call.
+                            (Err(error), Some(status)) if error.code == "ERR_CANCELLED" => {
+                                Err(deadline.cancelled(status))
+                            }
+                            (result, _) => result,
+                        }
                     },
                 ),
             ));
@@ -272,22 +278,7 @@ pub(super) fn run(
                     control.cancel();
                     drop(work);
                     deadline.dispatches.interrupted();
-                    // The signal's own status (129, 130, 131, 143), as shells expect, whether or not
-                    // a request left; the message says which.
-                    let signal = match status { 129 => "SIGHUP", 131 => "SIGQUIT", 143 => "SIGTERM", _ => "SIGINT" };
-                    let (_, effect) = deadline.effect();
-                    let mut error = Error::new(status, "ERR_CANCELLED", format!("cancelled by {signal}{effect}"));
-                    if !deadline.dispatches.any() {
-                        let again = match deadline.runs.get() {
-                            true => "run the command again to make the call",
-                            false => "run the command again to send the call",
-                        };
-                        error.hints.push(again.into());
-                    }
-                    error.report.diagnostic = deadline.reprompt_diagnostic.take();
-                    deadline.describe_stop(&mut error);
-                    deadline.describe_in_flight(&mut error, None);
-                    break Err(error);
+                    break Err(deadline.cancelled(status));
                 }
                 _ = deadline.passed() => {
                     if deadline.dispatches.finish_on_deadline() {
@@ -387,7 +378,7 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
             // SAFETY: the handler performs only a lock-free atomic store.
             let _hook = Hook(unsafe {
                 signal_hook_registry::register(kind.as_raw_value(), move || {
-                    pending.store(true, std::sync::atomic::Ordering::Relaxed);
+                    pending.store(status, std::sync::atomic::Ordering::Relaxed);
                 })?
             });
             listener.recv().await;
@@ -995,8 +986,8 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
 /// looks. The outer select hears of the same stop, and says how the call ended.
 pub(super) fn going_on() -> Result<()> {
     let stops = |deadline: &Rc<Deadline>| {
-        if deadline.is_signalled() {
-            return Err(Error::new(130, "ERR_CANCELLED", "cancelled"));
+        if let Some(status) = deadline.signalled() {
+            return Err(Error::new(status, "ERR_CANCELLED", "cancelled"));
         }
         // The clock stands while ob itself asks.
         match deadline.holds.get() {
@@ -1106,13 +1097,14 @@ pub(crate) fn document_read_status(status: Option<u16>) {
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
 struct Deadline {
+    /// The status of a signal that came, and else 0.
     #[cfg(unix)]
-    signal_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    signal_pending: std::sync::Arc<std::sync::atomic::AtomicU8>,
     #[cfg(windows)]
     ctrl_c: RefCell<Option<tokio::signal::windows::CtrlC>>,
     /// The listener tells of a signal once.
     #[cfg(windows)]
-    signalled: Cell<bool>,
+    ctrl_c_came: Cell<bool>,
     duration: Option<Duration>,
     end: Cell<Option<Instant>>,
     holds: Cell<usize>,
@@ -1245,6 +1237,31 @@ impl Deadline {
         }
     }
 
+    /// That a signal ended the call. It has the signal's own status (129, 130, 131,
+    /// 143), as shells expect, whether or not a request left; the message says which.
+    fn cancelled(&self, status: u8) -> Error {
+        let signal = match status {
+            129 => "SIGHUP",
+            131 => "SIGQUIT",
+            143 => "SIGTERM",
+            _ => "SIGINT",
+        };
+        let (_, effect) = self.effect();
+        let message = format!("cancelled by {signal}{effect}");
+        let mut error = Error::new(status, "ERR_CANCELLED", message);
+        if !self.dispatches.any() {
+            let again = match self.runs.get() {
+                true => "run the command again to make the call",
+                false => "run the command again to send the call",
+            };
+            error.hints.push(again.into());
+        }
+        error.report.diagnostic = self.reprompt_diagnostic.take();
+        self.describe_stop(&mut error);
+        self.describe_in_flight(&mut error, None);
+        error
+    }
+
     fn describe_in_flight(&self, error: &mut Error, timed_out: Option<&Options<'_>>) {
         let kind = self.kind.borrow();
         let (Some(kind), Some(flight)) = (kind.as_ref(), self.in_flight()) else {
@@ -1292,7 +1309,7 @@ impl Deadline {
             #[cfg(windows)]
             ctrl_c: Default::default(),
             #[cfg(windows)]
-            signalled: Default::default(),
+            ctrl_c_came: Default::default(),
             duration,
             end: Cell::new(duration.map(|d| Instant::now() + d)),
             holds: Cell::new(0),
@@ -1321,31 +1338,37 @@ impl Deadline {
             .get()
             .map(|end| end.saturating_duration_since(Instant::now()))
     }
-    fn is_signalled(&self) -> bool {
+    /// The status of a signal that ends the call, if one came.
+    fn signalled(&self) -> Option<u8> {
         #[cfg(unix)]
-        let signalled = self
-            .signal_pending
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let signalled = match (self.signal_pending).load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            status => Some(status),
+        };
         #[cfg(windows)]
         let signalled = {
             let is_new = self.ctrl_c.borrow_mut().as_mut().is_some_and(|signal| {
                 let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
                 signal.poll_recv(&mut cx).is_ready()
             });
-            self.signalled.set(is_new || self.signalled.get());
-            self.signalled.get()
+            self.ctrl_c_came.set(is_new || self.ctrl_c_came.get());
+            self.ctrl_c_came.get().then_some(130)
         };
         #[cfg(not(any(unix, windows)))]
-        let signalled = false;
-        signalled || Run::here().is_stopped()
+        let signalled = None;
+        signalled.or_else(|| Run::here().is_stopped().then_some(130))
+    }
+    /// Whether a signal or the deadline ends the call.
+    fn is_over(&self) -> bool {
+        self.signalled().is_some()
+            || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO)
     }
     /// A single poll can include a whole transform and its result. If a
     /// signal or deadline intervened, let the outer select cancel and drop
     /// this future, retaining its dispatch evidence and the signal's status.
     async fn checkpoint(&self) {
         // The outer select hears of this stop too. A write that fails is no stop by itself.
-        if self.is_signalled() || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO)
-        {
+        if self.is_over() {
             std::future::pending::<()>().await;
         }
     }
@@ -1743,6 +1766,8 @@ async fn execute(
                     initial_context: initial_context.as_ref(),
                     keep_context: false,
                 };
+                // A stop can end the call before what follows says it.
+                let _unsaved = Unsaved(call);
                 let result = crate::install::answer::run(
                     answer,
                     call.deadline
@@ -1757,11 +1782,8 @@ async fn execute(
                     if matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED") {
                         held.superseded = Some(pending);
                     } else if pending.was_used() {
-                        match (&result, pending.save(call)) {
-                            (Ok((None, _)), saved) => saved?,
-                            // How the call failed counts for more.
-                            (_, Err(error)) => call.say_unsaved(&error),
-                            (_, Ok(())) => {}
+                        if let Err(error) = pending.save(call) {
+                            call.unsaved.replace(Some((error, false)));
                         }
                     } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
                         call.warnings.warn(Warning::new(
@@ -1769,13 +1791,14 @@ async fn execute(
                         ));
                     }
                 }
-                // Of an answer that could not be stored while the call went on.
-                if let Some((error, said)) = call.unsaved.take() {
-                    match &result {
-                        Ok((None, _)) => return Err(error),
-                        _ if !said => call.say_unsaved(&error),
-                        _ => {}
-                    }
+                // How the call failed, or that it was stopped, counts for more.
+                if !matches!(&result, Ok((None, _))) || call.deadline.is_over() {
+                    call.still_unsaved();
+                }
+                if let Some((error, _)) = call.unsaved.take()
+                    && matches!(&result, Ok((None, _)))
+                {
+                    return Err(error);
                 }
                 let (outcome, outputs) = result?;
                 if outcome.is_some() && kinds::openapi_runtime_media_repair(&observed) {
@@ -2794,6 +2817,10 @@ impl SaveContext {
             &self.acquired_renewals,
         )? {
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
+            stored
+                .renewal_left
+                .into_iter()
+                .for_each(|it| call.warnings.warn(it));
             call.stored_answer.set(true);
         } else {
             let doc = copyable(call.opts.doc);
@@ -2825,6 +2852,14 @@ impl Call<'_> {
             self.say_unsaved(error);
             *said = true;
         }
+    }
+}
+
+/// Says of an answer that it is not stored, where the call ends in between.
+struct Unsaved<'a>(&'a Call<'a>);
+impl Drop for Unsaved<'_> {
+    fn drop(&mut self) {
+        self.0.still_unsaved();
     }
 }
 
@@ -4204,7 +4239,6 @@ impl Call<'_> {
         if answer.acquired
             && let Some(key) = self.key()?
         {
-            let store = store::Store::configured()?;
             let when = if self.opts.preflight {
                 ""
             } else {
@@ -4239,31 +4273,37 @@ impl Call<'_> {
             answer
                 .acquired_renewals
                 .retain(|at, _| rest.value().value().at(at).is_some());
-            let (destination, limit) = store.destination_and_limit(&key)?;
-            let with = if store.offer_renewal(
-                &key,
-                &rest,
-                &answer.open,
-                choice.as_ref().map(|c| (self.operation.as_str(), c)),
-                &mut answer.acquired_renewals,
-                limit,
-            )? {
-                " with a renewal token"
-            } else {
-                ""
-            };
             let source = text::visible(&key.source);
             // Asked first, a person would be told only after the call.
             let own = choice.as_ref().map(|c| (self.operation.as_str(), c));
-            if let Some(why) = store.no_room(&key, &rest, &answer.open, own, limit)? {
-                let warning = format!(
-                    "the answer for source {source} serves this call alone: {}",
-                    why.message
-                );
-                self.warnings.warn(Warning::new(warning).hints(why.hints));
-                held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
-                return held.answered(ch, answer, login);
-            }
+            let renewals = &mut answer.acquired_renewals;
+            let room = store::Store::configured().and_then(|store| {
+                let room = store.room(&key, &rest, &answer.open, own, renewals)?;
+                Ok((store, room))
+            });
+            let (store, room) = match room {
+                Err(why) if self.deadline.is_over() => return Err(why),
+                // To store it is no part of the call, so the call has its answer.
+                Err(why) => {
+                    let warning = format!(
+                        "the answer for source {source} serves this call alone: {}",
+                        why.message
+                    );
+                    self.warnings.warn(Warning::new(warning).hints(why.hints));
+                    held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
+                    return held.answered(ch, answer, login);
+                }
+                Ok(room) => room,
+            };
+            let destination = room.destination;
+            let with = match room.renewal {
+                store::Renewable::Yes => " with a renewal token",
+                store::Renewable::No => "",
+                store::Renewable::Not(warning) => {
+                    self.warnings.warn(warning);
+                    ""
+                }
+            };
             // One question, whose answer also says which operations a choice
             // is for. Where the operation has a choice of the same thing, it
             // would win over the source's, so the new one replaces it.
@@ -5025,8 +5065,6 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     && answer.was_used()
                     && let Err(error) = answer.save(advice.call)
                 {
-                    // A stop that ended a wait for the store ends the call.
-                    advice.call.deadline.checkpoint().await;
                     advice.call.unsaved.replace(Some((error, false)));
                     untold = true;
                 }

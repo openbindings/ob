@@ -127,7 +127,7 @@ impl Backend {
                 Err(e) => Err(keychain_error("read", e.code())),
             },
             #[cfg(target_os = "linux")]
-            Self::SecretService => secret_tool("lookup", id, None),
+            Self::SecretService => secret_tool(SECRET_TOOL, "lookup", id, None),
             #[cfg(windows)]
             Self::Windows => windows::read(id),
             #[cfg(test)]
@@ -174,7 +174,7 @@ impl Backend {
             )
             .map_err(|e| keychain_error("store", e.code())),
             #[cfg(target_os = "linux")]
-            Self::SecretService => secret_tool("store", id, Some(bytes)).map(|_| ()),
+            Self::SecretService => secret_tool(SECRET_TOOL, "store", id, Some(bytes)).map(|_| ()),
             #[cfg(windows)]
             Self::Windows => windows::write(id, bytes),
             #[cfg(test)]
@@ -197,7 +197,7 @@ impl Backend {
                 Err(e) => Err(keychain_error("remove", e.code())),
             },
             #[cfg(target_os = "linux")]
-            Self::SecretService => secret_tool("clear", id, None).map(|_| ()),
+            Self::SecretService => secret_tool(SECRET_TOOL, "clear", id, None).map(|_| ()),
             #[cfg(windows)]
             Self::Windows => windows::remove(id),
             #[cfg(test)]
@@ -251,6 +251,7 @@ pub(super) fn waited<T: Send + 'static>(
                     Run::here().going_on()?;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    waiting.set(None);
                     return Err(Error::usage(format!("{name} gave no answer"))
                         .hint("give --context @FILE for this call"));
                 }
@@ -302,7 +303,7 @@ fn secret_service_available() -> bool {
         path::{Path, PathBuf},
         process::{Command, Stdio},
     };
-    if !Path::new("/usr/bin/secret-tool").is_file() {
+    if !Path::new(SECRET_TOOL).is_file() {
         return false;
     }
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
@@ -346,9 +347,16 @@ fn secret_service_available() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn secret_tool(action: &str, id: &str, input: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn secret_tool(
+    program: &str,
+    action: &str,
+    id: &str,
+    input: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>> {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("/usr/bin/secret-tool");
+    let mut cmd = Command::new(program);
     cmd.arg(action);
     if input.is_some() {
         cmd.arg("--label=OpenBindings context");
@@ -365,7 +373,17 @@ fn secret_tool(action: &str, id: &str, input: Option<&[u8]>) -> Result<Option<Ve
     let result = child.wait_with_output()?;
     if !result.status.success() {
         if action != "store" && result.status.code() == Some(1) && result.stderr.is_empty() {
-            return Ok(None);
+            // It ends the same way where a person closed the window that asks to
+            // unlock. A search names a locked record too, and opens none.
+            let search = Command::new(program)
+                .args(["search", "application", "openbindings-ob", "entry", id])
+                .stdin(Stdio::null())
+                .output()?;
+            return match (search.status.success(), search.stdout.is_empty()) {
+                (true, true) => Ok(None),
+                (true, false) => Err(secret_service_locked(action)),
+                (false, _) => Err(secret_service_failure("search for", search.status)),
+            };
         }
         return Err(secret_service_failure(action, result.status));
     }
@@ -503,6 +521,14 @@ fn supply_secret<W: std::io::Write>(input: Option<W>, data: &[u8]) -> Result<()>
     })
 }
 #[cfg(any(target_os = "linux", all(unix, test)))]
+fn secret_service_locked(action: &str) -> Error {
+    let action = if action == "clear" { "remove" } else { "read" };
+    Error::usage(format!(
+        "cannot {action} the context record in Secret Service, because its collection is locked"
+    ))
+    .hint("unlock it and run the command again")
+}
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn secret_service_failure(action: &str, status: std::process::ExitStatus) -> Error {
     Error::usage(format!(
         "Secret Service could not {action} the context record ({status}). Unlock the service or set OB_CONFIG_DIR to a private directory"
@@ -541,5 +567,43 @@ fn native_store_failures_name_the_operation_and_private_alternative() {
                     .contains("set OB_CONFIG_DIR to a private directory")
         );
         assert!(!error.message.contains("private-token"));
+    }
+}
+
+/// secret-tool says nothing and ends with 1 both where there is no record and
+/// where a person closed the window that asks to unlock.
+#[cfg(all(test, unix))]
+#[test]
+fn a_record_that_stays_locked_is_not_taken_for_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("secret-tool");
+    for (search, says) in [
+        ("exit 0", None),
+        (
+            "echo '[/org/freedesktop/secrets/collection/login/1]'",
+            Some("its collection is locked"),
+        ),
+        ("exit 3", Some("could not search for the context record")),
+    ] {
+        let script = format!("#!/bin/sh\nif [ \"$1\" = search ]; then {search}; else exit 1; fi\n");
+        // By another process, since a file that is open for writing cannot start,
+        // and a program that a test starts meanwhile would hold it open.
+        let writes = "rm -f \"$1\"; printf %s \"$2\" > \"$1\"; chmod 700 \"$1\"";
+        let written = std::process::Command::new("sh")
+            .args(["-c", writes, "sh", tool.to_str().unwrap(), &script])
+            .status();
+        assert!(written.unwrap().success());
+        for action in ["lookup", "clear"] {
+            match (
+                secret_tool(tool.to_str().unwrap(), action, "id", None),
+                says,
+            ) {
+                (Ok(None), None) => (),
+                (Err(error), Some(says)) => {
+                    assert!(error.message.contains(says), "{}", error.message);
+                }
+                _ => panic!("{action} {search}"),
+            }
+        }
     }
 }

@@ -1237,11 +1237,20 @@ and is not kept.
   what is stored.
 
 - An answer that ob cannot store no longer ends a call that still gives values.
-  ob says so, and fails with the same message once the call is complete.
+  ob says so, and fails with the same message once the call is complete. Where
+  ob cannot check the store first, the answer serves the call alone. A deadline
+  or a signal no longer hides that an answer was not stored.
+
+- ob says before it asks whether to store a login that its renewal token does
+  not fit beside it. It left the token out in silence.
+
+- On Linux, a record in a Secret Service collection that stays locked is no
+  longer taken for a missing one, and is not reported as removed.
 
 - Context store readers and writers report a contended lock after 250 ms, and
   a system store that takes as long, since it may be asking a person.
-  Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).
+  Invoke bounds the wait for the lock and for reading by its call deadline
+  (`ERR_CONTEXT_LOCKED`). What it began to store or remove there it finishes.
 
 - A security re-election names schemes declared by an embedded YAML
   description as it does for JSON.

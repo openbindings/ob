@@ -1696,7 +1696,8 @@ fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
 /// of its own. ob says so where it knows, and asks nobody to find it out.
 #[test]
 fn a_call_asks_for_no_sign_in_of_another_document() {
-    for asks in [false, true] {
+    // The last: other users can read what names the store, as in a copied folder.
+    for (asks, open) in [(false, false), (true, false), (true, true)] {
         let shop = Shop::new(true);
         let desk = &shop.desk;
         let at = format!("http://127.0.0.1:{}", shop.ports[0]);
@@ -1722,6 +1723,11 @@ fn a_call_asks_for_no_sign_in_of_another_document() {
         }
         if asks {
             shop.asks();
+        }
+        for id in shop.stored().iter().filter(|_| open) {
+            use std::os::unix::fs::PermissionsExt;
+            let file = desk.at("config/contexts").join(id);
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
         }
         for (file, code, sent, says) in [
             (
@@ -1881,6 +1887,13 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
             err.contains("hint: give it to each call with --context @FILE"),
             "{err}"
         );
+        assert_eq!(text(), full);
+    }
+    let choice = desk.context(&json!({"server": {"variables": {"port": "1"}}}));
+    let one = ["context", "set", "app:shop", "api", "--operation", "stock"];
+    for rest in [&["--dry-run"][..], &[]] {
+        let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
+        assert!(err.contains("holds at most 2560 in one"), "{err}");
         assert_eq!(text(), full);
     }
     assert_eq!(shop.orders().0, Some(0));

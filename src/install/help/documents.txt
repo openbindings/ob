@@ -70,7 +70,9 @@ directory holds all of ob's per-user state (context, delegates and
 applications): %APPDATA%\ob on Windows; elsewhere, macOS included,
 $XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
 Windows Credential Manager holds at most 2,560 bytes for one source of a
-document. ob refuses to store more, and then stores no part of it.
+document. ob refuses to store more. Where only the renewal token of a
+sign-in does not fit, ob stores the login without it and says so before it
+asks: you sign in again when the login expires.
 A call can say that context is stored for another document with the same
 source entry, and offer to move it. ob looks for that only where the system
 answers without asking you. The Secret Service on Linux cannot, so ob neither

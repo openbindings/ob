@@ -638,6 +638,101 @@ fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
     assert_eq!(r.code, 1, "{}", r.err);
 }
 
+/// A system's store can ask a person before ob stores an answer. The deadline or
+/// a signal ends that wait, during the call and after it. ob says how the call
+/// ended, and that the answer is not stored.
+#[cfg(unix)]
+#[test]
+fn a_stop_while_ob_stores_an_answer_says_what_became_of_both() {
+    const DEADLINE: &str = "the 3s deadline passed while waiting for the store that asks";
+    const VALUE: &str = "\"eu-west\"\n";
+    let timeout = ["--timeout", "3s"];
+    for (mode, rest, out, code, ends) in [
+        ("region-held", &timeout[..], VALUE, 1, DEADLINE),
+        (
+            "region-held-interrupt",
+            &[],
+            VALUE,
+            130,
+            "cancelled by SIGINT",
+        ),
+        ("region-held-end", &timeout, "", 1, DEADLINE),
+        (
+            "region-held-end-terminate",
+            &[],
+            "",
+            143,
+            "cancelled by SIGTERM",
+        ),
+    ] {
+        for frames in [false, true] {
+            let d = Dir::new();
+            d.echo(mode, kinds::REPORTING_KIND, "");
+            let set = ["context", "set", "echo", "s", "-"];
+            assert_eq!(d.run(&set, r#"{"apiKey":"private-kept"}"#).code, 0);
+            let config = d.path("config");
+            let marker = (fs::read_dir(config.join("contexts")).unwrap())
+                .map(|file| file.unwrap().path())
+                .find(|file| file.file_name().unwrap().len() == 64)
+                .unwrap();
+            fs::create_dir(config.join("asks")).unwrap();
+            let record = config.join("asks").join(marker.file_name().unwrap());
+            fs::copy(&marker, &record).unwrap();
+            fs::write(&marker, "ob:asks:1\n").unwrap();
+            let before = fs::read(&record).unwrap();
+
+            let flag = if frames { &["--frames"][..] } else { &[] };
+            let r = terminal(
+                &d,
+                &[&["invoke", "echo", "echo"][..], rest, flag].concat(),
+                &[("  region: ", "eu-west"), ("[Y/n] ", "y")],
+            );
+            let at = format!("{mode} {frames}: {} {}", r.out, r.err);
+            assert_eq!(r.code, code, "{at}");
+            if !frames {
+                assert_eq!(r.out, out, "{at}");
+            }
+            assert_eq!(
+                r.out.matches("\"value\":").count(),
+                usize::from(frames && !out.is_empty()),
+                "{at}"
+            );
+            let ends = format!("{ends}; the call may have taken effect");
+            assert!(format!("{}{}", r.out, r.err).contains(&ends), "{at}");
+            let unstored = "warning: the answer for source s was not stored: ";
+            assert_eq!(r.err.matches(unstored).count(), 1, "{at}");
+            assert_eq!(fs::read(&record).unwrap(), before, "{at}");
+        }
+    }
+}
+
+/// To store an answer is no part of the call. A record that ob cannot read does
+/// not keep a person's answer from the service.
+#[cfg(unix)]
+#[test]
+fn an_answer_serves_its_call_where_ob_cannot_look_into_the_store() {
+    let d = Dir::new();
+    d.echo("region", kinds::REPORTING_KIND, "");
+    let set = ["context", "set", "echo", "s", "-"];
+    assert_eq!(d.run(&set, r#"{"apiKey":"private-kept"}"#).code, 0);
+    let record = (fs::read_dir(d.path("config").join("contexts")).unwrap())
+        .map(|file| file.unwrap().path())
+        .find(|file| file.file_name().unwrap().len() == 64)
+        .unwrap();
+    fs::write(&record, "{broken").unwrap();
+    fs::write(d.path("own.json"), r#"{"apiKey":"private-own"}"#).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo", "--context", "@own.json"],
+        &[("  region: ", "eu-west")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    let says = "warning: the answer for source s serves this call alone: cannot read the context stored for echo s: ";
+    assert_eq!(r.err.matches(says).count(), 1, "{}", r.err);
+    assert!(!r.err.contains("Store this"), "{}", r.err);
+    assert_eq!(fs::read(&record).unwrap(), b"{broken");
+}
+
 /// A delegate call ends before any frame came back. What the kind carrying
 /// it reports decides what ob says: only a refusal or a request for context
 /// states that the call had no effect. A connection lost after the request
