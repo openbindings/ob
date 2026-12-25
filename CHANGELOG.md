@@ -1082,7 +1082,8 @@ and is not kept.
 
 - Pull reports unusable bindings in its summary and in `unusableBindings` in JSON. A keep refusal gives the applicable proposal or validation command. A writing pull preserves a keep record while the kind still reports a problem with the binding.
 
-- Lock `serde_json` to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+- Require `serde_json` 1.0.157 or later in the 1.x line, and lock it there, for
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650. The packages accepted 1.0.151.
 
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 

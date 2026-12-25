@@ -38,7 +38,7 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["client
 http = "1.5.0"
 fancy-regex = "0.19.2"
 flate2 = "1.1.11"
-serde_json = { version = "1.0.151", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "signal", "net", "io-util"] }
 
 same-file = "1.0.6"
