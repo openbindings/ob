@@ -92,12 +92,15 @@ jobs:
       # - known_failure_*, the prefix for a test expected to fail. None today.
       # - native_credential_store_*, which use the system's real store. The next
       #   step runs them.
+      # - a_volume_without_the_newer_rename_*, which need volumes that later
+      #   steps make and remove, on Windows.
       - name: Run every opt-in test on loopback
         run: >-
           cargo test --locked --workspace --no-fail-fast --
           --ignored --test-threads=4 --nocapture
           --skip known_failure_
           --skip native_credential_store_
+          --skip a_volume_without_the_newer_rename_
       # With random names and dummy values, on this machine alone. On macOS the
       # step has a keychain of its own, unlocked, so that no window asks, and
       # puts the machine's and its search list back. It runs on GitHub's machines
@@ -134,6 +137,19 @@ jobs:
           cargo test --locked --workspace -- --ignored --test-threads=1 \
             native_credential_store_ | tee "$RUNNER_TEMP/native-store.txt"
           grep -q 'test result: ok. 2 passed; 0 failed' "$RUNNER_TEMP/native-store.txt"
+      - name: Make a FAT32 and an exFAT volume and a share
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: tests/support/volumes.ps1 make
+      - name: Change documents there
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        run: >-
+          cargo test --locked --test windows --
+          --ignored --test-threads=1 --nocapture a_volume_without_the_newer_rename_
+      - name: Remove the volumes and the share
+        if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: tests/support/volumes.ps1 remove
       - run: cargo build --locked --release
       # Rust's output also depends on the host, and the module was built on this one.
       - name: Rebuild the Usage reader's module from its lock file and compare

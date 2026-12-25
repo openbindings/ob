@@ -198,9 +198,11 @@ fn refusal_problem(refusal: &openbindings_openapi::Refusal, message: String) -> 
         message: message.clone(),
         code: qualified(refusal.code()),
         hint: (remedy.kind() == "context").then(|| {
-            let target = crate::text::visible(target);
+            let note = super::explanation::context_note(target);
+            let target = super::explanation::context_target(target);
+            let target = crate::text::visible(&target);
             let member = if target == "/server/baseUrl" { "server.baseUrl" } else { &target };
-            format!("supply context member {member} with --context @FILE or store it with ob context set")
+            format!("supply context member {member} with --context @FILE or store it with ob context set{note}")
         }),
         explanation: Some(BindingExplanation {
             at: at.into(),

@@ -334,6 +334,8 @@ const REMOVED: &[(&str, &str)] = &[
 
 fn main() -> ExitCode {
     service::no_core_dumps();
+    #[cfg(windows)]
+    storage::end_on_ctrl_c();
     escape_crashes();
     inside::remember(std::env::current_exe().ok());
     ExitCode::from(enter(std::env::args_os().collect(), Run::default()))

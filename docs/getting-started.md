@@ -502,7 +502,8 @@ A script gets an error that names the options instead, as does
 
 With the script that `ob completion` prints for your shell, the Tab key
 completes these commands, their options and the values a schema lists. The
-script stays the same when you register or remove an interface.
+script stays the same when you register or remove an interface. On Windows it is
+tested in PowerShell only, not in a bash such as Git Bash.
 
 In a script, put `--exact` before the name, as in `ob tasks --exact listTasks`.
 It takes the name only as an operation's exact key or alias. Without it, a new

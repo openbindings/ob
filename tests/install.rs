@@ -3856,6 +3856,46 @@ fn all_per_user_state_shares_one_base_directory() {
     );
 }
 
+/// The same on Windows, where the directory is one of the user's profile.
+#[cfg(windows)]
+#[test]
+fn all_per_user_state_is_in_the_profile_on_windows() {
+    let s = Install::new();
+    let appdata = s.0.join("Roaming");
+    fs::create_dir(&appdata).unwrap();
+    s.file("d.obi.json", callable(job_contract::pull()));
+    let run = |args: &[&str], base: Option<&str>| {
+        let mut command = s.command(args);
+        command.env_remove("OB_CONFIG_DIR").env("APPDATA", &appdata);
+        if let Some(base) = base {
+            command.env("OB_CONFIG_DIR", base);
+        }
+        let out = command.output().unwrap();
+        (out.status.code().unwrap(), text(&out.stderr).to_owned())
+    };
+    let add = ["delegate", "add", "d.obi.json", "--job", "pull"];
+    let done = run(&add, None);
+    assert_eq!(done.0, 0, "{done:?}");
+    let register = ["runtime", "register", "acme", "d.obi.json"];
+    let done = run(&register, None);
+    assert_eq!(done.0, 0, "{done:?}");
+    let base = appdata.join("ob");
+    assert!(base.join(r"delegates\d_0001.obi").is_file());
+    let user = access_lists::user();
+    for part in ["", "delegates", "applications"] {
+        let alone = [
+            "True".to_owned(),
+            format!("Allow {user} FullControl ContainerInherit, ObjectInherit"),
+        ];
+        assert_eq!(access_lists::listed(&base.join(part)), alone, "{part}");
+    }
+    assert_eq!(run(&["delegate", "list"], None), (0, String::new()));
+    // An empty OB_CONFIG_DIR is a mistake, never a fallback to the user's store.
+    let refused = "error: OB_CONFIG_DIR is empty (ERR_DELEGATE)\nhint: set OB_CONFIG_DIR to a private directory\n";
+    assert_eq!(run(&add, Some("")), (2, refused.to_owned()));
+    assert!(!base.join(r"delegates\d_0002.obi").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
@@ -4036,6 +4076,109 @@ fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
     assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
 }
 
+/// What Windows itself says of access lists, and does to them.
+#[cfg(windows)]
+mod access_lists {
+    use super::text;
+    use std::{path::Path, process::Command};
+
+    pub const EVERYONE: &str = "*S-1-1-0";
+    fn done(command: &mut Command) -> String {
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{command:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+    pub fn icacls(path: &Path, args: &[&str]) -> String {
+        done(Command::new("icacls").arg(path).args(args))
+    }
+    /// Windows PowerShell, with its own modules: one PowerShell 7 started
+    /// passes on the path to its own, which Windows PowerShell cannot load.
+    pub fn powershell(command: &str, part: &Path) -> String {
+        done(
+            Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .env_remove("PSModulePath")
+                .env("OB_TEST_PART", part),
+        )
+    }
+    /// The user's SID.
+    pub fn user() -> String {
+        let out = Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        let user = text(&out.stdout).trim().rsplit(',').next().unwrap();
+        user.trim_matches('"').to_owned()
+    }
+    /// A part's access list: whether it ignores what its directory passes
+    /// on, then each entry, its holder by SID, as .NET reads them. SDDL would
+    /// name a well-known holder by an alias, such as LA for Administrator.
+    pub fn listed(part: &Path) -> Vec<String> {
+        let read = powershell(
+            "$list = Get-Acl -LiteralPath $env:OB_TEST_PART; $list.AreAccessRulesProtected; \
+             $list.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | \
+             ForEach-Object { \"$($_.AccessControlType) $($_.IdentityReference) $($_.FileSystemRights) $($_.InheritanceFlags)\" }",
+            part,
+        );
+        read.lines().map(str::to_owned).collect()
+    }
+}
+
+/// An edit puts a new file in the place of the document, and who may read or
+/// write that is who could before: not all that may read its folder, and not
+/// the user alone. An entry that the folder passes on stays one, so it goes
+/// with the folder's later.
+#[cfg(windows)]
+#[test]
+fn a_changed_document_keeps_its_access_list_on_windows() {
+    use access_lists::*;
+    const GUESTS: &str = "*S-1-5-32-546";
+    let s = Install::new();
+    let folder = s.0.join("open");
+    fs::create_dir(&folder).unwrap();
+    icacls(&folder, &["/grant", &format!("{EVERYONE}:(OI)(CI)R")]);
+    let user = user();
+    let packed = r#"{"openbindings":"0.2.0","operations":{}}"#;
+    for (name, args) in [
+        // As the folder gives it.
+        ("passed", &[][..]),
+        // For the user alone.
+        (
+            "alone",
+            &["/inheritance:r", "/grant:r", &format!("*{user}:F")],
+        ),
+        // For one more reader, and closed to another.
+        (
+            "shared",
+            &["/grant", &format!("{GUESTS}:R"), "/deny", "*S-1-5-7:R"],
+        ),
+    ] {
+        let document = folder.join(format!("{name}.obi.json"));
+        let path = document.to_str().unwrap();
+        fs::write(&document, packed).unwrap();
+        if !args.is_empty() {
+            icacls(&document, args);
+        }
+        // icacls also marks what the folder passes on, with (I).
+        let before = (listed(&document), icacls(&document, &[]));
+        for change in [
+            &["fmt", path][..],
+            &["merge", path, "more.obi.json"],
+            &["init", path, "--force"],
+        ] {
+            s.file(
+                "more.obi.json",
+                r#"{"openbindings":"0.2.0","operations":{"acme.more":{}}}"#,
+            );
+            let was = fs::read_to_string(&document).unwrap();
+            s.call(change, 0);
+            assert_ne!(fs::read_to_string(&document).unwrap(), was, "{change:?}");
+            let after = (listed(&document), icacls(&document, &[]));
+            assert_eq!(after, before, "{name}: {change:?}");
+        }
+    }
+}
+
 /// On Windows ob makes each part of its stores the user's alone: theirs,
 /// with an access list that grants them everything and ignores what the
 /// directory above passes on. It refuses a part whose list grants anyone
@@ -4046,31 +4189,10 @@ fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
 #[cfg(windows)]
 #[test]
 fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
-    use std::path::Path;
-    const EVERYONE: &str = "*S-1-1-0";
+    use access_lists::*;
     let s = Install::new();
     let config = s.0.join("config");
     fs::create_dir(&config).unwrap();
-    let icacls = |path: &Path, args: &[&str]| {
-        let out = Command::new("icacls")
-            .arg(path)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "icacls {args:?}: {out:?}");
-    };
-    // Windows PowerShell, with its own modules: one PowerShell 7 started
-    // passes on the path to its own, which Windows PowerShell cannot load.
-    let powershell = |command: &str, part: &Path| {
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", command])
-            .env_remove("PSModulePath")
-            .env("OB_TEST_PART", part)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{command}: {out:?}");
-        text(&out.stdout).trim().to_owned()
-    };
     // Everyone may read what the directory above holds.
     icacls(&config, &["/grant", &format!("{EVERYONE}:(OI)(CI)R")]);
     s.add(&callable(job_contract::pull()), "pull");
@@ -4080,25 +4202,9 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
     );
     let set = ["context", "set", "d.obi.json", "api", "-"];
     s.input(&set, br#"{"token":"secret"}"#, 0);
-    let whoami = Command::new("whoami")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .unwrap();
-    let user = text(&whoami.stdout).trim().rsplit(',').next().unwrap();
-    let user = user.trim_matches('"').to_owned();
-    // A part's access list: whether it ignores what its directory passes
-    // on, then each entry, its holder by SID, as .NET reads them. SDDL would
-    // name a well-known holder by an alias, such as LA for Administrator.
-    let listed = |part: &Path| {
-        let read = powershell(
-            "$list = Get-Acl -LiteralPath $env:OB_TEST_PART; $list.AreAccessRulesProtected; \
-             $list.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | \
-             ForEach-Object { \"$($_.AccessControlType) $($_.IdentityReference) $($_.FileSystemRights) $($_.InheritanceFlags)\" }",
-            part,
-        );
-        read.lines().map(str::to_owned).collect::<Vec<_>>()
-    };
-    for store in ["delegates", "contexts"] {
+    s.call(&["runtime", "register", "acme", "d.obi.json"], 0);
+    let user = user();
+    for store in ["delegates", "contexts", "applications"] {
         let dir = config.join(store);
         let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
         let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
@@ -4147,8 +4253,63 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
     assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
     powershell(&repair, &contexts);
     s.call(&["context", "list"], 0);
+
+    // One record of the other stores, which is shared or a folder. The rest of
+    // a store stays in use, so a list only warns.
+    let record_in = |store: &str| {
+        let parts = fs::read_dir(config.join(store)).unwrap();
+        parts
+            .map(|part| part.unwrap().path())
+            .find(|part| {
+                fs::read_to_string(part)
+                    .is_ok_and(|text| text.contains("acme.thing@1") || text.contains("d.obi.json"))
+            })
+            .unwrap()
+    };
+    for (store, list, used) in [
+        (
+            "contexts",
+            ["context", "list"],
+            &["context", "list", "d.obi.json", "api"][..],
+        ),
+        ("applications", ["runtime", "list"], &["show", "app:acme"]),
+    ] {
+        let record = record_in(store);
+        let path = record.display();
+        icacls(&record, &["/grant", &format!("{EVERYONE}:(R)")]);
+        let repair =
+            format!("icacls {path} /inheritance:r /remove:g '{EVERYONE}' /grant:r '*{user}:F'");
+        let said = s.call(&list, 0);
+        let said = text(&said.stderr);
+        assert!(
+            said.contains(&format!("{path} is open to other users")),
+            "{said}"
+        );
+        assert!(said.contains(&repair), "{said}");
+        let said = s.command(used).output().unwrap();
+        let code = if store == "contexts" { 0 } else { 2 };
+        assert_eq!(said.status.code(), Some(code), "{said:?}");
+        assert!(text(&said.stderr).contains(&repair), "{said:?}");
+        powershell(&repair, &record);
+        assert_eq!(text(&s.call(&list, 0).stderr), "");
+        assert_eq!(text(&s.call(used, 0).stderr), "");
+    }
+    let record = record_in("contexts");
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    fs::write(record.join("kept"), "").unwrap();
+    let said = s.call(&["context", "list"], 0);
+    let said = text(&said.stderr).trim_end();
+    let removes = said
+        .strip_suffix(" removes it")
+        .and_then(|said| said.rsplit("; ").next())
+        .unwrap_or_else(|| panic!("{said}"));
+    powershell(removes, &record);
+    assert!(!record.exists(), "{removes}");
+
     // What the test denied everyone, the user included, goes before the
     // directory does.
+    let record = config.join(r"delegates\d_0001.obi");
     icacls(&record, &["/remove:d", EVERYONE]);
 }
 
