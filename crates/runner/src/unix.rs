@@ -545,7 +545,12 @@ mod tests {
             thread::sleep(LOOK);
         }
         assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, 1));
-        assert!(!running.kill(&mut pipes, Duration::ZERO));
+        // On Linux a kill is this with another signal. The program does not end for
+        // this one, so somebody is left for certain.
+        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, Duration::ZERO, KILLS));
+        // A kill can end the program before it looks, and then says so in truth.
+        let gone = running.kill(&mut pipes, Duration::ZERO);
+        assert!(!gone || has_ended(&running.child));
         assert!(running.kill(&mut pipes, Duration::from_secs(20)));
     }
 
