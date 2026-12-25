@@ -438,10 +438,13 @@ fn unfetchable(uri: &str, purpose: Purpose) -> Failure {
     let refused = Uri::parse(uri)
         .is_ok_and(|url| !web(&url) || url.authority().is_some_and(|a| a.userinfo().is_some()));
     let cause = if refused { FETCHABLE } else { NOT_A_URL };
+    let shown = text::public_url(uri);
+    // With one slash, `https:/user:password@host` is no URL, yet holds as much.
+    let shown = text::without_userinfo(&shown);
     Failure::other(
         purpose,
         Unread::NotAUrl,
-        format!("cannot fetch {}: {cause}", text::public_url(uri)),
+        format!("cannot fetch {shown}: {cause}"),
     )
 }
 

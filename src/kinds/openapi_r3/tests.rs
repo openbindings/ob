@@ -169,7 +169,49 @@ fn malformed_choices_have_no_public_value() {
         ),
     ] {
         let value = JsonValue::parse(text).unwrap();
-        assert!(provider.public_choice(name, value.view(), None).is_none());
+        assert!(provider.public_choices(None)(name, value.view()).is_none());
+    }
+}
+
+/// Somebody else writes the description, so what it costs to read follows its size:
+/// the list of logins that many operations inherit, or that many paths refer to, is
+/// read once, and the description itself once for all that is stored for its source.
+#[test]
+fn many_operations_and_stored_choices_read_the_logins_once() {
+    const MANY: usize = 200;
+    let uri = |n: usize| format!("https://docs.test/logins.json#/{n}");
+    let list = |from: usize| Vec::from_iter((from..from + MANY).map(|n| json!({(uri(n)):[]})));
+    let mut paths = serde_json::Map::new();
+    for n in 0..MANY {
+        paths.insert(format!("/own/{n}"), json!({"get":{"responses":{}}}));
+        let shared = json!({"$ref":"#/components/pathItems/shared"});
+        paths.insert(format!("/shared/{n}"), shared);
+    }
+    let description = json!({"openapi":"3.2.0","info":{"title":"API","version":"1"},
+        "security":list(0),"paths":paths,
+        "components":{"pathItems":{"shared":{"get":{"security":list(MANY),"responses":{}}}}}});
+    let provider = provider();
+    let named = |name: String| JsonValue::from_serializable(&json!([name])).unwrap();
+    for document in [json!(description.to_string()), description] {
+        let source = json!({"kind":openbindings_openapi::KIND_32,"data":{"document":document}});
+        let source = JsonValue::from_serializable(&source).unwrap();
+        let count = || (description::READS.get(), ALTERNATIVES.get());
+        let before = count();
+        let public = provider.public_choices(Some(source.view()));
+        for n in 0..2 * MANY {
+            let login = named(uri(n));
+            let shown = public("security", login.view()).map(|it| it.text().into_owned());
+            assert_eq!(shown, Some(login.text().into_owned()), "{n}");
+        }
+        assert!(public("security", named(uri(2 * MANY)).view()).is_none());
+        assert_eq!(count(), (before.0 + 1, before.1 + 2 * MANY));
+
+        let before = count();
+        let context = json!({"credentials":{"https://api.test":{(uri(0)):"s",(uri(MANY)):"s"}}});
+        let context = JsonValue::from_serializable(&context).unwrap();
+        let warned = context_warnings(source.get("data"), &context);
+        assert_eq!(warned.len(), 0);
+        assert_eq!(count(), (before.0 + 1, before.1 + 2 * MANY));
     }
 }
 

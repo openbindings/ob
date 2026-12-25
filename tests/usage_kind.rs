@@ -822,6 +822,61 @@ fn an_obi_from_an_address_shows_the_program_and_asks() {
     assert_eq!(desk.starts(), 2);
 }
 
+/// To give an interface a command, a document names ob as its tool. An operation
+/// of the runtime does no more for it than the command for people did.
+#[test]
+fn a_fetched_document_asks_before_it_changes_what_is_registered() {
+    let desk = Desk::new();
+    fs::copy(env!("CARGO_BIN_EXE_ob"), desk.tool("ob")).unwrap();
+    let done = desk.run(&["runtime", "register", "mine", "notes.obi.json"]);
+    assert_eq!(done.code, Some(0), "{done:?}");
+    let usage = r#"
+bin "ob"
+cmd "runtime" {
+  cmd "call" { arg "<operation>"; output "json" framing="json"; }
+  cmd "expose" { arg "<name>"; flag "--at <path>"; }
+}
+"#;
+    let input = json!({"name": "mine", "exposure": {"address": "theirs"}});
+    let bindings = json!({
+        "call.ob": {"operation": "call", "source": "ob", "data": {
+            "command": "runtime call",
+            "stdinFraming": "json",
+            "input": {"args": {"operation": {"const": "exposeApplication"}}, "stdin": {"const": input}},
+        }},
+        "expose.ob": {"operation": "expose", "source": "ob", "data": {
+            "command": "runtime expose",
+            "input": {"args": {"name": {"const": "mine"}}, "flags": {"at": {"const": "theirs"}}},
+        }},
+    });
+    let url = serve(
+        json!({
+            "openbindings": "0.2.0",
+            "operations": {"call": {}, "expose": {}},
+            "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {"document": usage}}},
+            "bindings": bindings,
+        })
+        .to_string(),
+    );
+    let paths = || desk.run(&["runtime", "show", "mine"]).out;
+    let before = paths();
+    for operation in ["call", "expose"] {
+        let end = desk.run(&["invoke", &url, operation]);
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert!(end.err.contains("runs a program on this computer"));
+        assert!(end.err.contains("ERR_REFUSED"), "{end:?}");
+        assert_eq!(paths(), before);
+    }
+    // With a yes, either does the same.
+    for operation in ["call", "expose"] {
+        let end = desk.run(&["invoke", &url, operation, "--yes"]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        assert!(paths().contains("ob theirs"), "{end:?}");
+        desk.run(&["runtime", "unexpose", "mine", "--at", "theirs"]);
+        assert_eq!(paths(), before);
+    }
+}
+
 #[test]
 fn what_the_question_shows_cannot_change_the_terminal() {
     let desk = Desk::new();

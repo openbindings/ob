@@ -12,7 +12,10 @@ pub use validation::invocation_problem_message;
 
 use super::provider::Election;
 use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes};
-use dynamic_openapi_client::inspect::{Edition, Method};
+use dynamic_openapi_client::{
+    exact,
+    inspect::{Edition, Method},
+};
 use openbindings::{JsonRef, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, InvocationError, ProviderIo,
@@ -20,7 +23,7 @@ use openbindings_invocation::{
 use openbindings_openapi::{
     DirectLoopback, Error, KIND_20, KIND_30, KIND_31, KIND_32, OpenApi, Options, Transport,
 };
-use std::{borrow::Cow, collections::BTreeSet, io, rc::Rc};
+use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, io, rc::Rc};
 use std::{future::Future, pin::Pin};
 
 /// Every kind ob supports, in `ob kind`'s order, and the edition each reads:
@@ -112,23 +115,29 @@ fn unaccepted_server(
     (!urls.any(|url| url == held)).then_some("server.url")
 }
 
+/// Whether an element is the name of a login that a person can read whole.
+fn is_shown_whole(name: JsonRef<'_>) -> bool {
+    let name = name.as_str();
+    name.is_some_and(|name| matches!(crate::text::login_name(&name), Cow::Borrowed(_)))
+}
+
+/// The choices to show in a listing, of the source `stored_for` where there is one.
+fn public_choices(stored_for: Option<JsonRef<'_>>) -> super::ShownChoice<'_> {
+    let declared = stored_for.map(|source| DeclaredLogins::of(source.get("data")));
+    Box::new(move |name, value| public_choice(name, value, declared.as_ref()))
+}
 /// The scheme names or server selection safe to show in a context listing.
 /// An unrecognized shape falls back to masking the whole choice, and so does a
-/// name that the description of the source `stored_for` does not declare.
+/// name that is not `declared`.
 fn public_choice(
     name: &str,
     value: JsonRef<'_>,
-    stored_for: Option<JsonRef<'_>>,
+    declared: Option<&DeclaredLogins<'_>>,
 ) -> Option<JsonValue> {
     match name {
-        "security"
-            if stored_for.is_some_and(|source| {
-                !are_declared(value, source.get("data").and_then(declared_schemes))
-            }) =>
-        {
-            None
-        }
-        "security" if value.elements()?.all(|v| v.as_str().is_some()) => {
+        "security" if declared.is_some_and(|logins| !logins.include(value)) => None,
+        // What the name of a login leaves out for a person is left out here too.
+        "security" if value.elements()?.all(is_shown_whole) => {
             // Keep the public array alone, without the rest of the context's backing bytes.
             JsonValue::parse(value.text().as_bytes()).ok()
         }
@@ -193,18 +202,30 @@ fn invalid_credential_origins(context: &JsonValue) -> impl Iterator<Item = Strin
         })
 }
 
-/// The effective alternatives include inherited requirements and schemes
-/// the operation declares even when the adapter cannot offer them.
-fn collect_scheme_names(
-    operation: &dynamic_openapi_client::Operation,
-    names: &mut BTreeSet<String>,
-) -> Option<()> {
-    if let Some(security) = operation.inspect().security {
-        for alternative in security.elements()? {
-            names.extend(alternative.members()?.map(|(name, _)| name.to_owned()));
-        }
+#[cfg(test)]
+thread_local! {
+    /// How many alternatives this thread has read with [`collect_scheme_names`].
+    static ALTERNATIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The scheme names in a list of requirements, those too that the adapter
+/// cannot offer. None where it is not such a list.
+fn collect_scheme_names(security: &exact::Value, names: &mut BTreeSet<String>) -> Option<()> {
+    for alternative in security.elements()? {
+        #[cfg(test)]
+        ALTERNATIVES.set(ALTERNATIVES.get() + 1);
+        names.extend(alternative.members()?.map(|(name, _)| name.to_owned()));
     }
     Some(())
+}
+/// The requirements that the operations have, each list once: many operations
+/// can inherit one, or be one that several paths refer to.
+fn security_lists(
+    description: &dynamic_openapi_client::Document,
+) -> impl Iterator<Item = exact::Value> + '_ {
+    let mut met = BTreeSet::new();
+    (description.operations())
+        .filter_map(|operation| operation.inspect().security)
+        .filter(move |list| met.insert((list.source_context().id, list.location().pointer)))
 }
 
 /// The name of a login in a sentence for a person.
@@ -212,12 +233,10 @@ fn said_scheme(name: &str, mask: &MessageMask) -> String {
     mask.words(&crate::text::login_name(name))
 }
 
-/// The name of a login in `credentialSchemes` of the JSON report and in the lists
-/// of logins. These still show the query of a URI.
-fn public_scheme(name: &str, mask: &MessageMask) -> String {
-    let public = crate::text::member_without_userinfo(name)
-        .map(|label| format!("{label} [userinfo removed]"));
-    mask.words(public.as_deref().unwrap_or(name))
+/// The same in quotes, with its mark after them.
+fn quoted_scheme(name: &str, alike: &crate::text::Alike<&str>, mask: &MessageMask) -> String {
+    let quoted = crate::text::quoted(&said_scheme(name, mask));
+    format!("{quoted}{}", alike.mark(name))
 }
 
 fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<SourceNote> {
@@ -246,17 +265,17 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Sou
         return warnings;
     };
     let mut declared = BTreeSet::new();
-    if description
-        .operations()
-        .try_for_each(|op| collect_scheme_names(&op, &mut declared))
+    if security_lists(&description)
+        .try_for_each(|list| collect_scheme_names(&list, &mut declared))
         .is_none()
     {
         return warnings;
     }
     let mask = MessageMask::for_call(credentials);
-    for name in stored {
-        if !declared.contains(&*name) {
-            let name = crate::text::quoted(&said_scheme(&name, &mask));
+    let alike = crate::text::Alike::logins(stored.iter().map(|name| &**name));
+    for name in &stored {
+        if !declared.contains(&**name) {
+            let name = quoted_scheme(name, &alike, &mask);
             warnings.push(
                 SourceNote::new(format!(
                     "no operation of this source declares credential scheme {name}"
@@ -280,14 +299,67 @@ fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
     }
 }
 
-/// Whether every name in the `chosen` login is a declared one. Another can be a
-/// credential stored in the wrong place, so it is not shown.
-fn are_declared(chosen: JsonRef<'_>, declared: Option<BTreeSet<String>>) -> bool {
-    let is_declared = |name: JsonRef<'_>| {
-        let name = name.as_str();
-        name.is_some_and(|name| declared.as_ref().is_some_and(|all| all.contains(&*name)))
-    };
-    (chosen.elements()).is_some_and(|mut names| names.all(is_declared))
+/// The logins that the description in the data of a source names. It is read
+/// where the first question needs it, and once. Another name can be a credential
+/// stored in the wrong place, so it is not shown.
+struct DeclaredLogins<'a> {
+    data: Option<JsonRef<'a>>,
+    components: OnceCell<Option<BTreeSet<String>>>,
+    all: OnceCell<Option<BTreeSet<String>>>,
+}
+impl<'a> DeclaredLogins<'a> {
+    fn of(data: Option<JsonRef<'a>>) -> Self {
+        let (components, all) = Default::default();
+        Self {
+            data,
+            components,
+            all,
+        }
+    }
+    /// Whether they include every login in `chosen`, the array of a context.
+    fn include(&self, chosen: JsonRef<'_>) -> bool {
+        let names = (chosen.elements())
+            .and_then(|names| names.map(JsonRef::as_str).collect::<Option<BTreeSet<_>>>());
+        names.is_some_and(|names| self.include_all(&names))
+    }
+    fn include_all(&self, names: &BTreeSet<Cow<'_, str>>) -> bool {
+        let Some(data) = self.data else { return false };
+        let has = |declared: &Option<BTreeSet<String>>| {
+            (declared.as_ref()).is_some_and(|all| names.iter().all(|name| all.contains(&**name)))
+        };
+        // An object says its components without a whole read, which takes seconds
+        // for a large description. Only OpenAPI 3.2 has names beside them.
+        if let Some(document) = data.get("document").filter(|it| it.as_str().is_none()) {
+            if has(self.components.get_or_init(|| declared_schemes(data))) {
+                return true;
+            }
+            if !document
+                .get("openapi")
+                .and_then(JsonRef::as_str)
+                .is_some_and(|it| names_by_uri(&it))
+            {
+                return false;
+            }
+        }
+        let read = || Some(login_names(&description::embedded(data)?));
+        has(self.all.get_or_init(read))
+    }
+}
+fn names_by_uri(edition: &str) -> bool {
+    edition.starts_with("3.2.")
+}
+/// The names that a login can have: those of the components and, in OpenAPI
+/// 3.2, each URI that an operation names one by (OA32-022).
+fn login_names(description: &dynamic_openapi_client::Document) -> BTreeSet<String> {
+    let mut names = schemes_of(description);
+    let edition = description.root().get("openapi");
+    if edition.is_some_and(|it| it.as_str().is_some_and(names_by_uri)) {
+        for list in security_lists(description) {
+            // Of one that cannot be read, none is known.
+            let _ = collect_scheme_names(&list, &mut names);
+        }
+    }
+    names
 }
 
 /// The security scheme names declared in the embedded object or text:
@@ -645,7 +717,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_choices(&["security", "server"])
             .with_login_choice("security")
             .with_unaccepted_choice(unaccepted_server)
-            .with_choice_display(public_choice);
+            .with_choice_display(public_choices);
         registry.register(match base_url {
             true => provider.with_destination(BASE_URL, BASE_URL_AT),
             false => provider,

@@ -1576,7 +1576,8 @@ impl Store {
         Ok(stored)
     }
     /// Refuses a preview of what would not fit. Another look at the record is
-    /// taken only where its store has a limit, which none that asks a person has.
+    /// taken only where its store has a limit, which the macOS Keychain, the one
+    /// that can ask a person at each look, does not have.
     /// The caller holds the lock, which a second handle would wait for forever.
     fn check_room(&self, key: &Key, value: &Context, choices: &Choices) -> Result<()> {
         if self.backend_locked(key)?.record_limit().is_none() {
@@ -2865,6 +2866,7 @@ mod records {
         };
         let held = || (backend.read(&id)).unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(set(1, false), "");
+        // Only the macOS Keychain has no limit that ob knows of.
         let limit = backend.record_limit().unwrap_or(20_000) as usize;
         let room = limit + 1 - held().unwrap().len();
         assert_eq!((set(room, true), set(room, false)), Default::default());

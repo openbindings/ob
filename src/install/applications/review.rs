@@ -1522,7 +1522,7 @@ mod tests {
             assert!(change(Some(given(&["more"])), value).scopes.is_empty());
         }
         let said = "calls with \"key\" of the source \"api\" need the scope \"admin\" now, and no longer the scope \"write\"";
-        assert_eq!(scopes.said("api"), said);
+        assert_eq!(scopes.said("api", &crate::text::Alike::logins([])), said);
     }
 
     /// What no call uses is told apart from what one does.

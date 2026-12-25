@@ -32,6 +32,10 @@ const FILE: &str = "OB_TEST_LOOPBACK_FILE";
 /// The handle of the process's own standard output.
 #[cfg(windows)]
 const OUT: &str = "OB_TEST_LOOPBACK_OUT";
+/// Given where the process does not know its program file.
+const LOST: &str = "OB_TEST_LOOPBACK_LOST";
+/// Given to an ob beside a held call. What the record asks is not for it.
+const BESIDE: &str = "OB_TEST_LOOPBACK_BESIDE";
 const DELIVERY: &str = "OB_MEASURE_DELIVERY";
 
 /// Holds this ob where the record asks for it, for as long as `held` is there.
@@ -70,6 +74,9 @@ pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
         return;
     };
+    if env::var_os(BESIDE).is_some() {
+        return;
+    }
     // The call itself.
     if run.is_process() && env::var_os(ob_tool::DEPTH).is_none() {
         hold(&record, "hold-call");
@@ -140,7 +147,8 @@ fn the_ob() {
     }
     let args = std::iter::once("ob").chain(words.split('\u{1f}'));
     let args = args.map(Into::into).collect();
-    crate::inside::remember(env::var_os(FILE).map(Into::into));
+    let file = env::var_os(FILE).filter(|_| env::var_os(LOST).is_none());
+    crate::inside::remember(file.map(Into::into));
     append(&PathBuf::from(env::var_os(RECORD).unwrap()).join("up"), ".");
     crate::escape_crashes();
     let mut args: Vec<OsString> = args;
@@ -487,11 +495,17 @@ esac"#
     fn press_ctrl_c(&self, call: &Child) {
         press_ctrl_c(&self.at(""), call.id());
     }
-    /// Does what prepares a test, which calls nothing.
+    /// Does what prepares a test, which calls nothing but the runtime itself.
     #[track_caller]
     fn does(&self, words: &[&str]) {
         let done = self.left(self.ob(By::Itself, words).spawn().unwrap());
-        assert_eq!((done.code, done.runs.len()), (Some(0), 0), "{done:?}");
+        let own = |(by, run): &(String, String)| {
+            by == "memory" && run.starts_with(r#"["runtime", "call", "#)
+        };
+        assert!(
+            done.code == Some(0) && done.runs.iter().all(own),
+            "{done:?}"
+        );
     }
     fn call(&self, by: By, obi: &str, rest: &[&str]) -> Left {
         self.left(self.command(by, obi, rest).spawn().unwrap())
@@ -959,6 +973,42 @@ fn the_runtime_s_own_operations_give_the_same_either_way() {
     );
 }
 
+/// Each command that manages what is registered calls the one operation that it
+/// stands for, once and in memory, whatever a call from outside would get. It
+/// needs no program file of ob, so it works where nobody knows that file.
+#[test]
+fn a_command_for_people_calls_one_operation_of_the_runtime() {
+    let desk = Desk::new();
+    desk.does(&["runtime", "register", "one", RUNTIME]);
+    for lost in [false, true] {
+        for by in [By::Itself, By::Process] {
+            desk.does(&["runtime", "expose", "one", "--at", "a b"]);
+            for (words, operation, code) in [
+                (&["list"][..], "listApplications", 0),
+                (&["show", "one"], "getApplication", 0),
+                (&["show", "none"], "getApplication", 2),
+                (&["unexpose", "one", "--at", "a b"], "removeExposure", 0),
+                (&["unexpose", "one", "--at", "a b"], "removeExposure", 0),
+                (&["remove", "none"], "removeApplication", 0),
+            ] {
+                let mut call = desk.ob(by, &[&["runtime"], words].concat());
+                if lost {
+                    call.env(LOST, "yes");
+                }
+                let ended = desk.left(call.spawn().unwrap());
+                let run = format!(
+                    "{:?} in {}",
+                    ["runtime", "call", operation],
+                    desk.at("").components().collect::<PathBuf>().display()
+                );
+                assert_eq!(ended.runs, [("memory".to_owned(), run)], "{ended:?}");
+                assert!(ended.starts.is_empty(), "{ended:?}");
+                assert_eq!(ended.code, Some(code), "{ended:?}");
+            }
+        }
+    }
+}
+
 /// An interface whose tool is a program of its own, and one that calls the
 /// commands that two registrations of it have.
 fn acme() -> Value {
@@ -1236,7 +1286,8 @@ impl Desk {
     /// Runs ob while a call is held, whose record this leaves alone.
     #[track_caller]
     fn beside(&self, words: &[&str], code: i32) -> String {
-        let done = ends(self.ob(By::Itself, words).spawn().unwrap());
+        let mut beside = self.ob(By::Itself, words);
+        let done = ends(beside.env(BESIDE, "yes").spawn().unwrap());
         let err = String::from_utf8(done.stderr).unwrap();
         assert_eq!(done.status.code(), Some(code), "{words:?}: {err}");
         err

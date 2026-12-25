@@ -1537,10 +1537,9 @@ fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
         "",
         &unread("HTTP_PROXY names the proxy http://, which is not a valid URL"),
     );
-    // A port nothing listens on refuses the connection.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy = closed.local_addr().unwrap().to_string();
-    drop(closed);
+    // A port nothing listens on refuses the connection. It is fixed: one that
+    // was just opened and closed can still be open for a moment.
+    let proxy = "127.0.0.1:9".to_owned();
     with_proxies(
         &d,
         &["show", url],
@@ -1614,13 +1613,11 @@ fn loopback_document_reads_bypass_the_proxy_even_after_a_redirect() {
     let d = Dir::new();
     let (origin, served) = answering(vec![http("200 OK", "", MIN); 2]);
     let url = format!("{origin}/d.json");
-    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let unreachable = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    let unreachable = "http://127.0.0.1:9";
     with_proxies(
         &d,
         &["show", &url, "-F", "json"],
-        &[("HTTP_PROXY", &unreachable), ("ALL_PROXY", &unreachable)],
+        &[("HTTP_PROXY", unreachable), ("ALL_PROXY", unreachable)],
     )
     .expect(0, MIN, "");
 

@@ -76,8 +76,8 @@ pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_ope
 pub use provider::{
     BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd, CallHints, Carrier,
     Ending, Explained, Explanation, InvocationBindingCheck, KindFailure, ProtectedChoice, Provider,
-    ProviderError, Rejected, Uncallable, Unchecked, explanation, invocation_error, kind_code,
-    kind_remedy,
+    ProviderError, Rejected, ShownChoice, Uncallable, Unchecked, explanation, invocation_error,
+    kind_code, kind_remedy,
 };
 
 pub use usage_r1::{Outlined, Planned, Programs, register as register_usage};

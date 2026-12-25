@@ -23,8 +23,8 @@ pub use facts::*;
 use std::fmt;
 use std::sync::OnceLock;
 use wasmi::{
-    Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode, WasmParams,
-    WasmResults,
+    CompilationMode, Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder,
+    TrapCode, WasmParams, WasmResults,
 };
 
 static MODULE: &[u8] = include_bytes!("guest.wasm");
@@ -189,14 +189,20 @@ fn call<P: WasmParams, R: WasmResults>(
 /// The module, which every call shares and only a call loads.
 fn module() -> &'static Module {
     static LOADED: OnceLock<Module> = OnceLock::new();
-    LOADED.get_or_init(|| {
-        let mut config = Config::default();
-        config
-            .consume_fuel(true)
-            .set_max_recursion_depth(FRAMES)
-            .set_max_stack_height(STACK_BYTES);
-        Module::new(&Engine::new(&config), MODULE).expect("the module is fixed and valid")
-    })
+    // Each start of ob pays for the functions that it uses, and not for the whole module. The
+    // steps of a function's first use include its translation and its validation, by its length,
+    // so they too are the same on every machine.
+    let load = || loaded(CompilationMode::Lazy).expect("the module is fixed and valid");
+    LOADED.get_or_init(load)
+}
+fn loaded(mode: CompilationMode) -> Result<Module, wasmi::Error> {
+    let mut config = Config::default();
+    config
+        .consume_fuel(true)
+        .set_max_recursion_depth(FRAMES)
+        .set_max_stack_height(STACK_BYTES)
+        .compilation_mode(mode);
+    Module::new(&Engine::new(&config), MODULE)
 }
 
 impl fmt::Display for Refusal {
@@ -209,6 +215,12 @@ impl std::error::Error for Refusal {}
 
 #[cfg(test)]
 mod tests {
+    /// `ob` validates a function when it first uses it, so an invalid one could stay unseen.
+    #[test]
+    fn the_whole_module_is_valid() {
+        super::loaded(wasmi::CompilationMode::Eager).unwrap();
+    }
+
     #[test]
     fn the_module_can_reach_nothing() {
         assert_eq!(super::module().imports().count(), 0);

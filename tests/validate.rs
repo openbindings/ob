@@ -2866,10 +2866,7 @@ fn an_unreadable_document_says_why_in_json() {
         r#"{"openbindings":"9.0.0","operations":{}}"#,
     );
     let (absent, gated, failing) = (serve(404, ""), serve(403, ""), serve(503, ""));
-    let refused = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}/x.json", listener.local_addr().unwrap())
-    };
+    let refused = "http://127.0.0.1:9/x.json";
     let file = |origin: &str| format!("{origin}/x.json");
     let (absent_file, gated_file) = (file(&absent), file(&gated));
     let (failing_file, moved) = (file(&failing), file(&serve(302, "")));
@@ -2882,7 +2879,7 @@ fn an_unreadable_document_says_why_in_json() {
         (&failing_file, Some("http-status"), Some(503)),
         (&failing, Some("http-status"), Some(503)),
         (&moved, Some("redirect"), Some(302)),
-        (&refused, Some("unreachable"), None),
+        (refused, Some("unreachable"), None),
         ("https://u:p@example.com/x", Some("not-a-url"), None),
         (&absent, None, None),
         ("future.obi.json", None, None),
@@ -3103,6 +3100,57 @@ fn unavailable_dynamic_reference_names_its_resource() {
             .contains("the evaluator could not reach https://schemas.example.invalid/types#value")
     );
     assert_eq!(run.stderr, "hint: ob bundle dynamic embeds it\n");
+}
+
+/// The address in a reference can hold a password, which no message shows.
+/// A report's `uri` is what the document says, for programs that compare it.
+#[test]
+fn a_reference_is_told_without_its_password_and_reported_exactly() {
+    const AT: &str = "https://me:pass-1@schemas.example.invalid/t.json#/x";
+    let dir = Dir::new();
+    dir.write(
+        "doc",
+        format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"op":{{"input":{{"$ref":"{AT}"}},"examples":{{"e":{{"input":1}}}}}}}}}}"#
+        ),
+    );
+    let shown = "https://schemas.example.invalid [userinfo removed]";
+    let warning = format!("\n  {shown} (at /operations/op/input/$ref)\n");
+    let no_verdict = format!("the evaluator could not reach {shown}, which");
+    let told = |run: &Run| {
+        assert!(!run.stderr.contains("pass-1"), "{}", run.stderr);
+    };
+    let run = dir.run(&["validate", "doc"]);
+    assert!(run.stderr.contains(&warning), "{}", run.stderr);
+    assert!(!run.stdout.contains("pass-1"), "{}", run.stdout);
+    told(&run);
+    let run = dir.run(&["validate", "doc", "--examples"]);
+    assert!(run.stdout.contains(&no_verdict), "{}", run.stdout);
+    assert!(!run.stdout.contains("pass-1"), "{}", run.stdout);
+    told(&run);
+
+    let run = dir.run(&["validate", "doc", "--examples", "-F", "json"]);
+    told(&run);
+    let document = run.json()["documents"][0].clone();
+    let exact = AT.split('#').next().unwrap();
+    assert_eq!(document["externalSchemas"][0]["uri"], exact, "{document}");
+    let value = &document["examples"][0];
+    let message = value["message"].as_str().unwrap();
+    assert!(message.starts_with(&no_verdict), "{message}");
+
+    // OBI-12, for a schema that the document has and that lacks the anchor.
+    const ANCHOR: &str = "https://me:pass-1@schemas.example.invalid/t.json#none";
+    dir.write(
+        "anchor",
+        format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"op":{{"input":{{"$ref":"{ANCHOR}"}}}}}},"schemas":{{"T":{{"$id":"{exact}"}}}}}}"#
+        ),
+    );
+    let run = dir.run(&["validate", "anchor"]);
+    let finding = format!("OBI-12: \"{shown}\" identifies no schema");
+    assert!(run.stdout.contains(&finding), "{}", run.stdout);
+    assert!(!run.stdout.contains("pass-1"), "{}", run.stdout);
+    told(&run);
 }
 
 #[test]

@@ -68,15 +68,15 @@ Stored context lives in the OS keychain where there is one, otherwise in files
 under ob's per-user config directory, readable only by you. That directory holds
 all of ob's per-user state (context, delegates and applications): %APPDATA%\ob
 on Windows; elsewhere, macOS included, $XDG_CONFIG_HOME/ob, or ~/.config/ob when
-XDG_CONFIG_HOME is not set. Windows Credential Manager holds at most 2,560 bytes
-for one source of a document, and ob refuses to store more. Where only the
-renewal token of a sign-in does not fit, ob stores the login without it and says
-so before it asks: you sign in again when the login expires. A call can say that
-context is stored for another document with the same source entry, and offer to
-move it. ob looks for that only where the system answers without asking you: not
-with the Secret Service on Linux, nor on macOS while the Keychain does not know
-this ob. ob context list shows what is stored. OB_CONFIG_DIR points ob at
-another directory for all of it, kept there as plain files.
+XDG_CONFIG_HOME is not set. For one source of a document, Windows Credential
+Manager holds at most 2,560 bytes and the Secret Service on Linux 8,192; ob
+refuses to store more. Where only the renewal token of a sign-in does not fit,
+ob stores the login without it and says so before it asks: you sign in again
+when the login expires. A call can say that context is stored for another
+document with the same source entry, and offer to move it. ob looks for that
+only where the system answers without asking you: not with the Secret Service,
+nor on macOS while the Keychain does not know this ob. ob context list shows
+what is stored. OB_CONFIG_DIR keeps all of it elsewhere, as plain files.
 
 Versions: this ob reads OpenBindings 0.2. For a document declaring
 another line or a prerelease such as 0.2.0-rc.1, ob show -F json prints

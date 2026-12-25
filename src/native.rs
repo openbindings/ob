@@ -50,8 +50,12 @@ impl Inputs {
             let NativeResource::Present { uri, bytes } = item else {
                 unreachable!()
             };
-            let document = openbindings::JsonValue::parse(bytes)
-                .map_err(|e| error(format!("invalid schema at {}: {e}", text::visible(&uri))))?;
+            let document = openbindings::JsonValue::parse(bytes).map_err(|e| {
+                error(format!(
+                    "invalid schema at {}: {e}",
+                    text::visible(&text::without_userinfo(&uri))
+                ))
+            })?;
             schemas.push(openbindings::ExternalSchema { uri, document });
         }
         openbindings::ExternalSchemas::new(schemas).map_err(|e| error(e.to_string()))
@@ -182,7 +186,7 @@ fn coordinate(uri: Option<&str>, at: &SourceLocation) -> String {
         .map_or_else(String::new, |p| format!("#{p}"));
     format!(
         "{}{pointer} ({}:{})",
-        uri.unwrap_or("<consumer>"),
+        text::without_userinfo(uri.unwrap_or("<consumer>")),
         at.line,
         at.byte_column
     )
@@ -193,7 +197,9 @@ pub(crate) fn finding(f: &nd::Finding) -> String {
         .location
         .as_ref()
         .map(|at| coordinate(f.uri.as_deref(), at))
-        .unwrap_or_else(|| f.uri.clone().unwrap_or_default());
+        .unwrap_or_else(|| {
+            text::without_userinfo(f.uri.as_deref().unwrap_or_default()).into_owned()
+        });
     format!(
         "{} [{}] {place} {}",
         f.rule.unwrap_or(match f.status {
@@ -235,7 +241,8 @@ impl Chains {
             }
             line.push_str(&coordinate(uri, &at));
             if let Some(reference) = value.get("$ref").and_then(|v| v.as_str()) {
-                line.push_str(&format!(" -> {reference} "));
+                let shown = text::without_userinfo(&reference);
+                line.push_str(&format!(" -> {shown} "));
                 fields.push(("ref", Json::string(reference)));
             }
             sites.push(Json::Line(fields));

@@ -45,8 +45,9 @@ registration alone. Commands that change a document refuse app:<name>.
 A file whose own name starts with app: is ./app:<name>.
 
 app:runtime is an OBI for programs that do this: its operations register,
-list, remove and restore applications, and check a document. ob invoke
-calls them, and ob show app:runtime lists them.
+list, remove and restore applications, give and take their commands, and
+check a document. ob invoke calls them, and ob show app:runtime lists them.
+ob runtime list, show, remove and unexpose call them too.
 
 These commands, and the app: form, are a preview and may change before
 the next release.
@@ -234,11 +235,13 @@ It names each command by the operation's exact key. So a caller that has
 an older OBI reaches the same operation after others are added, or is told
 that there is no such command.
 
-Schemas are copied whole, so a note or an x- member inside one is told too.
-When a call fails, the caller sees what the command writes on standard
-error. That can name the address of the service, the binding and the
-application. Whoever has your account here could look these up. If you offer
-the commands to others in another way, that text goes to them as well.
+Schemas are copied whole, so an example, a note or an x- member inside one
+is told too. When a call fails, the caller sees what the command writes on
+standard error. That can name the address of the service, the binding and
+the application. Whoever has your account here could look these up. If you
+offer the commands to others in another way, that text goes to them as well.
+When a call succeeds or is stopped, ob does not show that text, warnings
+included.
 
 A warning names what callers are not told, such as an operation that ob
 cannot call, or a member that is not OpenBindings' own. Where an operation

@@ -665,6 +665,18 @@ def exercise(binary, stack, scenario):
         assert "could not keep the renewal token for api" in err and warning not in err
         state.saw("Bearer access-one", "refresh", "Bearer " + state.accepted)
         assert len(record()) == limit and "renewed_from" not in json.loads(record())
+
+        # A renewed credential that has no room at all is not stored, and ob says
+        # that the renewal is gone and what to do.
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = "access-two" + "b" * limit
+        protected.append(state.accepted.encode())
+        state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated})
+        _, err = ob(*invoke, "--no-input", code=3)
+        assert err.count(warning) == 1
+        state.saw("Bearer access-one", "refresh")
+        assert b"access-one" in record() and all(s not in record() for s in renewals)
         return
     if scenario == "renewal_without_local_preflight":
         env["OB_TEST_NO_LOCAL_PREFLIGHT"] = "1"

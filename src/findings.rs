@@ -814,7 +814,10 @@ fn message(finding: &Finding, document: &Document) -> Option<String> {
         "duplicate-operation-name" => Some(repeated_identifier(document, &at, &value()?)),
         "unknown-operation" => Some(format!("{} is not a key in operations", quoted(&value()?))),
         "unknown-source" => Some(format!("{} is not a key in sources", quoted(&value()?))),
-        "reference-target" => Some(format!("{} identifies no schema", quoted(&value()?))),
+        "reference-target" => Some(format!(
+            "{} identifies no schema",
+            quoted(&openbindings_cli::text::without_userinfo(&value()?))
+        )),
         _ => None,
     }
 }

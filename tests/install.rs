@@ -3339,9 +3339,7 @@ fn a_real_r3_binding_carries_delegate_queries_and_reports_connection_failure() {
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
 
     // The bridge relays the transport record when a kind's error has no data.
-    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    let origin = "http://127.0.0.1:9";
     doc["sources"]["http"]["data"]["document"]["servers"] = json!([{"url":origin}]);
     let refused = seeded_for("pull", &doc).call(&["kind"], 0);
     let message = text(&refused.stderr);
