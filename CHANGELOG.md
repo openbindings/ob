@@ -1220,6 +1220,8 @@ and is not kept.
   credentials keys, and invocation identifies a key it refuses.
 - Context listings label member names whose URL userinfo was removed and
   show how to remove the stored record.
+- A comparison or a merge names a reference without the user name and the
+  password that its URL holds.
 - Browser sign-in denials include the provider's escaped error code and
   description when given.
 

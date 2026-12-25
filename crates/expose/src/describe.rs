@@ -153,7 +153,7 @@ impl Exposure {
             return Some("it is in the document by reference only".into());
         }
         uses.outside(&at)
-            .map(|target| format!("its schemas use {target}, which a copy would lack"))
+            .map(|place| format!("the reference at {place} leads to what a copy would lack"))
     }
 
     /// Members that callers are not told, and how often each was there.
@@ -313,10 +313,10 @@ fn token(name: &str) -> String {
 }
 
 /// What the document's references lead to, as the SDK reads them.
-struct Uses(BTreeMap<String, Result<String, String>>);
+struct Uses(BTreeMap<String, Option<String>>);
 impl Uses {
-    /// The place of each reference, with the shared schema that it is in, or its own words where
-    /// a copy of the shared schemas would not have its target.
+    /// The place of each reference, with the shared schema that it leads to. None where a copy of
+    /// the shared schemas would not have its target.
     fn read(document: &ConformantDocument) -> Result<Self, String> {
         let ReferenceReport::Complete { references } = document.document().references() else {
             return Err("the document's references cannot all be read".into());
@@ -324,7 +324,6 @@ impl Uses {
         let found = references.into_iter().map(|reference| {
             let Reference {
                 location,
-                spelling,
                 resolution,
                 ..
             } = reference;
@@ -338,27 +337,24 @@ impl Uses {
             let shared = target.and_then(|target| target.strip_prefix("/schemas/"));
             let shared = shared.and_then(|rest| rest.split('/').next());
             let name = shared.map(|name| name.replace("~1", "/").replace("~0", "~"));
-            let other = || spelling.unwrap_or_else(|| "another document".into());
-            (location.pointer.to_string(), name.ok_or_else(other))
+            (location.pointer.to_string(), name)
         });
         Ok(Self(found.collect()))
     }
     fn below<'a>(
         &'a self,
         place: &str,
-    ) -> impl Iterator<Item = &'a Result<String, String>> + use<'a> {
+    ) -> impl Iterator<Item = (&'a String, &'a Option<String>)> + use<'a> {
         let prefix = format!("{place}/");
         let found = self.0.range(prefix.clone()..);
-        found
-            .take_while(move |(at, _)| at.starts_with(&prefix))
-            .map(|(_, leads)| leads)
+        found.take_while(move |(at, _)| at.starts_with(&prefix))
     }
     /// The shared schemas that these places need, with those that they need in turn.
     fn of(&self, places: impl Iterator<Item = String>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         let mut ahead: Vec<_> = places.collect();
         while let Some(place) = ahead.pop() {
-            for name in self.below(&place).flatten() {
+            for name in self.below(&place).filter_map(|(_, name)| name.as_ref()) {
                 if found.insert(name.clone()) {
                     ahead.push(format!("/schemas/{}", token(name)));
                 }
@@ -366,13 +362,14 @@ impl Uses {
         }
         found
     }
-    /// Something that this place needs and a copy would not have.
+    /// The place of a reference that this place needs and that would lead nowhere in a copy. Its
+    /// own words are not told, since the address in one can hold a password.
     fn outside(&self, place: &str) -> Option<&String> {
         let used = self.of([place.to_owned()].into_iter());
         let places = used.iter().map(|name| format!("/schemas/{}", token(name)));
         let mut leads = places
             .chain([place.to_owned()])
             .flat_map(|place| self.below(&place));
-        leads.find_map(|leads| leads.as_ref().err())
+        leads.find_map(|(at, name)| name.is_none().then_some(at))
     }
 }

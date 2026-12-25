@@ -637,6 +637,45 @@ fn external_schema_error_names_the_resource() {
     assert!(stderr(&out).contains(&format!("\n    input: {cause}\n")));
     assert!(stderr(&out).contains("\nhint: ob bundle c.json embeds it\n"));
 }
+/// The address in a reference can hold a password. No comparison or merge
+/// shows it, whether the document lacks the schema or has it under that `$id`.
+#[test]
+fn a_reference_is_named_without_the_password_in_it() {
+    let f = Files::new();
+    let at = "https://me:pass-1@schemas.example/s.json";
+    let refers = doc(json!({"c":{"input":{"$ref":at}}}));
+    let shown = "https://schemas.example [userinfo removed]";
+    let says = |args: &[&str], code: i32, cause: &str| {
+        let out = f.run(args, code);
+        let said = stdout(&out) + &stderr(&out);
+        assert!(said.contains(cause), "{said}");
+        assert!(!said.contains("pass-1") && !said.contains("me:"), "{said}");
+    };
+
+    f.two(
+        doc(json!({"c":{"input":{"type":"object"}}})),
+        refers.clone(),
+    );
+    let lacks = format!("b references the external schema {shown} at /operations/c/input/$ref");
+    says(&["compat", "a", "b"], 4, &lacks);
+    says(&["compat", "a", "b", "-F", "json"], 4, &lacks);
+    says(&["merge", "a", "b"], 3, &lacks);
+
+    let named = |kind: &str| json!({"T":{"$id":at,"type":kind}});
+    let captures = doc(json!({"existing":{"input":{"$id":at,"type":"string"}}}));
+    f.two(captures, refers.clone());
+    let target = format!("cannot keep an identical target for reference {shown}");
+    says(&["merge", "a", "b"], 3, &target);
+
+    let mut ours = doc(json!({"other":{}}));
+    ours["schemas"] = named("string");
+    let mut from = refers;
+    from["schemas"] = named("number");
+    f.two(ours, from);
+    says(&["merge", "a", "b"], 3, &format!("which {shown} reaches"));
+    let kept = format!("cannot keep an identical target for {shown} in a");
+    says(&["merge", "a", "b", "--ours"], 3, &kept);
+}
 #[test]
 fn dependency_uses_any_correspondence_and_any_matching_kind() {
     let f = Files::new();

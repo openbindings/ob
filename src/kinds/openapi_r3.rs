@@ -215,9 +215,7 @@ fn said_scheme(name: &str, mask: &MessageMask) -> String {
 /// The name of a login in `credentialSchemes` of the JSON report and in the lists
 /// of logins. These still show the query of a URI.
 fn public_scheme(name: &str, mask: &MessageMask) -> String {
-    let public = crate::text::member_without_userinfo(name)
-        .map(|label| format!("{label} [userinfo removed]"));
-    mask.words(public.as_deref().unwrap_or(name))
+    mask.words(&crate::text::without_userinfo(name))
 }
 
 fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<SourceNote> {

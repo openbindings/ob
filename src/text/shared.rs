@@ -415,6 +415,15 @@ pub fn member_without_userinfo(name: &str) -> Option<String> {
     .then(|| "<URL>".into())
 }
 
+/// A name or a reference from a document, as a message gives it: without the
+/// userinfo of a URL in it, which can hold a password.
+pub fn without_userinfo(name: &str) -> Cow<'_, str> {
+    match member_without_userinfo(name) {
+        Some(public) => Cow::Owned(format!("{public} [userinfo removed]")),
+        None => Cow::Borrowed(name),
+    }
+}
+
 /// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.
 pub fn series<S: AsRef<str>>(names: &[S], conjunction: &str) -> String {
     match names {

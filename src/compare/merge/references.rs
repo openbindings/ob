@@ -162,7 +162,7 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                                 Reason::Rebinds,
                                 format!(
                                     "cannot keep an identical target for {} in {}: its schema {} differs from {}'s{cause}",
-                                    text::visible(&spelling),
+                                    text::visible(&text::without_userinfo(&spelling)),
                                     text::visible(&merge.ours.name),
                                     text::visible(&key),
                                     text::visible(&merge.from.name)
@@ -178,7 +178,7 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                         text::visible(&key),
                         text::visible(&merge.ours.name),
                         text::visible(&merge.from.name),
-                        text::visible(&spelling)
+                        text::visible(&text::without_userinfo(&spelling))
                     );
                     let conflict = Conflict::new("schemas", &key, Reason::Differs, sentence);
                     e.conflict(merge.both(conflict).hint(Hint::Schema));
@@ -575,7 +575,7 @@ fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference, holder: &str) -> Confl
     };
     let sentence = format!(
         "cannot keep an identical target for reference {} at {}",
-        text::visible(spelling),
+        text::visible(&text::without_userinfo(spelling)),
         text::at(&r.location.pointer)
     );
     let (map, key) = target
