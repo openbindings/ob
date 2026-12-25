@@ -182,7 +182,7 @@ pub fn read(text: &str, document: &KdlDocument) -> Result<(Spec, Unknown), Refus
             };
             let message = format!("Usage's own reader does not accept this file: {reason}");
             // The page about sets of flags calls these errors too (US77-043).
-            let sets = ["unknown flagset", "flagset cycle", "a flagset may be"];
+            let sets = ["unknown flagset", "flagset cycle", "a flagset "];
             let class = match sets.iter().any(|error| reason.contains(error)) {
                 true => Class::Unusable,
                 false => Class::NotSupported,
@@ -259,10 +259,10 @@ fn take_out<'a>(
         }
         let taken = match word {
             // The nodes in the `default` of a flag or an argument are its values.
-            // Usage has its own words for two misplaced nodes.
+            // Usage has its own words for a misplaced `prop`.
             Word::Short => {
                 SHORT.contains(&parent) && (parent != "default" || above == "prop")
-                    || matches!((parent, own), ("flagset", "arg") | ("prop", "prop"))
+                    || (parent, own) == ("prop", "prop")
             }
             Word::Named {
                 parent: p,
@@ -318,33 +318,23 @@ fn take_out<'a>(
 /// tools writes it (US77-041). With it goes the form to write, where one is clear.
 fn odd_form(own: &str, form: &str) -> Option<String> {
     let plain = form.replace('…', "...");
-    let bracketed = |text: &str| {
-        let inside = match text.strip_prefix('<') {
-            Some(text) => text.strip_suffix('>'),
-            None => text
-                .strip_prefix('[')
-                .and_then(|text| text.strip_suffix(']')),
-        };
-        inside.is_some_and(|name| !name.contains(['<', '>', '[', ']']) && !name.ends_with("..."))
+    let in_brackets = |text: &str| {
+        text.strip_prefix('<').is_some_and(|rest| rest.ends_with('>'))
+            || text.strip_prefix('[').is_some_and(|rest| rest.ends_with(']'))
     };
-    let once = |text: &str| bracketed(text.strip_suffix("...").unwrap_or(text));
+    let once = |text| str::strip_suffix(text, "...").unwrap_or(text);
     let usual = if own == "flag" {
-        plain
-            .split_whitespace()
-            .all(|part| match part.chars().next() {
-                Some('-') => !part.contains(['=', ',', '<', '[']),
-                Some('<' | '[') => once(part),
-                _ => true,
-            })
+        plain.split_whitespace().all(|part| match part.chars().next() {
+            Some('-') => !part.contains(['=', '<', '[']) && !part.ends_with(',') && !part.contains(",-"),
+            Some('<' | '[') => in_brackets(once(part)),
+            _ => true,
+        })
     } else {
-        // Its converter for Cobra writes `[file...]`.
-        let inside = plain.ends_with("...>") || plain.ends_with("...]");
-        let outside = plain.replace("...>", ">").replace("...]", "]");
-        // Its library writes several names after `--` when they need it before them.
-        let names = plain.strip_prefix("-- ").unwrap_or(&plain);
-        once(&plain)
-            || inside && bracketed(&outside)
-            || names.split_whitespace().count() > 1 && names.split_whitespace().all(bracketed)
+        let names = plain.strip_prefix("-- ").unwrap_or(&plain).split_whitespace();
+        // Several names of which one holds a space cannot be told from one name.
+        let between = if plain.starts_with('<') { "> <" } else { "] [" };
+        names.clone().count() > 1 && names.clone().all(in_brackets)
+            || in_brackets(once(&plain)) && !plain.contains(between)
     };
     if usual {
         return None;

@@ -6,7 +6,7 @@ use crate::{
     data::{At, Input, Slot},
     value::{is_unicode, kind, name},
 };
-use ob_usage_reader::{Arg, Command as Declared, DoubleDash, Flag};
+use ob_usage_reader::{Arg, DoubleDash, Flag};
 use openbindings::{JsonRef, JsonValue};
 
 type Words = Vec<String>;
@@ -179,13 +179,17 @@ impl Binding<'_> {
             for flag in own.into_iter().chain(global) {
                 let given = given.iter().filter(|given| given.level == level);
                 for given in given.filter(|given| std::ptr::eq(given.flag, flag)) {
-                    starts_again(command, &given.words)?;
                     line.extend_from_slice(&given.words);
                 }
             }
         }
-        starts_again(me, &args)?;
         line.extend(args);
+        // Usage finds the called command first, so its word counts before the command's name too.
+        if let Some(word) = me.restart_token.as_ref().filter(|word| line.contains(word)) {
+            return cannot(format!(
+                "a value is {word}, the word that starts the arguments again"
+            ));
+        }
         Ok(line)
     }
 
@@ -407,16 +411,6 @@ fn native(value: Option<JsonRef<'_>>) -> Result<Native<'_>, Refusal> {
         None => Ok(native),
         Some(group) => Err(Refusal::cannot(format!(
             "input gave {group}: only flags, args and stdin are read"
-        ))),
-    }
-}
-
-/// Refuse words of which one makes `command` start its arguments again.
-fn starts_again(command: &Declared, words: &[String]) -> Result<(), Refusal> {
-    match (command.restart_token.as_ref()).filter(|token| words.contains(token)) {
-        None => Ok(()),
-        Some(token) => Err(Refusal::cannot(format!(
-            "a value is {token}, the word that starts the arguments again"
         ))),
     }
 }

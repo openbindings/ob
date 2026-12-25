@@ -72,3 +72,45 @@ fn a_multicall_program_runs_only_under_its_own_name() {
         assert_eq!(call("bin \"box\"\ncmd \"ls\"", name), Ok(()));
     }
 }
+
+/// Usage finds the called command first, and only its word starts the arguments again.
+#[test]
+fn the_word_that_starts_again_is_no_value_anywhere_in_the_line() {
+    let file = r#"
+bin "t"
+flag "--k <v>"
+cmd "run" restart_token=":::" {
+    flag "--n <v>"
+    arg "[task]"
+    cmd "all" { arg "<task>"; }
+}
+"#;
+    let cli = read(file.as_bytes()).unwrap();
+    let call = |command: &str, input: &str| {
+        let data = JsonValue::parse(format!(r#"{{"command": "{command}"}}"#)).unwrap();
+        let binding = Binding::new(&cli, Some(data.view())).unwrap();
+        let input = JsonValue::parse(input).unwrap();
+        let run = binding.run(Some(&input), None);
+        run.map(|run| run.words.join(" "))
+            .map_err(|refusal| refusal.message)
+    };
+    for input in [
+        r#"{"flags": {"k": ":::"}, "args": {"task": "x"}}"#,
+        r#"{"flags": {"n": ":::"}, "args": {"task": "x"}}"#,
+        r#"{"args": {"task": ":::"}}"#,
+    ] {
+        let message = call("run", input).unwrap_err();
+        let says = "a value is :::, the word that starts the arguments again";
+        assert!(message.contains(says), "{input}: {message}");
+    }
+    for (command, input, words) in [
+        (
+            "run",
+            r#"{"flags": {"k": "x"}, "args": {"task": "y"}}"#,
+            "--k x run y",
+        ),
+        ("run all", r#"{"args": {"task": ":::"}}"#, "run all :::"),
+    ] {
+        assert_eq!(call(command, input), Ok(words.into()));
+    }
+}

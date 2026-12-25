@@ -901,6 +901,12 @@ fn only_forms_that_usages_pages_or_its_own_tools_write_are_read() {
         r#"arg "[file...]" required=#false"#,
         r#"arg "<file…>""#,
         r#"flag "--file" { arg "<file...>"; }"#,
+        r#"arg "<file...>…""#,
+        r#"arg "<from...> <to>""#,
+        r#"arg "[<id>]""#,
+        r#"arg "[<id>...]""#,
+        r#"arg "[<a>|<b>]""#,
+        r#"arg "[-- [id]]""#,
         r#"arg "[file]" { default { arg "a"; flag "--b=<c>"; }; }"#,
     ];
     for node in usual {
@@ -918,8 +924,8 @@ fn only_forms_that_usages_pages_or_its_own_tools_write_are_read() {
         (r#"flag "--as[=n]""#, "--as[=n]"),
         (r#"flag "--as, --is""#, "--as, --is"),
         (r#"flag "--as" { arg "n"; }"#, "n (write <n> or [n])"),
-        (r#"arg "<n...>...""#, "<n...>..."),
-        (r#"arg "<n...> <m>""#, "<n...> <m>"),
+        (r#"arg "<my file> <to>""#, "<my file> <to>"),
+        (r#"arg "[my file] [to]…""#, "[my file] [to]…"),
         (r#"arg "n""#, "n (write <n> or [n])"),
         (r#"arg "n...""#, "n... (write <n>... or [n]...)"),
         (r#"arg "-- <n>""#, "-- <n>"),
@@ -1001,10 +1007,12 @@ fn a_number_that_does_not_fit_is_refused() {
 #[test]
 fn words_where_usage_does_not_allow_them_are_found() {
     let set = "bin \"x\"; flagset \"s\" { arg \"<a>\"; }; cmd \"a\" { use \"s\"; }; cmd \"b\"";
-    let (class, message) = refused(set, Some("a")).unwrap();
-    assert_eq!(class, Class::Unusable);
-    assert!(message.starts_with("Usage 7.7 has no arg"), "{message}");
-    assert_eq!(refused(set, Some("b")), None);
+    for command in ["a", "b"] {
+        let (class, message) = refused(set, Some(command)).unwrap();
+        assert_eq!(class, Class::Unusable);
+        let says = "a flagset holds flags, not arguments";
+        assert!(message.contains(says), "{message}");
+    }
     check(&SETTING, "prop \"q\"", "prop");
 }
 
