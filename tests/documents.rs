@@ -1665,12 +1665,14 @@ fn dry_run_of_many_blank_lines_is_a_valid_bounded_memory_unified_diff() {
     assert!(r.out().contains("\n\\ No newline at end of file\n+{\n"));
 }
 
-#[cfg(unix)]
 #[test]
 fn fmt_and_init_force_write_through_a_symlinked_document() {
     let d = Dir::new();
     d.put("doc.json", MIN);
+    #[cfg(unix)]
     std::os::unix::fs::symlink("doc.json", d.0.path().join("link.json")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file("doc.json", d.0.path().join("link.json")).unwrap();
     let linked = || {
         fs::symlink_metadata(d.0.path().join("link.json"))
             .unwrap()
