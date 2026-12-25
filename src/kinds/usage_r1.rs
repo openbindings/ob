@@ -115,7 +115,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
 }
 
 /// What a stored context chooses for the tool, and no value of a variable.
-fn held(context: JsonRef<'_>) -> Option<Held> {
+fn held(context: JsonRef<'_>, _: Option<JsonRef<'_>>) -> Option<Held> {
     let mut held = Held::default();
     for member in context.members()? {
         let name = member.name.as_str()?;

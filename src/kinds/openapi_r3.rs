@@ -113,9 +113,21 @@ fn unaccepted_server(
 }
 
 /// The scheme names or server selection safe to show in a context listing.
-/// An unrecognized shape falls back to masking the whole choice.
-fn public_choice(name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
+/// An unrecognized shape falls back to masking the whole choice, and so does a
+/// name that the description of the source `stored_for` does not declare.
+fn public_choice(
+    name: &str,
+    value: JsonRef<'_>,
+    stored_for: Option<JsonRef<'_>>,
+) -> Option<JsonValue> {
     match name {
+        "security"
+            if stored_for.is_some_and(|source| {
+                !are_declared(value, source.get("data").and_then(declared_schemes))
+            }) =>
+        {
+            None
+        }
         "security" if value.elements()?.all(|v| v.as_str().is_some()) => {
             // Keep the public array alone, without the rest of the context's backing bytes.
             JsonValue::parse(value.text().as_bytes()).ok()
@@ -261,6 +273,16 @@ fn names<T: AsRef<str>>(schemes: &BTreeSet<T>) -> String {
     }
 }
 
+/// Whether every name in the `chosen` login is a declared one. Another can be a
+/// credential stored in the wrong place, so it is not shown.
+fn are_declared(chosen: JsonRef<'_>, declared: Option<BTreeSet<String>>) -> bool {
+    let is_declared = |name: JsonRef<'_>| {
+        let name = name.as_str();
+        name.is_some_and(|name| declared.as_ref().is_some_and(|all| all.contains(&*name)))
+    };
+    (chosen.elements()).is_some_and(|mut names| names.all(is_declared))
+}
+
 /// The security scheme names declared in the embedded object or text:
 /// Swagger 2.0 declares them in securityDefinitions.
 fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
@@ -268,21 +290,7 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
     if let Some(text) = document.as_str() {
         let location = data.get("location").and_then(JsonRef::as_str);
         let parsed = description::parse(text.as_bytes(), location.as_deref(), &options()).ok()?;
-        let root = parsed.root();
-        let schemes = if root.get("swagger").is_some() {
-            root.get("securityDefinitions")
-        } else {
-            root.get("components")
-                .and_then(|c| c.get("securitySchemes"))
-        };
-        return Some(
-            schemes
-                .iter()
-                .filter_map(|schemes| schemes.members())
-                .flatten()
-                .map(|(name, _)| name.to_owned())
-                .collect(),
-        );
+        return Some(schemes_of(&parsed));
     }
     let schemes = if document.get("swagger").is_some() {
         document.get("securityDefinitions")
@@ -299,6 +307,18 @@ fn declared_schemes(data: JsonRef<'_>) -> Option<BTreeSet<String>> {
             .filter_map(|member| member.name.as_str().map(Cow::into_owned))
             .collect(),
     )
+}
+
+fn schemes_of(description: &dynamic_openapi_client::Document) -> BTreeSet<String> {
+    let root = description.root();
+    let schemes = if root.get("swagger").is_some() {
+        root.get("securityDefinitions")
+    } else {
+        root.get("components")
+            .and_then(|c| c.get("securitySchemes"))
+    };
+    let names = schemes.iter().filter_map(|schemes| schemes.members());
+    names.flatten().map(|(name, _)| name.to_owned()).collect()
 }
 
 /// The adapter over ob's options, which are constants the adapter accepts

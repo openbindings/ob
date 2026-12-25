@@ -88,8 +88,9 @@ type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, Option<&[JsonRef<'_>]>) -> super::
 type Recall = Rc<dyn Fn(super::CallData<'_>, super::CallData<'_>) -> super::Recalled>;
 /// What the data of a binding calls, in few words of the kind.
 type CallName = fn(JsonRef<'_>) -> Option<String>;
-/// The kind's context, as stored. None where it is not the kind's.
-type HeldBy = fn(JsonRef<'_>) -> Option<super::Held>;
+/// The kind's context, as stored for a source with this data. None where it is
+/// not the kind's.
+type HeldBy = fn(JsonRef<'_>, Option<JsonRef<'_>>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// What a call with these input values would run on this computer, or the end
 /// that the call would have instead.
@@ -107,7 +108,7 @@ type BindingNote = fn(&Binding) -> Option<String>;
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
-type PublicChoice = fn(&str, JsonRef<'_>) -> Option<JsonValue>;
+type PublicChoice = fn(&str, JsonRef<'_>, Option<JsonRef<'_>>) -> Option<JsonValue>;
 type UnacceptedChoice = fn(&ContextChallenge, &JsonValue) -> Option<&'static str>;
 type StoredChallenge = Rc<
     dyn Fn(
@@ -954,10 +955,10 @@ impl Provider {
         self
     }
 
-    /// The credentials that context stored for this kind holds, never their
-    /// values. None where the kind cannot tell.
-    pub fn held(&self, context: JsonRef<'_>) -> Option<super::Held> {
-        self.held.filter(|_| self.origin == "built-in")?(context)
+    /// The credentials that context stored for a source of this kind, which has
+    /// `data`, holds, never their values. None where the kind cannot tell.
+    pub fn held(&self, context: JsonRef<'_>, data: Option<JsonRef<'_>>) -> Option<super::Held> {
+        self.held.filter(|_| self.origin == "built-in")?(context, data)
     }
 
     /// Attach the kind's words for a call that is another one now.
@@ -1113,10 +1114,17 @@ impl Provider {
         self
     }
 
-    /// The value this kind shows in a listing. All other values stay masked.
-    pub fn public_choice(&self, name: &str, value: JsonRef<'_>) -> Option<JsonValue> {
+    /// The value this kind shows in a listing. All other values stay masked. A
+    /// person's own value comes with the source it is stored for, and one that the
+    /// kind offers comes without.
+    pub fn public_choice(
+        &self,
+        name: &str,
+        value: JsonRef<'_>,
+        stored_for: Option<JsonRef<'_>>,
+    ) -> Option<JsonValue> {
         if self.choices().contains(&name) {
-            self.show_choice?(name, value)
+            self.show_choice?(name, value, stored_for)
         } else {
             None
         }

@@ -3841,3 +3841,194 @@ fn basic_credentials_decode_escaped_names_and_handle_colons() {
     call(&j, "account", &[], 0);
     j.finish();
 }
+
+/// A description with these logins, whose GETs of `/read` and `/list` need `login`.
+fn with_login(edition: &str, server: &str, login: &Value) -> Value {
+    let paths = json!({"/read":{"get":empty("read")},"/list":{"get":empty("list")}});
+    let mut spec = api(edition, server, paths);
+    if edition == "2.0" {
+        let host = server.strip_prefix("http://").unwrap();
+        spec = json!({"swagger":edition,"info":spec["info"],"host":host,"schemes":["http"],
+            "securityDefinitions":{"login":login},"paths":spec["paths"]});
+    } else {
+        spec["components"] = json!({"securitySchemes":{"login":login}});
+    }
+    spec["security"] = json!([{"login":[]}]);
+    spec
+}
+
+/// Nobody can sign in as the description says, and a token from elsewhere works all the
+/// same. Without one nothing is sent, and what to give is said where the token goes.
+#[test]
+#[ignore = "requires loopback to count the calls that go out"]
+fn a_token_is_enough_where_the_description_breaks_its_sign_in() {
+    let swagger = json!({"type":"oauth2","flow":"implicit",
+        "authorizationUrl":"https://login.example.test/authorize"});
+    let two = json!({"type":"oauth2","flows":{
+        "accessCode":{"scopes":{}},"implicit":{"scopes":{}}}});
+    let at = "/components/securitySchemes/login/flows";
+    for (edition, login, places) in [
+        (
+            "2.0",
+            swagger,
+            vec!["/securityDefinitions/login".to_owned()],
+        ),
+        (
+            "3.0.4",
+            two.clone(),
+            vec![format!("{at}/accessCode"), format!("{at}/implicit")],
+        ),
+        (
+            "3.1.2",
+            two.clone(),
+            vec![format!("{at}/accessCode"), format!("{at}/implicit")],
+        ),
+        (
+            "3.2.0",
+            two,
+            vec![format!("{at}/accessCode"), format!("{at}/implicit")],
+        ),
+    ] {
+        let mut j = Journey::new(format!("call past a broken sign-in, {edition}"), 1);
+        j.protect(&[TOKEN]);
+        let host = &j.servers[0];
+        let added = add(&j, &with_login(edition, &host.url, &login));
+        added.says(&["oauth-flow-unreadable", "2 bindings"]);
+        for place in &places {
+            // Once for both operations, with what is wrong and what a call can do.
+            let said = format!("Nobody can sign in through the OAuth flow at \"{place}\": ");
+            assert_eq!(added.err.matches(&said).count(), 1, "{}", added.err);
+        }
+        added.says(&["A call takes a token obtained another way."]);
+        validate(&j);
+
+        for options in [&[][..], &["-Fjson"], &["--preflight"]] {
+            let stopped = call(&j, "read", options, 3);
+            stopped.says(&["CONTEXT_REQUIRED"]);
+            if options.is_empty() {
+                stopped.says(&["missing login for operation read: login (no credential)"]);
+                continue;
+            }
+            let said = format!("{}{}", stopped.out, stopped.err);
+            for part in places.iter().map(|it| &**it).chain([
+                "Nobody can sign in through the OAuth flow at",
+                "Supply a token obtained another way.",
+            ]) {
+                assert!(said.contains(part), "{edition} {options:?} {part}: {said}");
+            }
+            assert!(!said.contains("login.example.test"), "{said}");
+        }
+        #[cfg(unix)]
+        {
+            let asked = ["invoke", DOC, "read"];
+            let shown = j.terminal(&asked, &[("not echoed):", "<Ctrl-C>")], 130);
+            shown.says(&["Supply a token obtained another way.", &places[0]]);
+        }
+        assert!(!host.has_received(), "{edition}");
+
+        let context = json!({"credentials":{(&host.url):{"login":TOKEN}}}).to_string();
+        j.file("given.json", &context);
+        let sent = |path: &str| {
+            let wire = Wire::new("GET", path, "*/*");
+            let wire = wire.field("authorization", format!("Bearer {TOKEN}"));
+            host.expect(wire, Reply::new(204, ""));
+        };
+        sent("/read");
+        call(&j, "read", &["--context", "@given.json"], 0);
+        j.run(&["context", "set", DOC, "kiln", "@given.json"], 0);
+        for (path, operation) in [("/read", "read"), ("/list", "list")] {
+            sent(path);
+            call(&j, operation, &[], 0);
+        }
+        j.finish();
+    }
+}
+
+/// A key that is put where the name of a login belongs is in nothing that ob says: not when
+/// it is given or stored, for the source or one operation, and not in a review.
+#[test]
+#[ignore = "requires loopback to see that nothing is sent"]
+fn a_key_in_the_place_of_a_login_name_is_never_shown() {
+    let stray = "sk-live-4f1b9c7e2d";
+    let mut j = Journey::new("put a key where a login name belongs", 1);
+    // The journey itself fails where a command shows it.
+    j.protect(&[stray]);
+    let host = &j.servers[0];
+    let key = |name: &str| json!({"type":"apiKey","in":"header","name":name});
+    let mut read = empty("read");
+    read["security"] = json!([{"one":[]},{"two":[]}]);
+    let mut open = empty("open");
+    open["security"] = json!([{"one":[]},{}]);
+    let paths = json!({"/read":{"get":read},"/open":{"get":open}});
+    let mut spec = api("3.1.2", &host.url, paths);
+    spec["components"] = json!({"securitySchemes":{"one":key("X-One"),"two":key("X-Two")}});
+    add(&j, &spec);
+    j.run(&["runtime", "register", "kilns", DOC, "--at", "kilns"], 0);
+    let app = "app:kilns";
+    let all = [&[][..], &["-Fjson"]];
+    let counted = "holds 1 name this operation has no usable login for";
+    for (count, chosen) in [json!([stray]), json!(["one", stray])].iter().enumerate() {
+        j.file("given.json", json!({"security":chosen}).to_string());
+        for operation in ["read", "open"] {
+            for more in [&[][..], &["--preflight"]] {
+                for format in all {
+                    let options = [&["--context", "@given.json"], more, format].concat();
+                    call(&j, operation, &options, 3).says(&[counted]);
+                }
+            }
+        }
+        for scope in [&[][..], &["--operation", "read"]] {
+            for doc in [DOC, app] {
+                j.run(
+                    &[&["context", "set", doc, "kiln", "@given.json"], scope].concat(),
+                    0,
+                );
+                for format in all {
+                    let listed = j.run(&[&["context", "list", doc], format].concat(), 0);
+                    assert!(listed.out.contains("security"), "{}", listed.out);
+                    call(&j, "read", format, 3);
+                    j.run(
+                        &[&["source", "pull", DOC, "kiln", "--check"], format].concat(),
+                        0,
+                    );
+                }
+            }
+            for format in all {
+                j.run(&[&["--no-input"], format, &["kilns", "read"]].concat(), 3);
+            }
+        }
+        // The next version of the description, with one login less.
+        spec["info"]["version"] = json!(format!("next {count}"));
+        spec["paths"]["/read"]["get"]["security"] = json!([{"two":[]}]);
+        j.file("next.json", spec.to_string());
+        let mut next = j.obi();
+        next["sources"]["kiln"]["data"]["document"] = spec.clone();
+        j.file("next.obi", next.to_string());
+        for format in all {
+            let replace = [
+                "source",
+                "add",
+                DOC,
+                "kiln",
+                "--from",
+                "next.json",
+                "--replace",
+                "--keep-context",
+                "--dry-run",
+            ];
+            j.run(&[&replace[..], format].concat(), 0);
+            let review = j.run(
+                &[&["runtime", "update", "kilns", "next.obi"], format].concat(),
+                3,
+            );
+            review.says(&["a login that you chose and the API description does not declare"]);
+        }
+    }
+    // A name that the description has is still shown.
+    j.file("given.json", json!({"security":["one"]}).to_string());
+    j.run(&["context", "set", DOC, "kiln", "@given.json"], 0);
+    let listed = j.run(&["context", "list", DOC], 0);
+    assert!(listed.out.contains(r#"security ["one"]"#), "{}", listed.out);
+    assert!(!host.has_received());
+    j.finish();
+}

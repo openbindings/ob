@@ -32,6 +32,9 @@ pub struct Sent {
     pub to: Option<BTreeSet<String>>,
     /// Where a person signs in to get one, and where it is renewed.
     pub signs_in_at: BTreeSet<Address>,
+    /// The places in the description that should say where a person signs in and
+    /// that the kind cannot read. With one, `signs_in_at` need not be complete.
+    pub unread_sign_ins: BTreeSet<Address>,
     /// The scopes or roles that some call needs, by their names.
     pub scopes: BTreeSet<String>,
 }
@@ -101,6 +104,8 @@ pub enum Destination {
     Address(Address),
     /// The address of a place to sign in.
     SignIn(Address),
+    /// The place in a description of one that the kind cannot read.
+    UnreadSignIn(Address),
 }
 
 /// A stored choice that a kind cannot read, in words.

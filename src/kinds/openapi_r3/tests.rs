@@ -169,7 +169,7 @@ fn malformed_choices_have_no_public_value() {
         ),
     ] {
         let value = JsonValue::parse(text).unwrap();
-        assert!(provider.public_choice(name, value.view()).is_none());
+        assert!(provider.public_choice(name, value.view(), None).is_none());
     }
 }
 

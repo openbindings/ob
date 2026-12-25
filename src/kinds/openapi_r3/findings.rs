@@ -150,6 +150,13 @@ pub(super) fn explain(
                 explained.hints.push(format!("if the URL lacks its scheme, store the service's base URL, for example {example}, with {}", hints.set_context()));
             }
         }
+        SourceFinding::Loss {
+            code: "openbindings.openapi.oauth-flow-unreadable",
+            ..
+        } => {
+            explained.shared_loss =
+                Some("with a login whose sign-in the description does not say as it should".into());
+        }
         // The binding is written, and a call that needs the type is refused until it has one.
         SourceFinding::Loss {
             members, message, ..

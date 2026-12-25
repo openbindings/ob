@@ -706,6 +706,9 @@ and is not kept.
   same entry is kept under another path, as moving the document leaves
   it, `ob invoke` at a terminal offers to move that record, its choices
   included.
+- A login name in a stored choice that the API description does not declare is
+  not shown, since it can be a key stored in the wrong place. This holds for
+  `ob context list`, the review of an update and the replacement of a source.
 - `ob source add --replace` that keeps a replaced source's stored context,
   with `--keep-context` or a yes at a terminal, keeps what the new entry uses
   as before, the choices stored for its operations included.
@@ -803,6 +806,14 @@ and is not kept.
 - Where an OpenAPI operation or path writes an empty `servers` list, the review
   of an update and the check of a stored server choice now take the servers that
   a call goes to, those of the next level. Before, they took the server `/`.
+- An operation whose OAuth sign-in the description does not state as it should can
+  be bound and called with a token from elsewhere. `ob source pull` and the
+  question for the token name the place and what is wrong there. Without a token
+  nothing is sent. The review of an update says that `ob` cannot tell every place
+  to sign in, and does not use a stored token where that part changed.
+- A `Content-Type` header parameter of a Swagger 2.0 operation is filled from the
+  type of the body, also where it is required. Another value for it beside a body
+  is refused. Without a body it is sent as given.
 - A required parameter that shares its field with a login, such as an API key in
   the query, chooses no login and takes no credential of another login than the
   chosen one. Give its value in the input, or choose the login that fills it.

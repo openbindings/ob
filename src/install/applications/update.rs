@@ -819,6 +819,10 @@ fn destination(found: &Destinations) -> Vec<String> {
                 "signs in at a place it did not: {}, for the source {source}",
                 address.shown
             ),
+            Destination::UnreadSignIn(at) => format!(
+                "ob cannot tell every place to sign in for the source {source}: it cannot read the sign-in at {} of the description",
+                at.shown
+            ),
         })
         .collect();
     if found.untold {
