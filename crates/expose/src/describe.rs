@@ -200,10 +200,17 @@ impl Exposure {
         parts.push(("sources".into(), object([(SOURCE.to_owned(), source)])));
         let silent: BTreeMap<_, _> = told.iter().map(|key| (*key, self.silent(key))).collect();
         let bindings = commands.iter().map(|(words, key)| {
-            let command = words.join(" ");
+            // Only a list can name a command whose own name holds a space.
+            let command = match words.iter().any(|word| word.contains(' ')) {
+                true => format!(
+                    "[{}]",
+                    words.iter().map(|w| json(w)).collect::<Vec<_>>().join(",")
+                ),
+                false => json(&words.join(" ")),
+            };
             let named = match words.is_empty() {
                 true => String::new(),
-                false => format!(r#""command":{},"#, json(&command)),
+                false => format!(r#""command":{command},"#),
             };
             let (given, nothing) = match exact.contains(words) {
                 true => (GIVEN_EXACT, NOTHING_EXACT),
@@ -215,10 +222,14 @@ impl Exposure {
             let operation = json(key);
             let binding =
                 format!(r#"{{"operation":{operation},"source":"{SOURCE}","data":{data}}}"#);
-            (
-                format!("{program} {command}").trim_end().to_owned(),
-                binding,
-            )
+            let name = words.iter().fold(program.to_owned(), |name, word| {
+                // So that no two commands have one name.
+                match word.contains(' ') || word.starts_with('"') {
+                    true => format!("{name} {}", quoted(word)),
+                    false => format!("{name} {word}"),
+                }
+            });
+            (name, binding)
         });
         parts.push(("bindings".into(), object(bindings)));
         object(parts)

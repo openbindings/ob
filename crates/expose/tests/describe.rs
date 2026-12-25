@@ -152,7 +152,7 @@ fn entered(folder: PathBuf) -> Code {
 }
 
 /// Names and values that a shell, a command line of Windows, KDL or JSON could change.
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 14] = [
     "listOrders",
     "list-orders",
     "help",
@@ -165,6 +165,8 @@ const KEYS: [&str; 12] = [
     "it's*?[a]",
     "größe",
     "{}#//",
+    "two  words ",
+    "no\u{a0}break",
 ];
 const INPUTS: [&str; 18] = [
     "null",
@@ -411,7 +413,7 @@ const FULL: &str = r##"
         "add":{"description":"Adds","tags":["t"],"aliases":["plus"],"x-route":"hidden",
             "input":{"$ref":"#/schemas/Item"},"output":{"type":"number","multipleOf":0.10},
             "examples":{"one":{"input":{"n":1.50}}}},
-        "with space":{},"-x":{},"offer":{},
+        "with\ttab":{},"-x":{},"offer":{},
         "far":{"input":{"$ref":"#/operations/add/output"}},
         "lent":{"$ref":"#/x-lent"}},
     "x-lent":{"description":"hidden"},
@@ -449,7 +451,7 @@ fn a_description_tells_the_interface_and_nothing_of_its_supplier() {
             "far: its schemas use #/operations/add/output, which a copy would lack",
             "lent: it is in the document by reference only",
             "offer: cannot be called: it is switched off",
-            "with space: a binding could not name this command",
+            "with\ttab: a binding could not name this command",
             "the member x-route, in 1 of the operations",
         ]
     );
@@ -458,15 +460,37 @@ fn a_description_tells_the_interface_and_nothing_of_its_supplier() {
 /// A place of its own gives an operation words that a binding can name.
 #[tokio::test(flavor = "current_thread")]
 async fn an_operation_with_a_place_of_its_own_needs_no_name() {
-    let program = Program::new(FULL, "tasks spaced=with space\ntasks add=add\nabc=-x\n");
+    let program = Program::new(FULL, "tasks tabbed=with\ttab\ntasks add=add\nabc=-x\n");
     let told = program.described();
     assert_eq!(told.commands.len(), 3);
-    for key in ["with space", "add", "-x"] {
+    for key in ["with\ttab", "add", "-x"] {
         let given = (key, Some("{}"));
         let ended = call(&program, &told.document, given, Way::Process, 9).await;
         assert_eq!(ended, (vec!["{}".into()], DONE));
         assert_eq!(program.calls(), [format!("{key}\t{{}}")]);
     }
+}
+
+/// A name with a space is another command than two names, and has another binding.
+#[tokio::test(flavor = "current_thread")]
+async fn a_name_with_a_space_is_one_name() {
+    let program = Program::new(r#""operations":{"a b":{},"two":{}}"#, "\na b=two\n");
+    let told = program.described();
+    for (key, name) in [("a b", r#"tool "a b""#), ("two", "tool a b")] {
+        let place = format!("/bindings/{name}/operation");
+        let named = told
+            .document
+            .value()
+            .at(&place)
+            .map(|v| v.text().into_owned());
+        assert_eq!(named, Some(format!("{key:?}")));
+    }
+    let given = ("a b", Some("1"));
+    let ended = call(&program, &told.document, given, Way::Process, 9).await;
+    assert_eq!(
+        (ended, program.calls()),
+        ((vec!["1".into()], DONE), vec!["a b\t1".into()])
+    );
 }
 
 #[test]

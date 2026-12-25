@@ -226,9 +226,7 @@ impl File {
 
 /// Whether a binding of the Usage kind could not name this command.
 pub(crate) fn untakeable(name: &str) -> bool {
-    name.is_empty()
-        || name.starts_with('-')
-        || name.contains(|c: char| c.is_whitespace() || c.is_control())
+    name.is_empty() || name.starts_with('-') || name.contains(char::is_control)
 }
 
 /// The first line of a description that has any text.

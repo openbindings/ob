@@ -5439,6 +5439,51 @@ fn the_exact_name_is_asked_for_before_it() {
     assert!(seen.try_recv().is_err());
 }
 
+/// A key with a space is one name, for a person who quotes it and for a
+/// caller's binding. The key that is its first word stays another operation.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_key_with_a_space_is_one_name() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let all: [(&str, &[&str], &str); 3] = [
+        ("list", &[], "/list"),
+        ("list tasks", &["all of them"], "/both"),
+        ("listTasks", &[], "/spelled"),
+    ];
+    work.file("acme.obi", operations(&origin, &all));
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    assert!(!told.err.contains("left out"), "{told:?}");
+    work.file("told.obi", &told.out);
+    let reached = |path: &str| {
+        let sent = arrived(&seen);
+        let start = format!("GET {path} ");
+        assert!(
+            sent.len() == 1 && sent[0].0.starts_with(&start),
+            "{path} {sent:?}"
+        );
+    };
+    for (key, _, path) in all {
+        work.run(&["shop", key], 0);
+        reached(path);
+        work.run(&["shop", "--exact", key], 0);
+        reached(path);
+        caller(&work, &["invoke", "told.obi", key, "--no-input"], 0);
+        reached(path);
+    }
+    work.run(&["shop", "--exact", "all of them"], 0);
+    reached("/both");
+    for words in [&["list", "tasks"][..], &["--exact", "list", "tasks"]] {
+        work.run(&[&["shop"], words].concat(), 2);
+    }
+    assert_eq!(arrived(&seen).len(), 0);
+}
+
 /// Registering one's own file again is everyday work, and so is an update.
 /// Neither is asked about while each old name means what it did or nothing.
 #[cfg(unix)]

@@ -232,8 +232,8 @@
 //! Some things are left out, and [`Description::left_out`] names each:
 //!
 //! - an operation that cannot be called here;
-//! - an operation whose key a binding cannot name, because it is empty, has white space or a control
-//!   character in it, or starts with a hyphen. A mount of its own, with other words, helps;
+//! - an operation whose key a binding cannot name, because it is empty, has a control character in
+//!   it, or starts with a hyphen. A mount of its own, with other words, helps;
 //! - an operation that is in the document only by a native reference, or whose schemas lead outside
 //!   the document's shared schemas;
 //! - extensions of operations.
