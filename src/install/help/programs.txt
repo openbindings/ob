@@ -50,8 +50,12 @@ shell, so a script needs a first line that names its interpreter, such as
 the name of the tool can leave that ending out. It refuses .cmd and .bat files,
 since the shell that runs those can change the words.
 
+On Windows, never give cmd a word from the input. It reads its words again by
+rules of its own, and ob cannot quote for them. A value such as
+x" & del notes.txt & " would run del.
+
 A program has no terminal to ask at. On Windows it has a console that nobody
-sees, so one that asks a question there waits until the time limit.
+sees, so one that asks a question there waits until --timeout or Ctrl-C.
 
 Commands of ob itself
 A binding can name ob as its tool. If the program file is the one this ob runs

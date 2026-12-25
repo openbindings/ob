@@ -77,6 +77,105 @@ fn a_file_for_the_shell_is_refused_however_it_is_named() {
     });
 }
 
+/// Whatever the system says of these names, it must not run the script.
+#[test]
+fn no_other_name_gets_a_file_for_the_shell_to_run() {
+    test(|| async {
+        let folder = Folder::new();
+        let at = |name: &str| folder.path().join(name);
+        let proof = at("proof");
+        fs::write(at("a.bat"), "@echo ran> proof\r\n").unwrap();
+        // Run as such a file should be, it leaves the proof.
+        let mut shell = std::process::Command::new(at("a.bat"));
+        let ran = shell.current_dir(folder.path()).output().unwrap();
+        assert!(proof.exists(), "{ran:?}");
+        fs::remove_file(&proof).unwrap();
+
+        std::os::windows::fs::symlink_file(at("a.bat"), at("link.exe")).unwrap();
+        fs::hard_link(at("a.bat"), at("same.exe")).unwrap();
+        let verbatim = |name| PathBuf::from(format!(r"\\?\{}", at(name).display()));
+        for file in [
+            verbatim("a.bat"),
+            verbatim("a.bat."),
+            verbatim("a.bat "),
+            at("a.bat::$DATA"),
+            verbatim("a.bat::$DATA"),
+            at("link.exe"),
+            at("same.exe"),
+        ] {
+            let program = Program {
+                file: &file,
+                words: &words(&["a\" & echo b"]),
+                stdin: None,
+                folder: folder.path(),
+                environment: None,
+                mark: None,
+            };
+            let result = run(&program, &Limits::default()).await;
+            let file = file.display();
+            assert!(!proof.exists(), "{file} ran: {result:?}");
+            assert!(result.is_err(), "{file}: {result:?}");
+        }
+    });
+}
+
+/// The help tells people so. It is why a binding must give cmd no word from the
+/// input.
+#[test]
+fn cmd_can_run_a_part_of_a_word() {
+    test(|| async {
+        let folder = Folder::new();
+        let shell = std::env::var_os("ComSpec").unwrap();
+        let program = Program {
+            file: Path::new(&shell),
+            words: &words(&["/c", "echo", "x\" & echo ran> proof & \""]),
+            stdin: None,
+            folder: folder.path(),
+            environment: None,
+            mark: None,
+        };
+        let result = run(&program, &Limits::default()).await;
+        assert!(folder.path().join("proof").exists(), "{result:?}");
+    });
+}
+
+#[test]
+fn a_program_runs_in_a_folder_that_is_named_with_the_verbatim_start() {
+    test(|| async {
+        let folder = Folder::new();
+        let verbatim = format!(r"\\?\{}", folder.path().display());
+        let run_in = async |here: &str| {
+            let program = Program {
+                file: Path::new(PROBE),
+                words: &words(&["folder"]),
+                stdin: None,
+                folder: Path::new(here),
+                environment: None,
+                mark: None,
+            };
+            run(&program, &Limits::default()).await
+        };
+        let ended = run_in(&verbatim).await.unwrap();
+        let said = String::from_utf8(ended.stdout).unwrap();
+        assert_eq!(Path::new(&said), folder.path());
+
+        // Without its start this would be the folder beside it.
+        fs::create_dir(folder.path().join("a")).unwrap();
+        let dot = format!(r"{verbatim}\a.");
+        fs::create_dir(&dot).unwrap();
+        let result = run_in(&dot).await;
+        let refused = matches!(
+            &result,
+            Err(Failure::NotStarted(NotStarted::Folder(why)))
+                if why.kind() == io::ErrorKind::InvalidFilename
+        );
+        assert!(refused, "{result:?}");
+        folder.assert_gone(1);
+        assert!(!folder.path().join("a").join("starts").exists());
+        fs::remove_dir(dot).unwrap();
+    });
+}
+
 /// Another part of this process has a handle that any program could inherit.
 #[test]
 fn the_program_has_no_handle_but_its_streams() {
