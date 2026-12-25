@@ -1,8 +1,8 @@
 # Getting started with ob
 
-This page builds `ob` from source, writes a first document, then turns an
-OpenAPI description into a document you can call. It takes one terminal for
-`ob`, one for a small practice service, and no account or real credential.
+This page installs `ob`, writes a first document, then turns an OpenAPI
+description into a document you can call. It takes one terminal for `ob`, one
+for a small practice service, and no account or real credential.
 
 Coming from ob 0.1? Read [Moving from ob 0.1 to 0.2](migrating-from-0.1.md)
 first. The two versions share a program name and use different commands.
@@ -11,8 +11,26 @@ first. The two versions share a program name and use different commands.
 
 ob 0.2 is not released, so there is no package or download for it yet.
 Homebrew and the GitHub release page give you 0.1.0, which does not have the
-commands on this page. Build 0.2 from source instead. You need Git, Python 3.9
-or later for the practice service, and [Rust installed through
+commands on this page. There are two ways to get 0.2. Both need Python 3.9 or
+later for the practice service.
+
+### From a release candidate folder
+
+If somebody gave you one, first make the checks that its `INSTALL.md` describes.
+Then put the path of the folder in the first line. The program in it is for a Mac
+with an Apple processor. On another system, build from source.
+
+```sh
+cd /path/to/release-candidate
+mkdir -p "$HOME/ob-0.2"
+tar -xzf cli/aarch64-apple-darwin/ob-*.tar.gz -C "$HOME/ob-0.2" --strip-components 1
+export PATH="$HOME/ob-0.2:$PATH"
+export EXAMPLES="$PWD/examples/cli"
+```
+
+### From source
+
+You need Git and [Rust installed through
 rustup](https://www.rust-lang.org/tools/install). The checkout pins the Rust
 version, and rustup fetches that version on the first build. The first build
 also downloads the dependencies. A bare Linux system needs a C compiler as
@@ -25,30 +43,31 @@ cargo build --locked --release
 ```
 
 The build ends with a line like ``Finished `release` profile [optimized]``.
-Expect it to take several minutes. The program is `target/release/ob`.
+Expect it to take several minutes. Then, in the same folder:
+
+```sh
+export PATH="$PWD/target/release:$PATH"
+export EXAMPLES="$PWD/docs/examples"
+```
 
 Windows does not replace a program while it runs. If a later build or copy ends
 with `Access is denied`, end each `ob` that is still running, for example a call
 that waits in another window, and try again. Task Manager lists them as `ob.exe`.
 
-If you were given `ob` in a folder with an `INSTALL.md` instead, install it as
-that file says. Its practice files are in `examples/cli`. Wherever these guides
-copy from `docs/examples`, copy from there. In the next block, leave out the line
-that puts `target/release` on your `PATH`.
+### Make a practice folder
 
-Now make a practice folder beside the checkout. Its `OB_CONFIG_DIR` keeps
-anything `ob` stores inside that folder, away from your own settings.
+`EXAMPLES` names the folder with the practice files. `OB_CONFIG_DIR` keeps
+anything `ob` stores inside the practice folder, away from your own settings.
 
 ```sh
-export PATH="$PWD/target/release:$PATH"
-mkdir ../ob-practice
-cp docs/examples/tasks.openapi.json docs/examples/tasks_service.py ../ob-practice/
-cd ../ob-practice
+mkdir -p "$HOME/ob-practice"
+cp "$EXAMPLES/tasks.openapi.json" "$EXAMPLES/tasks_service.py" "$HOME/ob-practice/"
+cd "$HOME/ob-practice"
 export OB_CONFIG_DIR="$PWD/config"
 ```
 
-Both `export` lines last until you close this terminal. These commands are for
-a macOS or Linux shell. Check that you are running the new build:
+The `export` lines last until you close this terminal. These commands are for
+a macOS or Linux shell. Check that you are running 0.2:
 
 ```console
 $ ob --version
@@ -62,8 +81,8 @@ local.openapi-2.0.r3   check, pull, invoke    built in (preview)
 local.usage-7.7.r1     check, invoke          built in (preview)
 ```
 
-If `ob --version` says `unknown flag`, your shell found ob 0.1. Run the first
-`export` line again from the checkout. `ob kind` lists the kinds of source this
+If `ob --version` says `unknown flag`, your shell found ob 0.1. Run the block
+with `export PATH` again. `ob kind` lists the kinds of source this
 build can read and call. The first four are for HTTP APIs described with OpenAPI
 or Swagger, which this page uses. The last is for [command-line
 programs](command-line-programs.md). All are previews whose names and behavior

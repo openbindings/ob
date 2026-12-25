@@ -14,16 +14,20 @@ Two texts are involved:
 
 ## Try it
 
-`docs/examples` has a small notebook program, `notes`, its Usage file and an OBI
-for it. It needs Python 3, and macOS or Linux: `notes` is a script, and on
-Windows `ob` runs only programs such as an `.exe` file. All else on this page is
-the same there. [Install](getting-started.md#install) puts `ob` on your `PATH`.
-Then, from the checkout:
+You need `ob`, which [Install](getting-started.md#install) puts on your `PATH`,
+and Python 3. The practice files include a small notebook program, `notes`, its
+Usage file and an OBI for it. `notes` is a script, and on Windows `ob` runs only
+programs such as an `.exe` file, so these calls need macOS or Linux. All else on
+this page is the same there.
+
+Put the path of the practice files in the first line. They are in `examples/cli`
+of a release candidate folder, or in `docs/examples` of a checkout.
 
 ```sh
-mkdir ../ob-notes
-cp docs/examples/notes docs/examples/notes.usage.kdl docs/examples/notes.obi.json ../ob-notes/
-cd ../ob-notes
+export EXAMPLES=/path/to/release-candidate/examples/cli
+mkdir -p "$HOME/ob-notes"
+cp "$EXAMPLES/notes" "$EXAMPLES/notes.usage.kdl" "$EXAMPLES/notes.obi.json" "$HOME/ob-notes/"
+cd "$HOME/ob-notes"
 export PATH="$PWD:$PATH"
 ```
 
@@ -261,6 +265,23 @@ ob invoke notes.obi.json addNote --input '{"title":"Fix the gate"}' --preflight
 The first finds a command, argument or option that the Usage file does not have.
 The second shows the exact words. `ob kind local.usage-7.7.r1` lists everything a
 binding can hold, and `ob kind local.usage-7.7.r1 -F json` has it as a schema.
+
+### What `ob` does not carry out
+
+`ob` does not carry out every part of Usage 7.7. It refuses a call that needs
+such a part, and the program does not start. Some that you can meet:
+
+| In the Usage file | What `ob` does |
+| --- | --- |
+| An option that is counted, as in `-vvv`: `flag "-v --verbose" count=#true var=#true` | Refuses a call that gives the option. Calls without it work |
+| An option that can stand with or without a value: `flag "--color [when]" default_missing="always"` | The same |
+| `include "other.kdl"` | Cannot call any binding of this source |
+
+`ob validate --kinds` accepts all three files. It warns of `include` and says
+nothing of the options, so try a call that gives every option you bind.
+`--preflight` is enough for that.
+The rules of the kind have the [complete
+list](https://github.com/openbindings/spec/blob/f0f6a59adbb9a02d9fa7a833270780395e2efcd6/binding-specs/usage-7.7/openbindings.usage-7.7.md#121-what-is-left-out).
 
 ## What to know before you share one
 
