@@ -3,8 +3,8 @@
 An OpenBindings interface document (OBI) can describe a program on your
 computer as well as a service. `ob` then runs the program for each call. Its
 arguments, options and standard input come from the operation's input, and what
-it writes becomes the output. This works on macOS and Linux, and the kind it
-uses, `local.usage-7.7.r1`, is a preview.
+it writes becomes the output. This works on macOS, Linux and Windows, and the
+kind it uses, `local.usage-7.7.r1`, is a preview.
 
 Two texts are involved:
 
@@ -15,8 +15,10 @@ Two texts are involved:
 ## Try it
 
 `docs/examples` has a small notebook program, `notes`, its Usage file and an OBI
-for it. It needs Python 3. [Install](getting-started.md#install) puts `ob` on
-your `PATH`. Then, from the checkout:
+for it. It needs Python 3, and macOS or Linux: `notes` is a script, and on
+Windows `ob` runs only programs such as an `.exe` file. All else on this page is
+the same there. [Install](getting-started.md#install) puts `ob` on your `PATH`.
+Then, from the checkout:
 
 ```sh
 mkdir ../ob-notes
@@ -265,7 +267,7 @@ binding can hold, and `ob kind local.usage-7.7.r1 -F json` has it as a schema.
   `ob context set notes.obi.json cli @context.json`, with
   `{"program": "/opt/notes/bin/notes"}` in the file.
 
-`ob help programs` has the rest: folders, environment, time limits and calls
-inside calls. [Give a document its own
+`ob help programs` has the rest: folders, environment, time limits, calls inside
+calls and what differs on Windows. [Give a document its own
 commands](getting-started.md#give-a-document-its-own-commands) turns
 `ob invoke notes.obi.json addNote` into `ob notes add-note`.
