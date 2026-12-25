@@ -1,7 +1,37 @@
-# Checked in CI with `cargo deny check advisories`.
+# Checked in CI with `cargo deny check advisories licenses sources`.
 # Vulnerabilities always fail; yanked versions also fail under this policy.
 # Every ignore entry must include an advisory ID and a written reason.
 [advisories]
 version = 2
 yanked = "deny"
 ignore = []
+
+# The licenses our dependencies really have. Another one needs a decision first.
+# Of a choice, one allowed license is enough. Our own unpublished crates are left out.
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+private = { ignore = true }
+
+# Code comes from crates.io or, by an exact commit, from these repositories.
+# The last one is only in the embedded module's own lock file.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    "https://github.com/openbindings/openapi",
+    "https://github.com/openbindings/openapi-client",
+    "https://github.com/openbindings/sdk",
+    "https://github.com/jdx/usage",
+]

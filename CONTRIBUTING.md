@@ -77,8 +77,9 @@ not add a stub that prints a successful-looking result.
 
 CI runs formatting, Clippy, tests, release builds, and release-binary smoke
 checks on Linux, macOS, and Windows. One Ubuntu job runs
-`cargo deny check advisories`, which fails on a known vulnerability or a yanked
-version in either `Cargo.lock`; `deny.toml` holds the policy. The required `ci` result
+`cargo deny check advisories licenses sources`, which fails on a known
+vulnerability, a yanked version, or a license or a source that `deny.toml` does
+not allow, in either `Cargo.lock`. The required `ci` result
 fails if any mandatory job fails, is cancelled, or is skipped. CI needs only
 this repository, its locked Cargo dependencies and the public RustSec
 advisories; it does not check out Go SDKs or trigger a project-wide integration
