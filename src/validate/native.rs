@@ -161,21 +161,23 @@ fn instances(
     };
     let mut checked = Vec::new();
     for op in ops {
-        let values = if examples {
-            examples_in_order(&op)
+        let sides = if examples {
+            example_sides(&op)
         } else {
-            Vec::new()
+            let unnamed = |values: &Vec<openbindings::JsonValue>| {
+                values.iter().map(|v| (None, v.clone())).collect()
+            };
+            (given.iter())
+                .filter(|(_, values)| !values.is_empty())
+                .map(|(side, values)| (*side, unnamed(values)))
+                .collect()
         };
-        for (side, given) in &given {
-            let side = *side;
+        for (side, values) in sides {
             let schema = if side == "input" {
                 op.input()
             } else {
                 op.output()
             };
-            if (examples && values.is_empty()) || (!examples && !m.contains_id(side)) {
-                continue;
-            }
             let prepared = Side::with_resources(schema.clone(), schemas, count);
             let mut check = |value: &openbindings::JsonValue, key: Option<&str>, index: usize| {
                 let mut members = vec![
@@ -212,25 +214,37 @@ fn instances(
                     outcome: prepared.check(value, proof),
                 });
             };
-            if examples {
-                for ex in &values {
-                    if let Some(value) = if side == "input" {
-                        ex.input()
-                    } else {
-                        ex.output()
-                    } {
-                        check(&value, Some(ex.key()), 0);
-                    }
-                }
-            } else {
-                for (index, value) in given.iter().enumerate() {
-                    check(value, None, index);
-                }
+            for (index, (key, value)) in values.iter().enumerate() {
+                check(value, key.as_deref(), index);
             }
         }
     }
 
     Ok(checked)
+}
+
+/// A side of an operation, with the values to judge there and the names of their
+/// examples.
+type Values = (&'static str, Vec<(Option<String>, openbindings::JsonValue)>);
+
+/// The sides of the operation for which an example has a value. An example can
+/// have none, and a schema is only prepared for a value: the values share the
+/// limit on the work, and each schema takes a part of it too.
+fn example_sides(op: &Operation) -> Vec<Values> {
+    let examples = examples_in_order(op);
+    let values = |side| {
+        let of = |ex: &openbindings::Example| match side {
+            "input" => ex.input(),
+            _ => ex.output(),
+        };
+        (examples.iter())
+            .filter_map(|ex| Some((Some(ex.key().to_owned()), of(ex)?)))
+            .collect::<Vec<_>>()
+    };
+    (["input", "output"].into_iter())
+        .map(|side| (side, values(side)))
+        .filter(|(_, values)| !values.is_empty())
+        .collect()
 }
 
 fn origin(uri: Option<&str>, location: openbindings::SourceLocation) -> Json {
@@ -239,4 +253,28 @@ fn origin(uri: Option<&str>, location: openbindings::SourceLocation) -> Json {
         fields.push(("uri", Json::string(uri)))
     }
     Json::Object(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No more schemas are prepared than there are values to judge, which is
+    /// what the limit on the work is divided by.
+    #[test]
+    fn an_example_without_a_value_has_no_schema_prepared() {
+        let text = r#"{"openbindings": "0.2.0", "operations": {
+            "none": {"input": {}, "output": {}, "examples": {"a": {}, "b": {}}},
+            "one": {"input": {}, "output": {}, "examples": {"a": {}, "b": {"output": 1}}}
+        }}"#;
+        let validation = crate::document_limits::validate(text.as_bytes()).unwrap();
+        let document = validation.conformant().unwrap();
+        let sides: Vec<_> = (in_order(&document).iter())
+            .flat_map(|op| {
+                (example_sides(op).into_iter())
+                    .map(|(side, values)| (op.key().to_owned(), side, values.len()))
+            })
+            .collect();
+        assert_eq!(sides, [("one".to_owned(), "output", 1)]);
+    }
 }
