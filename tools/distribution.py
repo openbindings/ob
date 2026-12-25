@@ -592,7 +592,7 @@ def replace_program(incoming, path, waits=WAITS):
     were refused before. Windows refuses while a process runs the program,
     which is a failure here. It can also refuse for a moment after the last
     one ended, while the system or a virus scanner still holds the file. Only
-    when no process runs it is the rename tried again, after each wait."""
+    when no process is seen to run it is the rename tried again, after each wait."""
     for refused, wait in enumerate((*waits, None)):
         try:
             os.replace(incoming, path)
@@ -604,7 +604,7 @@ def replace_program(incoming, path, waits=WAITS):
             if running:
                 raise Failure(f'{path} is still running: ' + '; '.join(running)) from error
             if wait is None:
-                raise Failure(f'{path} stayed locked for {sum(waits):g} s, and no process runs it: {error}') from error
+                raise Failure(f'{path} stayed locked for {sum(waits):g} s, and no process that can be seen runs it: {error}') from error
         time.sleep(wait)
 
 
