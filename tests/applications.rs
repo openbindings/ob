@@ -92,8 +92,8 @@ fn chmod(path: &Path, mode: u32) {
 fn icacls(path: &Path, what: &str, rights: &str) {
     // Everyone goes by a number, since the name is in the system's language.
     let everyone = format!("*S-1-1-0{rights}");
-    let done = Command::new("icacls").arg(path).args([what, &everyone]);
-    let done = done.output().unwrap();
+    let mut icacls = Command::new("icacls");
+    let done = icacls.arg(path).args([what, &everyone]).output().unwrap();
     assert!(done.status.success(), "{done:?}");
 }
 
