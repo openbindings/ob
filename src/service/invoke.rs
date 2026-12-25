@@ -321,6 +321,15 @@ pub(super) fn run(
         })
         .map_err(|mut error| {
             relay(&deadline, warnings);
+            if Run::here().gave_up() {
+                // A step of a graph that failed says it too, without its name.
+                error.details.retain(|line| line != OUTLIVED);
+                match &deadline.outlived.take()[..] {
+                    [] => error.details.push(OUTLIVED.into()),
+                    steps => (error.details)
+                        .extend(steps.iter().map(|step| format!("step {}: {OUTLIVED}", quoted(step)))),
+                }
+            }
             opts.report_changes(&mut error.report.diagnostic);
             if let Some(how) = &*deadline.delivery.borrow() {
                 let inside = how.as_ref().map_err(String::as_str);
@@ -362,6 +371,11 @@ pub(super) fn run(
     runtime.shutdown_background();
     ended
 }
+
+/// Said of any failed call, since ob also stops a program that wrote too much.
+const OUTLIVED: &str =
+    "ob gave up before everything that it tried to stop had ended, so some of it may still run";
+
 async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     #[cfg(unix)]
     {
@@ -1038,6 +1052,11 @@ pub(super) async fn input_breaks_off() -> String {
         changed.await;
     }
 }
+/// Notes the steps of a graph that ob tried to stop and gave up on.
+pub(super) fn steps_outlive(steps: Vec<String>) {
+    Run::here().gives_up();
+    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.outlived.replace(steps));
+}
 pub(super) fn step_warns(warnings: Vec<Warning>) {
     INVOKE_DEADLINE.with(|deadline| deadline.relayed.borrow_mut().extend(warnings));
 }
@@ -1184,6 +1203,8 @@ struct Deadline {
     /// Why the input of a graph broke off.
     input_broke: RefCell<Option<String>>,
     input_changed: tokio::sync::Notify,
+    /// The steps of a graph of which something may still run.
+    outlived: RefCell<Vec<String>>,
     /// The warnings of a graph's steps.
     relayed: RefCell<Vec<Warning>>,
     /// What the call uses of the store.
@@ -1282,14 +1303,15 @@ impl Deadline {
         }
     }
 
-    /// How far ob stopped a program that it had started.
+    /// How far ob stopped a program that it had started. Where it gave up, the
+    /// end of the call says so.
     fn describe_stop(&self, error: &mut Error) {
         if let Some(steps) = &*self.steps.borrow() {
             let so_far = steps();
             error.details.extend(so_far.lines);
             error.report.graph = Some(so_far.report);
         }
-        if self.runs.get() && self.dispatches.any() {
+        if self.runs.get() && self.dispatches.any() && !Run::here().gave_up() {
             let stopped = match *self.delivery.borrow() {
                 Some(Ok(true)) => "The command ran inside this ob and changes nothing",
                 Some(Ok(false)) => {
@@ -1369,6 +1391,7 @@ impl Deadline {
             steps: RefCell::default(),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
+            outlived: RefCell::default(),
             relayed: RefCell::default(),
             uses: RefCell::default(),
             delivery: RefCell::default(),

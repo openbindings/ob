@@ -70,7 +70,7 @@ async fn exchange(
     limits: &Limits,
     take: impl AsyncFnMut(&[u8]) -> Result<(), Cause>,
 ) -> Result<(ExitStatus, Tail), Failure> {
-    let mut running = Running::start(program, limits.stop).map_err(Failure::NotStarted)?;
+    let mut running = Running::start(program, limits).map_err(Failure::NotStarted)?;
     let mut stderr = Tail::default();
     let input = program.stdin.unwrap_or_default();
     match running.exchange(input, limits, take, &mut stderr).await {
@@ -84,11 +84,11 @@ struct Running {
     process: Process,
     pipes: Pipes,
     collected: bool,
-    stop: Duration,
+    limits: Limits,
 }
 
 impl Running {
-    fn start(program: &Program<'_>, stop: Duration) -> Result<Self, NotStarted> {
+    fn start(program: &Program<'_>, limits: &Limits) -> Result<Self, NotStarted> {
         if !program.file.is_absolute() {
             let why = "the program's file is not an absolute path";
             return Err(NotStarted::File(io::Error::new(
@@ -110,8 +110,14 @@ impl Running {
             process,
             pipes,
             collected: false,
-            stop,
+            limits: *limits,
         })
+    }
+
+    fn stop(&mut self) {
+        if !self.process.stop(self.limits.stop, &mut self.pipes) {
+            (self.limits.outlived)();
+        }
     }
 
     /// Give the program its input and take its outputs, all at once, until it
@@ -177,7 +183,7 @@ impl Running {
         }
         let held = self.pipes.stdout.is_some();
         if held {
-            self.process.stop(self.stop, &mut self.pipes);
+            self.stop();
         }
         let status = self.process.collect().map_err(Cause::Lost)?;
         self.collected = true;
@@ -191,7 +197,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if !self.collected {
-            self.process.stop(self.stop, &mut self.pipes);
+            self.stop();
         }
     }
 }
@@ -217,5 +223,39 @@ async fn write(pipe: &mut Option<Writer>, from: &[u8]) -> io::Result<usize> {
     match pipe {
         Some(pipe) => pipe.write(&from[..from.len().min(CHUNK)]).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// Whoever wants to know hears of a stop that gave up, and of no other. This
+    /// one gives up because something else in this process collected the program.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stop_that_gave_up_is_told_of() {
+        static TOLD: AtomicUsize = AtomicUsize::new(0);
+        let limits = Limits {
+            outlived: || {
+                TOLD.fetch_add(1, SeqCst);
+            },
+            ..Limits::default()
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let program = Program {
+            file: std::path::Path::new("/bin/sleep"),
+            words: &["20".to_owned()],
+            stdin: None,
+            folder: folder.path(),
+            environment: None,
+            mark: None,
+        };
+        drop(Running::start(&program, &limits).unwrap());
+        assert_eq!(TOLD.load(SeqCst), 0);
+        let running = Running::start(&program, &limits).unwrap();
+        running.process.lose();
+        drop(running);
+        assert_eq!(TOLD.load(SeqCst), 1);
     }
 }

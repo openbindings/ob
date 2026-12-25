@@ -158,6 +158,9 @@ may have acted, it is 1. `-F json` has the same as `graph`, for programs:
 {"cause":"call","node":"pay","outcome":"failed","calls":{"reserve":{"completed":1},"pay":{"mayHaveActed":1}}}
 ```
 
+If something of a step may still run, because `ob` could not stop it, that is said
+too, with the name of the step.
+
 A new call starts from the beginning and makes every step again, also those that
 had completed. Look at the list before you repeat it.
 

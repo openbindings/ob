@@ -39,7 +39,7 @@ use std::{
     pin::Pin,
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -79,6 +79,9 @@ pub(crate) struct Step {
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
     taken: AtomicUsize,
+    /// Whether the call gave up on something that it tried to stop. It says so as
+    /// it ends, and says nothing if it goes on after its own stop.
+    gave_up: OnceLock<bool>,
 }
 impl Step {
     fn new(document: ConformantDocument, allowed: Option<BTreeSet<PathBuf>>) -> Self {
@@ -88,6 +91,7 @@ impl Step {
             seen: Mutex::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
+            gave_up: OnceLock::new(),
         }
     }
     pub(super) fn document(&self) -> &ConformantDocument {
@@ -104,6 +108,9 @@ impl Step {
     }
     pub(super) fn accepted(&self) {
         self.accepted.fetch_add(1, Ordering::Relaxed);
+    }
+    fn may_go_on(&self) -> bool {
+        self.gave_up.get() != Some(&false)
     }
     pub(super) fn ended_well(&self, untaken: usize) {
         let accepted = self.accepted.load(Ordering::Relaxed);
@@ -476,11 +483,30 @@ struct Session {
     /// Takes back that the call may have had an effect.
     begun: Cell<Option<Box<dyn FnOnce()>>>,
     together: Together,
+    /// The calls that had not said yet, as they were left, that nothing of them goes
+    /// on, each with the node of the outermost graph that it is in.
+    left: RefCell<Vec<(String, Arc<Step>)>>,
 }
 impl Drop for Session {
-    /// Nothing of a run goes on after its end.
+    /// Nothing of a run goes on after its end, as far as ob can stop it.
     fn drop(&mut self) {
         self.together.wait();
+        let left = self.left.take().into_iter();
+        let left = left.filter(|(_, step)| step.may_go_on());
+        let nodes: BTreeSet<_> = left.map(|(node, _)| node).collect();
+        if !nodes.is_empty() {
+            invoke::steps_outlive(nodes.into_iter().collect());
+        }
+    }
+}
+/// The call of one step, for as long as the graph waits for it.
+struct Open<'a>(&'a Session, &'a str, Arc<Step>);
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        if self.2.may_go_on() {
+            let left = (self.1.to_owned(), self.2.clone());
+            self.0.left.borrow_mut().push(left);
+        }
     }
 }
 impl Session {
@@ -495,6 +521,7 @@ impl Session {
             failed: RefCell::default(),
             begun: Cell::default(),
             together: Together::default(),
+            left: RefCell::default(),
         }
     }
 
@@ -567,7 +594,9 @@ impl Session {
         let (step, around, end) = (step.clone(), Run::here(), ended.clone());
         let enter = move |entered: ob_tool::Entered| {
             let run = Run::given(entered.folder, stdin, entered.output, entered.messages);
-            let run = run.stopped_by(entered.stop).for_step(step, &around);
+            let run = (run.stopped_by(entered.stop))
+                .for_step(step.clone(), &around)
+                .inside(around);
             run.clone().within(|| {
                 let warnings = Warnings::new(false, false, Rc::new(run));
                 let words = crate::commands::root().try_get_matches_from(words);
@@ -578,6 +607,7 @@ impl Session {
                     failed: result.err().map(Failed::from),
                     warnings: warnings.into_added(),
                 });
+                let _ = step.gave_up.set(Run::here().gave_up());
             });
             0
         };
@@ -653,6 +683,7 @@ impl Session {
             Continue(())
         };
         self.begins();
+        let _open = Open(self, outer, step.clone());
         let feed = async {
             while let Some(value) = input.next().await {
                 given += 1;

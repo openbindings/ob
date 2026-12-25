@@ -41,6 +41,8 @@ fn process<A>(allow: A) -> Process<A> {
     Process {
         path: env::var_os("PATH").unwrap_or_default(),
         allow,
+        // The thread that stops a program is the one of the run that started it.
+        outlived: || crate::run::Run::here().gives_up(),
     }
 }
 

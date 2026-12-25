@@ -83,9 +83,11 @@ where
             let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
                 ob_runner::run(program, limits).await
             };
-            return settled.start(&run, limits, start).await;
+            let outlived = self.program.outlived;
+            return settled.start(&run, limits, outlived, start).await;
         };
-        let mut running = Running::start(run, settled.folder, code, *limits, Mode::Kept)?;
+        let outlived = self.program.outlived;
+        let mut running = Running::start(run, settled.folder, code, *limits, Mode::Kept, outlived)?;
         let status = tokio::select! {
             ended = &mut running.ended => ended.ok(),
             // There was too much.
@@ -114,9 +116,11 @@ where
             let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
                 ob_runner::stream(program, limits, take).await
             };
-            return settled.start(&run, limits, start).await;
+            let outlived = self.program.outlived;
+            return settled.start(&run, limits, outlived, start).await;
         };
-        let running = Running::start(run, settled.folder, code, *limits, Mode::HandedOn)?;
+        let outlived = self.program.outlived;
+        let running = Running::start(run, settled.folder, code, *limits, Mode::HandedOn, outlived)?;
         Ok(running.hand_on(take).await)
     }
 }
@@ -126,7 +130,7 @@ where
 /// it starts is inside ([`DEPTH`](crate::DEPTH)). `name` is what messages call it.
 ///
 /// If this is dropped, the run is stopped at once, and `together` has the wait for
-/// its end.
+/// its end. After that wait, `code` itself has to tell whether it ended.
 ///
 /// # Errors
 /// It did not start, as it would be too deep or the system has no thread for it.
@@ -149,7 +153,7 @@ pub async fn enter(
         folder: None,
         environment: None,
     };
-    let mut running = Running::start(run, folder, code, *limits, Mode::HandedOn)?;
+    let mut running = Running::start(run, folder, code, *limits, Mode::HandedOn, || {})?;
     running.together = Some(together.clone());
     Ok(running.hand_on(take).await)
 }
@@ -188,7 +192,7 @@ impl<A, L: Fn(&Start<'_>) -> Option<Code>> Memory<A, L> {
 
 /// How long a stop waits for code that does not end. A thread cannot be killed as
 /// a program is, so after this it is left behind. This is longer than such code
-/// needs to stop a program of its own, which takes two seconds at most.
+/// needs to stop a program of its own, unless that one goes on starting others.
 const STOP: Duration = Duration::from_secs(3);
 
 /// One run, which is [stopped](Running::stop) when this is dropped.
@@ -200,6 +204,7 @@ struct Running {
     thread: Option<mpsc::Receiver<()>>,
     /// Who waits for that, if not the one that stops it.
     together: Option<Together>,
+    outlived: fn(),
 }
 impl Running {
     fn start(
@@ -208,6 +213,7 @@ impl Running {
         Code { enter, only_reads }: Code,
         limits: Limits,
         mode: Mode,
+        outlived: fn(),
     ) -> Result<Self, NotStarted> {
         let inside = INSIDE.get() + 1;
         let (stopped, stop) = watch::channel(None);
@@ -243,6 +249,7 @@ impl Running {
             ended,
             thread: (!only_reads).then_some(thread),
             together: None,
+            outlived,
         })
     }
 
@@ -274,9 +281,13 @@ impl Running {
     fn stop(&mut self) {
         self.shared.stop(&self.shared.lock(), Why::NotWanted);
         let thread = self.thread.take();
-        match &self.together {
-            Some(together) => together.0.borrow_mut().extend(thread),
-            None => drop(thread.map(|gone| gone.recv_timeout(STOP))),
+        if let Some(together) = &self.together {
+            together.0.borrow_mut().extend(thread);
+            return;
+        }
+        let gone = thread.map(|gone| gone.recv_timeout(STOP));
+        if gone == Some(Err(mpsc::RecvTimeoutError::Timeout)) {
+            (self.outlived)();
         }
     }
 
