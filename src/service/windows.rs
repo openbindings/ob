@@ -94,10 +94,19 @@ pub(crate) fn hidden(hide: bool) -> Result<Echo> {
 impl Drop for Echo {
     fn drop(&mut self) {
         if let Some((h, mode)) = self.0.take() {
-            unsafe {
+            // Some versions of the console go to a new row at Enter although they
+            // echo nothing, and others do not. So look where the cursor is.
+            let mut screen = CONSOLE_SCREEN_BUFFER_INFO::default();
+            // SAFETY: both are this process's standard handles, and the structure
+            // is this function's own.
+            let in_new_row = unsafe {
                 SetConsoleMode(h, mode);
+                GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &mut screen) != 0
+                    && screen.dwCursorPosition.X == 0
+            };
+            if !in_new_row {
+                let _ = writeln!(crate::output::stderr());
             }
-            let _ = writeln!(crate::output::stderr());
         }
     }
 }
