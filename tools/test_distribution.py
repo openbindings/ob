@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -18,6 +21,7 @@ import distribution as d
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github' / 'workflows' / 'distribution-check.yml'
 CI = ROOT / '.github' / 'workflows' / 'ci.yml'
+UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'
 # The GitHub-hosted runner each target qualifies on.
 RUNNERS = {
     'aarch64-apple-darwin': 'macos-15',
@@ -58,7 +62,9 @@ class Scratch(unittest.TestCase):
         self.dir = Path(temp.name).resolve()
         self.source = self.dir / 'source'
         self.source.mkdir()
-        (self.source / 'LICENSE').write_text('license text\n', encoding='utf-8')
+        (self.source / 'crates/usage-reader/rust-1.0.0').mkdir(parents=True)
+        for name in ('LICENSE', 'THIRD-PARTY-NOTICES.txt', 'crates/usage-reader/rust-1.0.0/COPYRIGHT-library.html'):
+            (self.source / name).write_text(f'text of {name}\n', encoding='utf-8')
         (self.source / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.0"\n', encoding='utf-8')
         self.binary = self.dir / 'build' / 'ob'
         self.binary.parent.mkdir()
@@ -183,7 +189,9 @@ class Staging(Scratch):
         staged = self.staged()
         with tarfile.open(staged / d.archive_name('1.0.0', LINUX)) as archive:
             members = archive.getmembers()
-        self.assertEqual([m.name for m in members], ['ob-1.0.0-' + LINUX, f'ob-1.0.0-{LINUX}/LICENSE', f'ob-1.0.0-{LINUX}/ob'])
+        self.assertEqual([m.name for m in members], ['ob-1.0.0-' + LINUX, f'ob-1.0.0-{LINUX}/LICENSE',
+                                                       f'ob-1.0.0-{LINUX}/THIRD-PARTY-NOTICES.txt',
+                                                       f'ob-1.0.0-{LINUX}/COPYRIGHT-library.html', f'ob-1.0.0-{LINUX}/ob'])
         for member in members:
             self.assertEqual((member.mtime, member.uid, member.gid, member.uname), (d.DEFAULT_EPOCH, 0, 0, ''))
         staged = self.staged(target=WINDOWS, under='zip')
@@ -196,7 +204,16 @@ class Staging(Scratch):
         record = json.loads((staged / 'provenance.json').read_text(encoding='utf-8'))
         self.assertEqual(record['archive']['sha256'], d.sha256(staged / d.archive_name('1.0.0', LINUX)))
         self.assertEqual(record['binary']['sha256'], d.sha256(self.binary))
-        self.assertEqual(record['archive']['files'], ['LICENSE', 'ob'])
+        self.assertEqual(record['archive']['files'], ['LICENSE', 'THIRD-PARTY-NOTICES.txt', 'COPYRIGHT-library.html', 'ob'])
+
+    def test_another_rust_release_needs_its_own_library_notices(self):
+        (self.source / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.1"\n', encoding='utf-8')
+        with self.assertRaisesRegex(FileNotFoundError, 'rust-1.0.1'):
+            self.staged()
+
+    def test_this_checkout_has_every_file_an_archive_carries(self):
+        for name, data, _ in d.terms(d.ROOT):
+            self.assertTrue(data, name)
 
     def test_a_label_that_could_name_a_path_is_refused(self):
         for label in ('../1.0.0', 'a/b', '', '-x'):
@@ -332,6 +349,63 @@ class Installing(Scratch):
             d.activate(prefix, '1.0.0', LINUX)
 
 
+class Replacing(Scratch):
+    """Windows refuses to replace a program that runs, and sometimes one that has just ended."""
+    def setUp(self):
+        super().setUp()
+        self.active, self.incoming = self.dir / 'ob.exe', self.dir / '.ob.exe.new'
+        self.active.write_bytes(b'old build')
+        self.incoming.write_bytes(b'new build')
+
+    def replace(self, refusals, running=(), windows=True):
+        """Replace with this many refused tries, and return the result and the waits."""
+        rename = mock.Mock(side_effect=[PermissionError(5, 'Access is denied')] * refusals + [None])
+        with mock.patch.object(d.os, 'replace', rename), mock.patch.object(d.time, 'sleep') as sleep, \
+                mock.patch.object(d, 'running_from', return_value=list(running)), \
+                mock.patch.object(d, 'ON_WINDOWS', windows):
+            return d.replace_program(self.incoming, self.active), [call.args[0] for call in sleep.call_args_list]
+
+    def test_a_file_held_for_a_moment_is_tried_again_and_counted(self):
+        self.assertEqual(self.replace(0), (0, []))
+        self.assertEqual(self.replace(2), (2, [0.1, 0.2]))
+
+    def test_a_running_program_fails_at_once(self):
+        with self.assertRaisesRegex(d.Failure, 'still running: process 7, ob invoke'):
+            self.replace(1, ['process 7, ob invoke'])
+
+    def test_the_waits_end(self):
+        with self.assertRaisesRegex(d.Failure, 'stayed locked for 6.3 s, and no process runs it'):
+            self.replace(len(d.WAITS) + 1)
+
+    def test_other_systems_do_not_wait(self):
+        with self.assertRaises(PermissionError):
+            self.replace(1, windows=False)
+
+    @unittest.skipUnless(os.name == 'nt', 'needs Windows')
+    def test_windows_names_the_process_that_runs_the_program(self):
+        shutil.copy2(Path(os.environ['SystemRoot'], 'System32', 'PING.EXE'), self.active)
+        process = subprocess.Popen([str(self.active), '-n', '60', '127.0.0.1'], stdout=subprocess.DEVNULL)
+        try:
+            with self.assertRaisesRegex(d.Failure, f'still running: process {process.pid}, .*127[.]0[.]0[.]1'):
+                d.replace_program(self.incoming, self.active)
+        finally:
+            process.kill()
+            process.wait()
+        d.replace_program(self.incoming, self.active)
+        self.assertEqual(self.active.read_bytes(), b'new build')
+
+    @unittest.skipUnless(os.name == 'nt', 'needs Windows')
+    def test_windows_waits_for_a_file_that_no_program_runs(self):
+        held = open(self.active, 'rb')
+        timer = threading.Timer(0.5, held.close)
+        timer.start()
+        try:
+            self.assertGreater(d.replace_program(self.incoming, self.active), 0)
+        finally:
+            timer.join()
+        self.assertEqual(self.active.read_bytes(), b'new build')
+
+
 class Predecessor(Scratch):
     def checked(self, action):
         checks = d.Checks()
@@ -380,7 +454,7 @@ class PredecessorProvenance(Scratch):
         'source': {'repository': 'https://example.invalid/ob', 'commit': 'c0ffee1', 'pull_request_head': 'bead123',
                    'cargo_lock_sha256': 'a' * 64},
         'build': {'mode': 'native', 'origin': 'in-tree', 'pinned': '9.9.9', 'rustc': '9.9.9'},
-        'licenses': {'declared': 'Apache-2.0', 'included': ['LICENSE'], 'third_party': 'not assembled'},
+        'licenses': {'declared': 'Apache-2.0', 'included': ['LICENSE']},
     }
 
     def staged_predecessor(self, version, candidate_version):
@@ -543,20 +617,28 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.text.count('permissions:'), 1)
         self.assertRegex(self.text, r'(?m)^permissions:\n  contents: read\n\n')
 
-    def test_no_secrets_tokens_or_artifacts(self):
-        lowered = self.text.lower()
+    def test_only_the_three_texts_of_the_candidate_are_kept(self):
+        steps = re.findall(r'(?m)^      - name: Keep the report\n((?:        .*\n)+)', self.text)
+        self.assertEqual(len(steps), 1)
+        self.assertIn(f'        uses: {UPLOAD}\n', steps[0])
+        self.assertEqual(re.findall(r'(?m)^            (.+)$', re.search(r'path: \|\n((?:            .*\n)+)', steps[0])[1]),
+                         ['${{ runner.temp }}/ob-distribution/' + name for name in
+                          ('report.json', 'stage/candidate/provenance.json', 'stage/candidate/SHA256SUMS')])
+
+    def test_no_secrets_tokens_or_other_artifacts(self):
+        lowered = self.text.replace(UPLOAD, '').lower()
         for word in ('secrets.', 'github_token', 'github.token', 'id-token', 'upload', 'artifact',
                      'pull_request_target', 'workflow_dispatch', 'release:', 'publish'):
             self.assertNotIn(word, lowered)
         self.assertIn('persist-credentials: false', self.text)
 
     def test_actions_are_pinned_as_ci_pins_them(self):
-        uses = re.findall(r'uses: (\S+ # \S+)', self.text)
+        uses = re.findall(r'uses: (\S+ # \S+)', self.text.replace(UPLOAD, ''))
         self.assertTrue(uses)
         self.assertLessEqual(set(uses), set(re.findall(r'uses: (\S+ # \S+)', CI.read_text(encoding='utf-8'))))
         for action in uses:
             self.assertRegex(action, r'@[0-9a-f]{40} #')
-        self.assertEqual(len(re.findall(r'uses: ', self.text)), len(uses))
+        self.assertEqual(len(re.findall(r'uses: ', self.text)), len(uses) + 1)
 
     def test_the_predecessor_is_a_fixed_commit_checked_out_beside_the_candidate(self):
         checkouts = re.findall(r'(?m)^      - uses: actions/checkout@\S+ # \S+\n        with:\n((?:          .*\n)+)',

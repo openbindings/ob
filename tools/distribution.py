@@ -42,6 +42,12 @@ ELF_MACHINES = {0x3E: 'x86_64', 0xB7: 'arm64'}
 MACHO_CPUS = {0x01000007: 'x86_64', 0x0100000C: 'arm64'}
 PE_MACHINES = {0x8664: 'x86_64', 0xAA64: 'arm64'}
 ARCHES = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'x64': 'x86_64', 'arm64': 'arm64', 'aarch64': 'arm64'}
+# What every archive carries beside the program: ob's license, the notices of its
+# dependencies, and those of the standard library of the pinned Rust release.
+TERMS = ('LICENSE', 'THIRD-PARTY-NOTICES.txt', 'COPYRIGHT-library.html')
+# Windows can refuse for a moment to replace a program that has just ended. Seconds between tries.
+WAITS = (0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
+ON_WINDOWS = os.name == 'nt'
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]*')
 SUM_LINE = re.compile(r'([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]*)')
 COMMIT = re.compile(r'[0-9a-f]{7,40}')
@@ -56,11 +62,11 @@ SENTINELS = {
 }
 LIMITS = [
     'Nothing is signed, and no signature is verified.',
-    'The archive carries the first-party LICENSE only. It bundles no dependency licenses or third-party notices.',
+    'THIRD-PARTY-NOTICES.txt leaves out notices found only in source comments.',
     'The 0.1 document, settings and project are synthetic sentinels. The Go 0.1 release wrote none of them.',
     'Without --predecessor, the upgrade replaces the build with a copy of itself under another label.',
     'A predecessor\'s source, lock file, declared license and build are unrecorded, and its archive carries the '
-    'candidate checkout\'s LICENSE. Its provenance names the version it prints and its SHA-256, which alone tells '
+    'candidate checkout\'s license files. Its provenance names the version it prints and its SHA-256, which alone tells '
     'it from a candidate of the same version.',
     'Upgrade and rollback exercise only this tool\'s own staging layout, the <version>+predecessor alias included. '
     'No release channel, no replacement of a binary in use and no system compatibility is tested.',
@@ -267,7 +273,7 @@ def origin(binary, source):
 def build_record(source, target, binary, built_here):
     """How the binary was built, as far as this checkout and the toolchain
     on this runner can tell."""
-    pinned = tomllib.loads((source / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
+    pinned = pinned_rust(source)
     where = origin(binary, source)
     if not built_here:
         return {'mode': 'unrecorded', 'origin': where, 'pinned': pinned}
@@ -406,13 +412,23 @@ def write_zip(path, top, files, epoch):
             archive.writestr(info, data, compresslevel=9)
 
 
+def pinned_rust(source):
+    return tomllib.loads((source / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
+
+
+def terms(source):
+    """The files of TERMS in the checkout. Another Rust release needs its own standard library notices."""
+    library = source / 'crates/usage-reader' / f'rust-{pinned_rust(source)}'
+    return [(name, ((library if name == 'COPYRIGHT-library.html' else source) / name).read_bytes(), 0o644)
+            for name in TERMS]
+
+
 def stage(binary, label, target, source, out, epoch, provenance):
     """Write the archive of one build, its provenance and SHA256SUMS into
     the new directory out, and return the archive's path."""
     archive = out / archive_name(label, target)
     out.mkdir(parents=True)
-    files = [('LICENSE', (source / 'LICENSE').read_bytes(), 0o644),
-             (program(target), binary.read_bytes(), 0o755)]
+    files = [*terms(source), (program(target), binary.read_bytes(), 0o755)]
     write = write_zip if TARGETS[target][0] == 'windows' else write_tar
     write(archive, f'ob-{label}-{target}', files, epoch)
     record = {
@@ -439,8 +455,7 @@ def stage_predecessor(binary, version, candidate_version, target, source, out, e
         role='predecessor', target=target, version=version,
         source={'commit': 'unrecorded', 'cargo_lock_sha256': 'unrecorded'},
         build={'mode': 'unrecorded', 'origin': origin(binary, source)},
-        licenses={'declared': 'unrecorded', 'included': ['LICENSE'], 'included_from': 'candidate checkout',
-                  'third_party': 'not assembled'},
+        licenses={'declared': 'unrecorded', 'included': [*TERMS], 'included_from': 'candidate checkout'},
     )
     stage(binary, label, target, source, out, epoch, record)
     return label
@@ -540,7 +555,7 @@ def install(stage_dir, label, target, prefix):
         raise Failure(f'{label} is already installed in {prefix}')
     unpacking = Path(tempfile.mkdtemp(prefix='.unpack-', dir=versions))
     try:
-        unpack(stage_dir / name, f'ob-{label}-{target}', {'LICENSE': 0o644, program(target): 0o755}, unpacking)
+        unpack(stage_dir / name, f'ob-{label}-{target}', dict.fromkeys(TERMS, 0o644) | {program(target): 0o755}, unpacking)
     except BaseException:
         shutil.rmtree(unpacking)
         raise
@@ -559,9 +574,44 @@ def replace_file(path, data):
     os.replace(incoming, path)
 
 
+def running_from(path):
+    """The processes on this Windows computer that run the program at path."""
+    listed = subprocess.run(
+        ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+         'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | Select-Object ProcessId, ExecutablePath, CommandLine)'],
+        stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
+    if listed.returncode:
+        raise Failure(f'{path} cannot be replaced, and the processes cannot be listed: {listed.stderr.strip()}')
+    same = os.path.normcase(os.path.realpath(path))
+    return [f"process {process['ProcessId']}, {process['CommandLine']}" for process in json.loads(listed.stdout)
+            if process['ExecutablePath'] and os.path.normcase(os.path.realpath(process['ExecutablePath'])) == same]
+
+
+def replace_program(incoming, path, waits=WAITS):
+    """Rename incoming over the program at path, and return how many tries
+    were refused before. Windows refuses while a process runs the program,
+    which is a failure here. It can also refuse for a moment after the last
+    one ended, while the system or a virus scanner still holds the file. Only
+    when no process runs it is the rename tried again, after each wait."""
+    for refused, wait in enumerate((*waits, None)):
+        try:
+            os.replace(incoming, path)
+            return refused
+        except PermissionError as error:
+            if not ON_WINDOWS:
+                raise
+            running = running_from(path)
+            if running:
+                raise Failure(f'{path} is still running: ' + '; '.join(running)) from error
+            if wait is None:
+                raise Failure(f'{path} stayed locked for {sum(waits):g} s, and no process runs it: {error}') from error
+        time.sleep(wait)
+
+
 def activate(prefix, label, target):
     """Make an installed version the one prefix/bin runs, with one rename of
-    a copy, and record the version it replaces for rollback."""
+    a copy, and record the version it replaces for rollback. Returns how many
+    tries of the rename were refused."""
     name = program(target)
     chosen = prefix / 'versions' / label / name
     if not chosen.is_file():
@@ -571,16 +621,17 @@ def activate(prefix, label, target):
     bin_dir.mkdir(exist_ok=True)
     incoming = bin_dir / f'.{name}.new'
     shutil.copy2(chosen, incoming)
-    os.replace(incoming, bin_dir / name)
+    refused = replace_program(incoming, bin_dir / name)
     record = {'active': label, 'previous': state.get('active')}
     replace_file(prefix / 'state.json', (json.dumps(record, sort_keys=True) + '\n').encode())
+    return refused
 
 
 def rollback(prefix, target):
     previous = read_state(prefix).get('previous')
     if not previous:
         raise Failure(f'{prefix} records no previous version')
-    activate(prefix, previous, target)
+    return activate(prefix, previous, target)
 
 
 def run(binary, args, env, cwd):
@@ -680,24 +731,20 @@ def upgrade(checks, prefix, stages, expected, target, env, cwd):
     active = prefix / 'bin' / program(target)
     fresh_prefix(prefix)
 
-    def runs(label, step):
+    def runs(label, step, refused):
         digest, version = expected[label]
         shown = version_of(run(active, ['--version'], env, cwd).stdout)
         checks.record(f'{step}, bin runs {label}', sha256(active) == digest and shown == version,
-                      f'ob --version names {shown}')
+                      f'ob --version names {shown}, {refused} refused tries to replace the program')
 
     install(stages[old], old, target, prefix)
-    activate(prefix, old, target)
-    runs(old, 'after installing the predecessor')
+    runs(old, 'after installing the predecessor', activate(prefix, old, target))
     install(stages[new], new, target, prefix)
-    activate(prefix, new, target)
-    runs(new, 'after upgrading')
+    runs(new, 'after upgrading', activate(prefix, new, target))
     checks.record('the upgrade keeps the predecessor installed',
                   (prefix / 'versions' / old / program(target)).is_file())
-    rollback(prefix, target)
-    runs(old, 'after rolling back')
-    rollback(prefix, target)
-    runs(new, 'after rolling forward again')
+    runs(old, 'after rolling back', rollback(prefix, target))
+    runs(new, 'after rolling forward again', rollback(prefix, target))
 
 
 def rehearse(args):
@@ -745,8 +792,7 @@ def rehearse(args):
                    'pull_request_head': args.head_commit,
                    'cargo_lock_sha256': sha256(source / 'Cargo.lock')},
         'build': build,
-        'licenses': {'declared': manifest.get('license'), 'included': ['LICENSE'],
-                     'third_party': 'not assembled'},
+        'licenses': {'declared': manifest.get('license'), 'included': [*TERMS]},
     }
     candidate = {**provenance, 'role': 'candidate'}
     staged = stages / 'candidate'
