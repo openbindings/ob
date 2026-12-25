@@ -1759,10 +1759,20 @@ fn a_call_asks_for_no_sign_in_of_another_document() {
 }
 
 /// A store that asks a person can take as long as they do. A call says that it
-/// waits, and its deadline or a signal ends the wait.
+/// waits, and its deadline or a signal ends the wait. Windows asks nobody, and
+/// ob does not say that it may.
 #[test]
 fn a_call_says_that_it_waits_for_a_store_that_asks() {
-    const SAYS: &str = "waiting: the store that asks may be asking in a window\n";
+    const SAYS: &str = match cfg!(windows) {
+        true => "waiting: the store that asks did not answer yet\n",
+        false => "waiting: the store that asks may be asking in a window\n",
+    };
+    const HINT: &str = match cfg!(windows) {
+        true => "hint: the store that asks did not answer yet. Run again, or give --context @FILE",
+        false => {
+            "hint: the store that asks may be asking in a window. Run again and answer it, or give --context @FILE"
+        }
+    };
     let begun = |timeout: &[&str]| {
         let shop = Shop::new(true);
         shop.asks();
@@ -1787,6 +1797,7 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
     assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
     let says = "the 3s deadline passed while waiting for the store that asks; nothing was sent (ERR_CONTEXT_LOCKED)";
     assert!(left.err.contains(says), "{left:?}");
+    assert!(left.err.contains(HINT), "{left:?}");
 
     let (shop, call) = begun(&[]);
     shop.desk.press_ctrl_c(&call);

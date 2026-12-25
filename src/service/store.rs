@@ -2861,7 +2861,7 @@ mod records {
             Ok(_) => String::new(),
             Err(error) => error.message,
         };
-        let held = || backend.read(&id).ok().flatten();
+        let held = || (backend.read(&id)).unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(set(1, false), "");
         let limit = backend.record_limit().unwrap_or(20_000) as usize;
         let room = limit + 1 - held().unwrap().len();

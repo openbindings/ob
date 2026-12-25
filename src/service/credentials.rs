@@ -415,12 +415,16 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(backend, id.clone());
-        for bytes in [b"first".as_slice(), b"second".as_slice()] {
-            assert!(backend.write(&id, bytes).is_ok(), "native write failed");
-            assert!(matches!(backend.read(&id), Ok(Some(record)) if record == bytes));
+        // The store's own words have the system's status, and nothing of a record.
+        fn done<T>(result: Result<T>) -> T {
+            result.unwrap_or_else(|error| panic!("{}", error.message))
         }
-        assert!(backend.remove(&id).is_ok());
-        assert!(matches!(backend.read(&id), Ok(None)));
+        for bytes in [b"first".as_slice(), b"second".as_slice()] {
+            done(backend.write(&id, bytes));
+            assert!(done(backend.read(&id)).unwrap() == bytes);
+        }
+        done(backend.remove(&id));
+        assert!(done(backend.read(&id)).is_none());
     }
 }
 
