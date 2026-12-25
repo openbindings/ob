@@ -716,7 +716,7 @@ fn as_it_began(taken: &Taken, source: &str) -> Result<Option<Lookup>> {
         let message = format!(
             "the registered interface was {became} while this call began, so ob does not use what is stored for source {source}. Nothing was sent"
         );
-        Err(Error::new(3, "ERR_REFUSED", message).hint("run the command again"))
+        Err(Error::not_begun(message).hint("run the command again"))
     };
     match (taken.since(), taken.stored(source)) {
         (Since::Same, _) => Ok(None),
@@ -757,7 +757,7 @@ pub(super) fn was_removed(source: &str, while_: &str, so: &str) -> Error {
     let source = text::visible(source);
     let message =
         format!("what was stored for source {source} was removed while {while_}, so {so}");
-    Error::new(3, "ERR_REFUSED", message).hint("run the command again")
+    Error::not_begun(message).hint("run the command again")
 }
 
 /// Whether context may be stored for a document of which `is` holds, found as
@@ -906,7 +906,7 @@ impl Store {
         let mut remaining = invoke::lock_time_left()?;
         loop {
             if !announced && started.elapsed() >= LOCK_NOTICE {
-                writeln!(output::stderr(), "waiting for the context store lock")?;
+                Run::here().notice("waiting for the context store lock");
                 announced = true;
                 if remaining.is_none() && Run::here().is_process() {
                     return file.lock().map_err(failed(&self.dir, access));
@@ -1204,7 +1204,7 @@ impl Store {
                 let result = tokio::select! { biased;
                     result = &mut lock => result,
                     _ = tokio::time::sleep(LOCK_NOTICE) => {
-                        writeln!(output::stderr(), "waiting for the context store lock")?;
+                        Run::here().notice("waiting for the context store lock");
                         lock.await
                     }
                 };
@@ -1272,7 +1272,9 @@ impl Store {
                     "nothing was sent",
                 ));
             }
+            // A graph goes on with the document that it has looked through.
             if matches!(found, Lookup::OtherEntry)
+                && run.step().is_none()
                 && let Some(new) = store.replacement(&key)?
             {
                 return Ok(CallLookup::Replaced(new));

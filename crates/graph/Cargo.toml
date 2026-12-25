@@ -1,0 +1,17 @@
+[package]
+name = "ob-graph"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "The rules of the kind local.operation-graph.r1, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+tokio = { version = "1.54.1", features = ["macros", "sync", "time"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["macros", "rt", "test-util"] }

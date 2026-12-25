@@ -1806,6 +1806,78 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
     assert!(left.err.contains("cancelled by SIGINT"), "{left:?}");
 }
 
+/// In a graph, the person hears which step waits, once, also when the limit ends it.
+#[test]
+fn a_step_says_that_it_waits_for_a_store_that_asks() {
+    const WHAT: &str = match cfg!(windows) {
+        true => "the store that asks did not answer yet",
+        false => "the store that asks may be asking in a window",
+    };
+    let begun = |timeout: &str| {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        shop.version("graph.obi.json", true, |obi| {
+            obi["operations"]["all"] = json!({});
+            obi["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+            obi["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs", "data": {
+                "nodes": {"get": "orders"}, "edges": [["$input", "get"], ["get", "$output"]]
+            }});
+        });
+        desk.does(&["runtime", "register", "all", "graph.obi.json"]);
+        let port = shop.ports[1];
+        let context = desk.context(&json!({
+            "credentials": {format!("http://127.0.0.1:{port}"): {"key": "k-1"}},
+        }));
+        desk.does(&["context", "set", "app:all", "api", &context]);
+        let port = json!({"server": {"variables": {"port": port.to_string()}}});
+        let set = ["context", "set", "app:all", "api", "--operation", "orders"];
+        desk.does(&[&set[..], &[&desk.context(&port)]].concat());
+        shop.asks();
+        shop.desk.write("config/asks/open", "");
+        let words = [
+            "invoke",
+            "app:all",
+            "all",
+            "--no-input",
+            "--timeout",
+            timeout,
+            "-F",
+            "json",
+        ];
+        let call = shop.desk.ob(By::Itself, &words).spawn().unwrap();
+        wait(|| shop.asked() >= 1);
+        (shop, call)
+    };
+    let says = format!(": waiting: {WHAT}\n");
+    let (shop, call) = begun("60s");
+    thread::sleep(Duration::from_millis(600));
+    fs::remove_file(shop.desk.at("config/asks/open")).unwrap();
+    let left = shop.desk.left(call);
+    assert_eq!(left.code, Some(0), "{left:?}");
+    assert_eq!(shop.got(), ["chosen /orders k-1"], "{left:?}");
+    assert!(
+        (1..=2).contains(&left.err.matches(&says).count()),
+        "{left:?}"
+    );
+    assert!(
+        left.err.contains("\"get\": waiting") || left.err.contains("\"orders\": waiting"),
+        "{left:?}"
+    );
+    assert!(!left.out.contains("waiting"), "{left:?}");
+
+    let (shop, call) = begun("3s");
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
+    let report = left.err.lines().find(|line| line.starts_with('{'));
+    let report: Value = serde_json::from_str(report.unwrap()).unwrap();
+    assert_eq!(report["code"], "ERR_CANCELLED", "{left:?}");
+    assert_eq!(report["mayHaveTakenEffect"], false, "{left:?}");
+    assert_eq!(report["graph"]["cause"], "cancelled", "{left:?}");
+    let details = report["details"].to_string();
+    assert!(details.contains(WHAT), "{left:?}");
+    assert!(details.contains("It had sent nothing"), "{left:?}");
+}
+
 /// What a person stores next is added to what a killed update left waiting,
 /// not to what was there before.
 #[test]
@@ -2739,6 +2811,80 @@ fn a_call_says_that_something_may_still_run_where_its_command_gave_up() {
         left.err
     });
     says_that_ob_gave_up(&text, &json);
+}
+
+/// A graph says it for a step that it stops, with the name of that step and of no
+/// other: where the step does not hear of the stop, and where it gave up itself.
+#[test]
+fn a_graph_names_the_step_of_which_something_may_still_run() {
+    let desk = Desk::two();
+    desk.script("own/beside", Does::Says("7"));
+    let mut document = caller();
+    let nodes = json!({"held": "one.list", "beside": "beside"});
+    let edges = json!([
+        ["$input", "held"],
+        ["$input", "beside"],
+        ["held", "$output"]
+    ]);
+    document["operations"]["both"] = json!({});
+    document["operations"]["beside"] = json!({});
+    document["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    document["sources"]["tool"] = json!({"kind": "local.usage-7.7.r1", "data": {
+        "document": "bin \"beside\"\noutput \"json\" framing=\"json\"\n"
+    }});
+    document["bindings"]["beside.tool"] = json!({
+        "operation": "beside", "source": "tool", "data": {"input": "{\"stdin\": $string($)}"}
+    });
+    document["bindings"]["both.graph"] = json!({
+        "operation": "both", "source": "graphs", "data": {"nodes": nodes, "edges": edges}
+    });
+    let graph = "graph.obi.json";
+    // These commands take none of it.
+    for held in ["one.list.ob", "one.whole.ob"] {
+        document["bindings"][held]["data"]["input"] = json!({});
+    }
+    desk.write(graph, &document.to_string());
+    let said = "step \"held\": ob gave up before everything that it tried to stop had ended, so some of it may still run";
+    let names_it = |left: &str| {
+        assert_eq!(left.matches("ob gave up").count(), 1, "{left}");
+        let report = left.lines().find(|line| line.starts_with('{'));
+        let report: Value = serde_json::from_str(report.unwrap()).unwrap();
+        let details = report["details"].as_array().unwrap();
+        assert!(details.contains(&json!(said)), "{report}");
+        let calls = json!({"held": {"mayHaveActed": 1}, "beside": {"completed": 1}});
+        assert_eq!(report["graph"]["calls"], calls, "{report}");
+    };
+
+    desk.write("record/hold", "");
+    let calls = ["text", "json"].map(|format| {
+        let rest = ["both", "--input", "7", "--timeout", "5s", "-F", format];
+        desk.command(By::Itself, graph, &rest).spawn().unwrap()
+    });
+    let [text, json] = calls.map(|call| {
+        let ended = ends(call);
+        assert_eq!(ended.status.code(), Some(1), "{ended:?}");
+        String::from_utf8(ended.stderr).unwrap()
+    });
+    assert_eq!(text.matches(said).count(), 1, "{text}");
+    assert_eq!(text.matches("ob gave up").count(), 1, "{text}");
+    names_it(&json);
+    fs::remove_file(desk.at("record/hold")).unwrap();
+
+    // Now the command of the step says so itself. It fails, and with it the graph.
+    desk.write("record/gives-up", "");
+    desk.write("too-much", &too_many_lines());
+    desk.script("own/acme", Does::Gives { ticks: false });
+    let data = &mut document["bindings"]["both.graph"]["data"];
+    data["nodes"]["held"] = json!("one.whole");
+    data["edges"] = json!([
+        ["$input", "beside"],
+        ["beside", "held"],
+        ["held", "$output"]
+    ]);
+    desk.write(graph, &document.to_string());
+    let left = desk.call(By::Itself, graph, &["both", "--input", "7", "-F", "json"]);
+    assert_eq!(left.code, Some(1), "{left:?}");
+    names_it(&left.err);
 }
 
 fn says_that_ob_gave_up(text: &str, json: &str) {

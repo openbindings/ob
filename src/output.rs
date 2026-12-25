@@ -291,6 +291,11 @@ impl Warning {
     pub(crate) fn message(&self) -> &str {
         &self.message
     }
+    /// The same warning of a part of the run, which `part` names.
+    pub(crate) fn of(mut self, part: &str) -> Self {
+        self.message = format!("{part}: {}", self.message);
+        self
+    }
     pub(crate) fn detail(&mut self, line: impl Into<String>) {
         self.details.push(line.into());
     }
@@ -433,6 +438,10 @@ impl Warnings {
             self.printed.set(at + 1);
         }
         Ok(())
+    }
+    /// All of them, for the run that made this one.
+    pub(crate) fn into_added(self) -> Vec<Warning> {
+        self.added.into_inner()
     }
     /// Takes a warning a command prints as it goes, on standard error at
     /// once.

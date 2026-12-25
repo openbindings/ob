@@ -111,6 +111,25 @@ pub struct Binding<'a> {
     reading: Reading<'a>,
 }
 
+/// A piece of a run, as far as it is known without the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The same in every run.
+    Fixed(String),
+    /// This member of the input.
+    Member(String),
+    /// What this expression makes of the input.
+    Expression(String),
+    /// What the input itself has for it.
+    Input,
+}
+/// The words and the standard input that a binding's runs have in common.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outline {
+    pub words: Vec<Part>,
+    pub stdin: Option<Part>,
+}
+
 impl<'a> Binding<'a> {
     /// Check a binding's data by every rule that needs no input value.
     pub fn new(cli: &'a Cli, data: Option<JsonRef<'a>>) -> Result<Self, Refusal> {

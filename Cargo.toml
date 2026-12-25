@@ -70,6 +70,8 @@ ob-expose = { path = "crates/expose" }
 # One run of a local tool, and the kind that describes one with a Usage file.
 ob-tool = { path = "crates/tool" }
 ob-usage = { path = "crates/usage" }
+# The kind whose bindings make an operation of other operations.
+ob-graph = { path = "crates/graph" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -90,7 +92,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/expose", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
+members = ["crates/compat", "crates/expose", "crates/graph", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
 # Exercise the full JSONata work limit within the journey timeout in debug builds.
 [profile.dev.package.wasmi]

@@ -61,6 +61,7 @@ GUIDES = {
     'getting-started.md': ('ob-practice', ('tasks.openapi.json', 'tasks_service.py'), getting_started),
     'migrating-from-0.1.md': ('ob-migrating', ('tasks.openapi.json', 'tasks_service.py'), migrating),
     'command-line-programs.md': ('ob-notes', ('notes', 'notes.usage.kdl', 'notes.obi.json'), lambda text: {}),
+    'operation-graphs.md': ('ob-graphs', ('outline.obi.json', 'folder.obi.json'), lambda text: {}),
 }
 
 

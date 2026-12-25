@@ -8,6 +8,7 @@ use crate::{
 pub(crate) fn builtins() -> kinds::Registry {
     let mut registry = kinds::registry_with_openapi(crate::openapi_transport::Native::default());
     kinds::register_usage(&mut registry, crate::programs::Local);
+    crate::service::register_graphs(&mut registry);
     registry
 }
 

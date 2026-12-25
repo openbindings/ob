@@ -6,8 +6,10 @@ mod credentials;
 mod declaration;
 mod entry;
 mod fetch;
+mod graph;
 mod input;
 mod invoke;
+pub(crate) use graph::{Step, register as register_graphs};
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 #[cfg(test)]
@@ -57,18 +59,27 @@ pub(crate) fn no_core_dumps() {
 
 pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<io::Result<u8>> {
     if id == CommandId::Invoke {
-        // The delegates registered for invoke are asked under the call's
-        // deadline, so --timeout bounds them too.
-        let result = invoke::run(m, warnings, async |kinds: Vec<String>| {
-            crate::installed_kinds::registry_within("invoke", &kinds, warnings)
-                .await
-                .map_err(Error::from)
-        });
-        return Some(finish(id, m, result, warnings));
+        return Some(finish(id, m, invoke(m, warnings), warnings));
     }
     // Only built-in providers declare choices to store per operation and
     // show in context listings.
     run_using(id, m, crate::installed_kinds::builtins, warnings)
+}
+
+/// Makes the call that ob invoke's words `m` ask for.
+fn invoke(m: &ArgMatches, warnings: &Warnings) -> Result<u8> {
+    // A step of a graph finds the kinds that exist only in the tests, as the graph did.
+    #[cfg(test)]
+    if let Some(kinds) = crate::service_cases::kinds() {
+        return invoke::run(m, warnings, async |_| Ok(kinds()));
+    }
+    // The delegates registered for invoke are asked under the call's
+    // deadline, so --timeout bounds them too.
+    invoke::run(m, warnings, async |kinds: Vec<String>| {
+        crate::installed_kinds::registry_within("invoke", &kinds, warnings)
+            .await
+            .map_err(Error::from)
+    })
 }
 
 pub(crate) fn run_using(
@@ -129,6 +140,10 @@ struct ReportFacts {
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
     context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,
+    /// It is ob that lets nothing begin, and not the binding.
+    not_begun: bool,
+    /// What a graph says of a run that did not end in success.
+    graph: Option<openbindings::JsonValue>,
     problems: Vec<crate::json::Json>,
     candidates: Vec<String>,
     suggestion: Option<String>,
@@ -153,6 +168,8 @@ struct InvokeErrorReport<'a> {
     context_rejected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     challenge: Option<Box<serde_json::value::RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph: Option<Box<serde_json::value::RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     problems: Option<Box<serde_json::value::RawValue>>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
@@ -199,6 +216,12 @@ impl Error {
     fn usage(message: impl Into<String>) -> Self {
         Self::new(2, "", message)
     }
+    /// ob lets the call not begin, by what a person decided.
+    fn not_begun(message: impl Into<String>) -> Self {
+        let mut error = Self::new(3, "ERR_REFUSED", message);
+        error.report.not_begun = true;
+        error
+    }
     fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hints.push(hint.into());
         self
@@ -240,6 +263,7 @@ impl Error {
         // A kind's message, a JSON string, is already in the error line.
         if !frames
             && self.code != "CONTEXT_REQUIRED"
+            && self.report.graph.is_none()
             && let Some(value) = &self.frame.data
             && value.view().as_str().is_none()
         {
@@ -274,6 +298,9 @@ impl Error {
                     .challenge
                     .as_ref()
                     .map(|ch| raw(&ch.text()))
+                    .transpose()?,
+                graph: (self.report.graph.as_ref())
+                    .map(|report| raw(&report.text()))
                     .transpose()?,
                 problems,
                 candidates: &self.report.candidates,

@@ -8,7 +8,7 @@ mod witness;
 
 use ob_tool::{
     Code, DEPTH, Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start,
-    Status, Stream,
+    Status, Stream, Together, enter as enter_code, has_room,
 };
 use std::{
     future::{Ready, ready},
@@ -324,4 +324,80 @@ async fn code_that_calls_itself_comes_to_an_end() {
         assert_eq!(ended.status, Status::Exit(42));
         assert_eq!(ENTRIES.load(Ordering::Relaxed), 8);
     }
+}
+
+/// Code that the host enters by itself is as deep as a program would be, also
+/// where the two take turns, and the host can ask first whether there is room.
+#[tokio::test(flavor = "current_thread")]
+async fn code_that_the_host_enters_counts_as_one_more_run() {
+    static ENTRIES: AtomicUsize = AtomicUsize::new(0);
+    fn code() -> Code {
+        Code {
+            enter: Box::new(again),
+            only_reads: false,
+        }
+    }
+    fn again(_: Entered) -> i32 {
+        let entries = ENTRIES.fetch_add(1, Ordering::Relaxed) + 1;
+        let room = has_room("the code").is_ok();
+        let ended = waits().block_on(async {
+            if entries.is_multiple_of(2) {
+                return end(again, run(&[]), Limits::default()).await;
+            }
+            let (limits, together) = (Limits::default(), Together::default());
+            let here = std::env::temp_dir();
+            enter_code("the code", code(), here, &limits, &together, async |_| {
+                Continue(())
+            })
+            .await
+        });
+        assert_eq!(room, !matches!(ended, Err(NotStarted::Refused(_))));
+        match ended {
+            Ok(ended) if ended.status == Status::Exit(42) => 42,
+            Err(NotStarted::Refused(_)) => 42,
+            _ => 1,
+        }
+    }
+    let ended = end(again, run(&[]), Limits::default()).await.unwrap();
+    assert_eq!(ended.status, Status::Exit(42));
+    assert_eq!(ENTRIES.load(Ordering::Relaxed), 8);
+}
+
+/// Runs that are stopped at the same moment are told at once, and waited for
+/// together: for all of them no longer than for the slowest.
+#[tokio::test(flavor = "current_thread")]
+async fn runs_that_are_stopped_together_are_waited_for_together() {
+    static ENTERED: AtomicUsize = AtomicUsize::new(0);
+    static ENDED: AtomicUsize = AtomicUsize::new(0);
+    let slow = |mut entered: Entered| {
+        ENTERED.fetch_add(1, Ordering::SeqCst);
+        waits().block_on(entered.stop.comes());
+        std::thread::sleep(Duration::from_millis(700));
+        ENDED.fetch_add(1, Ordering::SeqCst);
+        0
+    };
+    let (limits, together) = (Limits::default(), Together::default());
+    let call = || {
+        let code = Code {
+            enter: Box::new(slow),
+            only_reads: false,
+        };
+        let here = std::env::temp_dir();
+        enter_code("the code", code, here, &limits, &together, async |_| {
+            Continue(())
+        })
+    };
+    let entered = async {
+        while ENTERED.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        ended = async { tokio::join!(call(), call(), call(), call()) } => panic!("{ended:?}"),
+        () = entered => {}
+    }
+    let stopped = Instant::now();
+    together.wait();
+    assert_eq!(ENDED.load(Ordering::SeqCst), 4);
+    assert!(stopped.elapsed() < Duration::from_secs(2));
 }

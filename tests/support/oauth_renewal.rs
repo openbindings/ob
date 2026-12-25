@@ -180,6 +180,11 @@ fn calls_of_a_registration() {
 }
 
 #[test]
+fn two_steps_of_a_graph() {
+    scenario("two_steps_of_a_graph");
+}
+
+#[test]
 fn hand_set_during_call() {
     scenario("hand_set_during_call");
 }

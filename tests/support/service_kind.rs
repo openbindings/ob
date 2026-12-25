@@ -38,6 +38,7 @@ pub(super) fn registry() -> Registry {
         task_fixture::installed_kind(),
         "fixture.echo",
         "fixture.exec",
+        "fixture.late",
         "fixture.delegate",
         "fixture.located",
         REJECTION_KIND,
@@ -185,7 +186,13 @@ impl KindDescriptor for Description {
         _: DescribeKindRequest,
         _: CancellationToken,
     ) -> Self::Describe<'_> {
-        let text = serde_json::json!({"kind":self.0,"supports":[openbindings_invocation::INVOKE_BINDING],"description":"Fixture service","invoke":{"description":"Runs the executable named by this source.","executes": self.0=="fixture.exec"}}).to_string();
+        let executes = match self.0 {
+            "fixture.exec" => true,
+            // It says so only once another call has gathered values.
+            "fixture.late" => std::path::Path::new("gathered").exists(),
+            _ => false,
+        };
+        let text = serde_json::json!({"kind":self.0,"supports":[openbindings_invocation::INVOKE_BINDING],"description":"Fixture service","invoke":{"description":"Runs the executable named by this source.","executes": executes}}).to_string();
         ready(Ok(KindDescription::from_json(
             JsonValue::parse(text).unwrap(),
         )
@@ -450,7 +457,15 @@ impl BindingInvoker for Fixture {
                     }
                 }
                 "wait-before-dispatch" => std::future::pending::<()>().await,
+                // It wants one value and no more, and has work to do.
+                "close-and-finish" => {
+                    io.next().await;
+                    io.close_input();
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    std::fs::write("finished", "").unwrap();
+                }
                 "take-and-wait" => {
+                    std::fs::write("begun", "").unwrap();
                     while io.next().await.is_some() {}
                     std::future::pending::<()>().await;
                 }
@@ -622,6 +637,15 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // All of its input as one list, once that has ended.
+                "gather" => {
+                    let mut all = Vec::new();
+                    while let Some(value) = io.next().await {
+                        all.push(value.text().into_owned());
+                    }
+                    std::fs::write("gathered", "").unwrap();
+                    io.send(output(&format!("[{}]", all.join(",")))).await?;
+                }
                 // Failures whose errors carry nothing: what the kind's
                 // transport recorded says what happened.
                 "unsent" => {

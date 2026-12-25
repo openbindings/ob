@@ -1,7 +1,7 @@
 //! From an input value to the words and the standard input of the tool (US77-035
 //! to US77-068).
 use crate::{
-    Binding, Class, Framing, Refusal,
+    Binding, Class, Framing, Outline, Part, Refusal,
     command::{Command, spelling, spellings},
     data::{At, Input, Slot},
     value::{is_unicode, kind, name},
@@ -67,6 +67,85 @@ impl Binding<'_> {
         let words = self.line(&native)?;
         let stdin = native.stdin.map(|value| self.stdin(value)).transpose()?;
         Ok((words, stdin))
+    }
+
+    /// What every run has, and where a run has something of its input. The words are
+    /// in the order of a run, but `--` is not among them. A fixed value that no run
+    /// can have is left out: every call with it is refused.
+    pub fn outline(&self) -> Outline {
+        let command = &self.command;
+        let fixed = |words: Result<Words, _>| -> Vec<_> {
+            let words = words.unwrap_or_default().into_iter();
+            words.map(Part::Fixed).collect()
+        };
+        let asks = self.reading.asks.iter();
+        let mut flags: Vec<_> = asks
+            .map(|(flag, value)| {
+                let words = written(command, flag, "", value.view());
+                (*flag, command.last(), fixed(words))
+            })
+            .collect();
+        let (mut args, mut stdin, mut rest) = (Vec::new(), None, None);
+        let places = match &self.data.input {
+            Input::Map(places) => &places[..],
+            Input::Expression(text) => {
+                rest = Some(Part::Expression(text.clone().into_owned()));
+                &[]
+            }
+            Input::Same => {
+                rest = Some(Part::Input);
+                &[]
+            }
+        };
+        let member = |name: &str| Part::Member(name.to_owned());
+        for place in places {
+            match (&place.at, &place.slot) {
+                (At::Flag(name), slot) => {
+                    let Ok((flag, level)) = command.flag(name) else {
+                        continue;
+                    };
+                    let words = match slot {
+                        Slot::Const(value) => fixed(written(command, flag, "", *value)),
+                        Slot::Member(name) => vec![Part::Fixed(spelling(flag)), member(name)],
+                    };
+                    flags.push((flag, level, words));
+                }
+                (At::Arg(name), slot) => {
+                    let Ok(arg) = command.argument(name) else {
+                        continue;
+                    };
+                    let words = match slot {
+                        Slot::Const(value) => fixed(texts("", *value, arg.var, None)),
+                        Slot::Member(name) => vec![member(name)],
+                    };
+                    args.push((arg, words));
+                }
+                (At::Stdin, Slot::Member(name)) => stdin = Some(member(name)),
+                (At::Stdin, Slot::Const(value)) => {
+                    let text = self.stdin(*value).unwrap_or_default();
+                    let text = String::from_utf8_lossy(&text).into_owned();
+                    stdin = Some(Part::Fixed(text));
+                }
+            }
+        }
+        let mut words = Vec::new();
+        for (level, command) in command.chain.iter().enumerate() {
+            words.extend(command.path.last().cloned().map(Part::Fixed));
+            for flag in in_order(&command.flags) {
+                let given = flags.iter().filter(|(_, at, _)| *at == level);
+                let given = given.filter(|(given, ..)| std::ptr::eq(*given, flag));
+                words.extend(given.flat_map(|(.., words)| words.iter().cloned()));
+            }
+        }
+        for arg in &command.me().args {
+            let given = args.iter().filter(|(given, _)| std::ptr::eq(*given, arg));
+            words.extend(given.flat_map(|(_, words)| words.iter().cloned()));
+        }
+        words.extend(rest.clone());
+        Outline {
+            words,
+            stdin: stdin.or(rest),
+        }
     }
 
     /// The bytes of standard input (US77-066).
@@ -173,10 +252,7 @@ impl Binding<'_> {
         let mut line = Vec::new();
         for (level, command) in command.chain.iter().enumerate() {
             line.extend(command.path.last().cloned());
-            // A flag from above that is global is written at the last level.
-            let (global, own): (Vec<_>, Vec<_>) =
-                command.flags.iter().partition(|flag| flag.global);
-            for flag in own.into_iter().chain(global) {
+            for flag in in_order(&command.flags) {
                 let given = given.iter().filter(|given| given.level == level);
                 for given in given.filter(|given| std::ptr::eq(given.flag, flag)) {
                     line.extend_from_slice(&given.words);
@@ -364,6 +440,13 @@ impl Binding<'_> {
             || names_command
             || first && word == "help" && below.next().is_some()
     }
+}
+
+/// The flags of one level in the order of the line. One from above that is global is
+/// written at the last level.
+fn in_order(flags: &[Flag]) -> impl Iterator<Item = &Flag> {
+    let own = flags.iter().filter(|flag| !flag.global);
+    own.chain(flags.iter().filter(|flag| flag.global))
 }
 
 /// A flag that a call gives, and its words.

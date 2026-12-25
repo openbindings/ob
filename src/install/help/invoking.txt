@@ -81,7 +81,8 @@ store that may be asking a person. A deadline while ob waits for the lock or to
 read gives ERR_CONTEXT_LOCKED. Once ob changes a system store, it waits for that
 to end, also after the deadline or Ctrl-C. A call that ends before anything was
 sent exits 2 and says so, if ob knows it. After that a deadline gives
-ERR_CANCELLED and exits 1. A deadline awaiting a preflight answer exits 4.
+ERR_CANCELLED and exits 1. For a graph of operations it always gives that code.
+A deadline awaiting a preflight answer exits 4.
 
 Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
 SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same,
@@ -89,10 +90,10 @@ unless ignored when ob started. ob says that the call may have taken effect,
 also where a kind does not tell ob what it sent. Otherwise nothing was sent or
 run, or each attempt asked for no change or was rejected, and ob says which.
 
-Without --timeout, ob sets no deadline for the whole call. Reading a
-document by URL has a 30-second limit. The call's deadline can shorten
-that read. For the built-in kinds' request limits, approvals and error
-details, see 'ob help openapi'.
+Without --timeout, ob sets no deadline for the whole call, except that a
+graph of operations ends after 24 hours. Reading a document by URL has a
+30-second limit, which the call's deadline can shorten. For the built-in
+kinds' request limits, approvals and error details, see 'ob help openapi'.
 
 Errors: an error's message goes to standard error and, when the failure has
 a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND

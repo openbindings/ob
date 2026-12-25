@@ -28,14 +28,14 @@ type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 /// the kind cannot tell.
 pub(super) type UsedInput = Rc<dyn Fn(&Binding) -> Option<BTreeSet<String>>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
-pub(super) type InvocationBindingRule =
+pub type InvocationBindingRule =
     Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
 
 pub enum InvocationBindingCheck {
     Checked(BindingCheck),
-    /// A source refusal that rules out this candidate when choosing among
-    /// bindings. A call through this binding alone lets the kind report it.
-    Refused(Uncallable),
+    /// What rules out this candidate when choosing among bindings. A call
+    /// through this binding alone lets the kind report it.
+    Refused(BindingCheck),
     /// The binding fails without a context that remedies this problem. When `relayed`, a
     /// call through this binding alone lets the kind report it.
     NeedsContext {
@@ -93,6 +93,10 @@ type CallName = fn(JsonRef<'_>) -> Option<String>;
 /// not the kind's.
 type HeldBy = fn(JsonRef<'_>, Option<JsonRef<'_>>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
+/// Whether a call of a binding can give several output values, if it can tell.
+type SeveralOutputs = Rc<dyn Fn(&Binding) -> Option<bool>>;
+/// The program file that a call would start.
+type OutlineOf = Rc<dyn Fn(&BindingRequest) -> Option<super::Outlined>>;
 /// What a call with these input values would run on this computer, or the end
 /// that the call would have instead.
 type Plan = Rc<
@@ -430,6 +434,8 @@ pub struct Provider {
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
     plan: Option<Plan>,
+    several_outputs: Option<SeveralOutputs>,
+    outline: Option<OutlineOf>,
     reach: Option<ReachOf>,
     held: Option<HeldBy>,
     recall: Option<Recall>,
@@ -455,6 +461,7 @@ pub struct Provider {
     elected_formats: Option<(ElectedFormats, &'static str)>,
     preview: bool,
     one_input: bool,
+    makes_calls: bool,
     credentials_bound: bool,
     credential_aliases: bool,
     local_preflight: bool,
@@ -579,6 +586,8 @@ impl Provider {
             binding_diagnostic: None,
             explain: None,
             plan: None,
+            several_outputs: None,
+            outline: None,
             reach: None,
             held: None,
             recall: None,
@@ -604,6 +613,7 @@ impl Provider {
             elected_formats: None,
             preview: false,
             one_input: false,
+            makes_calls: false,
             credentials_bound: false,
             credential_aliases: false,
             local_preflight: false,
@@ -615,7 +625,7 @@ impl Provider {
     /// Mark built-in support whose design may still change. ob says so
     /// wherever it lists or describes the kind.
     #[must_use]
-    pub(super) fn marked_preview(mut self) -> Self {
+    pub fn marked_preview(mut self) -> Self {
         self.preview = true;
         self
     }
@@ -639,6 +649,46 @@ impl Provider {
     /// interface carries the mark, so for a delegate's kind ob cannot judge it.
     pub fn one_input_per_call(&self) -> bool {
         self.one_input
+    }
+
+    /// Mark built-in support whose calls make other calls of the same document.
+    /// Each of those has its own context and its own question to a person, so
+    /// that ob has none for the call itself. The error's data is then a report,
+    /// and the explanation says it in words.
+    #[must_use]
+    pub fn marked_making_calls(mut self) -> Self {
+        self.makes_calls = true;
+        self
+    }
+
+    pub fn makes_calls(&self) -> bool {
+        self.makes_calls
+    }
+
+    /// Attach what tells of a binding whether a call can give several output values.
+    #[must_use]
+    pub fn with_several_outputs(mut self, several: SeveralOutputs) -> Self {
+        self.several_outputs = Some(several);
+        self
+    }
+
+    /// Whether a call can give several output values. None where the kind does
+    /// not say.
+    pub fn several_outputs(&self, binding: &Binding) -> Option<bool> {
+        self.several_outputs.as_ref()?(binding)
+    }
+
+    /// Attach what finds the program file that a call would start.
+    #[must_use]
+    pub(super) fn with_outline(mut self, outline: OutlineOf) -> Self {
+        self.outline = Some(outline);
+        self
+    }
+
+    /// The program that a call with this context would start, and what is known of
+    /// it whatever the input, if it starts one and the kind finds it.
+    pub fn outline(&self, request: &BindingRequest) -> Option<super::Outlined> {
+        self.outline.as_ref()?(request)
     }
 
     #[must_use]
@@ -741,7 +791,7 @@ impl Provider {
     /// own: it carries no error of the operation a call reaches, such as a
     /// delegate's own CONTEXT_REQUIRED.
     #[must_use]
-    pub(super) fn marked_own_errors(mut self) -> Self {
+    pub fn marked_own_errors(mut self) -> Self {
         self.own_errors = true;
         self
     }
@@ -834,7 +884,7 @@ impl Provider {
     }
 
     #[must_use]
-    pub(super) fn with_invocation_binding_check(mut self, check: InvocationBindingRule) -> Self {
+    pub fn with_invocation_binding_check(mut self, check: InvocationBindingRule) -> Self {
         self.invocation_binding_check = Some(check);
         self
     }
@@ -964,7 +1014,7 @@ impl Provider {
 
     /// Attach the kind's words for a call that is another one now.
     #[must_use]
-    pub(super) fn with_recall(mut self, recall: Recall) -> Self {
+    pub fn with_recall(mut self, recall: Recall) -> Self {
         self.recall = Some(recall);
         self
     }

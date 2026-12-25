@@ -1,0 +1,520 @@
+{
+ "cases": [
+  {
+   "id": "refused-after-a-payment",
+   "about": "The second run is refused, but the first has paid. The whole must not say that nothing was done.",
+   "rules": ["OG-027", "OG-034", "OG-035"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": [], "end": "refused", "noEffect": true}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1", "r2"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1"],
+      "calls": {"pay": [["r1"], ["r2"]]},
+      "effects": {"pay": 1},
+      "report": {"cause": "call", "node": "pay", "outcome": "refused", "finishedRuns": 1, "calls": {"pay": {"completed": 1, "noEffect": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "sign-in-after-a-payment",
+   "about": "The second run needs a sign-in. Whoever were told \"nothing was done, sign in and run again\" would pay r1 twice.",
+   "rules": ["OG-027", "OG-034", "OG-036"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": ["r1"], "give": ["paid r1"]},
+      {
+       "to": ["r2"],
+       "give": [],
+       "end": "contextRequired",
+       "description": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       },
+       "noEffect": true
+      }
+     ],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1", "r2"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1"],
+      "calls": {"pay": [["r1"], ["r2"]]},
+      "effects": {"pay": 1},
+      "report": {
+       "cause": "call",
+       "node": "pay",
+       "outcome": "contextRequired",
+       "finishedRuns": 1,
+       "needs": {
+        "nodes": ["pay"],
+        "description": {
+         "message": "Sign in to the shop.",
+         "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+        }
+       },
+       "calls": {"pay": {"completed": 1, "noEffect": 1}}
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "first-run-refused",
+   "about": "The first run is refused. Nothing was done at all.",
+   "rules": ["OG-027", "OG-034"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": [], "end": "refused", "noEffect": true}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1", "r2"],
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {"pay": [["r1"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "pay", "outcome": "refused", "finishedRuns": 0, "calls": {"pay": {"noEffect": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "while-the-feed-fails",
+   "about": "The feed gives two refunds and then fails. None, one or both can have been paid by then.",
+   "rules": ["OG-027", "OG-029", "OG-046"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "feed": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payEach": "payEach"}, "edges": [["$input", "feed"], ["feed", "payEach"], ["payEach", "$output"]]}
+      },
+      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2"], "end": "failed"}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "name": "any speed",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["today"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["today"]]},
+       "effects": {},
+       "maybeCalls": ["pay"],
+       "varies": ["payEach", "pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 1},
+       "maybeCalls": ["pay"],
+       "varies": ["payEach", "pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 1},
+       "maybeCalls": ["pay"],
+       "varies": ["payEach", "pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 2},
+       "maybeCalls": ["pay"],
+       "varies": ["payEach", "pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 2},
+       "maybeCalls": ["pay"],
+       "varies": ["payEach", "pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1", "paid r2"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 2},
+       "maybeCalls": ["pay"],
+       "varies": ["payEach", "pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+      }
+     ]
+    },
+    {
+     "name": "slow feed",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["feed"],
+     "input": ["today"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1", "paid r2"],
+      "calls": {"feed": [["today"]]},
+      "effects": {"pay": 2},
+      "maybeCalls": ["pay"],
+      "varies": ["payEach", "pay"],
+      "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "after-the-feed-has-ended",
+   "about": "The safe form. `hold` gives its values only after its input has closed.",
+   "rules": ["OG-027", "OG-033"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "feed": {}, "hold": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"feed": "feed", "hold": "hold", "payEach": "payEach"},
+        "edges": [["$input", "feed"], ["feed", "hold"], ["hold", "payEach"], ["payEach", "$output"]]
+       }
+      },
+      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "hold": {"operation": "hold", "source": "local", "data": "hold"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2"], "end": "failed"}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    },
+    "hold": {"takes": "many", "gives": "many", "acts": "close", "answers": []}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["today"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"feed": [["today"]]},
+      "effects": {},
+      "maybeCalls": ["hold"],
+      "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}}},
+      "varies": ["hold"]
+     }
+    }
+   ]
+  },
+  {
+   "id": "input-breaks-off-after-one",
+   "about": "The input breaks off after one value. If the run for it has begun, it goes on to its end.",
+   "rules": ["OG-027", "OG-038"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "inputEnd": "breaksOff",
+     "input": ["r1"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"pay": [["r1"]]},
+       "effects": {"pay": 1},
+       "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [["r1"]]},
+       "effects": {"pay": 1},
+       "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
+      },
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "input"}}
+     ],
+     "name": "any speed"
+    },
+    {
+     "name": "between two runs",
+     "run": {"document": "main", "binding": "main"},
+     "inputEnd": "breaksOff",
+     "caller": {"waitsForAnswer": true},
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1"],
+      "calls": {"pay": [["r1"]]},
+      "effects": {"pay": 1},
+      "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "cancel-after-two-payments",
+   "about": "The caller cancels after two of three payments. The report within says that two were made: `calls` tells what was paid. `finishedRuns` does not. It can be 1 here, because the second run may not have ended yet when its receipt arrives.",
+   "rules": ["OG-036", "OG-039"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "feed": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payEach": "payEach"}, "edges": [["$input", "feed"], ["feed", "payEach"], ["payEach", "$output"]]}
+      },
+      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2", "r3"]}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": [], "end": "never"}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "cancelAfterOutputs": 2,
+     "input": ["today"],
+     "expect": [
+      {
+       "end": "cancelled",
+       "outputs": ["paid r1", "paid r2"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 2},
+       "maybeCalls": ["pay"],
+       "varies": ["feed"],
+       "report": {
+        "cause": "cancelled",
+        "calls": {"payEach": {"mayHaveActed": 1}},
+        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 2, "calls": {"pay": {"completed": 2}}}}]
+       }
+      },
+      {
+       "end": "cancelled",
+       "outputs": ["paid r1", "paid r2"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 2},
+       "maybeCalls": ["pay"],
+       "varies": ["feed"],
+       "report": {
+        "cause": "cancelled",
+        "calls": {"payEach": {"mayHaveActed": 1}},
+        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 1, "calls": {"pay": {"completed": 2}}}}]
+       }
+      },
+      {
+       "end": "cancelled",
+       "outputs": ["paid r1", "paid r2"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 2},
+       "maybeCalls": ["pay"],
+       "varies": ["feed"],
+       "report": {
+        "cause": "cancelled",
+        "calls": {"payEach": {"mayHaveActed": 1}},
+        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 2, "calls": {"pay": {"completed": 2, "mayHaveActed": 1}}}}]
+       }
+      },
+      {
+       "end": "cancelled",
+       "outputs": ["paid r1", "paid r2"],
+       "calls": {"feed": [["today"]]},
+       "effects": {"pay": 3},
+       "maybeCalls": ["pay"],
+       "varies": ["feed"],
+       "report": {
+        "cause": "cancelled",
+        "calls": {"payEach": {"mayHaveActed": 1}},
+        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 2, "calls": {"pay": {"completed": 2, "mayHaveActed": 1}}}}]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "two-branches-pay-twice",
+   "about": "A warning, not a wish. Two filters both let the refund through, and `each` pays twice, with success.",
+   "rules": ["OG-015", "OG-027"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "keepSmall": {}, "keepLarge": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "pay": "payEach"},
+        "edges": [["$input", "small"], ["$input", "large"], ["small", "pay"], ["large", "pay"], ["pay", "$output"]]
+       }
+      },
+      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"give": [{"id": "r100", "amount": 100}]}]},
+    "keepLarge": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"give": [{"id": "r100", "amount": 100}]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r100", "amount": 100}],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid", "paid"],
+      "calls": {
+       "keepSmall": [[{"id": "r100", "amount": 100}]],
+       "keepLarge": [[{"id": "r100", "amount": 100}]],
+       "pay": [[{"id": "r100", "amount": 100}], [{"id": "r100", "amount": 100}]]
+      },
+      "effects": {"pay": 2}
+     }
+    }
+   ]
+  }
+ ]
+}

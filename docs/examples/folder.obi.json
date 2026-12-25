@@ -1,0 +1,75 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Folder",
+  "operations": {
+    "largest": {
+      "description": "The ten largest files and folders in a folder, the largest first.",
+      "input": { "$ref": "#/schemas/Folder" },
+      "output": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kilobytes": { "type": "number" },
+            "path": { "type": "string" }
+          }
+        }
+      }
+    },
+    "sizes": {
+      "description": "The size of everything in a folder, one line for each.",
+      "input": { "$ref": "#/schemas/Folder" },
+      "output": { "type": "string" }
+    },
+    "rank": {
+      "description": "The first ten of these lines, by the number that each begins with.",
+      "input": { "type": "string" }
+    }
+  },
+  "schemas": {
+    "Folder": {
+      "type": "object",
+      "properties": { "folder": { "type": "string" } },
+      "required": ["folder"]
+    }
+  },
+  "sources": {
+    "du": {
+      "kind": "local.usage-7.7.r1",
+      "data": { "document": "bin \"du\"\nflag \"-a\"\nflag \"-k\"\narg \"<folder>\"\n" }
+    },
+    "sort": {
+      "kind": "local.usage-7.7.r1",
+      "data": { "document": "bin \"sort\"\nflag \"-r\"\nflag \"-n\"\n" }
+    },
+    "graphs": { "kind": "local.operation-graph.r1" }
+  },
+  "bindings": {
+    "largest.graph": {
+      "operation": "largest",
+      "source": "graphs",
+      "data": {
+        "nodes": { "sizes": "sizes", "rank": "rank" },
+        "edges": [["$input", "sizes"], ["sizes", "rank"], ["rank", "$output"]]
+      }
+    },
+    "sizes.du": {
+      "operation": "sizes",
+      "source": "du",
+      "data": {
+        "input": {
+          "flags": { "a": { "const": true }, "k": { "const": true } },
+          "args": { "folder": "folder" }
+        }
+      }
+    },
+    "rank.sort": {
+      "operation": "rank",
+      "source": "sort",
+      "data": {
+        "input": "{'flags': {'r': true, 'n': true}, 'stdin': $}",
+        "output": "[$split($, '\\n')[$ != ''][[0..9]].{'kilobytes': $number($substringBefore($, '\\t')), 'path': $substringAfter($, '\\t')}]"
+      }
+    }
+  }
+}
