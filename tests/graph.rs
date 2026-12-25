@@ -182,6 +182,8 @@ fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
     whole["operations"]["pay"] = json!({"$ref": "#/x-first"});
     whole["x-first"] = json!({"$ref": "#/x-second"});
     whole["x-second"] = json!({});
+    whole["x-pay"] = whole["bindings"]["pay.cli"].take();
+    whole["bindings"]["pay.cli"] = json!({"$ref": "#/x-pay"});
     let desk = Shop::of(&whole);
     let end = desk.order(&[]);
     assert_eq!((end.code, desk.log().len()), (Some(0), 3), "{end:?}");
@@ -190,13 +192,25 @@ fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
     nowhere["x-first"] = json!({"$ref": "#/x-nowhere"});
     let mut with_data = whole.clone();
     with_data["sources"]["graphs"]["data"] = Value::Null;
-    for obi in [nowhere, with_data] {
-        let desk = Shop::of(&obi);
-        let end = desk.order(&["-F", "json"]);
-        assert_eq!(end.code, Some(3), "{end:?}");
-        assert_eq!(end.graph()["cause"], "graph", "{end:?}");
-        assert!(desk.log().is_empty());
-    }
+    let desk = Shop::of(&with_data);
+    let end = desk.order(&["-F", "json"]);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert_eq!(end.graph()["cause"], "graph", "{end:?}");
+    assert!(desk.log().is_empty());
+    let checked = desk.run(&["validate", "shop.obi.json", "--kinds"]);
+    let why = "source entries of this kind carry no data";
+    assert!(
+        checked.code == Some(1) && checked.out.contains(why),
+        "{checked:?}"
+    );
+    // No call of any kind starts with a document that is not conformant.
+    let desk = Shop::of(&nowhere);
+    let end = desk.order(&["-F", "json"]);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert_eq!(end.json()["code"], "ERR_DOCUMENT_NON_CONFORMANT");
+    assert_eq!(end.json()["mayHaveTakenEffect"], false);
+    assert!(desk.log().is_empty());
+
     let desk = Shop::of(&whole);
     let context = ["-F", "json", "--context", r#"{"pay":{"token":"t"}}"#];
     let end = desk.order(&context);
@@ -384,6 +398,20 @@ fn a_cancelled_graph_stops_its_programs_and_says_what_was_done() {
         desk.log(),
         ["check o1", "reserve o1", "check o1", "reserve o1"]
     );
+}
+
+/// A step can call the same graph again through a program, which no document shows.
+#[test]
+fn a_circle_through_a_program_ends() {
+    let desk = Shop::new(&graph(&[("$input", "pay"), ("pay", "tell")]));
+    let again = "\"$OB\" invoke \"$here/shop.obi.json\" order --input '\"o1\"' || exit 9\n";
+    desk.write("tell.before", again);
+    let end = desk.order(&["-F", "json"]);
+    assert_eq!(end.code, Some(1), "{end:?}");
+    let pays = desk.log().iter().filter(|line| *line == "pay o1").count();
+    assert!((2..=8).contains(&pays), "{pays} payments: {end:?}");
+    assert_eq!(end.graph()["node"], "tell");
+    assert_eq!(end.graph()["calls"]["pay"], json!({"completed": 1}));
 }
 
 /// Everything in a run is of the one copy that was looked at.

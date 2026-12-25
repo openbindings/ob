@@ -194,7 +194,7 @@ fn install(desk: &Desk, name: &str, origin: &str, key: &str) {
 }
 const RELEASE: &str = r#"{"service":"web","file":"release.txt"}"#;
 fn deploy(desk: &Desk, name: &str) -> End {
-    desk.run(&[name, "deploy", "--input", RELEASE, "-F", "json"])
+    desk.run(&["-F", "json", name, "deploy", "--input", RELEASE])
 }
 fn asked(harbor: &Mutex<Harbor>) -> Vec<String> {
     std::mem::take(&mut harbor.lock().unwrap().asked)

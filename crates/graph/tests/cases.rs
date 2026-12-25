@@ -42,14 +42,14 @@ const ELSEWHERE: [(&str, &str); 14] = [
     ),
     ("takes-no-more", "no supplier of ob says so before its end"),
 ];
-/// Whether this run is not played here.
-fn elsewhere(case: &Value, run: &Value) -> bool {
+/// Why this run is not played here, if it is not.
+fn elsewhere(case: &Value, run: &Value) -> Option<&'static str> {
     let id = case["id"].as_str().unwrap();
     // Of these, only the runs that say something for one node.
     let for_a_node = run.get("context").or(run["choices"].get("nodes"));
     let in_part = id.starts_with("choice-for-") || id.starts_with("context-");
-    let named = ELSEWHERE.iter().any(|(name, _)| *name == id);
-    named && (!in_part || for_a_node.is_some())
+    let (_, why) = ELSEWHERE.iter().find(|(name, _)| *name == id)?;
+    (!in_part || for_a_node.is_some()).then_some(why)
 }
 /// How many runs that leaves: of the cases that rest on no open question, on the
 /// first one, and on others.
@@ -587,7 +587,10 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
             .filter(|case| rests_on(question(case)))
         {
             for run in list(&case["runs"]) {
-                if elsewhere(case, run) {
+                // One line for each run, which `--show-output` shows.
+                let line = format!("RUN | {} | {}", case["id"], run["name"]);
+                if let Some(why) = elsewhere(case, run) {
+                    println!("{line} | not played | {why}");
                     continue;
                 }
                 let lab = Lab {
@@ -602,6 +605,7 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
                 // The clock is not a real one, and a late script can take hundreds of steps.
                 let saw = tokio::time::timeout(Duration::from_secs(3600), play(&lab)).await;
                 let Ok(saw) = saw else {
+                    println!("{line} | wrong | it does not end");
                     wrong.push(format!("{name} does not end"));
                     continue;
                 };
@@ -609,7 +613,12 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
                 let all = expect.as_array();
                 let all = all.map_or(std::slice::from_ref(expect), Vec::as_slice);
                 let why: Vec<_> = all.iter().map(|one| differs(one, &saw, &lab)).collect();
-                if why.iter().all(Option::is_some) {
+                let right = why.iter().any(Option::is_none);
+                match right {
+                    true => println!("{line} | right |"),
+                    false => println!("{line} | wrong | {why:?}"),
+                }
+                if !right {
                     wrong.push(format!("{name}: {why:?}"));
                 }
             }

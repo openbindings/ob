@@ -816,7 +816,6 @@ impl KindDescriptor for Graphs {
             KindDescription::builder(KIND, SUMMARY)
                 .supports([INVOKE_BINDING])
                 .invoke(invoke)
-                .source_data(schema(json!(false)))
                 .binding_data(schema(binding_data()))
                 .build()
         });

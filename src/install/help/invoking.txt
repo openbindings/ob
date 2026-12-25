@@ -91,9 +91,8 @@ run, or each attempt asked for no change or was rejected, and ob says which.
 
 Without --timeout, ob sets no deadline for the whole call, except that a
 graph of operations ends after 24 hours. Reading a document by URL has a
-30-second limit. The call's deadline can shorten that read. For the
-built-in kinds' request limits, approvals and error details, see 'ob help
-openapi'.
+30-second limit, which the call's deadline can shorten. For the built-in
+kinds' request limits, approvals and error details, see 'ob help openapi'.
 
 Errors: an error's message goes to standard error and, when the failure has
 a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND

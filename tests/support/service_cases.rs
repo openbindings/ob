@@ -4570,35 +4570,58 @@ fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
 #[test]
 fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
     let d = Dir::new();
-    let bind = |each: bool| {
-        serde_json::json!({
-            "operation": "watch", "source": "graph", "data": {
-                "nodes": {"feed": "feed"},
-                "edges": [["$input", "feed"], ["feed", "$output"]],
-                "each": each
-            }
-        })
-    };
-    let call = |each: bool, more: &[&str]| {
+    let needs = serde_json::json!({
+        "openapi": "3.1.0", "info": {"title": "Never asked", "version": "1"},
+        "servers": [{"url": "http://127.0.0.1:9"}],
+        "paths": {"/": {"get": {
+            "parameters": [{"name": "n", "in": "query", "required": true, "schema": {}}],
+            "responses": {"200": {"description": "Done"}}
+        }}}
+    });
+    let call = |feed: &str, given: &str, more: &[&str]| {
         let document = serde_json::json!({
             "openbindings": "0.2.0",
             "operations": {"watch": {}, "feed": {}},
             "sources": {
                 "echo": {"kind": "fixture.echo"},
+                "api": {"kind": openbindings_openapi::KIND_31, "data": {"document": needs}},
                 "graph": {"kind": "local.operation-graph.r1"}
             },
-            "bindings": {
-                "feed.echo": {"operation": "feed", "source": "echo", "data": "take-and-wait"},
-                "watch.graph": bind(each)
-            }
+            "bindings": {"watch.graph": {"operation": "watch", "source": "graph", "data": {
+                "nodes": {"feed": "feed"},
+                "edges": [["$input", "feed"], ["feed", "$output"]]
+            }}}
         });
+        let mut document = document;
+        document["bindings"]["feed.it"] = match feed {
+            "echo" => serde_json::json!({
+                "operation": "feed", "source": "echo", "data": "take-and-wait"
+            }),
+            _ => serde_json::json!({"operation": "feed", "source": "api", "data": {
+                "path": "/", "method": "get", "input": "{'query': {'n': $}}"
+            }}),
+        };
         fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
         let words = ["invoke", "graph.obi.json", "watch", "-F", "json"];
         let mut command = d.command(&[&words[..], more].concat());
         command.env("OB_SERVICE_FIXTURE_PAUSED", "1");
         // Its input stays open until it has ended.
         let mut child = command.spawn().unwrap();
-        let input = child.stdin.take();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(given.as_bytes()).unwrap();
+        // Of the real clock, on which it takes a moment.
+        let began = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if began.elapsed() > std::time::Duration::from_secs(60) {
+                child.kill().unwrap();
+                let run = Run::from_output(child.wait_with_output().unwrap());
+                panic!(
+                    "ob goes on, with {feed} and {more:?}: {}{}",
+                    run.out, run.err
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let run = Run::from_output(child.wait_with_output().unwrap());
         drop(input);
         let end = run.err.lines().last().map(serde_json::from_str);
@@ -4611,7 +4634,7 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
     let may_have_acted = serde_json::json!({"feed": {"mayHaveActed": 1}});
 
     // The limit is of ob: a step was at work, so the graph has failed.
-    let (status, code, message, report) = call(false, &["--input", "7"]);
+    let (status, code, message, report) = call("echo", "", &["--input", "7"]);
     assert_eq!(
         (status, &*code),
         (1, "local.operation-graph.r1.failed"),
@@ -4626,8 +4649,9 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
         "{message}"
     );
 
-    // No value came, so no step began and nothing was done.
-    let (status, code, message, report) = call(true, &["--input", "-"]);
+    // A step that takes one value waits for the end of the input, as another value could
+    // come. So none began, and nothing was done.
+    let (status, code, message, report) = call("api", "7\n", &["--input", "-"]);
     assert_eq!((status, &*code), (3, "ERR_REFUSED"), "{message}");
     assert_eq!(
         (&report["cause"], report.get("calls")),
@@ -4641,7 +4665,8 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
     // With one of the caller, shorter or longer, only that one counts. Whoever set it
     // has cancelled then, as with every other call.
     for limit in ["2h", "48h"] {
-        let (status, code, message, report) = call(false, &["--input", "7", "--timeout", limit]);
+        let (status, code, message, report) =
+            call("echo", "", &["--input", "7", "--timeout", limit]);
         assert_eq!((status, &*code), (1, "ERR_CANCELLED"), "{message}");
         assert_eq!(
             (&report["cause"], &report["calls"]),
