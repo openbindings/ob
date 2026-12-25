@@ -226,7 +226,7 @@ fn accepted(
                     "cannot tell whether application {name} has the same command: {}",
                     unread.reason(&store.path(&name))
                 ))
-                .hints(repairs(&name, unread)),
+                .hints(repairs(store, &name, unread)),
             ),
             Err(_) => {}
         }
@@ -472,6 +472,9 @@ pub(super) fn restored(
     };
     let damaged = whole.is_none() && !matches!(saved, Err(Unreadable::Missing));
     let lost = saved.is_err();
+    let mut whose = Some(false);
+    let now = utc(SystemTime::now());
+    let mut times = (now.clone(), None);
     // The ID is what finds a stored sign-in, so it stays where ob can read it.
     let (id, kept) = match saved {
         Ok(facts) if facts.registration.origin != bundled.origin() => {
@@ -492,7 +495,9 @@ pub(super) fn restored(
         }
         Ok(facts) => {
             let saved = &facts.registration;
+            times = (saved.registered.clone(), saved.updated.clone());
             if saved.digest != digest {
+                times.1 = Some(now);
                 if let Some(whole) = whole.filter(|_| !agreed(&saved.digest)) {
                     let differences = differences(&whole, &document.as_bytes());
                     return Ok(Restored::Differs(saved.digest.clone(), differences));
@@ -510,22 +515,22 @@ pub(super) fn restored(
         }
         Err(Unreadable::Missing) => (None, vec![]),
         Err(Unreadable::Invalid) => {
+            whose = store.is_a_persons(name);
+            if whose == Some(true) {
+                let another = Problem::new(
+                    Status::Refused,
+                    CODE,
+                    format!(
+                        "{} is another application, and its registration is damaged",
+                        argument(name)
+                    ),
+                )
+                .hint(format!("ob runtime remove {name} removes it"));
+                return Err(Stopped::by("name-taken", name, another));
+            }
             let id = match store.identity(name) {
                 Ok(Some((id, Some(origin)))) if origin == bundled.origin() => {
                     store.twin(name, &id)?.is_none().then_some(id)
-                }
-                // As far as it can be read it is a person's own.
-                Ok(Some((_, Some(_)))) => {
-                    let another = Problem::new(
-                        Status::Refused,
-                        CODE,
-                        format!(
-                            "{} is another application, and its registration is damaged",
-                            argument(name)
-                        ),
-                    )
-                    .hint(format!("ob runtime remove {name} removes it"));
-                    return Err(Stopped::by("name-taken", name, another));
                 }
                 Err(unread @ Unreadable::Io(_)) => {
                     return Err(Stopped::unusable(&store, name, unread));
@@ -568,15 +573,20 @@ pub(super) fn restored(
     if damaged {
         let aside = store.set_aside(name)?;
         let mut said = format!("kept the damaged file as {}", folder::shown(&aside));
+        if whose.is_none() {
+            said.push_str(". ob could not tell whose it was, so it may have been your own");
+        }
         if lost {
             said.push_str(". Other commands it gave the application are not restored");
         }
         warnings.push(Warning::new(said));
     }
     exposures.extend(kept);
-    let now = utc(SystemTime::now());
+    let (origin, (registered, updated)) = (bundled.origin(), times);
+    let mut registration = Registration::new(id, name.to_owned(), &document, origin, registered);
+    registration.updated = updated;
     let facts = Facts {
-        registration: Registration::new(id, name.to_owned(), &document, bundled.origin(), now),
+        registration,
         exposures,
     };
     store.save(&facts, &document.as_bytes())?;
@@ -711,7 +721,7 @@ pub(in crate::install) fn list(json: bool) -> Result<Answer> {
                         "skipped application {name}: {}",
                         unread.reason(&store.path(&name))
                     ))
-                    .hints(repairs(&name, unread)),
+                    .hints(repairs(&store, &name, unread)),
                 ),
             }
         }
@@ -746,6 +756,9 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> 
         ("registered", registration.registered.clone()),
         ("id", registration.id.clone()),
     ];
+    if let Some(updated) = &registration.updated {
+        rows.insert(rows.len() - 1, ("updated", updated.clone()));
+    }
     for exposure in &facts.exposures {
         let operation = match &exposure.operation {
             Some(key) => text::visible(&crate::json::quoted(key)).into_owned(),
@@ -945,7 +958,7 @@ pub(super) fn report(facts: &Facts) -> Json {
         Origin::Piped => vec![("type", Json::string("piped"))],
         Origin::Supplied => vec![("type", Json::string("supplied"))],
     };
-    Json::Object(vec![
+    let mut members = vec![
         ("name", Json::string(&registration.name)),
         ("id", Json::string(&registration.id)),
         (
@@ -975,7 +988,10 @@ pub(super) fn report(facts: &Facts) -> Json {
                     .collect(),
             ),
         ),
-    ])
+    ];
+    let updated = registration.updated.as_ref();
+    members.extend(updated.map(|updated| ("updated", Json::string(updated))));
+    Json::Object(members)
 }
 
 fn random_id() -> Result<String> {

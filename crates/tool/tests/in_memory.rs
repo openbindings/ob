@@ -16,8 +16,8 @@ use std::{
     io::{self, Read, Write},
     ops::ControlFlow::Continue,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 
 const WITNESS: &str = env!("CARGO_BIN_EXE_ob-tool-witness");
@@ -186,19 +186,30 @@ async fn too_much_output_stops_code_that_waits_for_a_stop() {
 /// and code that waits for something else hears of the stop.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_run_is_waited_for_only_if_it_can_change_something() {
-    static ENDED: AtomicUsize = AtomicUsize::new(0);
+    static ENTERED: AtomicBool = AtomicBool::new(false);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ENDED: AtomicBool = AtomicBool::new(false);
     for only_reads in [true, false] {
         for streamed in [true, false] {
-            ENDED.store(0, Ordering::SeqCst);
+            for flag in [&ENTERED, &RELEASED, &ENDED] {
+                flag.store(false, Ordering::SeqCst);
+            }
             let delivery = Memory {
                 program: delivery(enter).program,
                 local: |_: &Start<'_>| {
-                    let enter = |mut entered: Entered| {
+                    let enter = move |mut entered: Entered| {
                         assert!(!entered.stop.is_here());
+                        ENTERED.store(true, Ordering::SeqCst);
                         waits().block_on(entered.stop.comes());
                         assert!(entered.stop.is_here());
-                        std::thread::sleep(Duration::from_millis(300));
-                        ENDED.store(1, Ordering::SeqCst);
+                        // A stop that waits for this is over only after it, and
+                        // one that does not is over long before.
+                        let more = Duration::from_millis(if only_reads { 2500 } else { 300 });
+                        let end = Instant::now() + more;
+                        while Instant::now() < end && !RELEASED.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        ENDED.store(true, Ordering::SeqCst);
                         0
                     };
                     Some(Code {
@@ -208,21 +219,31 @@ async fn a_stopped_run_is_waited_for_only_if_it_can_change_something() {
                 },
             };
             let limits = Limits::default();
-            let short = Duration::from_millis(50);
-            let ended = if streamed {
-                let call = delivery.stream(run(&[]), &limits, async |_| Continue(()));
-                tokio::time::timeout(short, call).await
-            } else {
-                tokio::time::timeout(short, delivery.deliver(run(&[]), &limits)).await
+            let entered = async {
+                while !ENTERED.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
             };
-            assert!(ended.is_err(), "{ended:?}");
-            assert_eq!(ENDED.load(Ordering::SeqCst), usize::from(!only_reads));
-            std::thread::sleep(Duration::from_millis(600));
-            assert_eq!(
-                ENDED.load(Ordering::SeqCst),
-                1,
-                "it did not hear of the stop"
-            );
+            let call = async {
+                if streamed {
+                    let call = delivery.stream(run(&[]), &limits, async |_| Continue(()));
+                    call.await
+                } else {
+                    delivery.deliver(run(&[]), &limits).await
+                }
+            };
+            let ended = tokio::select! {
+                ended = call => Some(ended),
+                () = entered => None,
+            };
+            assert!(ended.is_none(), "{ended:?}");
+            assert_eq!(ENDED.load(Ordering::SeqCst), !only_reads);
+            RELEASED.store(true, Ordering::SeqCst);
+            let limit = Instant::now() + Duration::from_secs(30);
+            while !ENDED.load(Ordering::SeqCst) {
+                assert!(Instant::now() < limit, "it did not hear of the stop");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }
@@ -239,7 +260,7 @@ async fn code_that_does_not_end_is_left_behind() {
         output: 3,
         messages: 0,
     };
-    let begun = std::time::Instant::now();
+    let begun = Instant::now();
     let ended = end(deaf, run(&[]), limits).await.unwrap();
     assert_eq!(ended.output, Err(ob_tool::NotWhole::TooLong));
     let limits = Limits::default();

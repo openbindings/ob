@@ -33,7 +33,23 @@ fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
     let mut facts: Value = serde_json::from_str(facts).unwrap();
     let check = facts.as_object_mut().unwrap().remove("check").unwrap();
     change(&mut facts);
-    let line = facts.to_string();
+    // In the order in which ob writes them.
+    let names = [
+        "version",
+        "id",
+        "name",
+        "claims",
+        "origin",
+        "digest",
+        "registered",
+        "updated",
+        "exposures",
+    ];
+    let members: Vec<_> = (names.iter())
+        .filter_map(|name| Some(format!("\"{name}\":{}", facts.get(name)?)))
+        .collect();
+    assert_eq!(members.len(), facts.as_object().unwrap().len());
+    let line = format!("{{{}}}", members.join(","));
     assert_ne!(check, digest(&line));
     let checked = format!("{{\"check\":\"{}\",{}", digest(&line), &line[1..]);
     fs::write(work.record(name), format!("{checked}\n{document}")).unwrap();
@@ -467,7 +483,7 @@ fn a_record_that_was_changed_uses_no_sign_in() {
     call(&format!("app:tasks:id:{id}"), 0);
     let other = call(&format!("app:tasks:id:{}", "0".repeat(32)), 2);
     assert!(
-        (other.err).starts_with("error: no application is registered as app:tasks ("),
+        (other.err).starts_with("error: app:tasks was removed after this call began, and another registration has the name now ("),
         "{other:?}"
     );
 
@@ -698,6 +714,38 @@ fn an_unreadable_application_keeps_its_sign_in() {
     assert!(work.stored().is_empty());
 }
 
+/// What ob advises for a record of a version it does not know, up to the paths.
+const LATER: &str =
+    "use the ob that wrote it, or update this one. If no newer ob wrote it, it is damaged: mv ";
+
+/// Whatever else a later version changes, its records start with one line of
+/// JSON that gives their version. This ob replaces none and advises none away.
+#[test]
+fn a_record_of_a_later_version_is_never_replaced() {
+    let work = Work::new();
+    foreign(&work);
+    let path = work.record("documents");
+    let checked = r#"{"check":"blake3:00","version":2,"origin":{"type":"bundled"}}"#;
+    for record in [
+        format!("{checked}\n{{}}"),
+        "{\"facts\":{},\"version\":2}\nanything".into(),
+        "{\"version\":2,\"document\":{}}".into(),
+    ] {
+        fs::write(&path, &record).unwrap();
+        for args in [&RESTORE[..], &["runtime", "show", "documents"]] {
+            let refused = work.run(args, 2);
+            assert!(refused.err.contains(LATER), "{refused:?}");
+            assert!(!refused.err.contains("ob runtime"), "{refused:?}");
+        }
+        let called = work.run(&["docs", "check"], 2);
+        assert!(!called.err.contains("restore"), "{called:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), record);
+    }
+    // Moved aside as advised, it leaves room for ob's own.
+    fs::rename(&path, path.with_extension("aside-1")).unwrap();
+    work.run(&RESTORE, 0);
+}
+
 /// A registration that a newer ob wrote, or that is damaged, stops no other
 /// and gets the advice that fits; no command writes over it.
 #[test]
@@ -708,22 +756,20 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         work.run(&["runtime", "register", name, "tasks.obi"], 0);
     }
     let whole = fs::read_to_string(work.record("odd")).unwrap();
+    rewrite(&work, "odd", |facts| facts["version"] = json!(2));
+    let newer = fs::read_to_string(work.record("odd")).unwrap();
     let shown = work.record("odd").display().to_string();
     for (bytes, why, hint) in [
-        (
-            whole.replacen("\"version\":1", "\"version\":2", 1),
-            "was written by a newer ob",
-            "use the ob that wrote it, or update this one",
-        ),
+        (newer, "was written by a newer ob", LATER),
         (
             "{\"version\":2}\nanything".into(),
             "was written by a newer ob",
-            "use the ob that wrote it, or update this one",
+            LATER,
         ),
         (
             "nothing of use".into(),
             "is not a valid registration record",
-            "ob runtime remove odd removes it",
+            "ob runtime remove odd removes it\n",
         ),
     ] {
         fs::write(work.record("odd"), &bytes).unwrap();
@@ -732,17 +778,13 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         let report: Value = serde_json::from_str(&list.out).unwrap();
         assert_eq!(report["applications"].as_array().unwrap().len(), 1);
         assert_eq!(report["applications"][0]["name"], "good");
-        assert_eq!(
-            list.err,
-            format!("warning: skipped application odd: {shown} {why}\nhint: {hint}\n")
-        );
+        let says = format!("warning: skipped application odd: {shown} {why}\nhint: {hint}");
+        assert!(list.err.starts_with(&says), "{list:?}");
         let called = work.run(&["show", "app:odd"], 2);
-        assert_eq!(
-            called.err,
-            format!(
-                "error: cannot read app:odd: {shown} {why} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}\n"
-            )
+        let says = format!(
+            "error: cannot read app:odd: {shown} {why} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}"
         );
+        assert!(called.err.starts_with(&says), "{called:?}");
         work.run(&["show", "app:good"], 0);
         let taken = work.run(&["runtime", "register", "odd", "tasks.obi"], 3);
         assert!(taken.err.contains("already registered as odd"), "{taken:?}");
@@ -1773,7 +1815,7 @@ fn an_application_that_comes_with_ob_is_an_ordinary_one() {
     let without = work.run(&["docs", "validate"], 2);
     assert_eq!(
         without.err,
-        "error: ob has no docs command. app:documents comes with ob and starts with one\nhint: ob runtime restore documents brings it back\n"
+        "error: ob has no docs command. The app:documents that comes with ob starts with one\nhint: ob runtime restore documents registers that one\n"
     );
     let restored = work.run(&RESTORE, 0);
     assert_eq!(restored.out, "app:documents\n");
@@ -1945,7 +1987,7 @@ fn a_restore_without_the_id_takes_no_sign_in() {
     let aside = work.path("config/applications/documents.damaged-1");
     assert!(
         restored.err.contains(&format!(
-            "warning: kept the damaged file as {}. Other commands",
+            "warning: kept the damaged file as {}. {UNCLEAR}. Other commands",
             aside.display()
         )),
         "{restored:?}"
@@ -2116,6 +2158,164 @@ fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
         "{refused:?}"
     );
     assert_eq!(fs::read_to_string(work.record("documents")).unwrap(), own);
+}
+
+/// Each byte of a record's first line and its end, one at a time, as another and
+/// as the end of a line. `begin` makes the folder to damage, one for each thread.
+fn with_each_byte_damaged(begin: impl Fn() -> Work + Sync, then: impl Fn(&Work, &str) + Sync) {
+    const THREADS: usize = 8;
+    thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let (begin, then) = (&begin, &then);
+            scope.spawn(move || {
+                let work = begin();
+                let path = work.record("documents");
+                let record = fs::read(&path).unwrap();
+                let end = record.iter().position(|&byte| byte == b'\n').unwrap();
+                let whole = kept(&work);
+                // A copy of the file is as closed to other users as the file.
+                let aside = work.path("aside");
+                fs::copy(&path, &aside).unwrap();
+                let damages = (0..=end).flat_map(|at| [(at, record[at] ^ 1), (at, b'\n')]);
+                let damages = damages.filter(|&(at, byte)| record[at] != byte);
+                for (at, byte) in damages.skip(thread).step_by(THREADS) {
+                    for (left, _) in kept(&work) {
+                        if whole.iter().all(|(path, _)| *path != left) {
+                            fs::remove_file(left).unwrap();
+                        }
+                    }
+                    if !path.exists() {
+                        fs::copy(&aside, &path).unwrap();
+                    }
+                    for (path, bytes) in &whole {
+                        fs::write(path, bytes).unwrap();
+                    }
+                    let mut damaged = record.clone();
+                    damaged[at] = byte;
+                    fs::write(&path, &damaged).unwrap();
+                    let what = String::from_utf8_lossy(&damaged[..=end]).into_owned();
+                    then(&work, &what);
+                }
+            });
+        }
+    });
+}
+/// The command that the first hint of a failed one names, up to what it does.
+fn advised(run: &Run) -> Vec<String> {
+    let hint = run
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("hint: ob "));
+    let words = hint.unwrap_or_else(|| panic!("{run:?}")).split(' ');
+    words.take(3).map(str::to_owned).collect()
+}
+
+/// What a failed call advises works, whichever character of the record is
+/// damaged, and touches nothing else. Where a stored sign-in is left behind, it
+/// says so.
+#[test]
+fn a_restore_works_whichever_character_is_damaged() {
+    let begin = || {
+        let work = Work::new();
+        earlier(&work);
+        let copy = [
+            "runtime",
+            "register",
+            "mine",
+            "app:documents",
+            "--at",
+            "mine",
+        ];
+        work.run(&copy, 0);
+        work.run(&["context", "set", "app:mine", "api", "@key.json"], 0);
+        work
+    };
+    let others = |work: &Work| {
+        let mut files = kept(work);
+        files.retain(|(path, _)| path.file_stem().unwrap() != "documents");
+        files
+    };
+    with_each_byte_damaged(begin, |work, what| {
+        let (was, before) = (work.stored(), others(work));
+        for failed in [&["runtime", "show", "documents"][..], &["docs", "check"]] {
+            let command = advised(&work.run(failed, 2));
+            assert_eq!(command, RESTORE, "{what}");
+        }
+        let restored = work.run(&RESTORE, 0);
+        assert_eq!(others(work), before, "{what}");
+        assert!(!restored.err.contains(UNCLEAR), "{what}: {restored:?}");
+        let now = format!("app:id:{}", id(work, "documents"));
+        let kept = was.iter().any(|(key, _)| *key == now);
+        let says = restored
+            .err
+            .contains("a sign-in may have to be given again");
+        assert_eq!(says, !kept, "{what}: {restored:?}");
+    });
+}
+
+const UNCLEAR: &str = "ob could not tell whose it was, so it may have been your own";
+/// A record that no longer says whose it was gives way to a person who names it.
+/// The file stays, and ob claims to know nothing of it, before or after.
+#[test]
+fn a_restore_says_where_it_cannot_tell_whose_a_record_was() {
+    let work = Work::new();
+    foreign(&work);
+    let path = work.record("documents");
+    let whole = fs::read_to_string(&path).unwrap();
+    let cut = &whole[..whole.find("\"origin\"").unwrap()];
+    for (count, record) in (1..).zip(["", "broken", cut]) {
+        fs::write(&path, record).unwrap();
+        let shown = work.run(&["runtime", "show", "documents"], 2);
+        assert!(
+            shown.err.contains("ob cannot tell whose this one was"),
+            "{shown:?}"
+        );
+        let docs = work.run(&["docs", "check"], 2);
+        for refused in [&shown, &docs] {
+            assert_eq!(advised(refused), RESTORE);
+            assert!(!refused.err.contains("brings back"), "{refused:?}");
+        }
+        let restored = work.run(&RESTORE, 0);
+        let aside = work.path(&format!("config/applications/documents.damaged-{count}"));
+        let says = format!("kept the damaged file as {}. {UNCLEAR}", aside.display());
+        assert!(restored.err.contains(&says), "{restored:?}");
+        assert_eq!(fs::read_to_string(aside).unwrap(), record);
+    }
+}
+
+/// A document that a person registered under the name stays, wherever its record
+/// is damaged, and no failed call advises to restore over it.
+#[test]
+fn a_persons_own_is_never_restored_over() {
+    let from_a_file = || {
+        let work = Work::new();
+        foreign(&work);
+        work
+    };
+    // What the document says of itself is no word of ob's.
+    let bundled = "{\"x-made\":{\"type\":\"bundled\",\"distribution\":\"ob\"},";
+    let from_a_pipe = || {
+        let work = Work::new();
+        work.piped(
+            &["runtime", "register", "documents", "-"],
+            &document(NOWHERE).replacen('{', bundled, 1),
+            0,
+        );
+        work
+    };
+    for begin in [&from_a_file as &(dyn Fn() -> Work + Sync), &from_a_pipe] {
+        with_each_byte_damaged(begin, |work, what| {
+            let before = kept(work);
+            let docs = work.run(&["docs", "check"], 2);
+            assert!(!docs.err.contains("runtime restore"), "{what}: {docs:?}");
+            work.run(&RESTORE, 3);
+            assert_eq!(kept(work), before, "{what}");
+            let command = advised(&work.run(&["runtime", "show", "documents"], 2));
+            assert_eq!(command, ["runtime", "remove", "documents"], "{what}");
+            let command: Vec<_> = command.iter().map(String::as_str).collect();
+            work.run(&command, 0);
+        });
+    }
 }
 
 /// An application that has a command above or below one it starts with keeps
@@ -2729,6 +2929,48 @@ fn an_update_keeps_the_application_and_its_sign_in() {
     // Once more it is no change.
     let again = work.run(&["runtime", "update", "acme"], 0);
     assert!(again.err.starts_with("nothing differs"), "{again:?}");
+}
+
+/// An update keeps the time of the registration and says its own beside it.
+/// A record from before that has no such time.
+#[test]
+fn an_update_keeps_when_it_was_registered() {
+    let work = Work::new();
+    let document = |version: &str| {
+        json!({"openbindings": "0.2.0", "version": version, "operations": {}}).to_string()
+    };
+    work.file("a.obi", document("1"));
+    work.run(&["runtime", "register", "acme", "a.obi"], 0);
+    let show = || work.json(&["runtime", "show", "acme"])["application"].clone();
+    let (now, first) = (show(), "2020-01-02T03:04:05Z");
+    assert_eq!(now["updated"], Value::Null);
+    rewrite(&work, "acme", |facts| facts["registered"] = json!(first));
+    assert_eq!(show()["registered"], first);
+
+    work.file("a.obi", document("2"));
+    let review = work.run(&["runtime", "update", "acme", "a.obi"], 3).err;
+    let digest = review.split_once("--accept ").unwrap().1;
+    let digest = digest.split_whitespace().next().unwrap();
+    work.run(
+        &["runtime", "update", "acme", "a.obi", "--accept", digest],
+        0,
+    );
+    let updated = show();
+    assert_eq!(
+        (&updated["id"], &updated["registered"]),
+        (&now["id"], &json!(first))
+    );
+    let time = updated["updated"].as_str().unwrap();
+    assert!(time > first, "{time}");
+    let shown = work.run(&["runtime", "show", "acme"], 0).out;
+    for (what, time) in [("registered", first), ("updated", time)] {
+        let line = shown.lines().find(|line| line.starts_with(what)).unwrap();
+        assert!(line.ends_with(time), "{shown}");
+    }
+    let listed = answer(&work, "listApplications", json!({}));
+    let listed = &listed["applications"][0];
+    assert_eq!(listed["registered"], first);
+    assert_eq!(listed["updated"], Value::Null);
 }
 
 /// Two registrations of the same bytes are two interfaces, each with the
@@ -4557,7 +4799,7 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
                     continue;
                 }
                 _ => {
-                    let gone = "no application is registered as app:acme";
+                    let gone = "app:acme was removed after this call began, and another";
                     assert!(said.contains(gone), "{said}");
                     continue;
                 }

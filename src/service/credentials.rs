@@ -12,13 +12,27 @@ pub(super) enum Backend {
     SecretService,
     #[cfg(windows)]
     Windows,
+    /// Stands in for a system's store that asks a person at each use, and
+    /// holds as little as the one of Windows.
+    #[cfg(test)]
+    Asks,
 }
 impl Backend {
+    /// Whether it is one of the system, which `OB_CONFIG_DIR` keeps ob out of.
+    pub fn is_the_systems(self) -> bool {
+        #[cfg(test)]
+        if self == Self::Asks {
+            return false;
+        }
+        self != Self::Files
+    }
     pub fn record_limit(self) -> Option<u64> {
         match self {
             Self::Files => Some(store::record_limit()),
             #[cfg(windows)]
             Self::Windows => Some(windows::RECORD_LIMIT as u64),
+            #[cfg(test)]
+            Self::Asks => Some(asks::LIMIT as u64),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             _ => None,
         }
@@ -55,6 +69,8 @@ impl Backend {
             Self::SecretService => Some(b"ob:secret-service:1\n"),
             #[cfg(windows)]
             Self::Windows => Some(b"ob:windows-credentials:1\n"),
+            #[cfg(test)]
+            Self::Asks => Some(asks::MARKER),
         }
     }
     /// Whether the file is a marker as ob writes them, whichever store it names.
@@ -71,6 +87,8 @@ impl Backend {
             b"ob:secret-service:1\n" => Some(Self::SecretService),
             #[cfg(windows)]
             b"ob:windows-credentials:1\n" => Some(Self::Windows),
+            #[cfg(test)]
+            asks::MARKER => Some(Self::Asks),
             _ if bytes.first() == Some(&b'{') => Some(Self::Files),
             _ => None,
         }
@@ -91,9 +109,15 @@ impl Backend {
             Self::SecretService => secret_tool("lookup", id, None),
             #[cfg(windows)]
             Self::Windows => windows::read(id),
+            #[cfg(test)]
+            Self::Asks => asks::read(id),
         }
     }
     pub fn read_without_prompt(self, id: &str) -> Result<Option<Vec<u8>>> {
+        #[cfg(test)]
+        if self == Self::Asks {
+            return Err(Error::usage("the store would ask"));
+        }
         #[cfg(target_os = "linux")]
         if self == Self::SecretService {
             // secret-tool lookup may prompt to unlock the collection.
@@ -128,6 +152,8 @@ impl Backend {
             Self::SecretService => secret_tool("store", id, Some(bytes)).map(|_| ()),
             #[cfg(windows)]
             Self::Windows => windows::write(id, bytes),
+            #[cfg(test)]
+            Self::Asks => asks::write(id, bytes),
         }
     }
     pub fn remove(self, id: &str) -> Result<()> {
@@ -146,7 +172,42 @@ impl Backend {
             Self::SecretService => secret_tool("clear", id, None).map(|_| ()),
             #[cfg(windows)]
             Self::Windows => windows::remove(id),
+            #[cfg(test)]
+            Self::Asks => asks::remove(id),
         }
+    }
+}
+
+/// Files in `asks` beside the context store, and each use in `asks/asked`.
+#[cfg(test)]
+mod asks {
+    use super::*;
+    use std::{fs, path::PathBuf};
+    pub const MARKER: &[u8] = b"ob:asks:1\n";
+    pub const LIMIT: usize = 2560;
+
+    fn used(how: &str, id: &str) -> Result<PathBuf> {
+        #[cfg(unix)]
+        if how != "read" {
+            crate::loopback::writes();
+        }
+        let root = crate::install::state_dir().map_err(Error::usage)?.0;
+        let dir = root.join("asks");
+        let asked = fs::read_to_string(dir.join("asked")).unwrap_or_default();
+        fs::write(dir.join("asked"), format!("{asked}{how}\n"))?;
+        Ok(dir.join(id))
+    }
+    pub fn read(id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(fs::read(used("read", id)?).ok())
+    }
+    pub fn write(id: &str, bytes: &[u8]) -> Result<()> {
+        let path = used("write", id)?;
+        windows_failure::check_size(bytes.len(), LIMIT)?;
+        Ok(fs::write(path, bytes)?)
+    }
+    pub fn remove(id: &str) -> Result<()> {
+        let _ = fs::remove_file(used("remove", id)?);
+        Ok(())
     }
 }
 

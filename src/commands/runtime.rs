@@ -178,8 +178,8 @@ Usage: ob runtime show [options] <name>
 
 Show the facts of one registration: what the document calls itself, where
 it came from, the SHA-256 digest of its exact bytes, when it was
-registered, the registration's ID, and its commands. ob checks the copy it
-keeps against the digest.
+registered and last updated, the registration's ID, and its commands. ob
+checks the copy it keeps against the digest.
 
 To see the document itself, run ob show app:<name>. To check whether ob
 can use its sources and bindings, run ob validate app:<name> --kinds.

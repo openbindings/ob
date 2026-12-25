@@ -292,12 +292,19 @@ pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
 }
 
-/// Whether `version`, a fingerprint, is the one registered under a context store key.
+/// What tells the versions of one registration apart, of a fingerprint: 128 bits,
+/// since Windows leaves a record little room. Who forged one would mislead only
+/// the store of the person who accepted both versions.
+pub(crate) fn mark(version: &str) -> &str {
+    let digits = version.strip_prefix("sha256:").unwrap_or(version);
+    digits.get(..32).unwrap_or(digits)
+}
+/// Whether `version`, a [mark], is the one registered under a context store key.
 /// None where ob cannot tell.
 pub(crate) fn is_version(key: &str, version: &str) -> Option<bool> {
     let held = held(key).ok()?;
     Some(match held {
-        Some((_, facts)) => facts.registration.digest == version,
+        Some((_, facts)) => mark(&facts.registration.digest) == version,
         None => version == REMOVED,
     })
 }
@@ -374,7 +381,7 @@ fn found<T>(
     let (store, name, id) = place.ok_or_else(gone)?;
     let read = read(&store, &name).map_err(|unread| unreadable(&store, &name, unread))?;
     if id.is_some_and(|id| id != facts(&read).registration.id) {
-        return Err(gone());
+        return Err(another(called(argument)));
     }
     Ok((store, read))
 }
@@ -394,6 +401,16 @@ fn absent(argument: &str) -> Problem {
     problem.hint("ob runtime list shows the registered applications".into())
 }
 
+/// The one that a call began with is gone, and its name leads to another.
+fn another(argument: &str) -> Problem {
+    let message = format!(
+        "{} was removed after this call began, and another registration has the name now",
+        text::name(argument)
+    );
+    obi::unread(obi::Unread::NotFound, None, message)
+        .hint("run the command again to call that one".into())
+}
+
 fn unreadable(store: &Store, name: &str, unread: Unreadable) -> Problem {
     let argument = argument(name);
     if matches!(unread, Unreadable::Missing) {
@@ -404,20 +421,34 @@ fn unreadable(store: &Store, name: &str, unread: Unreadable) -> Problem {
         unread.reason(&store.path(name))
     );
     let mut problem = obi::unread(obi::Unread::NotReadable, None, message);
-    problem.hints = repairs(name, unread);
+    problem.hints = repairs(store, name, unread);
     problem
 }
 /// What to do about a registration ob cannot read.
-fn repairs(name: &str, unread: Unreadable) -> Vec<String> {
+fn repairs(store: &Store, name: &str, unread: Unreadable) -> Vec<String> {
     match unread {
         Unreadable::Exposed(problem) => problem.hints,
-        Unreadable::Newer => vec![crate::storage::NEWER_HINT.to_owned()],
+        // Damage in two places can look like this too.
+        Unreadable::Newer => {
+            let mut hint = crate::storage::NEWER_HINT.to_owned();
+            if let Some(aside) = store.aside(name) {
+                hint.push_str(". If no newer ob wrote it, it is damaged: ");
+                hint.push_str(&aside);
+            }
+            vec![hint]
+        }
         // The record may be whole, and either would lose it.
         Unreadable::Io(_) => vec![],
         Unreadable::Missing | Unreadable::Invalid => {
-            let restore = bundled::named(name).map(|_| {
-                format!("ob runtime restore {name} brings back the one that comes with ob")
-            });
+            let does = match store.is_a_persons(name) {
+                Some(true) => None,
+                Some(false) => Some("brings back the one that comes with ob"),
+                None => Some(
+                    "puts the one that comes with ob in its place; ob cannot tell whose this one was",
+                ),
+            };
+            let restore = (does.filter(|_| bundled::named(name).is_some()))
+                .map(|does| format!("ob runtime restore {name} {does}"));
             let remove = format!("ob runtime remove {name} removes it");
             restore.into_iter().chain([remove]).collect()
         }

@@ -1290,7 +1290,8 @@ fn a_tool_that_is_not_there_is_asked_for() {
         &json!({"program": desk.path("notes.obi.json")}).to_string(),
     );
     let end = desk.run(&[&call[..], &["--context", "@context"]].concat());
-    end.is(3, "", "using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: Permission denied (ERR_REFUSED)\n");
+    let file = desk.path("notes.obi.json");
+    end.is(3, "", &format!("using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: {} is not executable (ERR_REFUSED)\n", file.display()));
     assert_eq!(desk.starts(), 1);
 }
 
@@ -1345,6 +1346,100 @@ fn a_deadline_or_a_signal_stops_the_program_before_ob_ends() {
             end.err
         );
         assert_eq!(desk.read("stopped"), "stopped\n");
+    }
+}
+
+/// An ob inside another has to kill its program before it is killed itself. Here
+/// it hears of the stop late, as on a busy computer.
+#[test]
+fn a_program_of_an_ob_inside_another_is_stopped_too() {
+    stops_the_inner_program("echo $$ > inner; exec OB");
+}
+
+/// The script between the two ends at once, and holds none of the outer ob's
+/// pipes open for the inner one.
+#[test]
+fn a_program_of_an_ob_inside_a_script_is_stopped_too() {
+    stops_the_inner_program("OB > /dev/null 2>&1 & echo $! > inner; wait");
+}
+
+fn send(signal: &str, id: &str) -> bool {
+    let mut kill = Command::new("kill");
+    let sent = kill.args(["-s", signal, id.trim()]).stderr(Stdio::null());
+    sent.status().unwrap().success()
+}
+
+/// What a test started. If the test fails, each of them is killed, from the
+/// outside to the inside, so that none starts another meanwhile.
+struct Started<'a> {
+    desk: &'a Desk,
+    ob: Option<Child>,
+}
+impl Drop for Started<'_> {
+    fn drop(&mut self) {
+        if let Some(ob) = &mut self.ob {
+            let _ = ob.kill();
+            let _ = ob.wait();
+        }
+        // After a pass they are gone, and the numbers may be another's.
+        if thread::panicking() {
+            for id in ["inner", "stubborn.id"].map(|name| self.desk.read(name)) {
+                // Without a number this would be for the group of the test.
+                if id.trim().parse::<u32>().is_ok_and(|id| id > 1) {
+                    send("KILL", &id);
+                }
+            }
+        }
+    }
+}
+
+fn stops_the_inner_program(script: &str) {
+    let desk = Desk::new();
+    let mut inner = obi();
+    let usage = inner["sources"].to_string().replace("notes", "stubborn");
+    inner["sources"] = usage.parse().unwrap();
+    desk.write("inner.obi.json", &inner.to_string());
+    let call = concat!(
+        "'",
+        env!("CARGO_BIN_EXE_ob"),
+        "' invoke inner.obi.json wait"
+    );
+    let script = script.replace("OB", call);
+    let here = desk.path("");
+    desk.script(
+        "notes",
+        &format!("#!/bin/sh\ncd '{}'\n{script}\n", here.display()),
+    );
+    desk.script(
+        "stubborn",
+        "#!/bin/sh\ntrap '' TERM\necho $$ > id\nmv id stubborn.id\nwhile [ -e stubborn.id ]; do sleep 0.05; done\n",
+    );
+    let mut ob = desk.ob(&["invoke", "notes.obi.json", "wait"]);
+    let ob = ob.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let id = |ob: &Child| ob.id().to_string();
+    let mut started = Started {
+        desk: &desk,
+        ob: Some(ob.spawn().unwrap()),
+    };
+    until("the program starts", || desk.path("stubborn.id").exists());
+    let inner = desk.read("inner");
+    assert!(send("STOP", &inner) && send("INT", &id(started.ob.as_ref().unwrap())));
+    // The inner ob is done half a second before the outer one kills it. This takes
+    // some of that, and leaves the most of it to a computer that is slow itself.
+    thread::sleep(Duration::from_millis(100));
+    assert!(send("CONT", &inner));
+    let ob = started.ob.take().unwrap();
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!((end.code, &*end.out), (Some(130), ""), "{}", end.err);
+    // One that was killed may take a moment to go. One that was not goes on.
+    let id = desk.read("stubborn.id");
+    let limit = Instant::now() + Duration::from_secs(5);
+    while send("0", &id) {
+        assert!(
+            Instant::now() < limit,
+            "the program went on after both had ended"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

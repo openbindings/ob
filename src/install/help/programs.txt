@@ -76,6 +76,9 @@ says that the call may have taken effect. Something the program started
 separately may still run, such as the background jobs of a script with set -m.
 A command that ob does inside itself is asked to stop as well. ob waits for it
 for three seconds at most, and not at all if the command only reads.
+The program of an ob inside another, or of a command that ob does inside itself,
+has half the time to end, and half of that one deeper. So the inner ob can still
+kill its program before it is killed itself.
 
 If the tool fails, ob gives its exit status and the last lines that it wrote on
 standard error. A binding can name the exit statuses that still give an output.

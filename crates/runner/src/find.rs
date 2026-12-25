@@ -11,8 +11,11 @@ pub enum NotFound {
     Name,
     /// No absolute folder of the path holds it.
     Missing,
-    /// This user may not execute any file of that name. This is the first.
+    /// No file of that name is executable. This is the first.
     NotExecutable(PathBuf),
+    /// The system does not let this process execute the first file of that
+    /// name, which is executable, for the reason with this number.
+    NotAllowed(PathBuf, i32),
     /// Windows would run this file through its shell, which reads the words
     /// again by its own rules.
     ShellScript(PathBuf),
@@ -41,13 +44,25 @@ fn find_for(windows: bool, name: &str, path: &OsStr) -> Result<PathBuf, NotFound
             if windows && has_suffix(&file.to_string_lossy(), &[".bat", ".cmd"]) {
                 return Err(NotFound::ShellScript(file));
             }
-            if executable(&file) {
+            let Some(why) = refusal(&file) else {
                 return Ok(file);
-            }
-            refused.get_or_insert(file);
+            };
+            refused.get_or_insert(why);
         }
     }
-    Err(refused.map_or(NotFound::Missing, NotFound::NotExecutable))
+    Err(refused.unwrap_or(NotFound::Missing))
+}
+
+/// Whether the file has an execute permission, for anyone.
+pub fn is_executable(file: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.metadata()
+            .is_ok_and(|file| file.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    file.is_file()
 }
 
 /// The files a name can mean, in the order Windows takes them there.
@@ -65,12 +80,17 @@ fn has_suffix(name: &str, suffixes: &[&str]) -> bool {
 }
 
 #[cfg(unix)]
-fn executable(file: &Path) -> bool {
-    rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok()
+fn refusal(file: &Path) -> Option<NotFound> {
+    let why = rustix::fs::access(file, rustix::fs::Access::EXEC_OK).err()?;
+    let path = file.to_owned();
+    Some(match is_executable(file) {
+        true => NotFound::NotAllowed(path, why.raw_os_error()),
+        false => NotFound::NotExecutable(path),
+    })
 }
 #[cfg(not(unix))]
-fn executable(_: &Path) -> bool {
-    true
+fn refusal(_: &Path) -> Option<NotFound> {
+    None
 }
 
 #[cfg(test)]
@@ -131,6 +151,13 @@ mod tests {
         assert_eq!(
             find("tool", &path),
             Err(NotFound::NotExecutable(folders[0].join("tool")))
+        );
+        // One that is executable, and not for this user.
+        allow(&folders[0].join("tool"), 0o011);
+        let denied = rustix::io::Errno::ACCESS.raw_os_error();
+        assert_eq!(
+            find("tool", &path),
+            Err(NotFound::NotAllowed(folders[0].join("tool"), denied))
         );
         // The link is the answer: some programs act on the name they run by.
         fs::create_dir(root.path().join("links")).unwrap();

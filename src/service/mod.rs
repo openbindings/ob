@@ -486,18 +486,16 @@ pub(crate) type Passed = (openbindings::Source, openbindings::Source, carry::Pas
 /// the check is for the second from then on. For each key in `empty`, nothing is
 /// stored any more, whichever earlier version of that source it was for. Where
 /// `save` fails, all stays as it was. `version` is the fingerprint of what it
-/// saves.
+/// saves, and `sources` are those of the version before.
 pub(crate) fn follow(
     document: &str,
+    sources: &[String],
     version: &str,
     passed: &[Passed],
     empty: &[openbindings::Source],
     save: impl FnOnce() -> std::result::Result<(), Problem>,
 ) -> std::result::Result<(), Problem> {
     use store::{Key, Next};
-    if passed.is_empty() && empty.is_empty() {
-        return save();
-    }
     let builtins = crate::installed_kinds::builtins();
     let changes = || -> Result<Vec<_>> {
         let mut changes = vec![];
@@ -516,7 +514,9 @@ pub(crate) fn follow(
     };
     let changes = changes().map_err(told)?;
     let store = store::Store::configured().map_err(told)?;
-    saving(save, |save| store.pass_on(version, &changes, save))
+    saving(save, |save| {
+        store.pass_on((document, sources), version, &changes, save)
+    })
 }
 
 /// Read on a worker outside the Tokio blocking pool. Dropping a pending

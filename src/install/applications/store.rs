@@ -45,6 +45,9 @@ pub(super) struct Facts {
     pub registration: Registration,
     pub exposures: Vec<Exposure<Path>>,
 }
+/// The first line of a record. Whatever a later version changes, a record starts
+/// with one line of JSON, of at most [FACTS] bytes, that gives its `version`, so
+/// that an ob that does not know the version never takes the record for damaged.
 #[derive(Serialize, Deserialize)]
 struct Line<F> {
     version: RecordVersion,
@@ -63,6 +66,18 @@ fn checked(line: &[u8]) -> Option<Vec<u8>> {
     let facts = rest[end..].strip_prefix(b"\",")?;
     let facts = [b"{", facts].concat();
     (fingerprint(&facts).as_bytes() == &rest[..end]).then_some(facts)
+}
+
+/// Whether a newer ob wrote this first line. One whose check holds for this
+/// ob's own version is this ob's, with damage to the version.
+fn newer(line: &[u8]) -> bool {
+    let its_own = || {
+        let line = std::str::from_utf8(line).ok()?;
+        let (before, rest) = line.split_once("\"version\":")?;
+        let (_, after) = rest.split_once(',')?;
+        checked(format!("{before}\"version\":1,{after}").as_bytes())
+    };
+    crate::storage::newer(line) && its_own().is_none()
 }
 
 pub(super) struct Store(Folder);
@@ -169,23 +184,55 @@ impl Store {
         } else {
             "something that is no file"
         };
+        let message = format!(
+            "{what} lies at {}, where ob keeps the registration in a file",
+            shown(&path)
+        );
+        Some(
+            Problem::new(Status::Trouble, super::CODE, message)
+                .hint(format!("ob leaves it alone. {}", self.aside(name)?)),
+        )
+    }
+    /// How a person moves away what lies where a registration's file belongs.
+    pub fn aside(&self, name: &str) -> Option<String> {
+        let path = self.path(name);
         // ob lists nothing of another extension.
         let aside = (1..)
             .map(|count: u32| path.with_extension(format!("aside-{count}")))
             .find(|aside| std::fs::symlink_metadata(aside).is_err())?;
         let quoted =
             |path: &std::path::Path| crate::text::shell(&path.to_string_lossy()).into_owned();
-        let message = format!(
-            "{what} lies at {}, where ob keeps the registration in a file",
-            shown(&path)
-        );
-        Some(
-            Problem::new(Status::Trouble, super::CODE, message).hint(format!(
-                "ob leaves it alone. mv {} {} moves it aside; then run the command again",
-                quoted(&path),
-                quoted(&aside)
-            )),
-        )
+        Some(format!(
+            "mv {} {} moves it aside; then run the command again",
+            quoted(&path),
+            quoted(&aside)
+        ))
+    }
+    /// Whether a damaged record is of a document that a person registered, as
+    /// far as its origin can be read. One of ob's own says twice that it is, and
+    /// a person's never does, so one damaged place leaves no doubt. None where
+    /// it says neither, as one cut off before its origin does. What ob cannot
+    /// open counts as a person's.
+    pub fn is_a_persons(&self, name: &str) -> Option<bool> {
+        let mut start = Vec::new();
+        let read = (self.0.open(&self.path(name)).ok())
+            .and_then(|file| file.ok()?.take(FACTS).read_to_end(&mut start).ok());
+        if read.is_none() {
+            return Some(true);
+        }
+        let start: String = (String::from_utf8_lossy(&start).chars())
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        // Damage can end the line early, or take the name of one of the two
+        // facts after the origin. What the document says is never asked.
+        let after = ["\"digest\":", "\"registered\":"];
+        let end = after.iter().filter_map(|fact| start.find(fact)).min();
+        let facts = &start[..end.unwrap_or(start.len())];
+        let says = |any: &[&str]| any.iter().any(|part| facts.contains(part));
+        if says(&["\"type\":\"bundled\"", "\"distribution\":"]) {
+            return Some(false);
+        }
+        says(&["\"origin\":{", "\"type\":\"", "\"location\":\""]).then_some(true)
     }
     /// The first line, without its end, and what follows it.
     fn line(&self, name: &str) -> Record<(Vec<u8>, BufReader<File>)> {
@@ -202,14 +249,17 @@ impl Store {
         ((&mut file).take(FACTS))
             .read_until(b'\n', &mut line)
             .map_err(Unreadable::Io)?;
-        match line.pop() {
-            Some(b'\n') => Ok((line, file)),
-            _ => Err(Unreadable::Invalid),
+        if line.pop_if(|end| *end == b'\n').is_some() {
+            return Ok((line, file));
         }
+        Err(match newer(&line) {
+            true => Unreadable::Newer,
+            false => Unreadable::Invalid,
+        })
     }
     fn opened(&self, name: &str) -> Record<(Facts, BufReader<File>)> {
         let (line, file) = self.line(name)?;
-        if crate::storage::newer(&line) {
+        if newer(&line) {
             return Err(Unreadable::Newer);
         }
         checked(&line)

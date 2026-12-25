@@ -19,7 +19,7 @@
 use std::{io, ops::ControlFlow, path::Path, process::ExitStatus, time::Duration};
 
 mod find;
-pub use find::{NotFound, find};
+pub use find::{NotFound, find, is_executable};
 #[cfg(unix)]
 mod unix;
 
@@ -50,9 +50,8 @@ pub struct Limits {
     pub stdout: usize,
     /// How many bytes of the end of standard error are kept.
     pub stderr: usize,
-    /// How long the program has to end once asked to, before it is killed. What
-    /// it started has as long only while the program runs or one of its outputs
-    /// is open. After that the rest is killed at once.
+    /// How long the program and the rest of its process group have to end once
+    /// asked to, before what is left is killed.
     pub stop: Duration,
     /// How long the outputs may stay open once the program has ended: what
     /// it started can hold them. A busy Mac has also been seen to end a pipe

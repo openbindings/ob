@@ -321,6 +321,10 @@ impl Desk {
     fn write(&self, name: &str, text: &str) {
         fs::write(self.at(name), text).unwrap();
     }
+    /// Whether a command was counted, all of the line and not only its file.
+    fn entered(&self) -> bool {
+        fs::read(self.at("record/runs")).is_ok_and(|runs| runs.ends_with(b"\n"))
+    }
     /// `--context` takes no value on the command line.
     fn context(&self, value: &Value) -> String {
         let file = self.at("context.json");
@@ -1053,7 +1057,7 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
         let held = |changes: &dyn Fn()| {
             desk.write("record/hold", "");
             let call = desk.command(by, CALLER, &[operation]).spawn().unwrap();
-            wait(|| desk.at("record/runs").exists());
+            wait(|| desk.entered());
             changes();
             fs::remove_file(desk.at("record/hold")).unwrap();
             let left = desk.left(call);
@@ -1087,7 +1091,8 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
             run(&["context", "set", "app:one", "tool", &context], 0);
         });
         assert!(left.code != Some(0) && !ran(&left), "{left:?}");
-        let gone = "no application is registered as app:one";
+        let gone =
+            "app:one was removed after this call began, and another registration has the name now";
         assert!(left.err.contains(gone), "{left:?}");
         assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
         let next = desk.call(by, CALLER, &["one.list"]);
@@ -1298,6 +1303,19 @@ impl Shop {
         names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
         names
     }
+    /// Moves what is stored to a store that asks a person, and says where.
+    fn asks(&self) -> PathBuf {
+        let stored = self.stored();
+        let [id] = &stored[..] else {
+            panic!("{stored:?}")
+        };
+        let file = self.desk.at("config/contexts").join(id);
+        let record = self.desk.at("config/asks").join(id);
+        fs::create_dir(self.desk.at("config/asks")).unwrap();
+        fs::copy(&file, &record).unwrap();
+        fs::write(&file, "ob:asks:1\n").unwrap();
+        record
+    }
     /// Runs ob, killed before a write, and says how it ended.
     fn killed(&self, at: usize, words: &[&str]) -> Left {
         let desk = &self.desk;
@@ -1485,6 +1503,163 @@ fn nothing_that_a_killed_ob_left_stays() {
     let named = named.split_once(" removes it").unwrap().0;
     shop.desk.beside(&named.split(' ').collect::<Vec<_>>(), 0);
     assert_eq!(shop.stored(), [""; 0]);
+}
+
+/// A store that asks a person is used only by a command that may ask. What a
+/// killed update left there waits for one, and is not lost with a next update.
+#[test]
+fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
+    for again in [false, true] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        shop.asks();
+        shop.version("newer.obi.json", true, described_at_other_paths);
+        let digest = shop.offered("newer.obi.json");
+        let update = [
+            "runtime",
+            "update",
+            "shop",
+            "newer.obi.json",
+            "--accept",
+            &digest,
+        ];
+        // The document is saved, and the store was not asked again yet.
+        assert_eq!(shop.killed(4, &update).code, None);
+        assert!(desk.at("config/contexts/next").exists());
+
+        // What an update would do is said without a question.
+        shop.version("newest.obi.json", true, |obi| {
+            described_at_other_paths(obi);
+            obi["description"] = "The newest.".into();
+        });
+        let asked = || fs::read_to_string(desk.at("config/asks/asked")).unwrap();
+        let before = asked();
+        let digest = shop.offered("newest.obi.json");
+        assert_eq!(asked(), before);
+        assert!(desk.at("config/contexts/next").exists());
+
+        if again {
+            let update = [
+                "runtime",
+                "update",
+                "shop",
+                "newest.obi.json",
+                "--accept",
+                &digest,
+            ];
+            desk.beside(&update, 0);
+        }
+        assert_eq!(
+            shop.orders(),
+            (Some(0), vec!["chosen /v2/orders k-1".to_owned()])
+        );
+        assert!(!desk.at("config/contexts/next").exists());
+    }
+}
+
+/// What a person stores next is added to what a killed update left waiting,
+/// not to what was there before.
+#[test]
+fn what_is_stored_next_is_added_to_what_waits() {
+    let set = ["context", "set", "app:shop", "api"];
+    for how in [&["--operation", "orders"][..], &["--all-operations"], &[]] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        shop.asks();
+        shop.version("newer.obi.json", true, described_at_other_paths);
+        let digest = shop.offered("newer.obi.json");
+        let update = [
+            "runtime",
+            "update",
+            "shop",
+            "newer.obi.json",
+            "--accept",
+            &digest,
+        ];
+        assert_eq!(shop.killed(4, &update).code, None);
+        assert!(desk.at("config/contexts/next").exists());
+
+        let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
+        let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+        let keys = json!({"credentials": {at: {"key": "k-1"}}});
+        let value = desk.context(if how.is_empty() { &keys } else { &port });
+        desk.beside(&[&set[..], how, &[&value]].concat(), 0);
+        let new = (Some(0), vec!["chosen /v2/orders k-1".to_owned()]);
+        assert_eq!(shop.orders(), new, "{how:?}");
+    }
+}
+
+/// An update that was killed before it saved leaves a copy of what was stored.
+/// It goes when the person removes the sign-in or a choice.
+#[test]
+fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
+    for how in [&[][..], &["--operation", "orders"]] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        shop.asks();
+        shop.version("newer.obi.json", true, described_at_other_paths);
+        let digest = shop.offered("newer.obi.json");
+        let update = [
+            "runtime",
+            "update",
+            "shop",
+            "newer.obi.json",
+            "--accept",
+            &digest,
+        ];
+        assert_eq!(shop.killed(3, &update).code, None);
+        assert!(desk.at("config/contexts/next").exists());
+        let was = (Some(0), vec!["chosen /orders k-1".to_owned()]);
+        assert_eq!(shop.orders(), was);
+
+        let remove = ["context", "remove", "app:shop", "api"];
+        desk.beside(&[&remove[..], how].concat(), 0);
+        assert!(!desk.at("config/contexts/next").exists(), "{how:?}");
+        let left = (fs::read_dir(desk.at("config/asks")).unwrap())
+            .map(|file| fs::read_to_string(file.unwrap().path()).unwrap())
+            .filter(|text| text.contains("k-1"));
+        assert_eq!(left.count(), how.len() / 2, "{how:?}");
+    }
+}
+
+/// A record that waits for a version is 33 bytes longer. An update for which
+/// a system's store has no room is refused, and changes nothing.
+#[test]
+fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
+    for (spare, fits) in [(33, true), (32, false)] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        let record = shop.asks();
+        let text = fs::read_to_string(&record).unwrap();
+        let longer = "1".repeat(2560 - spare - text.len());
+        let bytes = text.replacen("\"k-1", &format!("\"k-1{longer}"), 1);
+        fs::write(&record, &bytes).unwrap();
+        shop.version("newer.obi.json", true, described_at_other_paths);
+        let digest = shop.offered("newer.obi.json");
+        let update = [
+            "runtime",
+            "update",
+            "shop",
+            "newer.obi.json",
+            "--accept",
+            &digest,
+        ];
+        let left = desk.left(desk.ob(By::Itself, &update).spawn().unwrap());
+        assert_eq!(left.code == Some(0), fits, "{left:?}");
+        let (_, got) = shop.orders();
+        assert_eq!(
+            got,
+            [if fits {
+                "chosen /v2/orders"
+            } else {
+                "chosen /orders"
+            }]
+        );
+        if !fits {
+            assert!(left.err.contains("2560-byte limit"), "{left:?}");
+            assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+        }
+    }
 }
 
 /// What an update wrote and ob cannot read concerns its own source alone. ob
@@ -2177,11 +2352,11 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
                 if timeout {
                     rest.extend(["--timeout", "3s"]);
                 }
-                let begun = Instant::now();
                 let mut call = desk.command(by, obi, &rest).spawn().unwrap();
-                wait(|| desk.at("record/runs").exists());
+                wait(|| desk.entered());
                 if timeout {
-                    thread::sleep(Duration::from_millis(3500).saturating_sub(begun.elapsed()));
+                    // Its time began before the command did, so it is over.
+                    thread::sleep(Duration::from_millis(3500));
                 } else {
                     interrupt(&call);
                 }
@@ -2210,10 +2385,11 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
 fn a_registered_command_stops_what_it_waits_for() {
     let desk = Desk::two();
     let ticks = desk.at("record/ticks");
+    // It ends with the folder at the latest, if a test fails.
     desk.script(
         "own/acme",
         &format!(
-            "while :; do echo . >> '{}'; /bin/sleep 0.05; done",
+            "while echo . >> '{}'; do /bin/sleep 0.05; done",
             ticks.display()
         ),
     );
@@ -2243,7 +2419,7 @@ fn a_registered_command_stops_what_it_waits_for() {
         .command(By::Itself, CALLER, &["one.list"])
         .spawn()
         .unwrap();
-    wait(|| desk.at("record/runs").exists());
+    wait(|| desk.entered());
     lock.lock().unwrap();
     fs::remove_file(desk.at("record/hold")).unwrap();
     thread::sleep(Duration::from_millis(500));

@@ -70,7 +70,7 @@ jobs:
     # Each target reports its own job result. An optional target's failure
     # does not fail the workflow run.
     continue-on-error: ${{ !matrix.required }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     # The candidate and the predecessor are checked out side by side, so
     # neither tree holds the other.
     defaults:
@@ -138,7 +138,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then PYTHON=$(cygpath -u "$PYTHON"); fi
           "$PYTHON" -I -B tools/test_legacy_transition.py
       - name: Build the locked release binary
-        timeout-minutes: 20
+        timeout-minutes: 35
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -148,7 +148,7 @@ jobs:
       # fail before it installs another toolchain.
       - name: Build the locked predecessor binary
         working-directory: predecessor
-        timeout-minutes: 20
+        timeout-minutes: 35
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
