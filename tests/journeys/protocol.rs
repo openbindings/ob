@@ -309,7 +309,6 @@ fn malformed_inline_input_and_usage_end_in_error_frames() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "requires terminal consent and a loopback response before storage fails"]
 fn a_store_error_after_completion_does_not_print_an_error_frame() {
@@ -2123,9 +2122,8 @@ fn only_an_unexpected_empty_success_gets_a_note() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
-#[ignore = "requires a loopback socket and SIGTERM"]
+#[ignore = "requires a loopback socket and stops ob"]
 fn a_signal_reports_the_in_flight_request_and_its_origin() {
     let mut j = Journey::new("terminate a call after the server receives it", 1);
     let token = "private-request-value";
@@ -2142,7 +2140,7 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
         Reply::new(204, "").delayed(Duration::from_secs(2)),
     );
     let input = json!({"label":token}).to_string();
-    let result = j.signal_after(
+    let result = j.stop_after(
         &[
             "invoke",
             DOC,
@@ -2152,8 +2150,6 @@ fn a_signal_reports_the_in_flight_request_and_its_origin() {
             &input,
             "-Fjson",
         ],
-        rustix::process::Signal::TERM,
-        false,
         || host.has_received(),
     );
     result.says(&[&format!("POST /items?label=<masked> to {}", host.url)]);

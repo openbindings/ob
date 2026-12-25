@@ -125,6 +125,27 @@ impl<S: LocalService> Journey<S> {
         self.execute(command, args, code, None, |_| ())
     }
 
+    /// Stops ob once `ready`: with SIGTERM, or on Windows with Ctrl-C.
+    #[cfg(unix)]
+    pub fn stop_after(&self, args: &[&str], ready: impl Fn() -> bool) -> Report {
+        self.signal_after(args, rustix::process::Signal::TERM, false, ready)
+    }
+    #[cfg(windows)]
+    pub fn stop_after(&self, args: &[&str], ready: impl Fn() -> bool) -> Report {
+        let desk = self.work.path();
+        let mut command = programs::with_ctrl_c(desk, self.binary.to_str().unwrap());
+        command.args(args).stdin(Stdio::null());
+        let mut pressed = false;
+        let report = self.execute(command, args, 130, None, |child| {
+            if !pressed && ready() {
+                programs::press_ctrl_c(desk, child.id());
+                pressed = true;
+            }
+        });
+        assert!(pressed, "the call ended before Ctrl-C was pressed");
+        report
+    }
+
     #[cfg(unix)]
     pub fn signal_after(
         &self,

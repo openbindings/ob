@@ -1136,7 +1136,6 @@ fn a_scripted_replacement_refusal_ends_with_a_json_error() {
     j.finish();
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "uses loopback to order two concurrent source writes"]
 fn a_scripted_source_write_reports_a_changed_document() {

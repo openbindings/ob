@@ -162,7 +162,6 @@ pub struct Reply {
     body_delay: Duration,
     advertised_length: Option<usize>,
     pieces: Option<(Vec<Vec<u8>>, Receiver<()>)>,
-    #[cfg(unix)]
     before_send: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -176,7 +175,6 @@ impl Reply {
             body_delay: Duration::ZERO,
             advertised_length: None,
             pieces: None,
-            #[cfg(unix)]
             before_send: None,
         }
     }
@@ -215,14 +213,12 @@ impl Reply {
         }
     }
 
-    #[cfg(unix)]
     pub fn before_send(mut self, before: impl FnOnce() + Send + 'static) -> Self {
         self.before_send = Some(Box::new(before));
         self
     }
 
     fn send(self, mut stream: TcpStream) -> std::io::Result<()> {
-        #[cfg(unix)]
         if let Some(before) = self.before_send {
             before();
         }
