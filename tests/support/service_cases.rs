@@ -12,6 +12,10 @@ use std::{
 };
 const CHALLENGE: &str = include_str!("../fixtures/service-challenge.json");
 const LIST: &str = "[{\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}]\n";
+/// The kinds of a call that a test makes, in the process that makes it.
+pub(crate) fn kinds() -> Option<fn() -> crate::kinds::Registry> {
+    std::env::var_os("OB_SERVICE_FIXTURE_ARGS").map(|_| kinds::registry as fn() -> _)
+}
 #[test]
 fn service_driver() {
     let Ok(args) = std::env::var("OB_SERVICE_FIXTURE_ARGS") else {
@@ -4784,4 +4788,310 @@ fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
             config.display()
         ),
     );
+}
+
+/// The clock is paused, and jumps to whatever comes next.
+#[test]
+fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
+    let d = Dir::new();
+    let needs = serde_json::json!({
+        "openapi": "3.1.0", "info": {"title": "Never asked", "version": "1"},
+        "servers": [{"url": "http://127.0.0.1:9"}],
+        "paths": {"/": {"get": {
+            "parameters": [{"name": "n", "in": "query", "required": true, "schema": {}}],
+            "responses": {"200": {"description": "Done"}}
+        }}}
+    });
+    let call = |feed: &str, given: &str, more: &[&str]| {
+        let document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"watch": {}, "feed": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "api": {"kind": openbindings_openapi::KIND_31, "data": {"document": needs}},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {"watch.graph": {"operation": "watch", "source": "graph", "data": {
+                "nodes": {"feed": "feed"},
+                "edges": [["$input", "feed"], ["feed", "$output"]]
+            }}}
+        });
+        let mut document = document;
+        document["bindings"]["feed.it"] = match feed {
+            "echo" => serde_json::json!({
+                "operation": "feed", "source": "echo", "data": "take-and-wait"
+            }),
+            _ => serde_json::json!({"operation": "feed", "source": "api", "data": {
+                "path": "/", "method": "get", "input": "{'query': {'n': $}}"
+            }}),
+        };
+        fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+        let words = ["invoke", "graph.obi.json", "watch", "-F", "json"];
+        let mut command = d.command(&[&words[..], more].concat());
+        let _ = fs::remove_file(d.path("begun"));
+        let begun = if feed == "echo" { "begun" } else { "" };
+        command.env("OB_SERVICE_FIXTURE_PAUSED", begun);
+        // Its input stays open until it has ended.
+        let mut child = command.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(given.as_bytes()).unwrap();
+        // Of the real clock, on which it takes a moment.
+        let began = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if began.elapsed() > std::time::Duration::from_secs(60) {
+                child.kill().unwrap();
+                let run = Run::from_output(child.wait_with_output().unwrap());
+                panic!(
+                    "ob goes on, with {feed} and {more:?}: {}{}",
+                    run.out, run.err
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let run = Run::from_output(child.wait_with_output().unwrap());
+        drop(input);
+        let end = run.err.lines().last().map(serde_json::from_str);
+        let end: Option<serde_json::Value> = end.and_then(Result::ok);
+        let end = end.unwrap_or_else(|| panic!("{}", run.err));
+        let message = end["message"].as_str().unwrap().to_owned();
+        let code = end["code"].as_str().unwrap().to_owned();
+        (run.code, code, message, end["graph"].clone())
+    };
+    let may_have_acted = serde_json::json!({"feed": {"mayHaveActed": 1}});
+
+    // The limit is of ob: a step was at work, so the graph has failed.
+    let (status, code, message, report) = call("echo", "", &["--input", "7"]);
+    assert_eq!(
+        (status, &*code),
+        (1, "local.operation-graph.r1.failed"),
+        "{message}"
+    );
+    assert_eq!(
+        (&report["cause"], &report["calls"]),
+        (&"host".into(), &may_have_acted)
+    );
+    assert!(
+        message.contains("24 hours") && message.contains("--timeout 72h"),
+        "{message}"
+    );
+
+    // A step that takes one value waits for the end of the input, as another value could
+    // come. So none began, and nothing was done.
+    let (status, code, message, report) = call("api", "7\n", &["--input", "-"]);
+    assert_eq!((status, &*code), (3, "ERR_REFUSED"), "{message}");
+    assert_eq!(
+        (&report["cause"], report.get("calls")),
+        (&"host".into(), None)
+    );
+    assert!(
+        message.contains("24 hours") && message.contains("--timeout 72h"),
+        "{message}"
+    );
+
+    // With one of the caller, shorter or longer, only that one counts. Whoever set it
+    // has cancelled then, as with every other call.
+    for limit in ["2h", "48h"] {
+        let (status, code, message, report) =
+            call("echo", "", &["--input", "7", "--timeout", limit]);
+        assert_eq!((status, &*code), (1, "ERR_CANCELLED"), "{message}");
+        assert_eq!(
+            (&report["cause"], &report["calls"]),
+            (&"cancelled".into(), &may_have_acted)
+        );
+        assert!(
+            message.contains(&format!("the {limit} deadline")),
+            "{message}"
+        );
+        assert!(!message.contains("24 hours"), "{message}");
+    }
+}
+
+/// A yes is for what was named. A kind that says only at the call of a step that it
+/// runs something is not called, where ob asks about the document.
+#[test]
+fn a_step_runs_nothing_that_was_not_named_before_the_first_one() {
+    let d = Dir::new();
+    let write = |kind: &str| {
+        let document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"all": {}, "first": {}, "then": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "s": {"kind": kind},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {
+                "first.echo": {"operation": "first", "source": "echo", "data": "gather"},
+                "then.s": {"operation": "then", "source": "s", "data": "echo"},
+                "all.graph": {"operation": "all", "source": "graph", "data": {
+                    "nodes": {"first": "first", "then": "then"},
+                    "edges": [["$input", "first"], ["first", "then"], ["then", "$output"]]
+                }}
+            }
+        });
+        fs::write(d.path("echo"), document.to_string()).unwrap();
+    };
+    let call = |document: &str, more: &[&str]| {
+        let words = ["invoke", document, "all", "--input", "7", "-F", "json"];
+        let run = d.run(&[&words[..], more].concat(), "");
+        let report = run.err.lines().last().map(serde_json::from_str);
+        let report: Option<serde_json::Value> = report.and_then(Result::ok);
+        let gathered = fs::remove_file(d.path("gathered")).is_ok();
+        (run, report.unwrap_or_default()["graph"].take(), gathered)
+    };
+    write("fixture.late");
+    // Nobody asks about a file.
+    let (run, _, _) = call("echo", &[]);
+    assert_eq!((run.code, &*run.out), (0, "[7]\n"), "{}", run.err);
+    let (run, mut report, _) = call(ECHO_URL, &["--yes"]);
+    assert_eq!((run.code, &*run.out), (1, ""), "{}", run.err);
+    let message = report.as_object_mut().unwrap().remove("message");
+    assert!(message.unwrap().as_str().unwrap().contains("then.s"));
+    assert_eq!(
+        report,
+        serde_json::json!({"cause": "host", "node": "then", "calls": {"first": {"completed": 1}}})
+    );
+
+    // One that says it in time is in the question.
+    write("fixture.exec");
+    let (run, _, gathered) = call(ECHO_URL, &[]);
+    assert_eq!((run.code, gathered), (3, false), "{}", run.err);
+    let says = "fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n    for \"then\"";
+    assert!(run.err.contains(says), "{}", run.err);
+    let (run, _, _) = call(ECHO_URL, &["--yes"]);
+    assert_eq!((run.code, &*run.out), (0, "[7]\n"), "{}", run.err);
+}
+
+/// A call that wants no more input is left to end when another one fails, though
+/// more could come for it (OG-033).
+#[test]
+fn a_step_that_takes_no_more_input_is_left_to_end() {
+    let d = Dir::new();
+    let bind = |operation: &str, data: &str| serde_json::json!({"operation": operation, "source": "echo", "data": data});
+    let document = serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"both": {}, "work": {}, "fails": {}},
+        "sources": {
+            "echo": {"kind": "fixture.echo"},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {
+            "work.echo": bind("work", "close-and-finish"),
+            "fails.echo": bind("fails", "output-then-fail"),
+            "both.graph": {"operation": "both", "source": "graph", "data": {
+                "nodes": {"work": "work", "fails": "fails"},
+                "edges": [["$input", "work"], ["$input", "fails"]]
+            }}
+        }
+    });
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let words = [
+        "invoke",
+        "graph.obi.json",
+        "both",
+        "--input",
+        "-",
+        "-F",
+        "json",
+    ];
+    let mut child = d.command(&words).spawn().unwrap();
+    // It stays open.
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"7\n").unwrap();
+    let run = Run::from_output(child.wait_with_output().unwrap());
+    drop(input);
+    assert_eq!(run.code, 1, "{}", run.err);
+    assert!(d.path("finished").exists(), "it was cut off: {}", run.err);
+    let report: serde_json::Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+    let calls = serde_json::json!({"work": {"completed": 1}, "fails": {"mayHaveActed": 1}});
+    assert_eq!(report["graph"]["calls"], calls, "{}", run.err);
+}
+
+/// A step that takes several values gets them as other steps give them, and the end
+/// only when all of these ended well. No kind that comes with ob takes several yet,
+/// so these are kinds of the tests.
+#[test]
+fn a_step_can_take_several_values() {
+    let d = Dir::new();
+    let call = |left: &str, join: &str, source: &str| {
+        let bind = |operation: &str, source: &str, data: &str| serde_json::json!({"operation": operation, "source": source, "data": data});
+        let mut document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"both": {}, "left": {}, "right": {}, "join": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "delegate": {"kind": "fixture.delegate"},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {
+                "left.echo": bind("left", "echo", left),
+                "right.echo": bind("right", "echo", "echo"),
+                "join.it": bind("join", source, join)
+            }
+        });
+        document["bindings"]["both.graph"] = serde_json::json!({
+            "operation": "both", "source": "graph",
+            "data": {
+                "nodes": {"left": "left", "right": "right", "join": "join"},
+                "edges": [["$input", "left"], ["$input", "right"], ["left", "join"],
+                    ["right", "join"], ["join", "$output"]]
+            }
+        });
+        fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+        let words = [
+            "invoke",
+            "graph.obi.json",
+            "both",
+            "--input",
+            "7",
+            "-F",
+            "json",
+        ];
+        let run = d.run(&words, "");
+        let report = run.err.lines().last().map(serde_json::from_str);
+        let report: Option<serde_json::Value> = report.and_then(Result::ok);
+        let gathered = fs::remove_file(d.path("gathered")).is_ok();
+        (run, report.unwrap_or_default()["graph"].take(), gathered)
+    };
+    let (run, _, gathered) = call("echo", "gather", "echo");
+    assert_eq!(
+        (run.code, &*run.out, gathered),
+        (0, "[7,7]\n", true),
+        "{}",
+        run.err
+    );
+
+    // The other branch gives a value and then fails. The step that has begun is
+    // stopped, and its input never looks complete.
+    let (run, report, gathered) = call("output-then-fail", "gather", "echo");
+    assert_eq!(
+        (run.code, &*run.out, gathered),
+        (1, "", false),
+        "{}",
+        run.err
+    );
+    assert_eq!(report["node"], "left");
+    let may = serde_json::json!({"mayHaveActed": 1});
+    assert_eq!(
+        (&report["calls"]["left"], &report["calls"]["join"]),
+        (&may, &may)
+    );
+
+    // It takes the first value and ends, so the second has nowhere to go.
+    let (run, report, _) = call("echo", "discard-input", "echo");
+    assert_eq!(
+        (run.code, &report["cause"]),
+        (1, &"notTaken".into()),
+        "{}",
+        run.err
+    );
+    // Behind a call, a kind that does not say how many it takes is refused.
+    let (run, report, _) = call("echo", "gather", "delegate");
+    assert_eq!(
+        (run.code, &report["cause"]),
+        (3, &"host".into()),
+        "{}",
+        run.err
+    );
+    assert_eq!(report.get("calls"), None);
 }

@@ -1,16 +1,19 @@
 use crate::{
     Deliver, Limits, NotStarted, NotWhole, Outcome, Process, Run, Start, Status, Stream, Tail,
-    process::{INSIDE, Settled, failed},
+    Tool,
+    process::{INSIDE, Settled, depth, failed},
 };
 use ob_runner::Program;
 use std::{
+    cell::RefCell,
     io::{self, Write},
     ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Notify, oneshot, watch};
 
@@ -83,14 +86,8 @@ where
             let outlived = self.program.outlived;
             return settled.start(&run, limits, outlived, start).await;
         };
-        let mut running = Running::start(
-            run,
-            settled,
-            code,
-            *limits,
-            Mode::Kept,
-            self.program.outlived,
-        )?;
+        let outlived = self.program.outlived;
+        let mut running = Running::start(run, settled.folder, code, *limits, Mode::Kept, outlived)?;
         let status = tokio::select! {
             ended = &mut running.ended => ended.ok(),
             // There was too much.
@@ -112,7 +109,7 @@ where
         &self,
         run: Run,
         limits: &Limits,
-        mut take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+        take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Outcome, NotStarted> {
         let settled = self.program.settle(&run).await?;
         let Some(code) = self.code(&run, &settled) else {
@@ -122,32 +119,63 @@ where
             let outlived = self.program.outlived;
             return settled.start(&run, limits, outlived, start).await;
         };
-        let mut running = Running::start(
-            run,
-            settled,
-            code,
-            *limits,
-            Mode::HandedOn,
-            self.program.outlived,
-        )?;
-        let mut status = None;
-        loop {
-            // What came before the end is there when the end is.
-            let piece = std::mem::take(&mut running.shared.lock().output);
-            if !piece.is_empty() {
-                if take(&piece).await.is_break() {
-                    running.stop();
-                    return Ok(running.outcome(None));
-                }
-                running.shared.used();
-            } else if status.is_some() {
-                return Ok(running.outcome(status.flatten()));
-            } else {
-                tokio::select! {
-                    ended = &mut running.ended => status = Some(ended.ok()),
-                    () = running.shared.changed.notified() => {}
-                }
-            }
+        let outlived = self.program.outlived;
+        let running = Running::start(run, settled.folder, code, *limits, Mode::HandedOn, outlived)?;
+        Ok(running.hand_on(take).await)
+    }
+}
+
+/// Runs `code`, which the host chose by itself, as [`Memory`] runs that of a
+/// program, and hands on its output. It counts as one more run that everything
+/// it starts is inside ([`DEPTH`](crate::DEPTH)). `name` is what messages call it.
+///
+/// If this is dropped, the run is stopped at once, and `together` has the wait for
+/// its end. After that wait, `code` itself has to tell whether it ended.
+///
+/// # Errors
+/// It did not start, as it would be too deep or the system has no thread for it.
+pub async fn enter(
+    name: &str,
+    code: Code,
+    folder: PathBuf,
+    limits: &Limits,
+    together: &Together,
+    take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
+) -> Result<Outcome, NotStarted> {
+    depth(name)?;
+    let run = Run {
+        tool: Tool {
+            name: name.into(),
+            program: None,
+        },
+        words: Vec::new(),
+        input: None,
+        folder: None,
+        environment: None,
+    };
+    let mut running = Running::start(run, folder, code, *limits, Mode::HandedOn, || {})?;
+    running.together = Some(together.clone());
+    Ok(running.hand_on(take).await)
+}
+
+/// Whether a run that this thread starts now would not be too deep.
+///
+/// # Errors
+/// It would.
+pub fn has_room(name: &str) -> Result<(), NotStarted> {
+    depth(name).map(drop)
+}
+
+/// Runs that can be stopped at the same moment, so that their ends are waited for
+/// together, and not one after another.
+#[derive(Clone, Default)]
+pub struct Together(Rc<RefCell<Vec<mpsc::Receiver<()>>>>);
+impl Together {
+    /// Waits for the runs that were stopped, all in all no longer than for one.
+    pub fn wait(&self) {
+        let until = Instant::now() + STOP;
+        for gone in self.0.take() {
+            let _ = gone.recv_timeout(until.saturating_duration_since(Instant::now()));
         }
     }
 }
@@ -174,12 +202,14 @@ struct Running {
     ended: oneshot::Receiver<i32>,
     /// Closes once the thread is done, if somebody waits for that.
     thread: Option<mpsc::Receiver<()>>,
+    /// Who waits for that, if not the one that stops it.
+    together: Option<Together>,
     outlived: fn(),
 }
 impl Running {
     fn start(
         run: Run,
-        at: Settled,
+        folder: PathBuf,
         Code { enter, only_reads }: Code,
         limits: Limits,
         mode: Mode,
@@ -199,7 +229,7 @@ impl Running {
         let entered = Entered {
             words: run.words,
             input: run.input,
-            folder: at.folder,
+            folder,
             output: Output(shared.clone()),
             messages: Messages(shared.clone()),
             stop: Stop(stop),
@@ -218,15 +248,44 @@ impl Running {
             shared,
             ended,
             thread: (!only_reads).then_some(thread),
+            together: None,
             outlived,
         })
+    }
+
+    /// Gives `take` the output piece by piece until the run has ended.
+    async fn hand_on(mut self, mut take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>) -> Outcome {
+        let mut status = None;
+        loop {
+            // What came before the end is there when the end is.
+            let piece = std::mem::take(&mut self.shared.lock().output);
+            if !piece.is_empty() {
+                if take(&piece).await.is_break() {
+                    self.stop();
+                    return self.outcome(None);
+                }
+                self.shared.used();
+            } else if status.is_some() {
+                return self.outcome(status.flatten());
+            } else {
+                tokio::select! {
+                    ended = &mut self.ended => status = Some(ended.ok()),
+                    () = self.shared.changed.notified() => {}
+                }
+            }
+        }
     }
 
     /// Stops the run as far as possible, and waits for its thread if it has one
     /// to wait for, but no longer than [`STOP`].
     fn stop(&mut self) {
         self.shared.stop(&self.shared.lock(), Why::NotWanted);
-        let gone = self.thread.take().map(|gone| gone.recv_timeout(STOP));
+        let thread = self.thread.take();
+        if let Some(together) = &self.together {
+            together.0.borrow_mut().extend(thread);
+            return;
+        }
+        let gone = thread.map(|gone| gone.recv_timeout(STOP));
         if gone == Some(Err(mpsc::RecvTimeoutError::Timeout)) {
             (self.outlived)();
         }

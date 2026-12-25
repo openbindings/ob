@@ -1,0 +1,1353 @@
+//! The rules of a graph, with suppliers that a table plays. The numbers are
+//! those of the candidate text.
+use ob_graph::{
+    Calls, Cause, Count, Ending, Found, Gives, Graph, Input, Ledger, Limits, Names, Nest, Node,
+    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
+};
+use openbindings::JsonValue;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::ControlFlow::{self, Break, Continue},
+    sync::Arc,
+    time::Duration,
+};
+
+fn json(text: &str) -> JsonValue {
+    JsonValue::parse(text).unwrap()
+}
+fn read(text: &str) -> Result<Graph, String> {
+    Graph::read(Some(json(text).view()))
+}
+type Edges<'a> = &'a [(&'a str, &'a str)];
+/// A graph whose nodes are named as their operations, up to a digit at the end.
+fn graph(edges: Edges<'_>) -> Graph {
+    read(&data(edges, false)).unwrap()
+}
+fn each(edges: Edges<'_>) -> Graph {
+    read(&data(edges, true)).unwrap()
+}
+fn data(edges: Edges<'_>, each: bool) -> String {
+    let mut names: Vec<_> = (edges.iter().flat_map(|(from, to)| [*from, *to]))
+        .filter(|name| !name.starts_with('$'))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let calls = |name: &str| name.trim_end_matches(char::is_numeric).to_owned();
+    let nodes: Vec<_> = (names
+        .iter()
+        .map(|name| format!("{name:?}:{:?}", calls(name))))
+    .collect();
+    let edges: Vec<_> = (edges.iter().map(|(from, to)| format!("[{from:?},{to:?}]"))).collect();
+    let (nodes, edges) = (nodes.join(","), edges.join(","));
+    format!(r#"{{"nodes":{{{nodes}}},"edges":[{edges}],"each":{each}}}"#)
+}
+
+/// What a supplier does with its first value, if it gets one, and with others.
+#[derive(Clone)]
+struct Does {
+    takes: Takes,
+    gives: Gives,
+    values: Vec<&'static str>,
+    before: u64,
+    after: u64,
+    ends: fn() -> Result<(), Stop>,
+    /// It gives back each value that it reads.
+    echoes: bool,
+    /// It says that it takes no other value than its first.
+    closes: bool,
+}
+fn does(values: &[&'static str]) -> Does {
+    Does {
+        takes: Takes::One,
+        gives: Gives::One,
+        values: values.to_vec(),
+        before: 0,
+        after: 0,
+        ends: || Ok(()),
+        echoes: false,
+        closes: false,
+    }
+}
+/// It takes and gives any number of values, and its kind does not say so.
+fn stream() -> Does {
+    Does {
+        takes: Takes::NotSaid,
+        gives: Gives::NotSaid,
+        echoes: true,
+        ..does(&[])
+    }
+}
+fn failed() -> Result<(), Stop> {
+    Err(Stop {
+        outcome: Some(Outcome::Failed),
+        identifier: Some("lab.broken".into()),
+        data: Some(json("1.50")),
+        ..Stop::of(Cause::Call)
+    })
+}
+fn refused() -> Result<(), Stop> {
+    Err(Stop::refused(None))
+}
+fn needs() -> Result<(), Stop> {
+    let challenge = r##"{"message":"sign in","schema":{"$ref":"#/$defs/a","$defs":{"a":{}}}}"##;
+    Err(Stop::needs(json(challenge)))
+}
+
+#[derive(Default)]
+struct Lab {
+    suppliers: HashMap<&'static str, Does>,
+    graphs: HashMap<&'static str, Graph>,
+    log: RefCell<Vec<String>>,
+    tells: RefCell<HashMap<String, Arc<Tells>>>,
+    open: Cell<usize>,
+    most: Cell<usize>,
+}
+impl Lab {
+    fn of(suppliers: &[(&'static str, Does)]) -> Self {
+        Self {
+            suppliers: suppliers.iter().cloned().collect(),
+            ..Self::default()
+        }
+    }
+    fn with(mut self, name: &'static str, graph: Graph) -> Self {
+        self.graphs.insert(name, graph);
+        self
+    }
+    fn said(&self) -> Vec<String> {
+        self.log.take()
+    }
+    async fn look(&self, graph: Graph, limits: Limits) -> Result<Nest, Box<Report>> {
+        look("main", graph, self, limits).await
+    }
+}
+const LIMITS: Limits = Limits {
+    nodes: 20,
+    levels: 4,
+    calls: 5,
+    unsaid_after_a_call: true,
+};
+fn pace(at_once: usize) -> Pace {
+    Pace {
+        at_once,
+        patience: Duration::from_millis(100),
+        time: None,
+    }
+}
+impl Suppliers for Lab {
+    async fn find(&self, names: &Names) -> Result<Found, Stop> {
+        let Names::Operation(key) = names else {
+            return Err(Stop::of(Cause::Supplier));
+        };
+        if key == "locked" {
+            return Ok(Found::Binding(Takes::One, Gives::One, needs().err()));
+        }
+        if let Some(graph) = self.graphs.get(&**key) {
+            return Ok(Found::Graph(key.clone(), graph.clone()));
+        }
+        let does = self.suppliers.get(&**key).cloned().unwrap_or(does(&["1"]));
+        Ok(Found::Binding(does.takes, does.gives, None))
+    }
+}
+struct Open<'a>(&'a Lab, &'a str, bool);
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.open.set(self.0.open.get() - 1);
+        if !self.2 {
+            self.0
+                .log
+                .borrow_mut()
+                .push(format!("{} cancelled", self.1));
+        }
+    }
+}
+impl Calls for Lab {
+    async fn call(
+        &self,
+        node: &Node,
+        _: &str,
+        input: &mut Input,
+        mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+    ) -> Result<(), Stop> {
+        let lab = self;
+        let Names::Operation(key) = &node.names else {
+            unreachable!("nobody supplies a dependency here")
+        };
+        lab.open.set(lab.open.get() + 1);
+        lab.most.set(lab.most.get().max(lab.open.get()));
+        let tells = (node.name.clone(), input.tells());
+        lab.tells.borrow_mut().extend([tells]);
+        let mut open = Open(lab, &node.name, false);
+        let say = |what: String| lab.log.borrow_mut().push(format!("{} {what}", node.name));
+        let does = lab.suppliers.get(&**key).cloned().unwrap_or(does(&["1"]));
+        if does.echoes {
+            say("begins".into());
+            while let Some(value) = input.next().await {
+                say(format!("gets {}", value.text()));
+                if give(value).await.is_break() {
+                    return refused();
+                }
+            }
+        } else {
+            let value = input.next().await;
+            say(format!(
+                "gets {}",
+                value.map_or("nothing".into(), |v| v.text().into_owned())
+            ));
+            // One that is known to take several answers once its input has closed.
+            while does.takes == Takes::Several && input.next().await.is_some() {}
+            if does.closes {
+                input.tells().takes_no_more();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(does.before)).await;
+        for value in does.values {
+            if give(json(value)).await.is_break() {
+                return refused();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(does.after)).await;
+        open.2 = true;
+        (does.ends)()
+    }
+}
+
+struct Ran {
+    out: Vec<String>,
+    end: Result<(), (Ending, Box<Report>)>,
+    calls: Vec<(String, Count)>,
+}
+impl Ran {
+    fn failed(&self) -> (Ending, String) {
+        let (ending, report) = self.end.as_ref().unwrap_err();
+        (*ending, plain(report))
+    }
+}
+async fn ran(graph: Graph, input: &[&str], lab: &Lab) -> Ran {
+    let nest = lab.look(graph, LIMITS).await.unwrap();
+    ran_in(&nest, input, lab, 9).await
+}
+async fn ran_in(nest: &Nest, input: &[&str], lab: &Lab, at_once: usize) -> Ran {
+    let (mut out, ledger) = (Vec::new(), Ledger::default());
+    let mut input = input.iter();
+    let end = run(
+        nest,
+        lab,
+        pace(at_once),
+        &ledger,
+        async || Ok(input.next().map(|value| json(value))),
+        async |value| {
+            out.push(value.text().into_owned());
+            Continue(())
+        },
+    );
+    let end = end.await;
+    assert_eq!(lab.open.get(), 0, "no call is left open");
+    let calls = ledger.cancelled(nest).calls;
+    Ran { out, end, calls }
+}
+const PIPE: Edges<'_> = &[("$input", "a"), ("a", "b"), ("b", "$output")];
+
+#[test]
+fn data_that_is_no_graph_says_why() {
+    for (text, why) in [
+        (
+            "[]",
+            "the binding's data is not an object with nodes and edges",
+        ),
+        (r#"{"nodes":{}}"#, "a graph needs nodes and edges"),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["$input","a"]],"note":1}"#,
+            r#"a graph has nodes, edges and each, and no "note""#,
+        ),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[],"each":1}"#,
+            "each is not true or false",
+        ),
+        (r#"{"nodes":[],"edges":[]}"#, "nodes is not an object"),
+        (r#"{"nodes":{},"edges":[]}"#, "the graph has no node"),
+        (r#"{"nodes":{"a":"a"},"edges":[]}"#, "the graph has no edge"),
+        (
+            r#"{"nodes":{"$a":"a"},"edges":[]}"#,
+            r#""$a" is not a node's name"#,
+        ),
+        (
+            r#"{"nodes":{"":"a"},"edges":[]}"#,
+            r#""" is not a node's name"#,
+        ),
+        (
+            r#"{"nodes":{"a":{"operation":"a"}},"edges":[]}"#,
+            r#"node "a" is neither an operation's key nor {"dependency": KEY}"#,
+        ),
+        (
+            r#"{"nodes":{"a":{"dependency":"a","x":1}},"edges":[]}"#,
+            r#"node "a" is neither an operation's key nor {"dependency": KEY}"#,
+        ),
+        (r#"{"nodes":{"a":"a"},"edges":{}}"#, "edges is not an array"),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["a"]]}"#,
+            "an edge is not an array of two names",
+        ),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["$input","b"]]}"#,
+            r#"the edge from "$input" to "b" names no node with "b""#,
+        ),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["$output","a"]]}"#,
+            r#"the edge from "$output" to "a" names no node with "$output""#,
+        ),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["$input","a"],["$input","a"]]}"#,
+            r#"the edge from "$input" to "a" is there twice"#,
+        ),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["a","$output"]]}"#,
+            r#"no edge leads to node "a". An edge from $input lets it start with the graph"#,
+        ),
+        (
+            r#"{"nodes":{"a":"a","b":"b"},"edges":[["$input","a"],["a","b"],["b","a"]]}"#,
+            r#"the edges to node "a" go in a circle"#,
+        ),
+        (
+            r#"{"nodes":{"a":"a"},"edges":[["a","a"]]}"#,
+            r#"the edges to node "a" go in a circle"#,
+        ),
+    ] {
+        assert_eq!(read(text).unwrap_err(), why, "{text}");
+    }
+    assert!(Graph::read(None).is_err());
+    let extended = r#"{"nodes":{"a":{"dependency":"d","x-a":1}},"edges":[["$input","a"]],"x-b":2}"#;
+    let node = &read(extended).unwrap().nodes[0];
+    assert_eq!(node.names, Names::Dependency("d".into()));
+}
+
+/// A report without the words for a person, which nothing depends on.
+fn plain(report: &Report) -> String {
+    let mut text = report.json().text().into_owned();
+    while let Some(at) = text.find(r#","message":"#) {
+        let words = &text[at + r#","message":""#.len()..];
+        let end = words.find('"').expect("no word here has a quote");
+        text.replace_range(at..text.len() - words.len() + end + 1, "");
+    }
+    text
+}
+/// The report of a graph that is refused before its first call.
+async fn unfit(lab: &Lab, graph: Graph) -> String {
+    let report = lab.look(graph, LIMITS).await.unwrap_err();
+    plain(&report)
+}
+
+#[tokio::test]
+async fn several_values_for_a_binding_that_takes_one_are_found_before_the_first_call() {
+    let many = Does {
+        gives: Gives::Several,
+        ..does(&[])
+    };
+    let known = Does {
+        takes: Takes::Several,
+        gives: Gives::Each,
+        ..stream()
+    };
+    let lab = Lab::of(&[("many", many), ("s", stream()), ("known", known)])
+        .with("inner", graph(&[("$input", "a"), ("a", "$output")]))
+        .with(
+            "letsEach",
+            graph(&[("$input", "known"), ("known", "$output")]),
+        )
+        .with("lets", graph(&[("$input", "s"), ("s", "$output")]))
+        .with("source", graph(&[("$input", "many"), ("many", "$output")]));
+    let to_b = r#"{"cause":"several","node":"b"}"#;
+    let from = |node| vec![("$input", node), (node, "b"), ("b", "$output")];
+    assert_eq!(unfit(&lab, graph(&from("many"))).await, to_b);
+    assert_eq!(unfit(&lab, graph(&from("source"))).await, to_b);
+    // One value in, one out, or not said: fine.
+    for one in ["a", "s", "inner", "lets"] {
+        lab.look(graph(&from(one)), LIMITS).await.unwrap();
+    }
+    // What a graph within gives depends on what it gets.
+    let through = |inner| [("$input", "many"), ("many", inner), (inner, "b")];
+    assert_eq!(
+        unfit(&lab, graph(&through("inner"))).await,
+        r#"{"cause":"call","node":"inner","outcome":"refused","data":{"cause":"several","node":"a"}}"#
+    );
+    assert_eq!(unfit(&lab, graph(&through("letsEach"))).await, to_b);
+    // A kind that does not say it is no reason to refuse (OG-023).
+    lab.look(graph(&through("lets")), LIMITS).await.unwrap();
+    // Two edges with one value each are no several values yet.
+    let both = [("$input", "a"), ("$input", "c"), ("a", "b"), ("c", "b")];
+    lab.look(graph(&both), LIMITS).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_graph_within_itself_or_past_a_limit_is_refused() {
+    let lab = Lab::default()
+        .with("main", graph(&[("$input", "x")]))
+        .with("x", graph(&[("$input", "y")]))
+        .with("y", graph(&[("$input", "x")]))
+        .with("inmost", graph(&[("$input", "a")]))
+        .with("middle", graph(&[("$input", "inmost")]))
+        .with("outer", graph(&[("$input", "middle")]))
+        .with(
+            "wide",
+            graph(&[("$input", "a1"), ("$input", "a2"), ("$input", "a3")]),
+        );
+    assert_eq!(
+        unfit(&lab, graph(&[("$input", "main")])).await,
+        r#"{"cause":"loop","node":"main"}"#
+    );
+    assert_eq!(
+        unfit(&lab, graph(&[("$input", "x")])).await,
+        concat!(
+            r#"{"cause":"call","node":"x","outcome":"refused","data":"#,
+            r#"{"cause":"call","node":"y","outcome":"refused","data":{"cause":"loop","node":"x"}}}"#
+        )
+    );
+    let names = r#"{"nodes":{"one":"outer"},"edges":[["$input","one"]]}"#;
+    let deep = lab.look(read(names).unwrap(), LIMITS).await.unwrap();
+    assert_eq!((deep.levels, deep.nodes), (4, 4));
+    let fewer = Limits {
+        levels: 3,
+        ..LIMITS
+    };
+    // The node that leads too deep, in the graph where it stands (OG-021). Also if
+    // the graphs that it leads to were found before, at a place where they fit.
+    let twice =
+        r#"{"nodes":{"fits":"middle","one":"outer"},"edges":[["$input","fits"],["$input","one"]]}"#;
+    for names in [names, twice] {
+        let report = lab.look(read(names).unwrap(), fewer).await.unwrap_err();
+        assert_eq!(
+            plain(&report),
+            concat!(
+                r#"{"cause":"call","node":"one","outcome":"refused","data":"#,
+                r#"{"cause":"call","node":"middle","outcome":"refused","data":"#,
+                r#"{"cause":"host","node":"inmost"}}}"#
+            )
+        );
+    }
+    // A graph counts as often as it is used.
+    let nodes: Vec<_> = (1..=5).map(|at| format!(r#""w{at}":"wide""#)).collect();
+    let edges: Vec<_> = (1..=5).map(|at| format!(r#"["$input","w{at}"]"#)).collect();
+    let wide = format!(
+        r#"{{"nodes":{{{}}},"edges":[{}]}}"#,
+        nodes.join(","),
+        edges.join(",")
+    );
+    assert_eq!(
+        lab.look(read(&wide).unwrap(), LIMITS).await.unwrap().nodes,
+        20
+    );
+    let limits = Limits {
+        nodes: 19,
+        ..LIMITS
+    };
+    let report = lab.look(read(&wide).unwrap(), limits).await.unwrap_err();
+    assert_eq!(report.stop.cause, Cause::Host);
+}
+
+/// With a graph that cannot work a sign-in would not help, and a new run with it
+/// can go on only if nothing else is in the way.
+#[tokio::test]
+async fn a_missing_context_is_the_last_thing_that_is_reported() {
+    let two = Does {
+        gives: Gives::Several,
+        ..does(&["1", "2"])
+    };
+    let lab = Lab::of(&[("two", two), ("s", stream())]);
+    let careful = Limits {
+        unsaid_after_a_call: false,
+        ..LIMITS
+    };
+    let cause = async |edges: Edges<'_>| {
+        let found = lab.look(graph(edges), careful).await;
+        found.unwrap_err().stop.cause
+    };
+    let locked = ("$input", "locked");
+    assert_eq!(cause(&[locked]).await, Cause::Call);
+    let several = [locked, ("locked", "two"), ("two", "a")];
+    assert_eq!(cause(&several).await, Cause::Several);
+    assert_eq!(cause(&[locked, ("locked", "s")]).await, Cause::Host);
+}
+
+#[tokio::test]
+async fn a_need_that_is_known_before_the_first_call_names_the_node_at_every_level() {
+    let lab = Lab::default().with("inner", graph(&[("$input", "a"), ("a", "locked")]));
+    let report = lab
+        .look(graph(&[("$input", "inner")]), LIMITS)
+        .await
+        .unwrap_err();
+    let begins = r#"{"cause":"call","node":"inner","outcome":"contextRequired","needs":{"#;
+    assert!(report.json().text().starts_with(begins));
+    let challenge = report.challenge().unwrap();
+    let view = challenge.view();
+    assert_eq!(
+        view.get("message").unwrap().as_str().unwrap(),
+        "inner: locked: sign in"
+    );
+    let at = [
+        "schema",
+        "properties",
+        "nodes",
+        "properties",
+        "inner",
+        "properties",
+        "nodes",
+    ];
+    let inner = at.iter().fold(view, |at, name| at.get(name).unwrap());
+    let own = inner.get("properties").unwrap().get("locked").unwrap();
+    assert_eq!(own.get("$ref").unwrap().as_str().unwrap(), "#/$defs/a");
+    // The description counts unchanged (OG-043): what it refers to is still in it.
+    assert!(own.get("$id").is_some() && own.get("$defs").is_some());
+    let nobody = r#"{"nodes":{"a":{"dependency":"a"}},"edges":[["$input","a"]]}"#;
+    assert_eq!(
+        unfit(&lab, read(nobody).unwrap()).await,
+        r#"{"cause":"supplier","node":"a"}"#
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn values_go_along_the_edges_as_they_are() {
+    let edges = [
+        ("$input", "a"),
+        ("a", "b"),
+        ("a", "c"),
+        ("b", "$output"),
+        ("c", "$output"),
+    ];
+    let lab = Lab::of(&[
+        ("a", does(&["2.50"])),
+        (
+            "b",
+            Does {
+                before: 5,
+                ..does(&["\"b\""])
+            },
+        ),
+        (
+            "c",
+            Does {
+                gives: Gives::Several,
+                ..does(&["\"c1\"", "\"c2\""])
+            },
+        ),
+    ]);
+    let ran = ran(graph(&edges), &["1"], &lab).await;
+    ran.end.unwrap();
+    assert_eq!(ran.out, ["\"c1\"", "\"c2\"", "\"b\""]);
+    assert_eq!(lab.said(), ["a gets 1", "b gets 2.50", "c gets 2.50"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_value_only_a_node_that_the_caller_alone_feeds_is_called() {
+    let lab = Lab::of(&[("a", does(&[])), ("s", stream())]);
+    let quiet = ran(graph(PIPE), &[], &lab).await;
+    quiet.end.unwrap();
+    assert_eq!(
+        (quiet.out.len(), lab.said()),
+        (0, vec!["a gets nothing".into()])
+    );
+    // null is a value.
+    let lab = Lab::of(&[("a", does(&["null"]))]);
+    ran(graph(PIPE), &[], &lab).await.end.unwrap();
+    assert_eq!(lab.said(), ["a gets nothing", "b gets null"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_call_of_one_value_starts_on_the_word_of_a_call_that_then_fails() {
+    for gives in [Gives::One, Gives::Several, Gives::NotSaid] {
+        let check = Does {
+            gives,
+            after: 5,
+            ends: failed,
+            ..does(&["true"])
+        };
+        let lab = Lab::of(&[("check", check)]);
+        // The edges between them may not say that several can come.
+        let nest = match gives {
+            Gives::Several => continue,
+            _ => graph(&[("$input", "check"), ("check", "pay")]),
+        };
+        let ran = ran(nest, &["1"], &lab).await;
+        assert_eq!(
+            ran.failed(),
+            (
+                Ending::Failed,
+                concat!(
+                    r#"{"cause":"call","node":"check","outcome":"failed","identifier":"lab.broken","#,
+                    r#""data":1.50,"calls":{"check":{"mayHaveActed":1}}}"#
+                )
+                .into()
+            )
+        );
+        assert_eq!(lab.said(), ["check gets 1"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_values_that_meet_at_a_binding_of_one_call_nothing() {
+    let edges = [("$input", "a"), ("$input", "b"), ("a", "pay"), ("b", "pay")];
+    // One branch is silent: the other's value is paid.
+    let lab = Lab::of(&[("a", does(&[]))]);
+    ran(graph(&edges), &["1"], &lab).await.end.unwrap();
+    assert_eq!(lab.said(), ["a gets 1", "b gets 1", "pay gets 1"]);
+    let lab = Lab::default();
+    let both = ran(graph(&edges), &["1"], &lab).await;
+    let (ending, report) = both.failed();
+    assert_eq!(ending, Ending::Failed);
+    assert_eq!(
+        report,
+        r#"{"cause":"several","node":"pay","calls":{"a":{"completed":1},"b":{"completed":1}}}"#
+    );
+    assert!(!lab.said().iter().any(|said| said.starts_with("pay")));
+    // The caller's own two values.
+    let twice = ran(graph(PIPE), &["1", "2"], &lab).await;
+    assert_eq!(
+        twice.failed(),
+        (Ending::Refused, r#"{"cause":"several","node":"a"}"#.into())
+    );
+    assert_eq!(lab.said(), [""; 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_binding_that_does_not_say_what_it_takes_gets_each_value_as_it_comes() {
+    let edges = [
+        ("$input", "s1"),
+        ("s1", "s2"),
+        ("$input", "s2"),
+        ("s2", "$output"),
+    ];
+    let lab = Lab::of(&[("s", stream())]);
+    let ran = ran(graph(&edges), &["1", "2", "3"], &lab).await;
+    ran.end.unwrap();
+    let mut out = ran.out;
+    out.sort_unstable();
+    assert_eq!(out, ["1", "1", "2", "2", "3", "3"]);
+    let said = lab.said();
+    assert_eq!(
+        said.iter().filter(|said| said.ends_with("begins")).count(),
+        2
+    );
+    let once = Count {
+        completed: 1,
+        ..Count::default()
+    };
+    assert_eq!(ran.calls, [("s1".into(), once), ("s2".into(), once)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_value_that_a_call_left_unread_is_no_success() {
+    let hasty = Does {
+        echoes: false,
+        ..stream()
+    };
+    let lab = Lab::of(&[("hasty", hasty)]);
+    let edges = [("$input", "hasty"), ("hasty", "after")];
+    let ran = ran(graph(&edges), &["1", "2"], &lab).await;
+    assert_eq!(
+        ran.failed(),
+        (
+            Ending::Failed,
+            r#"{"cause":"notTaken","node":"hasty","calls":{"hasty":{"completed":1}}}"#.into()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_each_there_is_one_run_for_each_value_and_one_after_another() {
+    let pay = each(&[("$input", "pay"), ("pay", "$output")]);
+    let paid = Does {
+        before: 20,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("pay", paid), ("s", stream())]).with("payEach", pay);
+    let edges = [("$input", "s"), ("s", "payEach"), ("payEach", "$output")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (mut left, ledger, mut got) = (0..3, Ledger::default(), 0);
+    let input = async || {
+        // The feed is still open when the runs begin.
+        let began = |count| {
+            let count = format!("pay gets {}", count - 1);
+            lab.log.borrow().contains(&count)
+        };
+        let next = left.next();
+        while next.is_none() && !began(3) {
+            assert!(lab.open.get() <= 2, "the feed and one payment");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(next.map(|it: i32| json(&it.to_string())))
+    };
+    let out = async |_| {
+        got += 1;
+        Continue(())
+    };
+    run(&nest, &lab, pace(9), &ledger, input, out)
+        .await
+        .unwrap();
+    assert_eq!(got, 3);
+    let calls = ledger.cancelled(&nest).calls;
+    assert!(calls.iter().all(|(_, count)| count.completed == 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_that_breaks_off_never_looks_closed() {
+    let hold = Does {
+        takes: Takes::Several,
+        ..does(&["1"])
+    };
+    for edges in [
+        graph(&[("$input", "hold"), ("hold", "$output")]),
+        graph(&[("$input", "s"), ("s", "hold"), ("hold", "$output")]),
+        graph(&[("$input", "inner"), ("inner", "$output")]),
+    ] {
+        let inner = graph(&[("$input", "hold"), ("hold", "$output")]);
+        let lab = Lab::of(&[("hold", hold.clone()), ("s", stream())]).with("inner", inner);
+        let nest = lab.look(edges, LIMITS).await.unwrap();
+        let mut first = Some(json("1"));
+        let input = async || {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            first.take().map(Some).ok_or(Stop::of(Cause::Input))
+        };
+        let mut outputs = 0;
+        let out = async |_| {
+            outputs += 1;
+            Continue(())
+        };
+        let ended = run(&nest, &lab, pace(9), &Ledger::default(), input, out).await;
+        let (ending, report) = ended.unwrap_err();
+        assert_eq!((ending, report.stop.cause), (Ending::Failed, Cause::Input));
+        assert_eq!(outputs, 0, "it answers only once its input has closed");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_way_to_a_step_does_not_keep_it_from_giving() {
+    // Far more than any way holds, twice through steps that give what they get.
+    let lab = Lab::of(&[("s", stream()), ("t", stream()), ("both", stream())]);
+    let edges = [
+        ("$input", "s"),
+        ("$input", "both"),
+        ("s", "t"),
+        ("s", "both"),
+        ("t", "both"),
+        ("t", "$output"),
+        ("both", "$output"),
+    ];
+    let values: Vec<_> = (0..500).map(|it| it.to_string()).collect();
+    let values: Vec<_> = values.iter().map(String::as_str).collect();
+    let ran = ran(graph(&edges), &values, &lab);
+    let ran = tokio::time::timeout(Duration::from_secs(60), ran).await;
+    let ran = ran.expect("nothing waits for itself");
+    ran.end.unwrap();
+    assert_eq!(ran.out.len(), 4 * 500);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_the_first_failure_nothing_begins_and_only_what_may_act_goes_on() {
+    let takes = |before| Does {
+        before,
+        ..does(&["1"])
+    };
+    let bad = Does {
+        before: 5,
+        ends: failed,
+        ..does(&[])
+    };
+    // It has given a value, and is still open when the other one fails.
+    let feed = Does {
+        gives: Gives::Several,
+        after: 50,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[
+        ("bad", bad),
+        ("feed", feed),
+        ("s", stream()),
+        ("slow", takes(50)),
+        ("stuck", takes(500)),
+    ]);
+    let edges = [
+        ("$input", "bad"),
+        ("$input", "feed"),
+        ("feed", "s"),
+        ("$input", "slow"),
+        ("slow", "next"),
+        ("slow", "$output"),
+        ("$input", "stuck"),
+    ];
+    let start = tokio::time::Instant::now();
+    let ran = ran(graph(&edges), &["1"], &lab).await;
+    assert_eq!(start.elapsed().as_millis(), 105, "no longer than allowed");
+    let (ending, report) = ran.failed();
+    assert_eq!(ending, Ending::Failed);
+    let calls = concat!(
+        r#""calls":{"bad":{"mayHaveActed":1},"feed":{"completed":1},"#,
+        r#""s":{"mayHaveActed":1},"slow":{"completed":1},"stuck":{"mayHaveActed":1}}}"#
+    );
+    assert!(report.ends_with(calls), "{report}");
+    assert_eq!(ran.out, ["1"], "a receipt still reaches the caller");
+    let said = lab.said();
+    // Its input did not look closed, although the feed ended well.
+    assert!(
+        said[4..].iter().any(|said| said == "s cancelled"),
+        "{said:?}"
+    );
+    assert_eq!(said.last().unwrap(), "stuck cancelled");
+    assert!(!said.iter().any(|said| said.starts_with("next")));
+}
+
+/// It has what it needs, although more could come (OG-033).
+#[tokio::test(start_paused = true)]
+async fn a_call_that_takes_no_more_input_is_left_to_end() {
+    let bad = Does {
+        before: 5,
+        ends: failed,
+        ..does(&[])
+    };
+    let feed = Does {
+        gives: Gives::Several,
+        after: 500,
+        ..does(&["1"])
+    };
+    for (closes, counted) in [(true, "completed"), (false, "mayHaveActed")] {
+        let pay = Does {
+            takes: Takes::NotSaid,
+            before: 50,
+            closes,
+            ..does(&[])
+        };
+        let lab = Lab::of(&[("bad", bad.clone()), ("feed", feed.clone()), ("pay", pay)]);
+        let edges = [("$input", "bad"), ("$input", "feed"), ("feed", "pay")];
+        let (_, report) = ran(graph(&edges), &["1"], &lab).await.failed();
+        let pay = format!(r#""pay":{{"{counted}":1}}"#);
+        assert!(report.contains(&pay), "{report}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_graph_within_a_stopped_run_ends_what_it_began_and_begins_nothing() {
+    let slow = |before| Does {
+        before,
+        ..does(&["1"])
+    };
+    let edges = [("$input", "bad"), ("$input", "inner"), ("inner", "$output")];
+    let of = |fails_after| async move {
+        let bad = Does {
+            before: fails_after,
+            ends: failed,
+            ..does(&[])
+        };
+        let lab = Lab::of(&[("bad", bad), ("a", slow(50)), ("b", slow(50))]);
+        let lab = lab.with("inner", graph(PIPE));
+        (ran(graph(&edges), &[], &lab).await, lab.said())
+    };
+    // Its first call ends, and its second does not begin.
+    let (ran, said) = of(10).await;
+    let calls = r#""calls":{"bad":{"mayHaveActed":1},"inner":{"mayHaveActed":1}}}"#;
+    let within = r#""within":[{"node":"inner","report":{"cause":"cancelled","calls":{"a":{"completed":1}}}}],"#;
+    let (ending, report) = ran.failed();
+    assert_eq!(ending, Ending::Failed);
+    assert!(report.ends_with(&format!("{within}{calls}")), "{report}");
+    assert_eq!((said.len(), ran.out.len()), (2, 0), "{said:?}");
+    // All of it has begun, so it ends as it would have.
+    let (ran, _) = of(60).await;
+    let calls = r#""calls":{"bad":{"mayHaveActed":1},"inner":{"completed":1}}}"#;
+    assert!(ran.failed().1.ends_with(calls), "{}", ran.failed().1);
+    assert_eq!(ran.out, ["1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_value_from_a_binding_that_gives_one_goes_nowhere() {
+    let lab = Lab::of(&[("a", does(&["1", "2"]))]);
+    let ran = ran(graph(PIPE), &[], &lab).await;
+    let report = r#"{"cause":"host","node":"a","calls":{"a":{"mayHaveActed":1}}}"#;
+    assert_eq!(ran.failed(), (Ending::Failed, report.into()));
+    assert!(ran.out.is_empty() && lab.said().iter().all(|it| it.starts_with("a ")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn whatever_comes_to_a_binding_that_uses_no_input_is_taken() {
+    let restart = Does {
+        takes: Takes::Nothing,
+        ..does(&["1"])
+    };
+    let many = Does {
+        gives: Gives::Several,
+        ..does(&["1", "2"])
+    };
+    let none = does(&[]);
+    let lab = Lab::of(&[("restart", restart), ("many", many), ("none", none)]);
+    let behind = |node| graph(&[("$input", node), (node, "restart"), ("restart", "$output")]);
+    ran(behind("many"), &[], &lab).await.end.unwrap();
+    assert_eq!(lab.said(), ["many gets nothing", "restart gets nothing"]);
+    ran(behind("none"), &[], &lab).await.end.unwrap();
+    assert_eq!(lab.said(), ["none gets nothing"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_caller_holds_back_only_its_own_values() {
+    let lab = Lab::of(&[("s", stream()), ("last", stream())]);
+    let edges = [("$input", "s"), ("s", "$output"), ("s", "last")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (mut left, ledger, mut got) = (0..40, Ledger::default(), 0);
+    let input = async || Ok(left.next().map(|it: i32| json(&it.to_string())));
+    let out = async |_| {
+        if got == 0 {
+            // It waits for what the other branch does with the last value.
+            while !lab.log.borrow().iter().any(|said| said == "last gets 39") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        got += 1;
+        Continue(())
+    };
+    let run = run(&nest, &lab, pace(9), &ledger, input, out);
+    let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+    ended.expect("it does not wait for itself").unwrap();
+    assert_eq!(got, 40);
+}
+
+#[tokio::test]
+async fn a_binding_of_unknown_appetite_can_be_kept_from_following_a_call() {
+    let lab =
+        Lab::of(&[("s", stream())]).with("inner", graph(&[("$input", "s"), ("s", "$output")]));
+    let careful = Limits {
+        unsaid_after_a_call: false,
+        ..LIMITS
+    };
+    for at in ["s", "inner"] {
+        let alone = [("$input", at), (at, "a")];
+        lab.look(graph(&alone), careful).await.unwrap();
+        let after = [("$input", "a"), ("a", at)];
+        lab.look(graph(&after), LIMITS).await.unwrap();
+        let report = lab.look(graph(&after), careful).await.unwrap_err();
+        assert_eq!(report.node.as_deref(), Some(at));
+        assert!(plain(&report).contains(r#"{"cause":"host","node":"s"}"#));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ending_says_whether_anything_was_done() {
+    let edges = [("$input", "a"), ("a", "$output"), ("$input", "b")];
+    let end = |a: Does, b: Does| async move {
+        let lab = Lab::of(&[("a", a), ("b", b)]);
+        ran(graph(&edges), &["1"], &lab).await.failed()
+    };
+    let late = |ends| Does {
+        before: 5,
+        ends,
+        ..does(&[])
+    };
+    let no_effect = r#""calls":{"a":{"noEffect":1}}"#;
+    // b is left to end (OG-033), and then it is known what it did (OG-035).
+    let (ending, report) = end(late(refused), late(refused)).await;
+    assert_eq!(ending, Ending::Refused);
+    assert!(report.contains(r#""b":{"noEffect":1}"#), "{report}");
+    let too_long = Does {
+        before: 500,
+        ..late(refused)
+    };
+    let (ending, report) = end(late(refused), too_long).await;
+    assert_eq!(ending, Ending::Failed, "b was open and may have acted");
+    assert!(report.contains(r#""b":{"mayHaveActed":1}"#), "{report}");
+    // Nothing else had begun.
+    let alone = |ends| async move {
+        let lab = Lab::of(&[("a", late(ends))]);
+        ran(graph(PIPE), &["1"], &lab).await
+    };
+    let (ending, report) = alone(refused).await.failed();
+    assert_eq!(ending, Ending::Refused);
+    assert!(report.contains(no_effect) && report.contains(r#""outcome":"refused""#));
+    let need = alone(needs).await;
+    let (ending, report) = need.failed();
+    assert_eq!(ending, Ending::ContextRequired);
+    // After an effect it is a failure, and the report is all that a caller gets.
+    assert!(
+        report.contains(r#""description":{"message":"sign in""#),
+        "{report}"
+    );
+    assert!(need.end.unwrap_err().1.challenge().is_some());
+    // The caller has a value: it is no refusal any more.
+    let gave = Does {
+        gives: Gives::NotSaid,
+        ends: refused,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("a", gave)]);
+    let gave = ran(graph(&edges[..2]), &[], &lab).await;
+    assert_eq!((gave.out.len(), gave.failed().0), (1, Ending::Failed));
+    // The host says that a call did not begin.
+    let not_begun = Does {
+        ends: || Err(Stop::not_begun("not here")),
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("a", not_begun)]);
+    let not_begun = ran(graph(PIPE), &[], &lab).await;
+    assert_eq!(
+        not_begun.failed(),
+        (Ending::Refused, r#"{"cause":"host","node":"a"}"#.into())
+    );
+    // Or that it stopped one that had begun, and then nobody knows how far it got.
+    let stopped = Does {
+        ends: || Err(Stop::said(Cause::Host, "too much")),
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("a", stopped)]);
+    let (ending, report) = ran(graph(PIPE), &[], &lab).await.failed();
+    let counted = r#"{"cause":"host","node":"a","calls":{"a":{"mayHaveActed":1}}}"#;
+    assert_eq!((ending, &*report), (Ending::Failed, counted));
+}
+
+/// What a call ends with can be as long and as deep as it likes. The ending and who did
+/// what are told all the same.
+#[test]
+fn a_report_that_would_be_too_long_is_shortened_and_says_so() {
+    let long = "a".repeat(70_000);
+    let count = Count {
+        completed: 1,
+        ..Count::default()
+    };
+    let deep = JsonValue::parse(format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)));
+    let data = [
+        json(&format!("{long:?}")),
+        deep.expect("it is as deep as a value may be"),
+    ];
+    for data in data {
+        let mut report = Report::refused(Stop {
+            outcome: Some(Outcome::Failed),
+            data: Some(data),
+            message: Some(long.clone()),
+            ..Stop::of(Cause::Call)
+        });
+        report.node = Some("pay".into());
+        report.calls = vec![("check".into(), count)];
+        let within = Report::refused(Stop {
+            report: Some(report.clone()),
+            ..Stop::of(Cause::Call)
+        });
+        for report in [&report, &within] {
+            let text = report.json().text().into_owned();
+            assert!(text.len() < 64 << 10, "{}", text.len());
+            assert!(
+                text.contains(r#""calls":{"check":{"completed":1}}"#),
+                "{text}"
+            );
+            assert!(text.contains("this report is shortened"), "{text}");
+            assert!(!text.contains(&long[..2000]));
+        }
+        // Then who did what goes too, and the cause stays.
+        report.calls = vec![(long.clone(), count)];
+        let text = report.json().text().into_owned();
+        assert!(text.contains(r#""node":"pay""#) && !text.contains("calls"));
+        report.node = Some(long.clone());
+        let text = report.json().text().into_owned();
+        assert!(text.starts_with(r#"{"cause":"call","message":"#), "{text}");
+    }
+    let short = Report::refused(Stop::said(Cause::Host, "no"));
+    assert_eq!(short.json().text(), r#"{"cause":"host","message":"no"}"#);
+
+    // A need stays one that a caller can read.
+    let schema = format!(r#"{{"message":"sign in","schema":{{"description":{long:?}}}}}"#);
+    let said = format!(r#"{{"message":{long:?},"schema":{{}}}}"#);
+    for (description, node) in [(&schema, "s"), (&said, "s"), (&schema, &*long)] {
+        let mut stop = Stop::needs(json(description));
+        stop.needs.as_mut().unwrap().nodes = vec![node.into()];
+        let challenge = Report::refused(stop).challenge().unwrap();
+        let text = challenge.text();
+        assert!(text.len() < 64 << 10 && challenge.view().get("schema").is_some());
+        let at_its_place = text.contains(r#""required":["nodes"]"#);
+        assert_eq!(at_its_place, node == "s", "{text}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_more_calls_of_one_value_are_open_than_allowed() {
+    let names = ["a", "b", "c", "d", "e"];
+    let lab = Lab::of(&names.map(|name| {
+        (
+            name,
+            Does {
+                before: 5,
+                ..does(&["1"])
+            },
+        )
+    }));
+    let nest = lab
+        .look(graph(&names.map(|name| ("$input", name))), LIMITS)
+        .await
+        .unwrap();
+    for (allowed, most) in [(0, 1), (1, 1), (2, 2), (9, 5)] {
+        lab.most.set(0);
+        ran_in(&nest, &[], &lab, allowed).await.end.unwrap();
+        assert_eq!((lab.most.get(), lab.said().len()), (most, 5));
+    }
+}
+
+/// A call whose values can all wait for it needs no other one open. One that uses
+/// them as they come does, and then the graph is refused before anything begins.
+#[tokio::test(start_paused = true)]
+async fn a_host_of_few_calls_refuses_what_it_cannot_carry_out_and_never_stands_still() {
+    let several = |gives| Does {
+        takes: Takes::Several,
+        gives,
+        ..does(&["1"])
+    };
+    let pay = each(&[("$input", "p1"), ("$input", "p2"), ("p1", "$output")]);
+    let feed = Does {
+        gives: Gives::Several,
+        after: 5,
+        ..does(&["1", "2", "3"])
+    };
+    let lab = Lab::of(&[("join", several(Gives::One)), ("feed", feed)]).with("payEach", pay);
+    let join = [
+        ("$input", "a"),
+        ("$input", "b"),
+        ("a", "join"),
+        ("b", "join"),
+        ("join", "$output"),
+    ];
+    let live = [("$input", "feed"), ("feed", "join"), ("join", "$output")];
+    let runs = [
+        ("$input", "feed"),
+        ("feed", "payEach"),
+        ("payEach", "$output"),
+    ];
+    for (edges, calls, outputs) in [(&join[..], 1, 1), (&live, 2, 1), (&runs, 2, 3)] {
+        let limits = Limits { calls, ..LIMITS };
+        let nest = lab.look(graph(edges), limits).await.unwrap();
+        lab.most.set(0);
+        let ran = ran_in(&nest, &["1"], &lab, calls);
+        let ran = tokio::time::timeout(Duration::from_secs(5), ran).await;
+        let ran = ran.expect("no call waits for another that waits for it");
+        ran.end.unwrap();
+        assert_eq!((ran.out.len(), lab.most.get()), (outputs, calls));
+        if calls > 1 {
+            let limits = Limits { calls: 1, ..LIMITS };
+            let report = lab.look(graph(edges), limits).await.unwrap_err();
+            assert_eq!((report.stop.cause, report.node), (Cause::Host, None));
+        }
+    }
+}
+
+/// One place is enough where nobody who holds it waits for another call.
+#[tokio::test(start_paused = true)]
+async fn a_place_that_nobody_needs_any_more_is_used() {
+    let join = Does {
+        takes: Takes::Several,
+        ..does(&["1"])
+    };
+    let slow = Does {
+        before: 5,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("join", join), ("p", slow)])
+        .with("inner", graph(&[("$input", "join"), ("join", "$output")]))
+        .with("payEach", each(&[("$input", "p"), ("p", "$output")]));
+    // How many are open at the most with one place, and with two.
+    for (first, then, with_two) in [("join", "p", 2), ("inner", "p", 2), ("payEach", "join", 0)] {
+        let after = [1, 2].map(|at| format!("{then}{at}"));
+        let mut edges = vec![("$input", first)];
+        edges.extend(after.iter().map(|then| (first, &**then)));
+        for calls in [1, 2] {
+            let limits = Limits { calls, ..LIMITS };
+            let looked = lab.look(graph(&edges), limits).await;
+            if with_two == 0 {
+                // Each run gives while the next needs a place, and both use it then.
+                assert_eq!(looked.unwrap_err().stop.cause, Cause::Host);
+                continue;
+            }
+            lab.most.set(0);
+            let nest = looked.unwrap();
+            let ran = ran_in(&nest, &["1"], &lab, calls);
+            let ran = tokio::time::timeout(Duration::from_secs(5), ran).await;
+            ran.expect("no call waits for ever").end.unwrap();
+            assert_eq!(lab.most.get(), calls.min(with_two), "{first}");
+        }
+    }
+}
+
+/// One that takes several begins with the first that comes, if there is room beside
+/// those that still give (OG-029).
+#[tokio::test(start_paused = true)]
+async fn an_answer_need_not_wait_for_a_slower_one() {
+    let slow = Does {
+        before: 50,
+        ..does(&["2"])
+    };
+    let echo = Does {
+        takes: Takes::Several,
+        gives: Gives::Each,
+        ..stream()
+    };
+    let lab = Lab::of(&[("slow", slow), ("echo", echo)]);
+    let edges = [
+        ("$input", "quick"),
+        ("$input", "slow"),
+        ("quick", "echo"),
+        ("slow", "echo"),
+        ("echo", "$output"),
+    ];
+    for (calls, begins_early) in [(1, false), (2, true), (5, true)] {
+        let limits = Limits { calls, ..LIMITS };
+        let nest = lab.look(graph(&edges), limits).await.unwrap();
+        let (ledger, mut first, began) = (
+            Ledger::default(),
+            Some(json("0")),
+            tokio::time::Instant::now(),
+        );
+        let mut came = Vec::new();
+        let out = async |_| {
+            came.push(began.elapsed().as_millis());
+            Continue(())
+        };
+        let run = run(
+            &nest,
+            &lab,
+            pace(calls),
+            &ledger,
+            async || Ok(first.take()),
+            out,
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+        ended.expect("one place is left for the slow one").unwrap();
+        assert_eq!((came.len(), came[0] < 50), (2, begins_early), "{calls}");
+    }
+}
+
+/// The ending then says whether anything was done, as after any other stop (OG-034).
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_time_is_up_before_a_call_began_is_refused() {
+    let lab = Lab::default();
+    for edges in [graph(PIPE), each(PIPE)] {
+        let nest = lab.look(edges, LIMITS).await.unwrap();
+        let (ledger, mut pace) = (Ledger::default(), pace(5));
+        pace.time = Some((Duration::from_secs(1), "it is late"));
+        // The caller neither gives a value nor closes the input.
+        let input = async || std::future::pending().await;
+        let run = run(&nest, &lab, pace, &ledger, input, async |_| Continue(()));
+        let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+        let (ending, report) = ended.expect("it ends").unwrap_err();
+        assert_eq!(
+            (ending, &*plain(&report)),
+            (Ending::Refused, r#"{"cause":"host"}"#)
+        );
+        assert!(lab.said().is_empty());
+    }
+}
+
+/// After a stop, and once its time is up (OG-032), a run ends whoever does not read.
+#[tokio::test(start_paused = true)]
+async fn a_caller_who_never_reads_keeps_no_run_from_its_end() {
+    let feed = Does {
+        gives: Gives::Several,
+        ..does(&["1"; 200])
+    };
+    let fails = Does {
+        before: 5,
+        ends: failed,
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("feed", feed), ("bad", fails)]);
+    let edges = [("$input", "feed"), ("feed", "$output"), ("$input", "bad")];
+    for (edges, cause) in [(&edges[..], Cause::Call), (&edges[..2], Cause::Host)] {
+        let nest = lab.look(graph(edges), LIMITS).await.unwrap();
+        let (ledger, mut pace) = (Ledger::default(), pace(5));
+        pace.time = Some((Duration::from_secs(1), "it is late"));
+        let out = async |_| std::future::pending().await;
+        let run = run(&nest, &lab, pace, &ledger, async || Ok(None), out);
+        let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+        let (ending, report) = ended.expect("it ends").unwrap_err();
+        assert_eq!((ending, report.stop.cause), (Ending::Failed, cause));
+        let (_, count) = &report
+            .calls
+            .iter()
+            .find(|(node, _)| node == "feed")
+            .unwrap();
+        assert_eq!(count.completed, 1, "it was left to end");
+        let why = report.stop.message.as_deref();
+        assert_eq!(why == Some("it is late"), cause == Cause::Host);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_that_nobody_takes_cancels_the_run() {
+    let lab = Lab::of(&[
+        (
+            "a",
+            Does {
+                gives: Gives::Several,
+                ..does(&["1", "2", "3"])
+            },
+        ),
+        (
+            "b",
+            Does {
+                before: 50,
+                ..does(&[])
+            },
+        ),
+    ]);
+    let edges = [("$input", "a"), ("$input", "b"), ("a", "$output")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (mut taken, ledger) = (0, Ledger::default());
+    let end = run(
+        &nest,
+        &lab,
+        pace(9),
+        &ledger,
+        async || Ok(None),
+        async |_| {
+            taken += 1;
+            Break(())
+        },
+    );
+    let (ending, report) = end.await.unwrap_err();
+    let cancelled = (Ending::Cancelled, Cause::Cancelled);
+    assert_eq!((ending, report.stop.cause), cancelled);
+    assert_eq!(taken, 1);
+    assert_eq!(lab.open.get(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_is_cut_off_leaves_what_is_known_of_its_calls() {
+    let lab = Lab::of(&[(
+        "b",
+        Does {
+            before: 500,
+            ..does(&[])
+        },
+    )]);
+    let nest = lab.look(graph(PIPE), LIMITS).await.unwrap();
+    let ledger = Ledger::default();
+    let mut input = Some(json("1"));
+    let run = run(
+        &nest,
+        &lab,
+        pace(9),
+        &ledger,
+        async || Ok(input.take()),
+        async |_| Continue(()),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), run)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        plain(&ledger.cancelled(&nest)),
+        r#"{"cause":"cancelled","calls":{"a":{"completed":1},"b":{"mayHaveActed":1}}}"#
+    );
+    // Whoever stopped the call can know better.
+    lab.tells.borrow()["b"].did_nothing();
+    assert_eq!(
+        plain(&ledger.cancelled(&nest)),
+        r#"{"cause":"cancelled","calls":{"a":{"completed":1},"b":{"noEffect":1}}}"#
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_input_can_be_output_as_it_is() {
+    let lab = Lab::default();
+    let edges = [("$input", "$output"), ("$input", "a")];
+    let ran = ran(graph(&edges), &["1.0"], &lab).await;
+    ran.end.unwrap();
+    assert_eq!(ran.out, ["1.0"]);
+}

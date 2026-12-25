@@ -752,27 +752,40 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
 #[test]
 fn a_delegate_may_also_offer_a_command_line_tool() {
     let api: Value = serde_json::from_str(&callable(job_contract::pull())).unwrap();
-    let mut both = api.clone();
-    both["sources"]["cli"] =
-        json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\""}});
-    for key in api["operations"].as_object().unwrap().keys() {
-        both["bindings"][format!("{key}.cli")] =
-            json!({"operation": key, "source": "cli", "preference": 1});
-    }
-    let mut only = both.clone();
-    let bindings = only["bindings"].as_object_mut().unwrap();
-    bindings.retain(|_, binding| binding["source"] == "cli");
+    // A graph can run programs too.
+    let tool = json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\""}});
+    let graphs = json!({"kind": "local.operation-graph.r1"});
+    let steps =
+        json!({"nodes": {"step": "step"}, "edges": [["$input", "step"], ["step", "$output"]]});
+    for (source, data) in [(tool, None), (graphs, Some(steps))] {
+        let mut both = api.clone();
+        both["sources"]["other"] = source.clone();
+        for key in api["operations"].as_object().unwrap().keys() {
+            let mut binding = json!({"operation": key, "source": "other", "preference": 1});
+            if let Some(data) = &data {
+                binding["data"] = data.clone();
+            }
+            both["bindings"][format!("{key}.other")] = binding;
+        }
+        both["operations"]["step"] = json!({});
+        let mut only = both.clone();
+        let bindings = only["bindings"].as_object_mut().unwrap();
+        bindings.retain(|_, binding| binding["source"] == "other");
 
-    let s = Install::new();
-    let add = ["delegate", "add", "-", "--job", "pull"];
-    s.input(&add, both.to_string().as_bytes(), 0);
-    let refused = s.input(&add, only.to_string().as_bytes(), 3);
-    let why = "is bound through local.usage-7.7.r1, whose calls execute, and ob runs nothing to ask a delegate";
-    assert!(
-        text(&refused.stderr).contains(why),
-        "{}",
-        text(&refused.stderr)
-    );
+        let s = Install::new();
+        let add = ["delegate", "add", "-", "--job", "pull"];
+        s.input(&add, both.to_string().as_bytes(), 0);
+        let refused = s.input(&add, only.to_string().as_bytes(), 3);
+        let why = format!(
+            "is bound through {}, whose calls execute, and ob runs nothing to ask a delegate",
+            source["kind"].as_str().unwrap()
+        );
+        assert!(
+            text(&refused.stderr).contains(&why),
+            "{}",
+            text(&refused.stderr)
+        );
+    }
 }
 
 /// Choice 76: delegate add's report carries each warning it prints: the
@@ -3353,13 +3366,14 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
     let list = s.call(&["kind"], 0);
     assert_eq!(
         text(&list.stdout),
-        "KIND                   SUPPORTS               PROVIDER\n\
-         local.openapi-3.2.r4   check, pull, invoke    built in (preview)\n\
-         local.openapi-3.1.r3   check, pull, invoke    built in (preview)\n\
-         local.openapi-3.0.r3   check, pull, invoke    built in (preview)\n\
-         local.openapi-2.0.r3   check, pull, invoke    built in (preview)\n\
-         local.usage-7.7.r1     check, invoke          built in (preview)\n\
-         mini.none@1            -                      delegate d_0001\n"
+        "KIND                       SUPPORTS               PROVIDER\n\
+         local.openapi-3.2.r4       check, pull, invoke    built in (preview)\n\
+         local.openapi-3.1.r3       check, pull, invoke    built in (preview)\n\
+         local.openapi-3.0.r3       check, pull, invoke    built in (preview)\n\
+         local.openapi-2.0.r3       check, pull, invoke    built in (preview)\n\
+         local.usage-7.7.r1         check, invoke          built in (preview)\n\
+         local.operation-graph.r1   invoke                 built in (preview)\n\
+         mini.none@1                -                      delegate d_0001\n"
     );
     let kind = s.call(&["kind", "mini.none@1"], 0);
     assert!(
@@ -3372,7 +3386,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    let delegate = &s.json(&["kind"])["kinds"][5];
+    let delegate = &s.json(&["kind"])["kinds"][6];
     assert_eq!(delegate["kind"], "mini.none@1");
     assert_eq!(delegate["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));

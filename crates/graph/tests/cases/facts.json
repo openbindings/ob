@@ -1,0 +1,285 @@
+{
+ "cases": [
+  {
+   "id": "known-and-the-check-fails",
+   "about": "`check` answers and then fails. Both kinds say what their bindings take and give. The payment is never made.",
+   "rules": ["OG-029", "OG-031"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "remote", "data": "check"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"], "end": "failed"}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["r1"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "takes-one-gives-one-for-each",
+   "about": "`check` gives at most one value for each that it takes, and takes at most one. So it gives at most one in a call.",
+   "rules": ["OG-031"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "remote", "data": "check"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "each", "acts": "close", "answers": [{"give": ["r1"], "end": "failed"}]},
+    "pay": {"takes": "many", "gives": "one", "acts": "first", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["r1"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "not-known-and-the-check-fails",
+   "about": "The same without these facts. The payment can have been made. If the host supplies the facts, it never is.",
+   "rules": ["OG-046", "OG-051"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "remote", "data": "check"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"acts": "close", "answers": [{"give": ["r1"], "end": "failed"}]},
+    "pay": {"acts": "first", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "not known",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"check": [["r1"]]},
+       "effects": {},
+       "maybeCalls": ["pay"],
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}},
+       "varies": ["pay"]
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"check": [["r1"]]},
+       "effects": {"pay": 1},
+       "maybeCalls": ["pay"],
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}},
+       "varies": ["pay"]
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid"],
+       "calls": {"check": [["r1"]]},
+       "effects": {"pay": 1},
+       "maybeCalls": ["pay"],
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}},
+       "varies": ["pay"]
+      }
+     ]
+    },
+    {
+     "name": "supplied by the host",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"facts": {"check": {"takes": "one", "gives": "one"}, "pay": {"takes": "one", "gives": "one"}}},
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["r1"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "input-that-is-not-used",
+   "about": "`restart` uses no input. Its call gets no value, and what comes is no reason to fail.",
+   "rules": ["OG-023", "OG-029", "OG-030", "OG-052"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "restart": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"restart": "restart"}, "edges": [["$input", "restart"], ["restart", "$output"]]}},
+      "restart": {"operation": "restart", "source": "remote", "data": "restart"}
+     }
+    }
+   },
+   "suppliers": {"restart": {"takes": "none", "gives": "one", "acts": "close", "answers": [{"to": [], "give": ["done"]}], "effect": true}},
+   "runs": [
+    {
+     "name": "one value",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["now"],
+     "expect": {"end": "success", "outputs": ["done"], "calls": {"restart": [[]]}, "effects": {"restart": 1}}
+    },
+    {
+     "name": "no value",
+     "run": {"document": "main", "binding": "main"},
+     "input": [],
+     "expect": {"end": "success", "outputs": ["done"], "calls": {"restart": [[]]}, "effects": {"restart": 1}}
+    },
+    {
+     "name": "two values",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["a", "b"],
+     "expect": {"end": "success", "outputs": ["done"], "calls": {"restart": [[]]}, "effects": {"restart": 1}}
+    }
+   ]
+  },
+  {
+   "id": "input-not-used-behind-a-check",
+   "about": "`restart` waits until the call before it has ended well. If nothing comes, it is not called.",
+   "rules": ["OG-026", "OG-029"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "restart": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"check": "check", "restart": "restart"}, "edges": [["$input", "check"], ["check", "restart"], ["restart", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "restart": {"operation": "restart", "source": "remote", "data": "restart"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["good"], "give": ["ok"]}, {"to": ["silent"], "give": []}, {"to": ["bad"], "give": ["ok"], "end": "failed"}]
+    },
+    "restart": {"takes": "none", "gives": "one", "acts": "close", "answers": [{"to": [], "give": ["done"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "a value",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["good"],
+     "expect": {"end": "success", "outputs": ["done"], "calls": {"check": [["good"]], "restart": [[]]}, "effects": {"restart": 1}}
+    },
+    {
+     "name": "no value",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["silent"],
+     "expect": {"end": "success", "outputs": [], "calls": {"check": [["silent"]]}, "effects": {}}
+    },
+    {
+     "name": "a value, and then a failure",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["bad"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["bad"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "gives-more-than-is-known",
+   "about": "The kind says that `check` gives at most one value, and it gives two. Neither moves on.",
+   "rules": ["OG-051"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "remote", "data": "check"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1", "r2"]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {"end": "failed", "outputs": [], "calls": {"check": [["x"]]}, "effects": {}, "varies": ["check"], "report": {"cause": "host", "node": "check"}}
+    }
+   ]
+  }
+ ]
+}

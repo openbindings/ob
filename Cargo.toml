@@ -20,13 +20,13 @@ measure = []
 [dependencies]
 clap = {version="4.6.7",features=["string"]}
 clap_complete = "4.6.11"
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
 percent-encoding = "2.3.2"
 url = "2.5.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
@@ -45,11 +45,11 @@ same-file = "1.0.6"
 similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
-openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "5b0cc94379e7ba2b3f56903b64bdcfb0397d710f" }
+openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "0800fe21b03586c90f6e94b997585934a9022e91" }
 # When re-pinning the client, recheck the response states used by rejected_gzip.
-dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "c8d90e9b1d61183978fdd04a6166f22e48540776" }
-dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "c8d90e9b1d61183978fdd04a6166f22e48540776" }
+dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "d1e8a28728d1a9be52a956169b92d97209fb2481" }
+dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "d1e8a28728d1a9be52a956169b92d97209fb2481" }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"
@@ -60,7 +60,7 @@ shlex = "2.0.1"
 base64 = "0.22"
 getrandom = "0.4"
 
-openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
+openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
 # What plain ob validate decides of a document, apart from its presentation.
 ob-validate = { path = "crates/validate" }
 # What ob compat --dependency and merge's report decide, apart from their words.
@@ -70,6 +70,8 @@ ob-expose = { path = "crates/expose" }
 # One run of a local tool, and the kind that describes one with a Usage file.
 ob-tool = { path = "crates/tool" }
 ob-usage = { path = "crates/usage" }
+# The kind whose bindings make an operation of other operations.
+ob-graph = { path = "crates/graph" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -90,7 +92,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/expose", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
+members = ["crates/compat", "crates/expose", "crates/graph", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
 # Exercise the full JSONata work limit within the journey timeout in debug builds.
 [profile.dev.package.wasmi]

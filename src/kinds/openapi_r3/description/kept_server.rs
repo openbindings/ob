@@ -131,7 +131,9 @@ fn removed_login(asked: KeptContext<'_>, [was, is]: [Side<'_>; 2]) -> Option<Not
     let login = |names: &BTreeSet<String>| match names.is_empty() {
         true => "no login".to_owned(),
         false => {
-            let names: Vec<_> = names.iter().map(|name| text::excerpt(name)).collect();
+            let names: Vec<_> = (names.iter())
+                .map(|name| text::excerpt(&text::login_name(name)))
+                .collect();
             text::series(&names, "and")
         }
     };

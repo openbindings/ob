@@ -563,11 +563,15 @@ impl Host {
     }
 }
 impl CanActOnKind for Host {
-    /// ob never asks a delegate by running a program, so a binding that would
+    /// ob never asks a delegate by running a program, so a binding that could
     /// run one is no choice beside another.
     fn can_act_on(&self, kind: &str) -> bool {
-        self.builtin(kind).is_some_and(|p| !p.runs_programs())
+        self.builtin(kind).is_some_and(|p| !can_run_programs(p))
     }
+}
+/// The steps of a graph can be programs too.
+fn can_run_programs(provider: &Provider) -> bool {
+    provider.runs_programs() || provider.makes_calls()
 }
 impl BindingInvoker for Host {
     type Invoke<'a> = Task<'a, Call<()>>;
@@ -660,7 +664,7 @@ impl Delegate {
         let operation = self.interface.operation_identified_by(op)?;
         let mut kinds = (operation.bindings().into_iter())
             .map(|binding| binding.source().kind().into_owned())
-            .filter(|kind| self.host.builtin(kind).is_some_and(Provider::runs_programs));
+            .filter(|kind| self.host.builtin(kind).is_some_and(can_run_programs));
         kinds.next().map(|kind| Unasked::Executes(op, kind))
     }
     /// Why ob cannot call this delegate's operation `op`, found without

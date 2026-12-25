@@ -80,7 +80,7 @@ pub use provider::{
     kind_remedy,
 };
 
-pub use usage_r1::{Planned, Programs, register as register_usage};
+pub use usage_r1::{Outlined, Planned, Programs, register as register_usage};
 
 #[derive(Clone, Default)]
 pub struct Registry {

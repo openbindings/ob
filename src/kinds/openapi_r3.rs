@@ -207,6 +207,13 @@ fn collect_scheme_names(
     Some(())
 }
 
+/// The name of a login in a sentence for a person.
+fn said_scheme(name: &str, mask: &MessageMask) -> String {
+    mask.words(&crate::text::login_name(name))
+}
+
+/// The name of a login in `credentialSchemes` of the JSON report and in the lists
+/// of logins. These still show the query of a URI.
 fn public_scheme(name: &str, mask: &MessageMask) -> String {
     let public = crate::text::member_without_userinfo(name)
         .map(|label| format!("{label} [userinfo removed]"));
@@ -249,7 +256,7 @@ fn context_warnings(source: Option<JsonRef<'_>>, context: &JsonValue) -> Vec<Sou
     let mask = MessageMask::for_call(credentials);
     for name in stored {
         if !declared.contains(&*name) {
-            let name = crate::text::quoted(&public_scheme(&name, &mask));
+            let name = crate::text::quoted(&said_scheme(&name, &mask));
             warnings.push(
                 SourceNote::new(format!(
                     "no operation of this source declares credential scheme {name}"
@@ -582,6 +589,14 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_preview()
             // A response can still give a value for each record or event.
             .marked_one_input()
+            .with_several_outputs(Rc::new(move |binding| match edition {
+                // The media type of the response decides, and only that knows it.
+                Edition::OpenApi32 => None,
+                _ => {
+                    let records = |data: JsonRef<'_>| data.get("responseRecords").is_some();
+                    Some(binding.value().get("data").is_some_and(records))
+                }
+            }))
             // OA31-128 binds credentials to their origin. The adapter's preflight
             // examines the description without entering its transport.
             .marked_bound_credentials()

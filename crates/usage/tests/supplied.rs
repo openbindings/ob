@@ -1,6 +1,6 @@
 //! What supplies a flag that a call leaves out can stand on the flag or on its
 //! value (US77-024, US77-047 and US77-049).
-use ob_usage::{Binding, read};
+use ob_usage::{Binding, Part, read};
 use openbindings::JsonValue;
 
 /// The words of a call that gives nothing, or why there is none.
@@ -113,4 +113,52 @@ cmd "run" restart_token=":::" {
     ] {
         assert_eq!(call(command, input), Ok(words.into()));
     }
+}
+
+/// What a person can be shown before there is an input value.
+#[test]
+fn the_outline_has_what_every_run_has() {
+    let file = r#"
+bin "t"
+flag "-c <script>"
+flag "--all" global=#true
+cmd "go" { flag "-n <n>"; arg "<first>"; arg "[rest]" var=#true; }
+"#;
+    let cli = read(file.as_bytes()).unwrap();
+    let outline = |data: &str| {
+        let data = JsonValue::parse(data).unwrap();
+        Binding::new(&cli, Some(data.view())).unwrap().outline()
+    };
+    let fixed = |text: &str| Part::Fixed(text.into());
+    let member = |name: &str| Part::Member(name.into());
+    // In the order of a run, whatever the order of the map is.
+    let given = outline(
+        r#"{"command": "go", "input": {
+            "args": {"rest": {"const": ["b", "c d"]}, "first": "word"},
+            "flags": {"n": "count", "all": {"const": true}, "c": {"const": "rm -r x"}},
+            "stdin": {"const": "in"}
+        }}"#,
+    );
+    let words = [
+        fixed("-c"),
+        fixed("rm -r x"),
+        fixed("go"),
+        fixed("-n"),
+        member("count"),
+        fixed("--all"),
+        member("word"),
+        fixed("b"),
+        fixed("c d"),
+    ];
+    assert_eq!(given.words, words);
+    assert_eq!(given.stdin, Some(fixed("in")));
+    let made = Part::Expression("$".into());
+    let given = outline(r#"{"command": "go", "input": "$"}"#);
+    assert_eq!(given.words, [fixed("go"), made.clone()]);
+    assert_eq!(given.stdin, Some(made));
+    let given = outline(r#"{"command": "go"}"#);
+    assert_eq!(given.words, [fixed("go"), Part::Input]);
+    assert_eq!(given.stdin, Some(Part::Input));
+    let given = outline(r#"{"input": {}}"#);
+    assert_eq!((given.words, given.stdin), (vec![], None));
 }

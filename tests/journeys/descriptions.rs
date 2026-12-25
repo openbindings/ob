@@ -257,14 +257,17 @@ fn admission_hints_distinguish_the_description_from_its_obi() {
     assert!(!deep.err.contains("ob help documents"));
     assert!(!deep.err.contains("extract the operations"));
     let help = j.run(&["help", "openapi"], 0);
-    help.says(&[
+    let words = help.out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
         "128 levels deep",
         "32 MiB",
         "1,000,000 values",
         "limit names the bound that stopped the call",
         "openbindings.openapi.response-media-undeclared",
-        "counting default if it covers an unlisted\n2xx",
-    ]);
+        "counting default if it covers an unlisted 2xx",
+    ] {
+        assert!(words.contains(sentence), "{sentence:?}\n{}", help.out);
+    }
     assert!(help.out.lines().count() <= 150);
     assert!(help.out.lines().all(|line| line.chars().count() <= 80));
     j.file(

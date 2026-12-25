@@ -1,0 +1,586 @@
+{
+ "cases": [
+  {
+   "id": "replaced-supplier",
+   "about": "Another binding of the same operation is chosen. The graph stays as it is, and so does the result.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "convert": {}, "store": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"convert": "convert", "store": "store"}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
+      },
+      "convertHere": {"operation": "convert", "source": "local", "data": "convertHere"},
+      "convertThere": {"operation": "convert", "source": "remote", "data": "convertThere"},
+      "store": {"operation": "store", "source": "local", "data": "store"}
+     }
+    }
+   },
+   "suppliers": {
+    "convertHere": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [10], "give": [9]}]},
+    "convertThere": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": 10, "give": [9]}]},
+    "store": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [9], "give": ["stored"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "local",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"convert": "convertHere"}},
+     "input": [10],
+     "expect": {"end": "success", "outputs": ["stored"], "calls": {"convertHere": [[10]], "store": [[9]]}, "effects": {"store": 1}}
+    },
+    {
+     "name": "remote",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"convert": "convertThere"}},
+     "input": [10],
+     "expect": {"end": "success", "outputs": ["stored"], "calls": {"convertThere": [[10]], "store": [[9]]}, "effects": {"store": 1}}
+    },
+    {
+     "name": "no choice",
+     "run": {"document": "main", "binding": "main"},
+     "input": [10],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "convert"}}
+    },
+    {
+     "name": "only one kind that the runner can act on",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"canActOn": ["example.local@1"]},
+     "input": [10],
+     "expect": {"end": "success", "outputs": ["stored"], "calls": {"convertHere": [[10]], "store": [[9]]}, "effects": {"store": 1}}
+    }
+   ]
+  },
+  {
+   "id": "replaced-by-one-that-takes-less",
+   "about": "The other binding of `sum` takes one value. The run is refused. It must not give three wrong sums.",
+   "rules": ["OG-017", "OG-023"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "readAmounts": {}, "sum": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"readAmounts": "readAmounts", "sum": "sum"}, "edges": [["$input", "readAmounts"], ["readAmounts", "sum"], ["sum", "$output"]]}
+      },
+      "readAmounts": {"operation": "readAmounts", "source": "remote", "data": "readAmounts"},
+      "sumStream": {"operation": "sum", "source": "local", "data": "sumStream"},
+      "sumOne": {"operation": "sum", "source": "remote", "data": "sumOne"}
+     }
+    }
+   },
+   "suppliers": {
+    "readAmounts": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [10, 20, 30]}]},
+    "sumStream": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": [10, 20, 30], "give": [60]}]},
+    "sumOne": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [10], "give": [10]}, {"to": [20], "give": [20]}, {"to": [30], "give": [30]}]}
+   },
+   "runs": [
+    {
+     "name": "takes several",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"sum": "sumStream"}},
+     "input": ["x"],
+     "expect": {"end": "success", "outputs": [60], "calls": {"readAmounts": [["x"]], "sumStream": [[10, 20, 30]]}, "effects": {}}
+    },
+    {
+     "name": "takes one",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"sum": "sumOne"}},
+     "input": ["x"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "several", "node": "sum"}}
+    }
+   ]
+  },
+  {
+   "id": "choice-for-each-node",
+   "about": "Two nodes name one operation, and the host chooses a different binding for each.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "translate": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"draft": "translate", "final": "translate"}, "edges": [["$input", "draft"], ["draft", "final"], ["final", "$output"]]}
+      },
+      "quick": {"operation": "translate", "source": "local", "data": "quick"},
+      "careful": {"operation": "translate", "source": "remote", "data": "careful"}
+     }
+    }
+   },
+   "suppliers": {
+    "quick": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["a"], "give": ["b"]}]},
+    "careful": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["b"], "give": ["c"]}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"nodes": {"draft": "quick", "final": "careful"}},
+     "input": ["a"],
+     "expect": {"end": "success", "outputs": ["c"], "calls": {"quick": [["a"]], "careful": [["b"]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "two-dependencies-one-operation",
+   "about": "Two dependencies need the same operation from different suppliers in other documents. The document has a test binding of its own, which must never be used for them.",
+   "rules": ["OG-012", "OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "charge": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"eu": {"dependency": "euCard"}, "us": {"dependency": "usCard"}}, "edges": [["$input", "eu"], ["eu", "us"], ["us", "$output"]]}
+      },
+      "testCharge": {"operation": "charge", "source": "local", "data": "testCharge"}
+     },
+     "dependencies": {"euCard": {"operation": "charge"}, "usCard": {"operation": "charge", "kinds": ["example.remote@1"]}}
+    },
+    "euShop": {
+     "openbindings": "0.2.0",
+     "name": "chargeEu",
+     "operations": {"charge": {}},
+     "sources": {"remote": {"kind": "example.remote@1"}},
+     "bindings": {"chargeEu": {"operation": "charge", "source": "remote", "data": "chargeEu"}}
+    },
+    "usShop": {
+     "openbindings": "0.2.0",
+     "name": "chargeUs",
+     "operations": {"charge": {}},
+     "sources": {"remote": {"kind": "example.remote@1"}},
+     "bindings": {"chargeUs": {"operation": "charge", "source": "remote", "data": "chargeUs"}}
+    },
+    "localShop": {
+     "openbindings": "0.2.0",
+     "name": "chargeLocal",
+     "operations": {"charge": {}},
+     "sources": {"local": {"kind": "example.local@1"}},
+     "bindings": {"chargeLocal": {"operation": "charge", "source": "local", "data": "chargeLocal"}}
+    }
+   },
+   "suppliers": {
+    "testCharge": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["test"]}], "effect": true},
+    "chargeEu": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [5], "give": [6]}], "effect": true},
+    "chargeUs": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [6], "give": [7]}], "effect": true},
+    "chargeLocal": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [0]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "both chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"dependencies": {"euCard": {"document": "euShop", "binding": "chargeEu"}, "usCard": {"document": "usShop", "binding": "chargeUs"}}},
+     "input": [5],
+     "expect": {"end": "success", "outputs": [7], "calls": {"chargeEu": [[5]], "chargeUs": [[6]]}, "effects": {"chargeEu": 1, "chargeUs": 1}}
+    },
+    {
+     "name": "one not chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"dependencies": {"euCard": {"document": "euShop", "binding": "chargeEu"}}},
+     "input": [5],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "us"}}
+    },
+    {
+     "name": "a kind that the dependency does not accept",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"dependencies": {"euCard": {"document": "euShop", "binding": "chargeEu"}, "usCard": {"document": "localShop", "binding": "chargeLocal"}}},
+     "input": [5],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "us"}}
+    }
+   ]
+  },
+  {
+   "id": "no-supplier-at-the-end",
+   "about": "The last node has no binding. The payment before it is not made.",
+   "rules": ["OG-016", "OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "archive": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "archive"}}
+    }
+   ]
+  },
+  {
+   "id": "source-with-data",
+   "about": "A source of this kind has no data, not even an empty object.",
+   "rules": ["OG-008"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1", "data": {}}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "graph"}}
+    }
+   ]
+  },
+  {
+   "id": "binding-by-reference",
+   "about": "The binding of the payment is a native reference. It counts as what it leads to.",
+   "rules": ["OG-009"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"$ref": "#/x-shared/pay"}
+     },
+     "x-shared": {"pay": {"operation": "pay", "source": "remote", "data": "pay"}}
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"pay": [[1]]}, "effects": {"pay": 1}}
+    }
+   ]
+  },
+  {
+   "id": "context-for-one-node",
+   "about": "Two nodes have the same supplier. Context for one is not given to the other.",
+   "rules": ["OG-041", "OG-042"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "fetch": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"read": "fetch", "write": "fetch"}, "edges": [["$input", "read"], ["read", "write"], ["write", "$output"]]}
+      },
+      "fetch": {"operation": "fetch", "source": "remote", "data": "fetch"}
+     }
+    }
+   },
+   "suppliers": {"fetch": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["a"], "give": ["b"]}, {"to": ["b"], "give": ["c"]}]}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "context": {"nodes": {"write": {"token": "t-w"}}},
+     "input": ["a"],
+     "expect": {"end": "success", "outputs": ["c"], "calls": {"fetch": [["a"], ["b"]]}, "effects": {}, "gotContext": {"fetch": [null, {"token": "t-w"}]}}
+    },
+    {
+     "name": "a name that is no node",
+     "run": {"document": "main", "binding": "main"},
+     "context": {"nodes": {"wrote": {"token": "t-w"}}},
+     "input": ["a"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}}
+    }
+   ]
+  },
+  {
+   "id": "choice-for-an-inner-node",
+   "about": "The host chooses one binding for the operation, and another for one node. The node wins. The inner node has the same name as an outer one.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "finish": {}, "translate": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"draft": "translate", "rest": "finish"}, "edges": [["$input", "draft"], ["draft", "rest"], ["rest", "$output"]]}
+      },
+      "finish": {"operation": "finish", "source": "graphs", "data": {"nodes": {"draft": "translate"}, "edges": [["$input", "draft"], ["draft", "$output"]]}},
+      "quick": {"operation": "translate", "source": "local", "data": "quick"},
+      "careful": {"operation": "translate", "source": "remote", "data": "careful"}
+     }
+    }
+   },
+   "suppliers": {
+    "quick": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["a"], "give": ["b"]}, {"to": ["b"], "give": ["q"]}]},
+    "careful": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["b"], "give": ["c"]}]}
+   },
+   "runs": [
+    {
+     "name": "one node chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"translate": "quick"}, "nodes": {"rest/draft": "careful"}},
+     "input": ["a"],
+     "expect": {"end": "success", "outputs": ["c"], "calls": {"quick": [["a"]], "careful": [["b"]]}, "effects": {}}
+    },
+    {
+     "name": "only the operation chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"translate": "quick"}},
+     "input": ["a"],
+     "expect": {"end": "success", "outputs": ["q"], "calls": {"quick": [["a"], ["b"]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "preference-does-not-choose",
+   "about": "The author prefers one binding, and the host has chosen none.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "convert": {}, "store": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"convert": "convert", "store": "store"}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
+      },
+      "convertHere": {"operation": "convert", "source": "local", "data": "convertHere", "preference": 5},
+      "convertThere": {"operation": "convert", "source": "remote", "data": "convertThere", "deprecated": true},
+      "store": {"operation": "store", "source": "local", "data": "store"}
+     }
+    }
+   },
+   "suppliers": {
+    "convertHere": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [10], "give": [9]}]},
+    "convertThere": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": 10, "give": [9]}]},
+    "store": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [9], "give": ["stored"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [10],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "convert"}}
+    }
+   ]
+  },
+  {
+   "id": "source-with-null",
+   "about": "`null` is data too.",
+   "rules": ["OG-008"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1", "data": null}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "graph"}}
+    }
+   ]
+  },
+  {
+   "id": "reference-to-a-reference",
+   "about": "The operation is a native reference that leads to another one.",
+   "rules": ["OG-009"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "broken": {}, "pay": {"$ref": "#/x-first"}, "archive": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "broken": {
+       "operation": "broken",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "archive": {"operation": "archive", "source": "local", "data": "archive"}
+     },
+     "x-first": {"$ref": "#/x-second"},
+     "x-second": {}
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": [2]}], "effect": true},
+    "archive": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [2], "give": [3]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "success", "outputs": [2], "calls": {"pay": [[1]]}, "effects": {"pay": 1}}
+    }
+   ]
+  },
+  {
+   "id": "reference-that-leads-nowhere",
+   "about": "The last node names an operation whose reference leads nowhere. The payment before it is not made.",
+   "rules": ["OG-009", "OG-015", "OG-016"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "broken": {}, "pay": {"$ref": "#/x-first"}, "archive": {"$ref": "#/x-nowhere"}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "broken": {
+       "operation": "broken",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "archive": {"operation": "archive", "source": "local", "data": "archive"}
+     },
+     "x-first": {"$ref": "#/x-second"},
+     "x-second": {}
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": [2]}], "effect": true},
+    "archive": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [2], "give": [3]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "broken"},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "graph"}}
+    }
+   ]
+  },
+  {
+   "id": "a-wrong-choice",
+   "about": "The host chose something that cannot be called for this node. No other binding is taken in its place.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "convert": {}, "store": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"convert": "convert"}, "edges": [["$input", "convert"], ["convert", "$output"]]}},
+      "here": {"operation": "convert", "source": "local", "data": "here"},
+      "there": {"operation": "convert", "source": "remote", "data": "there"},
+      "store": {"operation": "store", "source": "local", "data": "store"}
+     }
+    }
+   },
+   "suppliers": {
+    "here": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": [2]}]},
+    "there": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": [2]}]},
+    "store": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": [2]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "a binding of another operation",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"convert": "store"}},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "convert"}}
+    },
+    {
+     "name": "a binding that is not there",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"convert": "gone"}},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "convert"}}
+    },
+    {
+     "name": "a kind that the runner cannot act on",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"convert": "there"}},
+     "host": {"canActOn": ["example.local@1"]},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "convert"}}
+    }
+   ]
+  },
+  {
+   "id": "context-of-another-form",
+   "about": "The context has not the form of OG-042. The run is refused before anything is called.",
+   "rules": ["OG-016", "OG-042"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "name": "without `nodes`",
+     "run": {"document": "main", "binding": "main"},
+     "context": {"pay": {"token": "t"}},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}}
+    },
+    {
+     "name": "an empty object",
+     "run": {"document": "main", "binding": "main"},
+     "context": {},
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}}
+    }
+   ]
+  }
+ ]
+}

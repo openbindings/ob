@@ -16,6 +16,16 @@ and is not kept.
 
 ### Added
 
+- `local.operation-graph.r1` (a preview) makes one operation out of others of the
+  same document. The binding's data names the steps and the edges between them,
+  and `ob invoke` calls it like any other operation, as an exposed command does.
+  Before the first step `ob` looks through every step, also those of a graph
+  within the graph, and refuses the call where a sign-in is missing, a limit is
+  passed or a step could get more values than it takes. It asks once about all
+  programs that the steps would start. Each step is called at most once and never
+  again after a failure, and the end says which steps completed and which may have
+  acted. With `"each": true` a graph runs once for each value, one after another. A
+  graph with a dependency as a step is refused in this version.
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `app:<name>` stands for it wherever a
   command reads one. It has no command until `ob runtime expose` puts its
@@ -94,9 +104,11 @@ and is not kept.
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
   Omit an optional value to leave the query available.
-- OpenAPI 3.2 requests can send modeled Link headers and bodies, and a named multipart
-  field can contain a URL form or positional `multipart/mixed` parts with
-  explicit media types. Deeper nesting and top-level positional requests
+- OpenAPI 3.2 requests can send modeled Link headers and bodies, and a named
+  multipart field can contain a URL form or positional `multipart/mixed` parts.
+  A part without a media type gets the default for its value. A field of a
+  whole-query form can contain a form. Text beyond US-ASCII in such an inner
+  part names `charset=utf-8`. Deeper nesting and top-level positional requests
   remain unsupported.
 - OpenAPI 3.2 whole-query forms keep their field constraints through
   pull and update. A shared field name must use a media type accepted
@@ -401,9 +413,20 @@ and is not kept.
 - A string body under a sole `*/*` in Swagger 2.0 needs `media` in the binding for
   every method, not only POST, PUT and PATCH.
 
-- In OpenAPI 3.2, `deepObject` takes an object alone and `partMedia` no longer
-  chooses the type of a whole query's member. `Accept` names
-  `text/event-stream` wherever a response declares it.
+- In OpenAPI 3.2, `deepObject` takes an object alone. `querystringPartMedia` in
+  the binding, and no longer `partMedia`, chooses the type of a whole query's
+  member whose `contentType` is a list or range. A pull writes it where the
+  description lists a concrete type. `Accept` names `text/event-stream` wherever
+  a response declares it.
+- A line break in a text value of an OpenAPI request now follows the version of
+  the description. In OpenAPI 3.2 a text parameter in the query is sent as given,
+  a line feed as `%0A`. It went as `%0D%0A`. In a URL-encoded body of OpenAPI 3.0
+  and 3.1 a line break goes as `%0D%0A` also where the binding has an
+  `arrayFormat` for the body. It went as given.
+- A Swagger 2.0 `host` that is no host with an optional port is named as the
+  fault, and `server.baseUrl` in context replaces it. A required `Accept` header
+  parameter that a call leaves out is sent as the types the operation produces,
+  and a pull makes its input member optional. The call was refused.
 
 - The built-in OpenAPI kinds follow one rule for a PATCH body's media type in Swagger 2.0 and OpenAPI 3.0, 3.1 and 3.2. Where the description leaves the body open, the binding names the type in `media`. This covers a sole `*/*` or `application/*` without an established format, JSON Patch beside `text/plain`, and JSON Patch beside JSON Merge Patch. Pull writes no binding for such an operation and explains the choice. A call that supplies the body without a choice, or with a type a refresh withdrew, is refused before any request. A refresh keeps the chosen type. When it withdraws the type of a required body, the refresh, `ob validate --kinds` and preflight each report the binding. For an optional body, `ob source pull --check` reports the binding, which still works for calls that leave the body out. An omitted optional body is sent without `Content-Type`. A binding that relied on a wildcard body read as JSON needs `"media": "application/json"`. See [docs/patch-media.md](docs/patch-media.md).
 
@@ -1334,6 +1357,26 @@ and is not kept.
   lacks a base address or has more than one target still stops the whole call.
   When a source entry changes, no stored credential goes on to a login that is
   malformed or that `ob` does not know.
+- An OpenAPI 3.2 description can name a login by a URI. The question for its
+  credential, what `ob` says after a 401, hints about it, and what
+  `ob source add --replace`, `ob runtime update` and `ob context set` say of
+  a stored one show neither the URI's userinfo nor the values of its query.
+  `ob context list` masks that query too. The lists of the logins that a call
+  can use, and of stored names that the operation does not declare, leave out
+  the userinfo only. An answer is stored under the exact name. In JSON
+  `remedy.target`, the challenge, `schemes` and `credentialOrigins` keep it,
+  since a program looks it up or sets the credential there.
+- A form field that one body declares twice, by `properties` in two `allOf`
+  entries, is read from both declarations. In rare cases its media type is
+  another one now, or a request that was sent is refused.
+- Two OpenAPI 3.2 documents that give the same `$self` no longer make the whole
+  source unusable. Only an operation that refers to that address from another
+  document is left out. A `$self` can hold userinfo.
+- A form field whose schema has a `type` beside `anyOf` or `oneOf` is sent when
+  one combination of them leaves it a type, as with a string beside string or
+  null. It was refused.
+- The braces of a Swagger 2.0 `basePath` are sent as text. The description was
+  refused.
 
 ### Removed
 

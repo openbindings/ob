@@ -13,12 +13,14 @@ use std::process::{Command, Output};
 mod warnings;
 
 const KIND: &str = KIND_31;
-const LIST: &str = "KIND                   SUPPORTS               PROVIDER
-local.openapi-3.2.r4   check, pull, invoke    built in (preview)
-local.openapi-3.1.r3   check, pull, invoke    built in (preview)
-local.openapi-3.0.r3   check, pull, invoke    built in (preview)
-local.openapi-2.0.r3   check, pull, invoke    built in (preview)
-local.usage-7.7.r1     check, invoke          built in (preview)
+const GRAPH: &str = "local.operation-graph.r1";
+const LIST: &str = "KIND                       SUPPORTS               PROVIDER
+local.openapi-3.2.r4       check, pull, invoke    built in (preview)
+local.openapi-3.1.r3       check, pull, invoke    built in (preview)
+local.openapi-3.0.r3       check, pull, invoke    built in (preview)
+local.openapi-2.0.r3       check, pull, invoke    built in (preview)
+local.usage-7.7.r1         check, invoke          built in (preview)
+local.operation-graph.r1   invoke                 built in (preview)
 ";
 const DESCRIPTION: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
@@ -368,16 +370,23 @@ fn parser_and_help_cover_the_published_surface() {
 
 #[test]
 fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
-    for kind in [KIND_32, KIND_31, KIND_30, KIND_20, "local.usage-7.7.r1"] {
+    for kind in [
+        KIND_32,
+        KIND_31,
+        KIND_30,
+        KIND_20,
+        "local.usage-7.7.r1",
+        GRAPH,
+    ] {
         let description = out(&["kind", kind]);
         assert!(description.starts_with(&format!("{kind} (built in, preview)\n")));
         let report: Value = serde_json::from_str(&out(&["kind", kind, "-F", "json"])).unwrap();
         assert_eq!(report["preview"], true);
     }
     // The list marks them as their descriptions do, in text and in JSON.
-    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 5);
+    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 6);
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
-    for row in 0..5 {
+    for row in 0..6 {
         assert_eq!(list["kinds"][row]["preview"], true);
     }
     // A definite no carries its fact in JSON too, as validate's does, and
@@ -479,6 +488,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
             row(KIND_30, &support),
             row(KIND_20, &support),
             row("local.usage-7.7.r1", &[INVOKE_BINDING, CHECK_SOURCE]),
+            row(GRAPH, &[INVOKE_BINDING]),
         ],"unasked":[],"warnings":[]})
     );
 }

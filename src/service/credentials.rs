@@ -218,8 +218,7 @@ fn said<T>(name: &str, work: impl FnOnce() -> T) -> T {
     std::thread::scope(|scope| {
         scope.spawn(move || {
             if waits.recv_timeout(store::LOCK_NOTICE) == Err(mpsc::RecvTimeoutError::Timeout) {
-                let mut to = run.stderr();
-                let _ = writeln!(to, "waiting: {name}{ASKING}");
+                run.notice(&format!("waiting: {name}{ASKING}"));
             }
         });
         let result = work();

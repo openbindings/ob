@@ -11,6 +11,7 @@ use crate::{
     install::applications::Taken,
     obi,
     output::{self, Stderr, Stdout},
+    service::Step,
 };
 use ob_tool::Stop;
 use std::{
@@ -26,7 +27,7 @@ use std::{
 
 /// By default the process's own.
 #[derive(Clone, Default)]
-pub(crate) struct Run(Option<Arc<Given>>, Option<Arc<Taken>>);
+pub(crate) struct Run(Option<Arc<Given>>, Option<Arc<Taken>>, Option<Arc<Step>>);
 
 struct Given {
     folder: PathBuf,
@@ -42,7 +43,7 @@ struct Given {
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    static HERE: RefCell<Run> = const { RefCell::new(Run(None, None)) };
+    static HERE: RefCell<Run> = const { RefCell::new(Run(None, None, None)) };
 }
 
 impl Run {
@@ -70,11 +71,29 @@ impl Run {
             around: OnceLock::new(),
             gave_up: AtomicBool::new(false),
         };
-        Self(Some(Arc::new(given)), None)
+        Self(Some(Arc::new(given)), None, None)
     }
     /// The run as it is, for words that were read with this document.
     pub(crate) fn with(self, taken: Option<Taken>) -> Self {
-        Self(self.0, taken.map(Arc::new))
+        Self(self.0, taken.map(Arc::new), self.2)
+    }
+    /// The run as it is, for one step of a graph whose call is the run `of`.
+    pub(crate) fn for_step(self, step: Arc<Step>, of: &Run) -> Self {
+        Self(self.0, of.1.clone(), Some(step))
+    }
+    /// The step that this run is, if a graph makes the call.
+    pub(crate) fn step(&self) -> Option<&Step> {
+        self.2.as_deref()
+    }
+    /// Tells the person who waits for this run what it waits for. A step of a graph
+    /// says it through the call of the graph, with its name. What a program is
+    /// given to run in this process says it to that program's caller.
+    pub(crate) fn notice(&self, line: &str) {
+        match self.step() {
+            Some(step) => step.notice(line),
+            // As with every notice, nothing depends on who reads it.
+            None => drop(writeln!(self.stderr(), "{line}")),
+        }
     }
     pub(crate) fn taken(&self) -> Option<&Taken> {
         self.1.as_deref()

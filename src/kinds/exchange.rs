@@ -10,10 +10,14 @@ use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, For
 use openbindings::{Binding, JsonRef, JsonValue, Pointer};
 use serde_json::{Map, Value};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     future::Future,
     ops::Range,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -134,6 +138,8 @@ struct DispatchState {
     listening: Cell<bool>,
     told: Cell<bool>,
     notice: RefCell<Option<String>>,
+    /// Tells another thread that something was sent, or may have been.
+    acts: OnceCell<Arc<AtomicBool>>,
 }
 
 struct PendingDispatch {
@@ -146,9 +152,16 @@ struct PendingDispatch {
 impl DispatchState {
     /// Something that may have an effect was sent, or may have been.
     fn sent(&self) {
+        self.acts();
         self.count.set(self.count.get() + 1);
         self.effects.set(self.effects.get() + 1);
         self.last_may_have_taken_effect.set(true);
+    }
+
+    fn acts(&self) {
+        if let Some(acts) = self.acts.get() {
+            acts.store(true, Ordering::SeqCst);
+        }
     }
 
     fn unsent(&self) {
@@ -160,6 +173,11 @@ impl DispatchState {
 }
 
 impl Dispatches {
+    /// Sets this just before anything is sent or started. It is never taken back.
+    pub fn tell(&self, acts: Arc<AtomicBool>) {
+        let _ = self.0.acts.set(acts);
+    }
+
     /// Whether anything was sent, or may have been.
     pub fn any(&self) -> bool {
         self.0.count.get() != 0
@@ -284,6 +302,7 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
 ) -> impl FnOnce(bool) + use<F> {
     let state = DISPATCHES.try_with(Rc::clone).ok();
     if let Some(state) = &state {
+        state.acts();
         state.count.set(state.count.get() + 1);
         state.effects.set(state.effects.get() + usize::from(!safe));
         state.last_may_have_taken_effect.set(!safe);
@@ -1047,7 +1066,9 @@ impl Exchange {
         {
             let mask = MessageMask::for_call(None);
             let schemes = || hop.credentials.iter().map(|c| c.scheme.as_str());
-            let shown: Vec<_> = schemes().map(|name| mask.words(name)).collect();
+            let shown: Vec<_> = schemes()
+                .map(|name| mask.words(&crate::text::login_name(name)))
+                .collect();
             let names = match shown.split_last() {
                 Some((last, [])) => last.clone(),
                 Some((last, rest)) => format!("{} and {last}", rest.join(", ")),

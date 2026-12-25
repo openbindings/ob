@@ -6,13 +6,14 @@
 ob source add tasks.obi.json records --from api.json
 ```
 
-`ob kind` lists the five built-in kinds in this order.
+`ob kind` lists the six built-in kinds in this order.
 
 1. `local.openapi-3.2.r4` for OpenAPI 3.2
 2. `local.openapi-3.1.r3` for OpenAPI 3.1
 3. `local.openapi-3.0.r3` for OpenAPI 3.0
 4. `local.openapi-2.0.r3` for Swagger 2.0
 5. `local.usage-7.7.r1` for a [command-line program](command-line-programs.md)
+6. `local.operation-graph.r1` for an [operation made of others](operation-graphs.md)
 
 ## One value per record
 
@@ -55,7 +56,8 @@ There a binding gives the whole response as one value unless it asks for more. A
 
 - A QUERY, and a method under `additionalOperations`, follows the rule for a PATCH body. Where the description declares several types or a range, the binding names the type in `media`. [patch-media.md](patch-media.md) explains it.
 - `deepObject` takes an object. A string, a number or an array under it is refused, and a pull leaves such a parameter out. OpenAPI 3.0 and 3.1 still send a string or a number.
-- `partMedia` chooses the type of a body's part, not of a member of a whole query (`in: querystring`). A member whose `contentType` is a range, or a list of different kinds of type, cannot be sent. Leave it out where it is optional.
+- `partMedia` chooses the type of a body's part. `querystringPartMedia` does the same for a member of a form that is the whole query (`in: querystring`), where the member's `contentType` is a list or a range that leaves the type open. For a list, a pull writes the first concrete type and names the others. For a range alone it cannot choose, so write the type in the binding's data, as in `"querystringPartMedia": {"filter": "application/json"}`.
+- A line break in a text value goes as given: a line feed is `%0A` in a query and in a URL-encoded body. OpenAPI 3.0 and 3.1 instead ask for `%0D%0A` in a URL-encoded body and in a query parameter declared with a text `content` type. A value that has a `style` keeps its line breaks in every version.
 
 ## Combining records yourself
 
