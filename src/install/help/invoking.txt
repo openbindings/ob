@@ -89,10 +89,11 @@ unless ignored when ob started. ob says that the call may have taken effect,
 also where a kind does not tell ob what it sent. Otherwise nothing was sent or
 run, or each attempt asked for no change or was rejected, and ob says which.
 
-Without --timeout, ob sets no deadline for the whole call. Reading a
-document by URL has a 30-second limit. The call's deadline can shorten
-that read. For the built-in kinds' request limits, approvals and error
-details, see 'ob help openapi'.
+Without --timeout, ob sets no deadline for the whole call, except that a
+graph of operations ends after 24 hours. Reading a document by URL has a
+30-second limit. The call's deadline can shorten that read. For the
+built-in kinds' request limits, approvals and error details, see 'ob help
+openapi'.
 
 Errors: an error's message goes to standard error and, when the failure has
 a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND

@@ -126,7 +126,7 @@ fn pace(at_once: usize) -> Pace {
     Pace {
         at_once,
         patience: Duration::from_millis(100),
-        time: Duration::from_secs(10_000),
+        time: None,
     }
 }
 impl Suppliers for Lab {
@@ -1103,6 +1103,27 @@ async fn an_answer_need_not_wait_for_a_slower_one() {
     }
 }
 
+/// The ending then says whether anything was done, as after any other stop (OG-034).
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_time_is_up_before_a_call_began_is_refused() {
+    let lab = Lab::default();
+    for edges in [graph(PIPE), each(PIPE)] {
+        let nest = lab.look(edges, LIMITS).await.unwrap();
+        let (ledger, mut pace) = (Ledger::default(), pace(5));
+        pace.time = Some((Duration::from_secs(1), "it is late"));
+        // The caller neither gives a value nor closes the input.
+        let input = async || std::future::pending().await;
+        let run = run(&nest, &lab, pace, &ledger, input, async |_| Continue(()));
+        let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
+        let (ending, report) = ended.expect("it ends").unwrap_err();
+        assert_eq!(
+            (ending, &*plain(&report)),
+            (Ending::Refused, r#"{"cause":"host"}"#)
+        );
+        assert!(lab.said().is_empty());
+    }
+}
+
 /// After a stop, and once its time is up (OG-032), a run ends whoever does not read.
 #[tokio::test(start_paused = true)]
 async fn a_caller_who_never_reads_keeps_no_run_from_its_end() {
@@ -1120,7 +1141,7 @@ async fn a_caller_who_never_reads_keeps_no_run_from_its_end() {
     for (edges, cause) in [(&edges[..], Cause::Call), (&edges[..2], Cause::Host)] {
         let nest = lab.look(graph(edges), LIMITS).await.unwrap();
         let (ledger, mut pace) = (Ledger::default(), pace(5));
-        pace.time = Duration::from_secs(1);
+        pace.time = Some((Duration::from_secs(1), "it is late"));
         let out = async |_| std::future::pending().await;
         let run = run(&nest, &lab, pace, &ledger, async || Ok(None), out);
         let ended = tokio::time::timeout(Duration::from_secs(5), run).await;
@@ -1132,6 +1153,8 @@ async fn a_caller_who_never_reads_keeps_no_run_from_its_end() {
             .find(|(node, _)| node == "feed")
             .unwrap();
         assert_eq!(count.completed, 1, "it was left to end");
+        let why = report.stop.message.as_deref();
+        assert_eq!(why == Some("it is late"), cause == Cause::Host);
     }
 }
 

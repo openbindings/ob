@@ -76,9 +76,10 @@ pub struct Pace {
     /// [`look`](crate::look) had it. A call whose values can all wait for it waits
     /// for its turn.
     pub at_once: usize,
-    /// How long a run may take. A call that never ends could otherwise hold for ever
-    /// what others wait for.
-    pub time: Duration,
+    /// How long a run may take, and what is said when that is over. A call that
+    /// never ends could otherwise hold for ever what others wait for. None where the
+    /// host drops the run itself then.
+    pub time: Option<(Duration, &'static str)>,
     /// How long calls may go on after the run has stopped.
     pub patience: Duration,
 }
@@ -226,7 +227,7 @@ pub async fn run<C: Calls>(
         needs,
         calls,
         pace,
-        until: Some(Instant::now() + pace.time),
+        until: pace.time.map(|(time, _)| Instant::now() + time),
         places: &places,
         own: nest.keeps_one(Comes::CALLER).then_some(&one),
         repeats: nest.graph.each,
@@ -283,7 +284,7 @@ impl<C: Calls> Whole<'_, C> {
             let value = tokio::select! { biased;
                 value = input() => value.map_err(|stop| Fault(None, stop))?,
                 () = self.around_stops() => return Err(Fault::around()),
-                () = self.time_is_up() => return Err(Fault::too_long()),
+                () = self.time_is_up() => return Err(self.too_long()),
             };
             let Some(value) = value else {
                 return Ok(());
@@ -310,6 +311,10 @@ impl<C: Calls> Whole<'_, C> {
             None => std::future::pending().await,
         }
     }
+    fn too_long(&self) -> Fault {
+        let why = self.pace.time.map_or("its time is up", |(_, why)| why);
+        Fault(None, Stop::said(Cause::Host, why))
+    }
     /// These were kept for a call that has ended, or never comes.
     fn give_back(&self, places: usize) {
         if !self.repeats {
@@ -330,9 +335,6 @@ impl Fault {
     fn around() -> Self {
         let why = "the run that it is a part of has stopped";
         Self(None, Stop::said(Cause::Cancelled, why))
-    }
-    fn too_long() -> Self {
-        Self(None, Stop::said(Cause::Host, "its time is up"))
     }
 }
 
@@ -491,7 +493,7 @@ impl<'a, C: Calls> Once<'a, C> {
                     came = true;
                     ended.err()
                 }
-                () = &mut time, if !waits => Some(Fault::too_long()),
+                () = &mut time, if !waits => Some(self.whole.too_long()),
                 () = tokio::time::sleep_until(until), if waits => {
                     // Not for a caller who does not read either.
                     nodes.clear();
@@ -586,15 +588,15 @@ impl<'a, C: Calls> Once<'a, C> {
         }
         input.first = held;
         let open = Open::new(self.ledger, at);
-        let (mut kept, mut fault) = (Vec::new(), None);
+        let (mut one, mut fault) = (Vec::new(), None);
         let give = async |value| {
             if gives_one {
-                if !kept.is_empty() {
+                if !one.is_empty() {
                     let why = "it gave several values, and is known to give one";
                     fault = Some(Fault(Some(at), Stop::said(Cause::Host, why)));
                     return Break(());
                 }
-                kept.push(value);
+                one.push(value);
             } else if let Err(why) = edges.carry(value).await {
                 fault = Some(why);
                 return Break(());
@@ -631,7 +633,7 @@ impl<'a, C: Calls> Once<'a, C> {
                 return Err(Fault(Some(at), stop));
             }
         }
-        for value in kept {
+        for value in one {
             edges.carry(value).await?;
         }
         // Its own output has ended only when nothing can come for it any more.

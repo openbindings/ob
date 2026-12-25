@@ -376,11 +376,15 @@ async fn play(lab: &Lab<'_>) -> Saw {
         }
     };
     let wait = lab.run["host"]["waitAfterStop"].as_u64().unwrap_or(10_000);
+    let time = lab.run["host"]["timeLimit"].as_u64();
     let pace = Pace {
         at_once: lab.calls_at_once(),
         patience: Duration::from_millis(wait),
         // Longer than a case is given, so that one that stands still is seen.
-        time: Duration::from_millis(lab.run["host"]["timeLimit"].as_u64().unwrap_or(100_000_000)),
+        time: Some((
+            Duration::from_millis(time.unwrap_or(100_000_000)),
+            "it is late",
+        )),
     };
     let after = |what: &str| lab.run[what].as_u64();
     let (cancels, gone) = (after("cancelAfterOutputs"), after("goneAfterOutputs"));

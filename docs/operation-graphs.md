@@ -139,5 +139,15 @@ had completed. Look at the list before you repeat it.
 A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs
 inside one another. At most 16 steps are at work at a time, those of the graphs
 inside it included. A graph that needs more at once is refused before its first
-step. After 24 hours, `ob` ends a graph that is still at work. `ob` cannot choose
-yet who carries out a dependency, so a step that names one is refused.
+step. `ob` cannot choose yet who carries out a dependency, so a step that
+names one is refused.
+
+A graph may run for 24 hours. Then `ob` ends it, also if it only hands on a feed
+that never ends, such as a live log. `--timeout` sets another limit for the whole
+call, a shorter or a longer one:
+
+```sh
+ob invoke logs.obi.json watch --timeout 72h
+```
+
+An operation that is no graph has no such limit.

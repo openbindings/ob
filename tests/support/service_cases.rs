@@ -4566,6 +4566,95 @@ fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
     );
 }
 
+/// The clock is paused, and jumps to whatever comes next.
+#[test]
+fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
+    let d = Dir::new();
+    let bind = |each: bool| {
+        serde_json::json!({
+            "operation": "watch", "source": "graph", "data": {
+                "nodes": {"feed": "feed"},
+                "edges": [["$input", "feed"], ["feed", "$output"]],
+                "each": each
+            }
+        })
+    };
+    let call = |each: bool, more: &[&str]| {
+        let document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"watch": {}, "feed": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {
+                "feed.echo": {"operation": "feed", "source": "echo", "data": "take-and-wait"},
+                "watch.graph": bind(each)
+            }
+        });
+        fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+        let words = ["invoke", "graph.obi.json", "watch", "-F", "json"];
+        let mut command = d.command(&[&words[..], more].concat());
+        command.env("OB_SERVICE_FIXTURE_PAUSED", "1");
+        // Its input stays open until it has ended.
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take();
+        let run = Run::from_output(child.wait_with_output().unwrap());
+        drop(input);
+        let end = run.err.lines().last().map(serde_json::from_str);
+        let end: Option<serde_json::Value> = end.and_then(Result::ok);
+        let end = end.unwrap_or_else(|| panic!("{}", run.err));
+        let message = end["message"].as_str().unwrap().to_owned();
+        let code = end["code"].as_str().unwrap().to_owned();
+        (run.code, code, message, end["graph"].clone())
+    };
+    let may_have_acted = serde_json::json!({"feed": {"mayHaveActed": 1}});
+
+    // The limit is of ob: a step was at work, so the graph has failed.
+    let (status, code, message, report) = call(false, &["--input", "7"]);
+    assert_eq!(
+        (status, &*code),
+        (1, "local.operation-graph.r1.failed"),
+        "{message}"
+    );
+    assert_eq!(
+        (&report["cause"], &report["calls"]),
+        (&"host".into(), &may_have_acted)
+    );
+    assert!(
+        message.contains("24 hours") && message.contains("--timeout 72h"),
+        "{message}"
+    );
+
+    // No value came, so no step began and nothing was done.
+    let (status, code, message, report) = call(true, &["--input", "-"]);
+    assert_eq!((status, &*code), (3, "ERR_REFUSED"), "{message}");
+    assert_eq!(
+        (&report["cause"], report.get("calls")),
+        (&"host".into(), None)
+    );
+    assert!(
+        message.contains("24 hours") && message.contains("--timeout 72h"),
+        "{message}"
+    );
+
+    // With one of the caller, shorter or longer, only that one counts. Whoever set it
+    // has cancelled then, as with every other call.
+    for limit in ["2h", "48h"] {
+        let (status, code, message, report) = call(false, &["--input", "7", "--timeout", limit]);
+        assert_eq!((status, &*code), (1, "ERR_CANCELLED"), "{message}");
+        assert_eq!(
+            (&report["cause"], &report["calls"]),
+            (&"cancelled".into(), &may_have_acted)
+        );
+        assert!(
+            message.contains(&format!("the {limit} deadline")),
+            "{message}"
+        );
+        assert!(!message.contains("24 hours"), "{message}");
+    }
+}
+
 /// A step that takes several values gets them as other steps give them, and the end
 /// only when all of these ended well. No kind that comes with ob takes several yet,
 /// so these are kinds of the tests.
