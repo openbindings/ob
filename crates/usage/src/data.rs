@@ -1,4 +1,4 @@
-//! The data of a source and of a binding (1.2, 4.1, 9.3, 11.1).
+//! The data of a source and of a binding (US77-009, US77-014).
 use crate::{
     Class, Framing, Refusal,
     command::{Command, Reading},
@@ -72,7 +72,8 @@ pub enum Answers<'a> {
 /// A binding's data, each member in the form it must have.
 #[derive(Debug)]
 pub struct Data<'a> {
-    pub command: Option<Cow<'a, str>>,
+    /// The command's names from the top down, none for the program itself.
+    pub command: Vec<String>,
     pub format: Option<Cow<'a, str>>,
     pub stdin: Option<Framing>,
     pub stdout: Option<Framing>,
@@ -86,7 +87,7 @@ const INPUT: &str = "a map or a JSONata expression";
 impl<'a> Data<'a> {
     pub fn read(data: Option<JsonRef<'a>>) -> Result<Self, Refusal> {
         let mut read = Self {
-            command: None,
+            command: Vec::new(),
             format: None,
             stdin: None,
             stdout: None,
@@ -106,11 +107,9 @@ impl<'a> Data<'a> {
             let text = || value.as_str().ok_or(());
             match &*name {
                 "command" => {
-                    let command = text().ok().filter(|text| {
-                        !text.is_empty() && text.split(' ').all(|name| !name.is_empty())
-                    });
-                    let allowed = "one or more command names with single spaces between them";
-                    read.command = Some(command.ok_or_else(|| must_be(&name, allowed))?);
+                    let allowed =
+                        "one or more command names, in a list or with single spaces between them";
+                    read.command = names(value).ok_or_else(|| must_be(&name, allowed))?;
                 }
                 "format" => {
                     let format = text().map_err(|()| must_be(&name, "the name of an output"))?;
@@ -144,7 +143,7 @@ impl<'a> Data<'a> {
         Ok(read)
     }
 
-    /// Check the places of a map against the command (4.1).
+    /// Check the places of a map against the command (US77-039).
     pub fn check_places(&self, command: &Command<'_>) -> Result<(), Refusal> {
         let Input::Map(places) = &self.input else {
             return Ok(());
@@ -183,6 +182,18 @@ impl<'a> Data<'a> {
         });
         Some(names.collect())
     }
+}
+
+/// The names of a command. Only a list can hold a name with a space.
+fn names(value: JsonRef<'_>) -> Option<Vec<String>> {
+    if let Some(elements) = value.elements() {
+        let names = elements.map(|name| Some(name.as_str()?.into_owned()));
+        let names: Vec<_> = names.collect::<Option<_>>()?;
+        return (!names.is_empty()).then_some(names);
+    }
+    let text = value.as_str()?;
+    let names: Vec<_> = text.split(' ').map(str::to_owned).collect();
+    (!names.contains(&String::new())).then_some(names)
 }
 
 fn map(map: JsonRef<'_>) -> Result<Vec<Place<'_>>, Refusal> {

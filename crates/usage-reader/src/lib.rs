@@ -1,7 +1,7 @@
 //! Reads one Usage file, in the CLI description format of <https://usage.jdx.dev> as version
 //! 7.7.0 reads it, and gives the facts that a call needs. It applies the rules of the kind
-//! `local.usage-7.7.r1` about the file and the command (1, 2.1 and 2.2) and those of section 5
-//! that the file alone decides. Its refusals are in the words of that kind.
+//! `local.usage-7.7.r1` about the file and the command (US77-009 to US77-017) and those
+//! about words and flags that the file alone decides. Its refusals are in the words of that kind.
 //!
 //! Names and messages hold the file's text as it is, control characters too, so whoever prints
 //! them must escape those. An [`Allowance`] is for all the files of one document.
@@ -97,15 +97,9 @@ fn stopped(code: Option<TrapCode>) -> Refusal {
 }
 
 impl Cli {
-    /// The command that a binding names with its names from the top down and single spaces
-    /// between them, or the program itself without a name.
-    pub fn command(&self, name: Option<&str>) -> Result<&Command, Refusal> {
-        let path: Vec<&str> = name.map_or_else(Vec::new, |name| name.split(' ').collect());
-        if path.contains(&"") {
-            let message =
-                "command must be one or more command names with single spaces between them";
-            return Err(Refusal::new(Class::NotValid, message));
-        }
+    /// The command with these names from the top down, or the program itself without a name.
+    pub fn command<S: AsRef<str>>(&self, path: &[S]) -> Result<&Command, Refusal> {
+        let path: Vec<&str> = path.iter().map(S::as_ref).collect();
         let command = self.commands.iter().find(|c| c.path == path);
         let command = command.ok_or_else(|| self.no_command(&path))?;
         command.refusal.clone().map_or(Ok(command), Err)

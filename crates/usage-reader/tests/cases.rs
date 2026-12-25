@@ -1,5 +1,5 @@
-//! The cases that come with the kind's rules, unchanged, as far as reading the file and finding
-//! the command decide them. Every case is checked: the reader gives the refusal that the case
+//! The cases that come with the text of the kind, unchanged, as far as reading the file and finding
+//! the command decide them. `cases/README.md` says where they are from. Every case is checked: the reader gives the refusal that the case
 //! expects, or gives none.
 use ob_usage_reader::{Class, Cli, Command, Refusal, read};
 use serde_json::Value;
@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// Cases with a refusal of the file or the binding that whoever builds the words decides, with
 /// the facts that the reader gives.
-const DECIDED_LATER: [&str; 33] = [
+const DECIDED_LATER: [&str; 37] = [
     // The source's data, before there is a file.
     "file-absent",
     "file-location",
@@ -15,7 +15,13 @@ const DECIDED_LATER: [&str; 33] = [
     "file-other-member",
     // The binding's data.
     "jsonl-in",
-    "jsonl-out",
+    "lines-failure-expression",
+    "lines-framing-wrong",
+    "lines-in",
+    "command-array-empty",
+    "member-command-empty",
+    "member-command-space-after",
+    "member-command-wrong",
     "member-expression-wrong",
     "member-failure-fraction",
     "member-failure-zero",
@@ -24,12 +30,8 @@ const DECIDED_LATER: [&str; 33] = [
     "member-input-wrong",
     "member-output-wrong",
     "member-stdinFraming-wrong",
-    "member-stdoutFraming-wrong",
     "member-unknown",
     "output-map",
-    // The reader gives an output in JSON Lines like any other.
-    "output-jsonl",
-    "output-jsonl-usual",
     "stdin-star",
     // The names in a map.
     "map-unknown-argument",
@@ -45,20 +47,27 @@ const DECIDED_LATER: [&str; 33] = [
     "format-variable-stuck",
     "format-without-outputs",
     "framing-with-outputs",
-    // Which arguments the call leaves out.
+    // Which arguments the call gives and which it leaves out.
+    "external-argument",
     "missing-positional",
 ];
 
-/// Usage's own reader refuses a file with two default outputs, and so this one does too. The
-/// rules allow it (2.5).
-const REFUSED_BY_USAGE: &str = "format-two-defaults";
+/// Usage's own reader refuses these files as a whole, and so this one does too. The text allows
+/// two default outputs, and refuses only one output of the last file (US77-022, US77-023).
+const REFUSED_BY_USAGE: [&str; 5] = [
+    "format-two-defaults",
+    "format-two-defaults-inherited",
+    "format-two-defaults-named",
+    "format-two-defaults-other",
+    "format-select-no-value",
+];
 
 fn cases() -> Vec<Value> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
     let mut cases = Vec::new();
     for file in std::fs::read_dir(folder).unwrap() {
         let path = file.unwrap().path();
-        if path.extension().is_some_and(|e| e == "json") {
+        if path.extension().is_some_and(|e| e == "json") && !path.ends_with("messages.json") {
             // Two inputs are half a surrogate pair, which `Value` cannot hold. No input value
             // reaches the reader.
             let text = std::fs::read_to_string(path).unwrap();
@@ -93,7 +102,16 @@ fn refusal(case: &Value) -> Option<Refusal> {
         Ok(cli) => cli,
         Err(refusal) => return Some(refusal),
     };
-    let command = match cli.command(binding["command"].as_str()) {
+    let names: Vec<&str> = match &binding["command"] {
+        Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+        name => name
+            .as_str()
+            .map_or(Vec::new(), |name| name.split(' ').collect()),
+    };
+    if names.contains(&"") {
+        return None; // The binding's data, which is decided later.
+    }
+    let command = match cli.command(&names) {
         Ok(command) => command,
         Err(refusal) => return Some(refusal),
     };
@@ -131,11 +149,13 @@ fn used(cli: &Cli, command: &Command, case: &Value) -> Option<Refusal> {
 #[test]
 fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
     let cases = cases();
+    let messages = include_str!("cases/messages.json");
+    let messages: Value = serde_json::from_str(messages).unwrap();
     let mut later = Vec::new();
     for case in &cases {
         let id = case["id"].as_str().unwrap();
         let expect = &case["expect"];
-        let class = match id.starts_with(REFUSED_BY_USAGE) {
+        let class = match REFUSED_BY_USAGE.contains(&id) {
             true => Some("notSupported"),
             false => expect["refused"].as_str(),
         };
@@ -155,15 +175,14 @@ fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
         if class == Some("notSupported") {
             continue;
         }
-        match expect["message"].as_str() {
-            Some(message) => assert_eq!(given.message, message, "{id}"),
-            None => {
-                let start = expect["messageStarts"].as_str().unwrap();
-                assert!(given.message.starts_with(start), "{id}: {given}");
-            }
+        let (message, start) = (&messages[id]["message"], &messages[id]["messageStarts"]);
+        if let Some(message) = message.as_str() {
+            assert_eq!(given.message, message, "{id}");
         }
+        let start = start.as_str().unwrap_or_default();
+        assert!(given.message.starts_with(start), "{id}: {given}");
     }
-    assert_eq!(cases.len(), 318);
+    assert_eq!(cases.len(), 404);
     let mut expected = DECIDED_LATER.to_vec();
     expected.sort_unstable();
     later.sort_unstable();

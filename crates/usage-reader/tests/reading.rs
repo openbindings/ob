@@ -23,7 +23,8 @@ fn names(command: &Command) -> Vec<&str> {
 /// The refusal of a file, or of a command in it.
 fn refused(file: &str, name: Option<&str>) -> Option<(Class, String)> {
     let cli = read(file.as_bytes());
-    let refusal = cli.and_then(|cli| cli.command(name).cloned()).err()?;
+    let names: Vec<_> = name.into_iter().flat_map(|name| name.split(' ')).collect();
+    let refusal = cli.and_then(|cli| cli.command(&names).cloned()).err()?;
     Some((refusal.class, refusal.message))
 }
 
@@ -94,6 +95,41 @@ fn rg_and_curl_repeat_flags_whose_values_may_start_with_a_hyphen() {
     assert_eq!(names(command(&curl, &[])), declared);
 }
 
+/// Usage's parser keeps both words in one place.
+#[test]
+fn only_allow_hyphen_values_lets_the_value_of_a_flag_start_with_a_hyphen() {
+    for (flag, expected) in [
+        (
+            r#"{ arg "<v>" double_dash="automatic"; }"#,
+            DoubleDash::Optional,
+        ),
+        (
+            r#"{ arg "<v>" { double_dash "automatic"; }; }"#,
+            DoubleDash::Optional,
+        ),
+        (r#"{ arg "<v>"; }"#, DoubleDash::Optional),
+        (
+            r#"allow_hyphen_values=#true { arg "<v>"; }"#,
+            DoubleDash::Automatic,
+        ),
+        (
+            r#"allow_hyphen_values=#true { arg "<v>" double_dash="automatic"; }"#,
+            DoubleDash::Automatic,
+        ),
+    ] {
+        let cli = cli(&format!(
+            "bin \"x\"\nflag \"--f\" {flag}\narg \"<a>\" double_dash=\"automatic\"\n"
+        ));
+        let root = command(&cli, &[]);
+        assert_eq!(flag_value(root).double_dash, expected, "{flag}");
+        assert_eq!(root.args[0].double_dash, DoubleDash::Automatic);
+    }
+}
+
+fn flag_value(command: &Command) -> &ob_usage_reader::Arg {
+    command.flags[0].arg.as_ref().unwrap()
+}
+
 #[test]
 fn jq_writes_json_lines_when_a_switch_selects_them() {
     let cli = cli(include_str!("files/jq.usage.kdl"));
@@ -146,25 +182,31 @@ config {
   prop "jobs" type="int" { cli "--jobs" "-j"; }
 }
 arg "<from> <to>"
-cmd "run" subcommand_precedence_over_arg=#true arg_required_else_help=#true \
+cmd "run" subcommand_precedence_over_arg=#true restart_token=":::" external_subcommand=#true \
     allow_missing_positional=#true args_conflicts_with_subcommands=#true {
   alias "go"
   alias "r" hide=#true
   flag "--raw <r>" allow_hyphen_values=#true
   arg "[toolchain]" sigil="+"
   arg "[rest]..." value_terminator=";"
-  cmd "again"
+  cmd "again" dont_delimit_trailing_values=#true { cmd "deep"; }
 }
 "#);
+    assert!(!cli.multicall);
     let root = command(&cli, &[]);
     assert_eq!(flag(root, "check").config, ["check"]);
     assert_eq!(flag(root, "j").config, ["jobs"]);
     assert!(flag(root, "only").exclusive && !flag(root, "j").exclusive);
     assert_eq!(root.args[0].name, "from");
-    assert!(!root.subcommand_precedence_over_arg && !root.arg_required_else_help);
+    assert!(!root.subcommand_precedence_over_arg && !root.external_subcommand);
     let run = command(&cli, &["run"]);
     assert_eq!(run.aliases, ["go", "r"]);
-    assert!(run.subcommand_precedence_over_arg && run.arg_required_else_help);
+    assert!(run.subcommand_precedence_over_arg && run.external_subcommand);
+    assert_eq!(run.restart_token.as_deref(), Some(":::"));
+    assert!(!run.dont_delimit_trailing_values);
+    for below in [&["run", "again"][..], &["run", "again", "deep"]] {
+        assert!(command(&cli, below).dont_delimit_trailing_values);
+    }
     assert!(run.allow_missing_positional && run.args_conflicts_with_subcommands);
     let raw = flag(run, "raw").arg.as_ref().unwrap();
     assert_eq!(raw.double_dash, DoubleDash::Automatic);
@@ -184,11 +226,15 @@ cmd "above" {
   flag "--one"
   cmd "below"
 }
+cmd "other" { cmd "below"; }
 "#);
     let above = command(&cli, &["above"]);
     assert_eq!(names(above), ["two", "one", "three"]);
     assert!(flag(above, "one").short.is_empty() && !flag(above, "one").global);
+    // It replaces it for the commands below too, though it is not global itself.
     let below = command(&cli, &["above", "below"]);
+    assert_eq!(names(below), ["three"]);
+    let below = command(&cli, &["other", "below"]);
     assert_eq!(names(below), ["one", "two", "three"]);
 }
 
@@ -278,9 +324,24 @@ fn a_file_that_cannot_be_read_says_what_is_wrong_and_where() {
             "bin \"x\"\noutput \"a\" default=#true\noutput \"b\" default=#true\n",
             "Invalid output declaration: ",
         ),
+        ("bin \"x\"\nuse \"none\"\n", "line 2: unknown flagset"),
+        (
+            "bin \"x\"\nflagset \"a\" { use \"b\"; }\nflagset \"b\" { use \"a\"; }\n",
+            "line 3: flagset cycle",
+        ),
+        (
+            "bin \"x\"\nflagset \"a\" { flag \"--b\"; }\nflagset \"a\" { flag \"--c\"; }\n",
+            "line 3: a flagset may be declared only once",
+        ),
     ] {
         let (class, message) = refused(file, None).unwrap();
-        assert_eq!(class, Class::NotSupported);
+        let set = message.contains("flagset");
+        let expected = if set {
+            Class::Unusable
+        } else {
+            Class::NotSupported
+        };
+        assert_eq!(class, expected, "{message}");
         let start = format!("Usage's own reader does not accept this file: {reason}");
         assert!(message.starts_with(&start), "{message}");
     }
@@ -646,8 +707,9 @@ fn files_as_large_as_the_largest_known_are_read() {
 const EVERY_FACT: &str = r#"
 bin "x"
 config { prop "level" { cli "--level"; }; }
-cmd "all" allow_missing_positional=#true arg_required_else_help=#true \
-    args_conflicts_with_subcommands=#true subcommand_precedence_over_arg=#true {
+cmd "all" allow_missing_positional=#true external_subcommand=#true restart_token=":::" \
+    args_conflicts_with_subcommands=#true subcommand_precedence_over_arg=#true \
+    dont_delimit_trailing_values=#true {
   alias "every"
   flag "-l --level <n>" global=#true required=#true var=#true require_equals=#true \
       exclusive=#true env="LEVEL" overrides="--color" {
@@ -687,7 +749,7 @@ fn every_fact_of_a_command_is_there() {
         "default": [], "env": [],
     });
     let flag = json!({
-        "name": "", "long": [], "short": [], "negate": null, "refusal": null, "unknown": null,
+        "name": "", "long": [], "short": [], "negate": null, "refusal": null, "unclear": null,
         "global": false, "required": false, "var": false, "arg": null, "require_equals": false,
         "bool_value": false, "default": [], "default_if": false, "env": [], "config": [],
         "overrides": [], "exclusive": false, "action": false,
@@ -705,8 +767,7 @@ fn every_fact_of_a_command_is_there() {
                 "env": ["LEVEL"], "config": ["level"], "overrides": ["--color"],
                 "exclusive": true,
                 "arg": with(&arg, json!({
-                    "name": "n", "required": true, "delimiter": ",",
-                    "double_dash": "Automatic", "env": ["N"],
+                    "name": "n", "required": true, "delimiter": ",", "env": ["N"],
                 })),
             })),
             with(&flag, json!({
@@ -736,9 +797,11 @@ fn every_fact_of_a_command_is_there() {
         "select": "--level",
         "exit_codes": [{ "code": 3, "help": "nothing found" }],
         "allow_missing_positional": true,
-        "arg_required_else_help": true,
         "args_conflicts_with_subcommands": true,
+        "external_subcommand": true,
+        "restart_token": ":::",
         "subcommand_precedence_over_arg": true,
+        "dont_delimit_trailing_values": true,
     });
     let given = serde_json::to_value(command(&cli(EVERY_FACT), &["all"])).unwrap();
     for (name, fact) in expected.as_object().unwrap() {
@@ -797,18 +860,98 @@ fn a_part_that_is_there_twice_refuses_what_it_can_reach() {
         (&ARG, "var_max 2; var_max 3", "var_max"),
     ] {
         let says = format!("the file gives {word} more than once in one place");
-        check_says(place, node, Class::NotSupported, &says);
+        check_says(place, node, Class::Unusable, &says);
     }
     // As a property and as a node.
     let file =
         "bin \"x\"; cmd \"a\" { flag \"--f\" default=#true { default #false; }; cmd \"b\"; }";
     let (class, message) = refused(file, Some("a")).unwrap();
-    assert_eq!(class, Class::NotSupported);
+    assert_eq!(class, Class::Unusable);
     assert!(message.contains("default more than once"), "{message}");
     // A command below can give the flag of `a`.
     let cli = cli(file);
     let flag = &command(&cli, &["a"]).flags[0];
-    assert!(flag.refusal.is_some() && flag.unknown.is_none());
+    let says = "the file gives default more than once in one place";
+    assert_eq!(flag.unclear.as_deref(), Some(says));
+}
+
+/// Usage's parser reads more forms of a flag and an argument than its pages have.
+#[test]
+fn only_forms_that_usages_pages_or_its_own_tools_write_are_read() {
+    let usual = [
+        r#"flag "-u --user <user>""#,
+        r#"flag "--all --every""#,
+        r#"flag "--include... <pattern>""#,
+        r#"flag "--include… <pattern>""#,
+        r#"flag "--include <pattern>...""#,
+        r#"flag "--range <start> <end>""#,
+        r#"flag "--at" { arg "[time]"; }"#,
+        r#"flag "id: --user <user>""#,
+        r#"arg "<file>""#,
+        r#"arg "[file]...""#,
+        r#"arg "[file]…""#,
+        r#"arg "<my file>""#,
+        r#"arg "[-- file]""#,
+        r#"arg "<-- file>...""#,
+        r#"arg "<from> <to>""#,
+        r#"arg "-- <from> <to>""#,
+        r#"arg "-- [from] [to]""#,
+        r#"arg "[+tool]..." sigil="+""#,
+        r#"arg "<+tool>" sigil="+""#,
+        r#"arg "[file...]" required=#false"#,
+        r#"arg "<file…>""#,
+        r#"flag "--file" { arg "<file...>"; }"#,
+        r#"arg "<file...>…""#,
+        r#"arg "<from...> <to>""#,
+        r#"arg "[<id>]""#,
+        r#"arg "[<id>...]""#,
+        r#"arg "[<a>|<b>]""#,
+        r#"arg "[-- [id]]""#,
+        r#"arg "[file]" { default { arg "a"; flag "--b=<c>"; }; }"#,
+    ];
+    for node in usual {
+        assert_eq!(
+            refused(&format!("bin \"x\"\n{node}\n"), None),
+            None,
+            "{node}"
+        );
+    }
+    for (node, says) in [
+        (
+            r#"flag "--as=<n>""#,
+            "--as=<n> (write --as <n> with require_equals=#true)",
+        ),
+        (r#"flag "--as[=n]""#, "--as[=n]"),
+        (r#"flag "--as, --is""#, "--as, --is"),
+        (r#"flag "--as" { arg "n"; }"#, "n (write <n> or [n])"),
+        (r#"arg "<my file> <to>""#, "<my file> <to>"),
+        (r#"arg "[my file] [to]…""#, "[my file] [to]…"),
+        (r#"arg "<my file>  <to>""#, "<my file>  <to>"),
+        (r#"arg "n""#, "n (write <n> or [n])"),
+        (r#"arg "n...""#, "n... (write <n>... or [n]...)"),
+        (r#"arg "-- <n>""#, "-- <n>"),
+        (r#"arg "<n]""#, "<n]"),
+        (r#"arg "<n> <m>...""#, "<n> <m>..."),
+    ] {
+        let (class, message) = refused(&format!("bin \"x\"\n{node}\n"), None).unwrap();
+        assert_eq!(class, Class::Unusable, "{node}");
+        let expected = format!("Usage 7.7 has no form {says}, and it could change what x means");
+        assert_eq!(message, expected);
+    }
+    // They reach what an unknown word in that place reaches.
+    let file = "bin \"x\"; cmd \"a\" { flag \"--n=<n>\"; cmd \"b\"; }";
+    assert!(refused(file, Some("a")).is_some());
+    assert_eq!(refused(file, Some("a b")), None);
+    let cli = cli(file);
+    assert!(flag(command(&cli, &["a"]), "n").unclear.is_some());
+}
+
+/// Its name would be a label that Usage's pages do not know, and `true` would switch it off.
+#[test]
+fn a_flag_with_nothing_but_negate_cannot_be_given() {
+    let cli = cli("bin \"x\"\nflag \"color:\" negate=\"--no-color\"\n");
+    let refusal = command(&cli, &[]).flags[0].refusal.clone().unwrap();
+    assert_eq!(refusal.class, Class::Excluded);
 }
 
 #[test]
@@ -827,7 +970,7 @@ cmd "a" help="one" help="two" {
 flagset "s" { flag "--s"; }
 flagset "t" { flag "--t"; }
 "#);
-    let a = cli.command(Some("a")).unwrap();
+    let a = cli.command(&["a"]).unwrap();
     assert_eq!(a.aliases, ["b", "c"]);
     let f = flag(a, "f");
     assert_eq!(
@@ -865,10 +1008,12 @@ fn a_number_that_does_not_fit_is_refused() {
 #[test]
 fn words_where_usage_does_not_allow_them_are_found() {
     let set = "bin \"x\"; flagset \"s\" { arg \"<a>\"; }; cmd \"a\" { use \"s\"; }; cmd \"b\"";
-    let (class, message) = refused(set, Some("a")).unwrap();
-    assert_eq!(class, Class::Unusable);
-    assert!(message.starts_with("Usage 7.7 has no arg"), "{message}");
-    assert_eq!(refused(set, Some("b")), None);
+    for command in ["a", "b"] {
+        let (class, message) = refused(set, Some(command)).unwrap();
+        assert_eq!(class, Class::Unusable);
+        let says = "a flagset holds flags, not arguments";
+        assert!(message.contains(says), "{message}");
+    }
     check(&SETTING, "prop \"q\"", "prop");
 }
 
@@ -881,9 +1026,10 @@ fn a_long_name_is_looked_up_and_shown_in_little_time_and_space() {
     let cli = cli(&file);
     // With a search of all commands for each of its beginnings, this one takes hours.
     let name = format!("c999{}", " \u{e9}".repeat(1_000_000));
-    let refusal = cli.command(Some(&name)).unwrap_err();
+    let names: Vec<_> = name.split(' ').collect();
+    let refusal = cli.command(&names).unwrap_err();
     assert!(refusal.message.starts_with("x has no command c999 \u{e9} "));
     assert!(refusal.message.len() < 300, "{}", refusal.message.len());
-    let refusal = cli.command(Some("c1 e")).unwrap_err();
+    let refusal = cli.command(&["c1", "e"]).unwrap_err();
     assert_eq!(refusal.message, "x has no command c1 e");
 }

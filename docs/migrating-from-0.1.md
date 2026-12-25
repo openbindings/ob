@@ -25,7 +25,7 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 
 If a row you depend on has no equivalent, stay on 0.1 for that work. The two
 versions can run side by side, if you [keep their files
-apart](#2-build-02-and-keep-its-files-apart).
+apart](#2-install-02-and-keep-its-files-apart).
 
 ## What 0.1 left on your machine
 
@@ -61,7 +61,7 @@ release](https://github.com/openbindings/ob/releases/tag/v0.1.0) still has it.
 [`legacy-checksums.txt`](../legacy-checksums.txt) lists the SHA-256 of each
 archive.
 
-## 2. Build 0.2 and keep its files apart
+## 2. Install 0.2 and keep its files apart
 
 **Never run a 0.1 command that writes on a 0.2 document.** 0.2 refuses 0.1
 documents, but 0.1 does not refuse 0.2 ones. `sync`, `create -o`, `conform`,
@@ -81,8 +81,25 @@ To keep the two sets of files apart:
   only `sync` touched it, deleting the `"format": ""` it added to each source
   repairs it.
 
-Follow [Install](getting-started.md#install) to build 0.2 and put it on your
-`PATH`. Then give 0.2 a folder of its own while you try it.
+If `ob --version` already works in this terminal, you have 0.2 and need only the
+last block of this step. Otherwise there are two ways, which
+[Install](getting-started.md#install) explains. From a release candidate folder:
+
+```sh
+cd /path/to/release-candidate
+mkdir -p "$HOME/ob-0.2"
+tar -xzf cli/aarch64-apple-darwin/ob-*.tar.gz -C "$HOME/ob-0.2" --strip-components 1
+export PATH="$HOME/ob-0.2:$PATH"
+```
+
+Or from a checkout in which you have built `ob`:
+
+```sh
+cd /path/to/ob
+export PATH="$PWD/target/release:$PATH"
+```
+
+Then, in either case, give 0.2 a folder of its own while you try it.
 
 ```sh
 export OB_CONFIG_DIR="$HOME/ob-0.2-trial"
@@ -448,4 +465,4 @@ Two limits on going back:
   are sure you no longer need it, and repeat by hand any change you made only
   in the 0.2 document.
 - 0.1 damages 0.2 documents. Once plain `ob` means 0.1 again, [keep it away from
-  them](#2-build-02-and-keep-its-files-apart).
+  them](#2-install-02-and-keep-its-files-apart).

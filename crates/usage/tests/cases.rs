@@ -1,7 +1,7 @@
-//! The 318 cases that come with the rules, unchanged, from the data of a source
-//! and a binding to the end of the call. First with a delivery that starts
-//! nothing and acts as the case says, then with real programs. The proposed
-//! cases, for an output in JSON Lines, take the same way.
+//! The 404 cases that come with the text of the kind, unchanged, from the data
+//! of a source and a binding to the end of the call. First with a delivery that
+//! starts nothing and acts as the case says, then with real programs.
+//! `../usage-reader/tests/cases/README.md` says where they are from.
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Stream, Tail};
 use ob_usage::{Binding, Class, Refusal, document, read, second_input};
 use openbindings::{JsonLimits, JsonRef, JsonValue};
@@ -10,45 +10,39 @@ use std::{
     fs,
     ops::ControlFlow::{self, Break, Continue},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
-/// The library that reads a file refuses one with two default outputs, which
-/// rule 2.5 allows. So these cases do not apply.
-const REFUSED_BY_USAGE: &str = "format-two-defaults";
-
-/// They refuse an output in JSON Lines, or leave it out of a message. The
-/// proposed cases replace them.
-const REPLACED: [&str; 4] = [
-    "jsonl-out",
-    "member-stdoutFraming-wrong",
-    "output-jsonl",
-    "output-jsonl-usual",
+/// Usage's own library refuses these files as a whole. The text allows two
+/// default outputs, and refuses only one output of the last file.
+const REFUSED_BY_USAGE: [&str; 5] = [
+    "format-two-defaults",
+    "format-two-defaults-inherited",
+    "format-two-defaults-named",
+    "format-two-defaults-other",
+    "format-select-no-value",
 ];
 
 fn cases() -> Vec<JsonValue> {
-    let cases = cases_in("..");
-    assert_eq!(cases.len(), 318);
-    cases
-}
-
-/// Proposed to the author of the rules, and not part of them.
-fn proposed() -> Vec<JsonValue> {
-    let cases = cases_in("../proposed");
-    assert_eq!(cases.len(), 45);
-    cases
-}
-
-fn cases_in(folder: &str) -> Vec<JsonValue> {
-    let folder = files().join(folder);
     let mut cases = Vec::new();
-    for file in fs::read_dir(folder).unwrap() {
+    for file in fs::read_dir(files().join("..")).unwrap() {
         let path = file.unwrap().path();
-        if path.extension().is_some_and(|e| e == "json") {
+        if path.extension().is_some_and(|e| e == "json") && !path.ends_with("messages.json") {
             let list = JsonValue::parse(fs::read(path).unwrap()).unwrap();
             cases.extend(list.view().elements().unwrap().map(JsonRef::to_owned));
         }
     }
+    assert_eq!(cases.len(), 404);
     cases
+}
+
+/// What ob says in the end of a case. The text of the kind has no words for it.
+fn message(case: &JsonValue, member: &str) -> Option<String> {
+    static MESSAGES: LazyLock<JsonValue> = LazyLock::new(|| {
+        JsonValue::parse(fs::read(files().join("../messages.json")).unwrap()).unwrap()
+    });
+    let message = MESSAGES.get(&id(case))?.get(member)?;
+    Some(message.as_str().unwrap().into_owned())
 }
 
 fn files() -> PathBuf {
@@ -316,8 +310,9 @@ fn check_end(case: &JsonValue, end: &End) -> Result<(), String> {
             return same.then_some(()).ok_or(format!("value {value:?}"));
         }
     };
-    let starts = text("messageStarts").is_none_or(|start| message.starts_with(&*start));
-    let same = text("message").is_none_or(|expected| *message == expected);
+    let starts = self::message(case, "messageStarts");
+    let starts = starts.is_none_or(|start| message.starts_with(&start));
+    let same = self::message(case, "message").is_none_or(|expected| *message == expected);
     match expected.as_deref() == Some(given) && starts && same {
         true => Ok(()),
         false => Err(format!("{given}: {message}")),
@@ -373,8 +368,7 @@ fn check_run(case: &JsonValue, run: &Run, folder: &str) -> Result<(), String> {
 }
 
 fn applies(case: &JsonValue) -> bool {
-    let id = id(case);
-    !id.starts_with(REFUSED_BY_USAGE) && !REPLACED.contains(&&*id)
+    !REFUSED_BY_USAGE.contains(&&*id(case))
 }
 
 fn id(case: &JsonValue) -> String {
@@ -400,25 +394,14 @@ async fn every_case_ends_as_the_rules_say() {
     let mut checked = 0;
     for case in cases().iter().filter(|case| applies(case)) {
         checked += 1;
-        if let Err(why) = as_told(case, usize::MAX).await {
-            wrong.push(format!("{}: {why}", id(case)));
-        }
-    }
-    assert!(
-        wrong.is_empty(),
-        "{} wrong:\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
-    assert_eq!(checked, 310);
-}
-
-/// Wherever the pieces of the output end, the values are the same.
-#[tokio::test(flavor = "current_thread")]
-async fn every_proposed_case_ends_as_it_says() {
-    let mut wrong = Vec::new();
-    for case in &proposed() {
-        for piece in [1, 2, 7, usize::MAX] {
+        // Wherever the pieces of an output in lines end, the values are the same.
+        let lines = id(case).starts_with("lines");
+        let pieces: &[usize] = if lines {
+            &[1, 2, 7, usize::MAX]
+        } else {
+            &[usize::MAX]
+        };
+        for &piece in pieces {
             if let Err(why) = as_told(case, piece).await {
                 wrong.push(format!("{} in pieces of {piece}: {why}", id(case)));
             }
@@ -430,6 +413,7 @@ async fn every_proposed_case_ends_as_it_says() {
         wrong.len(),
         wrong.join("\n")
     );
+    assert_eq!(checked, 399);
 }
 
 async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
@@ -452,9 +436,7 @@ async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
 async fn a_real_program_gives_the_same_ends() {
     let mut wrong = Vec::new();
     let mut started = 0;
-    let (cases, proposed) = (cases(), proposed());
-    let cases = cases.iter().filter(|case| applies(case));
-    for case in cases.chain(&proposed) {
+    for case in cases().iter().filter(|case| applies(case)) {
         let told = |at: &str| case.at(at).is_some();
         // Nobody can stage these with a program, or not on this system.
         let other = match cfg!(windows) {
@@ -478,6 +460,32 @@ async fn a_real_program_gives_the_same_ends() {
         wrong.join("\n")
     );
     assert!(started > 95, "{started}");
+}
+
+/// By Usage's pages a program need not take `-x` as a value after `--k`, whatever the `double_dash`
+/// of that value. `allow_hyphen_values` says that it does.
+#[tokio::test(flavor = "current_thread")]
+async fn a_program_gets_a_value_with_a_hyphen_attached_unless_its_flag_allows_one() {
+    for (flag, words) in [
+        (r#"{ arg "<k>" double_dash="automatic"; }"#, r#"["--k=-x"]"#),
+        (
+            r#"{ arg "<k>" { double_dash "automatic"; }; }"#,
+            r#"["--k=-x"]"#,
+        ),
+        (
+            r#"allow_hyphen_values=#true { arg "<k>"; }"#,
+            r#"["--k","-x"]"#,
+        ),
+    ] {
+        let file = JsonValue::string(&format!("bin \"a\"\nflag \"--k\" {flag}")).unwrap();
+        let case = format!(
+            r#"{{"id": "", "source": {{"document": {}}}, "input": {{"flags": {{"k": "-x"}}}},
+                "run": {{}}, "expect": {{"words": {words}, "output": {{"value": ""}}}}}}"#,
+            file.view().text()
+        );
+        let case = JsonValue::parse(case.into_bytes()).unwrap();
+        assert_eq!(with_a_program(&case).await, Ok(()), "{flag}");
+    }
 }
 
 async fn with_a_program(case: &JsonValue) -> Result<(), String> {
@@ -514,17 +522,15 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
         much_input: told("/run/readsStdin").is_some(),
         runs: RefCell::default(),
     };
-    let end = call(case, context(case, dir).as_ref(), &delivery).await;
-    match told("/run/start").and_then(JsonRef::as_str) {
+    let mut end = call(case, context(case, dir).as_ref(), &delivery).await;
+    let why = told("/run/start").and_then(JsonRef::as_str);
+    if let (Some(why), End::Refused(refusal)) = (why, &mut end) {
         // The case has the words of one system. This one has its own.
-        Some(why) => {
-            let missing = std::io::Error::from_raw_os_error(2).to_string();
-            let missing = missing.replace(" (os error 2)", "");
-            let case = case.text().replace(&*why, &missing);
-            check_end(&JsonValue::parse(case).unwrap(), &end)?;
-        }
-        None => check_end(case, &end)?,
+        let missing = std::io::Error::from_raw_os_error(2).to_string();
+        let missing = missing.replace(" (os error 2)", "");
+        refusal.message = refusal.message.replace(&missing, &why);
     }
+    check_end(case, &end)?;
     let starts = fs::read(here("starts")).unwrap_or_default().len();
     let Some(run) = delivery.runs.take().pop() else {
         return Err("no run".into());

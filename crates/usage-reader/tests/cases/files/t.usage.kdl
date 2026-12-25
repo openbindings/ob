@@ -70,7 +70,7 @@ cmd "twoflags" { flag "--dup <a>"; flag "--dup <b>"; }
 cmd "twoargs" { arg "<a>"; arg "[a]"; }
 cmd "task" { arg "[name]"; cmd "run" { alias "go"; } }
 
-cmd "names" { arg "plain"; arg "<-- file>"; }
+cmd "names" { arg "[plain]"; arg "<-- file>"; }
 cmd "shorts" { flag "-c" bool_value=#true; flag "-d" bool_value=#true default=#true; }
 cmd "set" { flag "--local" global=#true; flag "--here"; arg "[key]"; cmd "unset"; }
 cmd "clean-up" subcommand_precedence_over_arg=#true { arg "<files>..."; cmd "now"; }
