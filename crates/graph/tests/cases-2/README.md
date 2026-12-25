@@ -1,6 +1,6 @@
 # More cases for operation graphs
 
-25 December 2026, for the [fifth draft of the rules](../TEXT.md) (SHA-256 `28a91aae…`). 34 cases with 49 runs. They come after the [first ones](../cases/README.md), which stay as they are. Where a case and the text differ, the text governs. Every supplier is scripted: nothing reaches a network, and no program is needed.
+25 December 2026, for the [fifth draft of the rules](../openbindings.operation-graph.md). 37 cases with 54 runs. They come after the [first ones](../cases/README.md), which stay as they are. Where a case and the text differ, the text governs. Every supplier is scripted: nothing reaches a network, and no program is needed.
 
 | File | About |
 | --- | --- |
@@ -8,9 +8,10 @@
 | [places.json](places.json) | A host that can have only so many calls open together |
 | [readers.json](readers.json) | A caller who does not read, and a host for which the case sets no limit |
 | [stopping.json](stopping.json) | What is cancelled, what is left to end, and what does not begin any more |
+| [unused.json](unused.json) | Answers that nobody uses, a graph that gives its caller nothing, a binding that leaves something out |
 | [before.json](before.json) | What is found before the first call, facts about a binding, large numbers |
 
-[CHANGES.md](CHANGES.md) says what is new and why. What follows is the whole format. New members are marked. `open` lists the numbers of the undecided questions (TEXT.md, section 14) that the expected result depends on.
+[CHANGES.md](CHANGES.md) says what is new and why. What follows is the whole format. New members are marked. `open: [1]` says that the expected result depends on the undecided question (section 14 of the text).
 
 ## What a case holds
 
@@ -34,6 +35,7 @@
 | `needsContext` | Without context, the call ends in *context required* with this description, before it answers. The runner cannot learn it before the call |
 | `saysTaken` | `true`: when the call ends, the runner is told how many values it took. **New:** a number. Then it says that it took so many, whatever it was handed |
 | `saysNoMore` | `true`: as soon as the first value is handed to it, and before any step of its own, it says that it takes no more input |
+| `leavesOut` | **New.** Members that the binding's own data does not hand on. `answers` sees each value without them. `calls` in a result names what the runner handed over, so with them |
 | `lingers` | **New.** Milliseconds for which the call stays open after it was cancelled. Then it ends, and says nothing about effects |
 
 An answer:
@@ -46,7 +48,7 @@ An answer:
 | `giveSame` | In place of `give`: `true` gives the value back that it was handed |
 | `asksFor` | In place of `give`: the script asks the same host for this binding, as a new request with the same values. If that request ends in success, so does the call, without a value. Otherwise the call fails |
 | `end` | How the call ends after that: `refused`, `contextRequired`, `failed`, or `never` (it stays open until it is cancelled). Absent: success, for `"each"` after the last value |
-| `reason`, `description`, `identifier`, `data` | What a refusal, a request for context or a failure carries. A refusal can have a `reason`, `data`, both or neither. Where they stand in the report, see OG-036 |
+| `reason`, `description`, `identifier`, `data` | What a refusal, a request for context or a failure carries. A refusal can have a `reason`, `data`, both or neither. Where they stand in the report, see [below](#how-these-cases-write-a-report) |
 | `saysNoEffect` | `true`: with this end, the supplier says that nothing was carried out |
 
 A script says nothing about effects when it is cancelled.
@@ -76,7 +78,7 @@ A script says nothing about effects when it is cancelled.
 | `outputs` | The caller's values, in order, or `{"anyOrder": [...]}`. `{"numbersTo": n}`: the numbers from 1 to n. `{"beginningOfNumbersTo": n}`: any number of them from the start |
 | `calls` | For each script, one entry for each of its calls: the values it was handed. Also `{"anyOrder": [...]}`, or `{"begin": [...]}` if more values can follow. The calls of one script can come in any order. **A script that is not named was not called** |
 | `effects` | The counted effects. A script that is not named had none |
-| `report` | The report (OG-036), complete except for `message`, which is never compared. Absent: not compared |
+| `report` | What the report says (OG-036), in the [notation below](#how-these-cases-write-a-report). A runner can use another form. Whoever plays the case translates it: they may rename and rearrange, and add nothing that the runner did not say. A report that says it is not complete is compared only in what it holds. Absent: not compared |
 | `nodeMayBeNamed` | The report can also have a `node` |
 | `maybeCalls` | These scripts can have been called or not. Do not compare their calls |
 | `callsAtMost`, `effectsAtMost` | The largest numbers allowed. `calls` and `effects` are then absent |
@@ -88,6 +90,25 @@ A script says nothing about effects when it is cancelled.
 
 Compare JSON values, not text. One case holds a number that does not fit into a double.
 
+### How these cases write a report
+
+This is a notation, and no rule for runners. A report is an object with these members:
+
+| Member | Present | Value |
+| --- | --- | --- |
+| `cause` | Always | A word from OG-037 |
+| `node` | For `supplier`, `loop`, `several`, `call`. For `notTaken` and `host`, if a node is concerned | The name of a node of this graph |
+| `outcome` | For `call` | `"refused"` or `"contextRequired"` as in OG-035. `"failed"`: every other end |
+| `identifier` | For `call`, if the call ended with one | That string, unchanged |
+| `data` | For `call` with the outcome `refused` or `failed`, if the call ended with data or with a reason | That JSON value, unchanged. If it has both, the data |
+| `reason` | If the call has both | The reason, unchanged |
+| `needs` | For `call` with the outcome `contextRequired` | An object. `nodes` is a list: the node's name and, if its call was itself a graph, the names within, from the outside in. `description` is what the call said, unchanged |
+| `finishedRuns` | If the graph has `each` and a run had begun | How many runs ended in success |
+| `within` | If a graph within was open when this run stopped or was cancelled, and gave a report | An array of `{"node": ..., "report": ...}`, one for each such call, in any order. The report in `data` is not repeated |
+| `calls` | If a call began | An object. Its member names are the nodes that were called. Each value is an object with the words of OG-035 and how often each applies, without those that are 0. With `each`, it counts all runs |
+
+If the call was itself a graph, its own report is in `data`. If that graph ended in *context required*, it has no report, and `needs` names the inner node. What was wrong in a graph within, found before the first call, is written as if the inner graph had been called and had refused. `calls` is then absent, since none was made.
+
 ## Where a runner can differ and still be right
 
 - `left-to-end-because-it-takes-no-more` shows what a runner SHOULD do (OG-033). One that cancels the payment differs, and has to say why.
@@ -96,5 +117,5 @@ Compare JSON values, not text. One case holds a number that does not fit into a 
 
 ## What these cases do not show
 
-- They were written by the author of the text, and played by a simulation of the same author: random orders, no clock, no connection. There a lingering call, a limit of time and a caller who goes away exist only in a simple form.
+- They were written by the author of the text, and played by a simulation of the same author: random orders, no clock, no connection. There a lingering call, a limit of time and a caller who goes away exist only in a simple form. It has not played the three in [unused.json](unused.json), which came later.
 - What a host does if it loses places while a run is at work (OG-032, last point) has no case. A host that counts its own places never gets there.

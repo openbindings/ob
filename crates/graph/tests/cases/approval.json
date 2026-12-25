@@ -2,7 +2,7 @@
  "cases": [
   {
    "id": "approval-given",
-   "about": "The refund of TEXT.md, section 4. Filters and the combining operation are local, the approver and the payment are remote. Speed does not matter.",
+   "about": "The refund of section 4 of the text. Filters and the combining operation are local, the approver and the payment are remote. Speed does not matter.",
    "rules": ["OG-025", "OG-026", "OG-028", "OG-029"],
    "documents": {
     "main": {
@@ -655,6 +655,7 @@
    "id": "approval-two-ways-to-pay",
    "about": "Two filters both let a refund of exactly 100 through. Two values meet at a payment that takes one. It is not called.",
    "rules": ["OG-023", "OG-030"],
+   "open": [1],
    "documents": {
     "main": {
      "openbindings": "0.2.0",

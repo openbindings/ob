@@ -186,14 +186,12 @@
    "id": "nothing-leads-to-it",
    "valid": false,
    "why": "OG-015",
-   "open": [4],
    "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["b", "$output"]]}
   },
   {
    "id": "nothing-from-input",
    "valid": false,
    "why": "OG-015",
-   "open": [4, 5],
    "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["a", "b"], ["b", "$output"]]}
   }
  ]

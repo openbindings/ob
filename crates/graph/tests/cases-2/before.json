@@ -192,7 +192,6 @@
    "id": "a-circle-further-down",
    "about": "Two graphs within call each other. The graph that was asked for is not part of the circle. The payment is not made.",
    "rules": ["OG-016", "OG-020", "OG-036"],
-   "open": [2],
    "documents": {
     "main": {
      "openbindings": "0.2.0",

@@ -67,11 +67,11 @@ fn elsewhere_2(case: &Value, run: &Value) -> Option<&'static str> {
     let says = suppliers.any(|supplier| supplier["saysNoMore"] == true);
     says.then_some("no supplier of ob says so before its end")
 }
-/// How many runs that leaves: of the cases that rest on no open question, on the
-/// first one, and on others.
-const RUNS: [usize; 3] = [110, 28, 12];
+/// How many runs that leaves: of the cases that rest on no open question, and on
+/// the one that is left.
+const RUNS: [usize; 2] = [121, 29];
 /// Of the second set, whatever its cases rest on.
-const RUNS_2: usize = 44;
+const RUNS_2: usize = 49;
 const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
     ("each", include_str!("cases/each.json")),
@@ -84,12 +84,13 @@ const FILES: [(&str, &str); 10] = [
     ("unread", include_str!("cases/unread.json")),
     ("values", include_str!("cases/values.json")),
 ];
-const FILES_2: [(&str, &str); 5] = [
+const FILES_2: [(&str, &str); 6] = [
     ("before", include_str!("cases-2/before.json")),
     ("places", include_str!("cases-2/places.json")),
     ("readers", include_str!("cases-2/readers.json")),
     ("repaired", include_str!("cases-2/repaired.json")),
     ("stopping", include_str!("cases-2/stopping.json")),
+    ("unused", include_str!("cases-2/unused.json")),
 ];
 fn parse(text: &str) -> Value {
     let text = text.replace("openbindings.operation-graph.failed", FAILED);
@@ -368,11 +369,21 @@ impl Lab<'_> {
         &self,
         name: &str,
         supplier: &Value,
-        got: Value,
+        mut got: Value,
         give: &mut impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Stop> {
         if let Some(needs) = supplier.get("needsContext") {
             return Err(Stop::needs(exact(needs)));
+        }
+        // What the binding's own data does not hand on, the script does not see.
+        for left_out in names(&supplier["leavesOut"]) {
+            let values = match &mut got {
+                Value::Array(all) => all.as_mut_slice(),
+                one => std::slice::from_mut(one),
+            };
+            for value in values.iter_mut().filter_map(Value::as_object_mut) {
+                value.remove(left_out);
+            }
         }
         let fits = |answer: &&Value| match answer.get("to") {
             None => true,
@@ -653,18 +664,16 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
     (!right).then(|| format!("it asked for {challenge}"))
 }
 
-/// The first open question that a case rests on, or 0.
-fn question(case: &Value) -> u64 {
-    list(&case["open"])
-        .first()
-        .map_or(0, |it| it.as_u64().unwrap())
+/// Whether a case rests on the open question.
+fn is_open(case: &Value) -> bool {
+    !list(&case["open"]).is_empty()
 }
 type Elsewhere = fn(&Value, &Value) -> Option<&'static str>;
-/// Plays the cases of these files that rest on these questions, and expects that
-/// many runs.
+/// Plays the cases of these files that rest on the open question, those that do
+/// not, or all of them, and expects that many runs.
 async fn play_those(
     (set, files, elsewhere): (&str, &[(&str, &str)], Elsewhere),
-    rests_on: impl Fn(u64) -> bool,
+    open: Option<bool>,
     runs: usize,
 ) {
     let (mut wrong, mut ran) = (Vec::new(), 0);
@@ -672,7 +681,7 @@ async fn play_those(
         let all = parse(text);
         for case in list(&all["cases"])
             .iter()
-            .filter(|case| rests_on(question(case)))
+            .filter(|case| open.is_none_or(|open| open == is_open(case)))
         {
             for run in list(&case["runs"]) {
                 // One line for each run, which `--show-output` shows.
@@ -717,20 +726,16 @@ async fn play_those(
 const FIRST: (&str, &[(&str, &str)], Elsewhere) = ("RUN", &FILES, elsewhere);
 #[tokio::test(start_paused = true)]
 async fn every_case_of_the_second_set() {
-    play_those(("RUN 2", &FILES_2, elsewhere_2), |_| true, RUNS_2).await;
+    play_those(("RUN 2", &FILES_2, elsewhere_2), None, RUNS_2).await;
 }
 #[tokio::test(start_paused = true)]
 async fn every_case_that_rests_on_no_open_question() {
-    play_those(FIRST, |question| question == 0, RUNS[0]).await;
+    play_those(FIRST, Some(false), RUNS[0]).await;
 }
 /// When is a node called more than once?
 #[tokio::test(start_paused = true)]
-async fn every_case_that_depends_on_question_1() {
-    play_those(FIRST, |question| question == 1, RUNS[1]).await;
-}
-#[tokio::test(start_paused = true)]
-async fn every_case_that_depends_on_questions_2_to_7() {
-    play_those(FIRST, |question| question > 1, RUNS[2]).await;
+async fn every_case_that_depends_on_the_open_question() {
+    play_those(FIRST, Some(true), RUNS[1]).await;
 }
 
 #[tokio::test]

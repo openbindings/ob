@@ -4,7 +4,6 @@
    "id": "payment-at-work-on-another-branch",
    "about": "`check` fails while the payment works. The input of the payment has closed, so it is left to end, and the caller hears that it was made.",
    "rules": ["OG-033", "OG-053"],
-   "open": [7],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -54,7 +53,6 @@
    "id": "not-over-in-time",
    "about": "The same, but the payment does not end in the time that the host allows after a stop.",
    "rules": ["OG-035", "OG-053"],
-   "open": [7],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -96,7 +94,6 @@
    "id": "takes-no-more",
    "about": "`payFirst` takes the first refund, says that it takes no more, and stays at work. The next refund was not taken.",
    "rules": ["OG-033", "OG-053"],
-   "open": [3, 7],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -304,7 +301,7 @@
    "id": "check-fails-while-payEach-pays",
    "about": "The feed is still open, so the input of `payEach` is too. `check` fails while the first payment is at work. The graph within is told to stop, not cancelled: the payment ends, the second does not begin, and the report within says so.",
    "rules": ["OG-033", "OG-035", "OG-036", "OG-053"],
-   "open": [1, 7],
+   "open": [1],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -379,7 +376,6 @@
    "id": "within-ends-well-after-a-stop",
    "about": "The graph within has nothing left to begin when `check` fails. Its payment ends well, and so does the graph within.",
    "rules": ["OG-033", "OG-035"],
-   "open": [7],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -436,7 +432,6 @@
    "id": "within-that-began-nothing",
    "about": "`order` has a value, and its input is still open. So `pay` has not begun when `check` fails. The graph within has done nothing.",
    "rules": ["OG-033", "OG-035", "OG-036"],
-   "open": [7],
    "documents": {
     "main": {
      "openbindings": "0.2.0",

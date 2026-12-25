@@ -56,7 +56,6 @@
    "id": "left-to-end-because-it-takes-no-more",
    "about": "`check` fails while `payFirst` works. Its input is open too, but it has said that it takes no more. So it is left to end.",
    "rules": ["OG-033", "OG-053"],
-   "open": [7],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
