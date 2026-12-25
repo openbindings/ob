@@ -1,0 +1,65 @@
+{
+  "openbindings": "0.2.0",
+  "name": "My macros",
+  "operations": {
+    "outline": {
+      "description": "The operations of an OBI, in the order of the alphabet.",
+      "input": { "$ref": "#/schemas/File" }
+    },
+    "operationsOf": {
+      "description": "The operations of an OBI, one on each line.",
+      "input": { "$ref": "#/schemas/File" },
+      "output": { "type": "string" }
+    },
+    "inOrder": {
+      "description": "These lines, in the order of the alphabet.",
+      "input": { "type": "string" }
+    }
+  },
+  "schemas": {
+    "File": {
+      "type": "object",
+      "properties": { "file": { "type": "string" } },
+      "required": ["file"]
+    }
+  },
+  "sources": {
+    "ob": {
+      "kind": "local.usage-7.7.r1",
+      "data": { "document": "bin \"ob\"\ncmd \"show\" {\n  flag \"--format <format>\"\n  arg \"<file>\"\n}\n" }
+    },
+    "sort": {
+      "kind": "local.usage-7.7.r1",
+      "data": { "document": "bin \"sort\"\n" }
+    },
+    "graphs": { "kind": "local.operation-graph.r1" }
+  },
+  "bindings": {
+    "outline.graph": {
+      "operation": "outline",
+      "source": "graphs",
+      "data": {
+        "nodes": { "read": "operationsOf", "sort": "inOrder" },
+        "edges": [["$input", "read"], ["read", "sort"], ["sort", "$output"]]
+      }
+    },
+    "operationsOf.ob": {
+      "operation": "operationsOf",
+      "source": "ob",
+      "data": {
+        "command": "show",
+        "input": { "flags": { "format": { "const": "json" } }, "args": { "file": "file" } },
+        "stdoutFraming": "json",
+        "output": "$join($keys(operations), '\\n')"
+      }
+    },
+    "inOrder.sort": {
+      "operation": "inOrder",
+      "source": "sort",
+      "data": {
+        "input": "{'stdin': $}",
+        "output": "[$split($, '\\n')[$ != '']]"
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+//! The rules of the kind `local.operation-graph.r1`: an operation that is made
+//! of other operations of the same document, and of the edges between them.
+//!
+//! [`Graph::read`] reads a binding's data. [`look`] goes through that graph and
+//! every graph within it, asks the host's [`Suppliers`] who carries out each
+//! node, and refuses what cannot work. [`run`] makes the calls through the
+//! host's [`Calls`]. Nothing here knows how a call reaches its supplier. The
+//! rules are those of the candidate `openbindings.operation-graph@1`, whose
+//! numbers (OG-010) the comments give.
+//!
+//! Private to the ob workspace (`publish = false`), not an API commitment.
+mod graph;
+mod look;
+mod places;
+mod report;
+mod run;
+pub use graph::{Graph, Names, Node};
+pub use look::{Found, Gives, Limits, Nest, Supplier, Suppliers, Takes, look};
+pub use report::{Cause, Count, Ending, Needs, Outcome, Report, Stop};
+pub use run::{Calls, Input, Ledger, Pace, Tells, run};
+
+pub const KIND: &str = "local.operation-graph.r1";
+/// The code of a run that failed (OG-036), which is the kind's own.
+pub const FAILED: &str = "local.operation-graph.r1.failed";
+/// The ends of a graph, as an edge names them.
+pub const INPUT: &str = "$input";
+pub const OUTPUT: &str = "$output";

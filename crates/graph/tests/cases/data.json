@@ -1,0 +1,200 @@
+{
+ "document": {
+  "openbindings": "0.2.0",
+  "operations": {"main": {}, "opA": {"aliases": ["oldA"]}, "opB": {}},
+  "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+  "bindings": {
+   "main": {"operation": "main", "source": "graphs", "data": "(put data here)"},
+   "opA": {"operation": "opA", "source": "local", "data": "opA"},
+   "opB": {"operation": "opB", "source": "local", "data": "opB"}
+  },
+  "dependencies": {"card": {"operation": "opA"}}
+ },
+ "data": [
+  {
+   "id": "plain",
+   "valid": true,
+   "why": "Two operations in a row",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "each-true",
+   "valid": true,
+   "why": "OG-010",
+   "open": [1],
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": true}
+  },
+  {
+   "id": "each-false",
+   "valid": true,
+   "why": "The same as leaving it out",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": false}
+  },
+  {
+   "id": "dependency",
+   "valid": true,
+   "why": "OG-012",
+   "data": {"nodes": {"a": {"dependency": "card"}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "leads-nowhere",
+   "valid": true,
+   "why": "b is called, and its values go nowhere",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"]]}
+  },
+  {
+   "id": "no-output",
+   "valid": true,
+   "why": "The graph gives no value",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"]]}
+  },
+  {
+   "id": "input-to-output",
+   "valid": true,
+   "why": "The input is handed back as well",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["$input", "$output"]]}
+  },
+  {
+   "id": "odd-names",
+   "valid": true,
+   "why": "A name only must not be empty or begin with $",
+   "data": {"nodes": {"0": "opA", "a.b $x": "opB"}, "edges": [["$input", "0"], ["0", "a.b $x"]]}
+  },
+  {
+   "id": "x-name",
+   "valid": true,
+   "why": "x-ray is a node",
+   "data": {"nodes": {"x-ray": "opA", "b": "opB"}, "edges": [["$input", "x-ray"], ["x-ray", "b"]]}
+  },
+  {"id": "no-data", "valid": false, "why": "null is no graph", "data": null},
+  {"id": "nodes-missing", "valid": false, "why": "OG-010", "data": {"edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "edges-missing", "valid": false, "why": "OG-010", "data": {"nodes": {"a": "opA", "b": "opB"}}},
+  {"id": "no-nodes", "valid": false, "why": "OG-010", "data": {"nodes": {}, "edges": [["$input", "$output"]]}},
+  {"id": "no-edges", "valid": false, "why": "OG-010", "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": []}},
+  {"id": "nodes-list", "valid": false, "why": "OG-010", "data": {"nodes": ["opA"], "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {
+   "id": "unknown-word",
+   "valid": false,
+   "why": "A misspelled word is not ignored",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "eahc": true}
+  },
+  {
+   "id": "x-word",
+   "valid": true,
+   "why": "Ignored",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "x-note": "hi"}
+  },
+  {
+   "id": "x-word-in-dependency",
+   "valid": true,
+   "why": "Ignored",
+   "data": {"nodes": {"a": {"dependency": "card", "x-note": 1}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "each-text",
+   "valid": false,
+   "why": "OG-010",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": "true"}
+  },
+  {"id": "empty-name", "valid": false, "why": "OG-011", "data": {"nodes": {"": "opA"}, "edges": [["$input", ""]]}},
+  {"id": "dollar-name", "valid": false, "why": "OG-011", "data": {"nodes": {"$a": "opA"}, "edges": [["$input", "$a"]]}},
+  {
+   "id": "operation-object",
+   "valid": false,
+   "why": "An operation is written as a string",
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "dependency-and-more",
+   "valid": false,
+   "why": "OG-012",
+   "data": {"nodes": {"a": {"dependency": "card", "kinds": []}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "unknown-operation",
+   "valid": false,
+   "why": "OG-015",
+   "data": {"nodes": {"a": "opA", "b": "opZ"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "unknown-dependency",
+   "valid": false,
+   "why": "opA is an operation, no dependency",
+   "data": {"nodes": {"a": {"dependency": "opA"}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "alias",
+   "valid": false,
+   "why": "oldA is an alias of opA. A key is needed",
+   "data": {"nodes": {"a": "oldA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "edge-three-parts",
+   "valid": false,
+   "why": "OG-013",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "b", "x"]]}
+  },
+  {
+   "id": "edge-object",
+   "valid": false,
+   "why": "OG-013",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], {"from": "a", "to": "b"}]}
+  },
+  {
+   "id": "edge-unknown-node",
+   "valid": false,
+   "why": "OG-015",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "c"]]}
+  },
+  {
+   "id": "edge-names-operation",
+   "valid": false,
+   "why": "An edge names nodes, not operations",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["opA", "b"]]}
+  },
+  {
+   "id": "from-output",
+   "valid": false,
+   "why": "OG-013",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["$output", "b"]]}
+  },
+  {
+   "id": "to-input",
+   "valid": false,
+   "why": "OG-013",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "$input"]]}
+  },
+  {
+   "id": "edge-twice",
+   "valid": false,
+   "why": "OG-015",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "b"]]}
+  },
+  {
+   "id": "to-itself",
+   "valid": false,
+   "why": "OG-015",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "a"]]}
+  },
+  {
+   "id": "circle",
+   "valid": false,
+   "why": "OG-015",
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["b", "a"]]}
+  },
+  {
+   "id": "nothing-leads-to-it",
+   "valid": false,
+   "why": "OG-015",
+   "open": [4],
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["b", "$output"]]}
+  },
+  {
+   "id": "nothing-from-input",
+   "valid": false,
+   "why": "OG-015",
+   "open": [4, 5],
+   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["a", "b"], ["b", "$output"]]}
+  }
+ ]
+}

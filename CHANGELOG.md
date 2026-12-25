@@ -16,6 +16,16 @@ and is not kept.
 
 ### Added
 
+- `local.operation-graph.r1` (a preview) makes one operation out of others of the
+  same document. The binding's data names the steps and the edges between them,
+  and `ob invoke` calls it like any other operation, as an exposed command does.
+  Before the first step `ob` looks through every step, also those of a graph
+  within the graph, and refuses the call where a sign-in is missing, a limit is
+  passed or a step could get more values than it takes. It asks once about all
+  programs that the steps would start. Each step is called at most once and never
+  again after a failure, and the end says which steps completed and which may have
+  acted. With `"each": true` a graph runs once for each value, one after another. A
+  graph with a dependency as a step is refused in this version.
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `app:<name>` stands for it wherever a
   command reads one. It has no command until `ob runtime expose` puts its

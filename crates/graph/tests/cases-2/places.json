@@ -1,0 +1,606 @@
+{
+ "cases": [
+  {
+   "id": "one-place-and-two-branches",
+   "about": "Two operations could work at the same time, but the host has one place. So they work one after the other, and `combine` begins when both are over. If it began with the first answer, it would keep the place that the other operation needs.",
+   "rules": ["OG-028", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "getCustomer": {}, "listOrders": {}, "combine": {}, "render": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"customer": "getCustomer", "orders": "listOrders", "join": "combine", "render": "render"},
+        "edges": [["$input", "customer"], ["$input", "orders"], ["customer", "join"], ["orders", "join"], ["join", "render"], ["render", "$output"]]
+       }
+      },
+      "getCustomer": {"operation": "getCustomer", "source": "remote", "data": "getCustomer"},
+      "listOrders": {"operation": "listOrders", "source": "remote", "data": "listOrders"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "render": {"operation": "render", "source": "local", "data": "render"}
+     }
+    }
+   },
+   "suppliers": {
+    "getCustomer": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["c1"], "give": [{"customer": "Ana"}]}]},
+    "listOrders": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["c1"], "give": [{"orders": [3, 4]}]}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"customer": "Ana"}, {"orders": [3, 4]}], "give": [{"customer": "Ana", "orders": [3, 4]}], "anyOrder": true},
+      {"to": [{"customer": "Ana"}], "give": [{"customer": "Ana"}]}
+     ]
+    },
+    "render": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"customer": "Ana", "orders": [3, 4]}], "give": ["Ana: 7"]}, {"to": [{"customer": "Ana"}], "give": ["Ana: no orders"]}]
+    }
+   },
+   "runs": [
+    {
+     "name": "one place",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: 7"],
+      "calls": {
+       "getCustomer": [["c1"]],
+       "listOrders": [["c1"]],
+       "combine": [{"anyOrder": [{"customer": "Ana"}, {"orders": [3, 4]}]}],
+       "render": [[{"customer": "Ana", "orders": [3, 4]}]]
+      },
+      "effects": {},
+      "openAtMost": 1
+     }
+    },
+    {
+     "name": "two places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: 7"],
+      "calls": {
+       "getCustomer": [["c1"]],
+       "listOrders": [["c1"]],
+       "combine": [{"anyOrder": [{"customer": "Ana"}, {"orders": [3, 4]}]}],
+       "render": [[{"customer": "Ana", "orders": [3, 4]}]]
+      },
+      "effects": {},
+      "openAtMost": 2
+     }
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-a-longer-branch",
+   "about": "One branch has one operation, the other has two. `combine` may take the only place when both branches are over, and not before.",
+   "rules": ["OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "quick": {}, "first": {}, "second": {}, "combine": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"quick": "quick", "first": "first", "second": "second", "join": "combine"},
+        "edges": [["$input", "quick"], ["$input", "first"], ["first", "second"], ["quick", "join"], ["second", "join"], ["join", "$output"]]
+       }
+      },
+      "quick": {"operation": "quick", "source": "local", "data": "quick"},
+      "first": {"operation": "first", "source": "local", "data": "first"},
+      "second": {"operation": "second", "source": "remote", "data": "second"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"}
+     }
+    }
+   },
+   "suppliers": {
+    "quick": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["i"], "give": ["q"]}]},
+    "first": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["i"], "give": ["f"]}]},
+    "second": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["f"], "give": ["s"]}]},
+    "combine": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["q", "s"], "give": ["both"], "anyOrder": true}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["i"],
+     "expect": {
+      "end": "success",
+      "outputs": ["both"],
+      "calls": {"quick": [["i"]], "first": [["i"]], "second": [["f"]], "combine": [{"anyOrder": ["q", "s"]}]},
+      "effects": {},
+      "openAtMost": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-live-answers",
+   "about": "Two logs that never end, and two places. Both must give their value. One log after the other would give only one.",
+   "rules": ["OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "logA": {}, "logB": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"a": "logA", "b": "logB"}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"], ["b", "$output"]]}
+      },
+      "logA": {"operation": "logA", "source": "remote", "data": "logA"},
+      "logB": {"operation": "logB", "source": "remote", "data": "logB"}
+     }
+    }
+   },
+   "suppliers": {
+    "logA": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["a"], "end": "never"}]},
+    "logB": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["b"], "end": "never"}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2, "timeLimit": 3000, "waitAfterStop": 200},
+     "cancelAfterOutputs": 2,
+     "input": ["i"],
+     "expect": {
+      "end": "cancelled",
+      "outputs": {"anyOrder": ["a", "b"]},
+      "calls": {"logA": [["i"]], "logB": [["i"]]},
+      "effects": {},
+      "openAtMost": 2,
+      "cancelled": ["logA", "logB"]
+     }
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-two-that-read-the-caller",
+   "about": "Two operations take the values of the caller as they come. As long as the caller can still give one, both must be open. If the whole input is there before the run begins, one can follow the other.",
+   "rules": ["OG-029", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "count": {}, "list": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"count": "count", "list": "list"}, "edges": [["$input", "count"], ["$input", "list"], ["count", "$output"], ["list", "$output"]]}
+      },
+      "count": {"operation": "count", "source": "local", "data": "count"},
+      "list": {"operation": "list", "source": "local", "data": "list"}
+     }
+    }
+   },
+   "suppliers": {
+    "count": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["a", "b"], "give": [2]}]},
+    "list": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["a", "b"], "give": ["ab"]}]}
+   },
+   "runs": [
+    {
+     "name": "the caller is open",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["a", "b"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    },
+    {
+     "name": "the whole input is there",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1, "wholeInput": true},
+     "input": ["a", "b"],
+     "expect": {"end": "success", "outputs": {"anyOrder": [2, "ab"]}, "calls": {"count": [["a", "b"]], "list": [["a", "b"]]}, "effects": {}, "openAtMost": 1}
+    },
+    {
+     "name": "two places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["a", "b"],
+     "expect": {"end": "success", "outputs": {"anyOrder": [2, "ab"]}, "calls": {"count": [["a", "b"]], "list": [["a", "b"]]}, "effects": {}, "openAtMost": 2}
+    }
+   ]
+  },
+  {
+   "id": "two-places-and-a-run-that-needs-both",
+   "about": "In a run of `readBoth`, `sum` works while `pages` still gives. That takes two places. `note` takes values from the open caller, and needs a third.",
+   "rules": ["OG-027", "OG-032"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "readBoth": {}, "pages": {}, "sum": {}, "note": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"read": "readBoth", "note": "note"}, "edges": [["$input", "read"], ["$input", "note"], ["read", "note"], ["note", "$output"]]}
+      },
+      "readBoth": {
+       "operation": "readBoth",
+       "source": "graphs",
+       "data": {"nodes": {"pages": "pages", "sum": "sum"}, "edges": [["$input", "pages"], ["pages", "sum"], ["sum", "$output"]], "each": true}
+      },
+      "pages": {"operation": "pages", "source": "remote", "data": "pages"},
+      "sum": {"operation": "sum", "source": "local", "data": "sum"},
+      "note": {"operation": "note", "source": "local", "data": "note"}
+     }
+    }
+   },
+   "suppliers": {
+    "pages": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "sum": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": [1, 2], "give": [3]}]},
+    "note": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": ["noted"]}]}
+   },
+   "runs": [
+    {
+     "name": "two places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["i"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    },
+    {
+     "name": "three places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 3},
+     "input": ["i"],
+     "expect": {
+      "end": "success",
+      "outputs": ["noted"],
+      "calls": {"pages": [["i"]], "sum": [[1, 2]], "note": [{"anyOrder": ["i", 3]}]},
+      "effects": {},
+      "openAtMost": 3
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-places-and-a-value-straight-through",
+   "about": "`passOn` logs each value and hands it on as it is. What reaches `show` comes straight from the feed. With two places, the host can refuse the graph beforehand, or let `show` wait until the feed and all runs of `passOn` are over. It may not begin and then stop on the way.",
+   "rules": ["OG-027", "OG-032"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "passOn": {}, "feed": {}, "log": {}, "show": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"feed": "feed", "pass": "passOn", "show": "show"},
+        "edges": [["$input", "feed"], ["feed", "pass"], ["pass", "show"], ["show", "$output"]]
+       }
+      },
+      "passOn": {
+       "operation": "passOn",
+       "source": "graphs",
+       "data": {"nodes": {"log": "log"}, "edges": [["$input", "log"], ["$input", "$output"]], "each": true}
+      },
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "log": {"operation": "log", "source": "local", "data": "log"},
+      "show": {"operation": "show", "source": "local", "data": "show"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "log": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": []}], "effect": true},
+    "show": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"giveSame": true}]}
+   },
+   "runs": [
+    {
+     "name": "two places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["x"],
+     "expect": [
+      {"end": "success", "outputs": [1, 2], "calls": {"feed": [["x"]], "log": [[1], [2]], "show": [[1, 2]]}, "effects": {"log": 2}, "openAtMost": 2},
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+     ]
+    },
+    {
+     "name": "three places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 3},
+     "input": ["x"],
+     "expect": {"end": "success", "outputs": [1, 2], "calls": {"feed": [["x"]], "log": [[1], [2]], "show": [[1, 2]]}, "effects": {"log": 2}, "openAtMost": 3}
+    }
+   ]
+  },
+  {
+   "id": "two-places-and-the-next-run",
+   "about": "Each run of `readBoth` needs two places. At the end of the first run one is free. If `join` took it, the second run could not go on. A host may refuse this graph beforehand, but it may not begin and then stop on the way.",
+   "rules": ["OG-027", "OG-032", "OG-046"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "readBoth": {}, "first": {}, "second": {}, "pages": {}, "sum": {}, "join": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": "first", "b": "second", "read": "readBoth", "join": "join"},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "read"], ["b", "read"], ["a", "join"], ["read", "join"], ["join", "$output"]]
+       }
+      },
+      "readBoth": {
+       "operation": "readBoth",
+       "source": "graphs",
+       "data": {"nodes": {"pages": "pages", "sum": "sum"}, "edges": [["$input", "pages"], ["pages", "sum"], ["sum", "$output"]], "each": true}
+      },
+      "first": {"operation": "first", "source": "local", "data": "first"},
+      "second": {"operation": "second", "source": "local", "data": "second"},
+      "pages": {"operation": "pages", "source": "remote", "data": "pages"},
+      "sum": {"operation": "sum", "source": "local", "data": "sum"},
+      "join": {"operation": "join", "source": "local", "data": "join"}
+     }
+    }
+   },
+   "suppliers": {
+    "first": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["a"]}]},
+    "second": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["b"]}]},
+    "pages": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "sum": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": [1, 2], "give": [3]}]},
+    "join": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": ["joined"]}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["i"],
+     "expect": [
+      {
+       "end": "success",
+       "outputs": ["joined"],
+       "calls": {"first": [["i"]], "second": [["i"]], "pages": [["a"], ["b"]], "sum": [[1, 2], [1, 2]], "join": [{"anyOrder": ["a", 3, 3]}]},
+       "effects": {},
+       "openAtMost": 2
+      },
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+     ]
+    }
+   ]
+  },
+  {
+   "id": "two-places-and-a-graph-that-has-stopped",
+   "about": "The graph within has two calls open, and one fails. The other is cancelled, but needs a moment to end, and until then it keeps its place. The run fails because of the failure within, and not because a place is missing.",
+   "rules": ["OG-032", "OG-033", "OG-053"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "inner": {}, "feed": {}, "collect": {}, "beside": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"work": "inner", "beside": "beside"},
+        "edges": [["$input", "work"], ["$input", "beside"], ["work", "$output"], ["beside", "$output"]]
+       }
+      },
+      "inner": {
+       "operation": "inner",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "collect": "collect"}, "edges": [["$input", "feed"], ["feed", "collect"], ["collect", "$output"]]}
+      },
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "collect": {"operation": "collect", "source": "remote", "data": "collect"},
+      "beside": {"operation": "beside", "source": "local", "data": "beside"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1], "end": "failed"}]},
+    "collect": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": ["all"]}], "lingers": 300},
+    "beside": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["done"]}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2, "waitAfterStop": 2000},
+     "late": ["feed"],
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["x"]], "collect": [[1]]},
+       "effects": {},
+       "maybeCalls": ["beside"],
+       "cancelled": ["collect"],
+       "openAtMost": 2,
+       "report": {
+        "cause": "call",
+        "node": "work",
+        "outcome": "failed",
+        "identifier": "openbindings.operation-graph.failed",
+        "data": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}, "collect": {"mayHaveActed": 1}}},
+        "calls": {"work": {"mayHaveActed": 1}}
+       },
+       "varies": ["beside"]
+      },
+      {
+       "end": "failed",
+       "outputs": ["done"],
+       "calls": {"feed": [["x"]], "collect": [[1]]},
+       "effects": {},
+       "maybeCalls": ["beside"],
+       "cancelled": ["collect"],
+       "openAtMost": 2,
+       "report": {
+        "cause": "call",
+        "node": "work",
+        "outcome": "failed",
+        "identifier": "openbindings.operation-graph.failed",
+        "data": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}, "collect": {"mayHaveActed": 1}}},
+        "calls": {"work": {"mayHaveActed": 1}}
+       },
+       "varies": ["beside"]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-no-limit-given",
+   "about": "The only place is taken by a call that never ends. The case names no limit of time, but a host with few places has to have one of its own.",
+   "rules": ["OG-032", "OG-045"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "book": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "book": "book"}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "book": {"operation": "book", "source": "local", "data": "book"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "never"}], "effect": true},
+    "book": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["booked"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1, "timeLimit": "own", "waitAfterStop": 200},
+     "input": [1],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"pay": [[1]]},
+      "effects": {"pay": 1},
+      "openAtMost": 1,
+      "nodeMayBeNamed": true,
+      "report": {"cause": "host", "calls": {"pay": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-three-levels",
+   "about": "Graphs within graphs take no place, however deep they are. The two calls in the innermost one follow each other.",
+   "rules": ["OG-019", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "outer": {}, "middle": {}, "reserve": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"outer": "outer"}, "edges": [["$input", "outer"], ["outer", "$output"]]}},
+      "outer": {"operation": "outer", "source": "graphs", "data": {"nodes": {"middle": "middle"}, "edges": [["$input", "middle"], ["middle", "$output"]]}},
+      "middle": {
+       "operation": "middle",
+       "source": "graphs",
+       "data": {"nodes": {"reserve": "reserve", "pay": "pay"}, "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "$output"]]}
+      },
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "reserve": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["held"]}], "effect": true},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["held"], "give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"reserve": [["r1"]], "pay": [["held"]]}, "effects": {"reserve": 1, "pay": 1}, "openAtMost": 1}
+    }
+   ]
+  },
+  {
+   "id": "two-places-and-nothing-known",
+   "about": "Nothing is known about three bindings in a row. All three can have to be open together, so two places are not shown to be enough.",
+   "rules": ["OG-032", "OG-051"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "book": {}, "tell": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "book": "book", "tell": "tell"}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "tell"], ["tell", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "book": {"operation": "book", "source": "local", "data": "book"},
+      "tell": {"operation": "tell", "source": "remote", "data": "tell"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"acts": "close", "answers": [{"to": ["r1"], "give": ["paid"]}], "effect": true},
+    "book": {"acts": "close", "answers": [{"to": ["paid"], "give": ["booked"]}], "effect": true},
+    "tell": {"acts": "close", "answers": [{"to": ["booked"], "give": ["told"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "two places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["r1"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    },
+    {
+     "name": "three places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 3},
+     "input": ["r1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["told"],
+      "calls": {"pay": [["r1"]], "book": [["paid"]], "tell": [["booked"]]},
+      "effects": {"pay": 1, "book": 1, "tell": 1},
+      "openAtMost": 3
+     }
+    }
+   ]
+  }
+ ]
+}

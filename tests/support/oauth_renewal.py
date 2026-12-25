@@ -79,9 +79,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.state.events.append(token)
             if more:
                 self.server.state.events.append("more than one Authorization header")
-            wait = self.server.state.delay_one_request
+            state = self.server.state
+            wait, state.delay_one_request = state.delay_one_request, None
             if wait:
-                self.server.state.delay_one_request = None
                 arrived, release = wait
                 arrived.set()
                 assert release.wait(15)
@@ -110,7 +110,8 @@ class Handler(BaseHTTPRequestHandler):
                 arrived, release = state.hold_exchange
                 arrived.set()
                 assert release.wait(15)
-                return
+                if not state.answers_held:
+                    return
             status, body = state.response
             if status == 307:
                 self.reply(status, Location=self.server.trap)
@@ -131,6 +132,7 @@ class State:
         self.events = []
         self.delay_one_request = None
         self.hold_exchange = None
+        self.answers_held = False
         self.response = (400, {"error": "invalid_grant"})
 
     def saw(self, *events):
@@ -503,6 +505,37 @@ def exercise(binary, stack, scenario):
                 state.saw("Bearer " + sent, "refresh", "Bearer " + current)
             state.response = (400, {})
         state.saw()
+        listed(True)
+        return
+    if scenario == "two_steps_of_a_graph":
+        # Both steps have sent the login that is no longer good. One of them renews it
+        # and holds the store's lock meanwhile. The other waits for it in the same ob,
+        # and then takes what the first one got.
+        graph = json.loads(Path(doc).read_text())
+        graph["operations"]["both"] = {}
+        graph["sources"]["graphs"] = {"kind": "local.operation-graph.r1"}
+        graph["bindings"]["both.graph"] = {"operation": "both", "source": "graphs", "data": {
+            "nodes": {"one": "me", "two": "me"},
+            "edges": [["$input", "one"], ["$input", "two"], ["one", "$output"], ["two", "$output"]]}}
+        Path(doc).write_text(json.dumps(graph))
+        asked, answer_first = threading.Event(), threading.Event()
+        exchange, answer_exchange = threading.Event(), threading.Event()
+        state.delay_one_request = asked, answer_first
+        state.hold_exchange, state.answers_held = (exchange, answer_exchange), True
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(ob, "invoke", doc, "both", "--no-input")
+            try:
+                assert asked.wait(10) and exchange.wait(10)
+                state.saw("Bearer access-one", "Bearer access-one", "refresh")
+                answer_first.set()
+                time.sleep(1)
+                assert not waiting.done() and not state.events
+            finally:
+                answer_first.set()
+                answer_exchange.set()
+            waiting.result()
+        state.saw("Bearer access-two", "Bearer access-two")
+        assert renewals[1] in record() and renewals[0] not in record()
         listed(True)
         return
     if scenario == "hand_set_during_call":

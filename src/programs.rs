@@ -8,7 +8,9 @@ use crate::{
     service, text,
 };
 use ob_tool::{Code, Deliver, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
+use ob_usage::Part;
 use openbindings::{JsonRef, JsonValue};
+use serde_json::{Value, json};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -265,36 +267,18 @@ const INPUT_MARK: &str = "  | ";
 /// happens, so this says where something is left out. Unless ob `asks`, the
 /// input stays out of what may be a log.
 pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
-    let (line, words_cut) = words(start);
-    let folder = start.folder.display().to_string();
+    let fixed: Vec<_> = start.words.iter().cloned().map(Part::Fixed).collect();
+    let (line, words_cut) = words(start.file, &fixed);
     let mut shown = format!(
         "{about} runs a program on this computer:\n  {line}\n  in {}",
-        text::visible(&folder)
+        text::visible(&start.folder.display().to_string())
     );
-    shown.push_str(&match start.environment {
-        None => "\n  with all of ob's environment variables".to_owned(),
-        Some([]) => "\n  with no environment variables".to_owned(),
-        Some(environment) => {
-            let names: Vec<_> = environment.iter().map(|(name, _)| &**name).collect();
-            format!(
-                "\n  with only these environment variables: {}",
-                text::visible(&names.join(", "))
-            )
-        }
-    });
-    let mut input_cut = false;
-    match start.input {
-        None => shown.push_str("\n  with no input"),
-        Some(input) => {
-            shown.push_str(&format!("\n  with {} of input", bytes(input.len())));
-            if asks && !input.is_empty() {
-                let lines;
-                (lines, input_cut) = first_lines(&String::from_utf8_lossy(input));
-                shown.push(':');
-                shown.push_str(&lines);
-            }
-        }
-    }
+    let environment = start
+        .environment
+        .map(|all| all.iter().map(|(name, _)| &**name));
+    shown.push_str(&format!("\n  {}", variables(environment)));
+    let (input, input_cut) = input(start.input, asks);
+    shown.push_str(&format!("\n  {input}"));
     if let Some(width) = output::error_columns() {
         shown = fitted(&shown, width);
     }
@@ -307,6 +291,112 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
     shown.push_str(&format!(
         "\n{cut} not shown in full. --preflight shows everything and runs nothing."
     ));
+    shown
+}
+
+fn variables<'a>(names: Option<impl Iterator<Item = &'a str>>) -> String {
+    let Some(names) = names else {
+        return "with all of ob's environment variables".into();
+    };
+    match names.collect::<Vec<_>>().join(", ") {
+        names if names.is_empty() => "with no environment variables".into(),
+        names => format!(
+            "with only these environment variables: {}",
+            text::visible(&names)
+        ),
+    }
+}
+/// What is said of the standard input, and whether some of it is left out.
+fn input(input: Option<&[u8]>, asks: bool) -> (String, bool) {
+    let Some(input) = input else {
+        return ("with no input".into(), false);
+    };
+    let said = format!("with {} of input", bytes(input.len()));
+    if !asks || input.is_empty() {
+        return (said, false);
+    }
+    let (lines, cut) = first_lines(&String::from_utf8_lossy(input));
+    (format!("{said}:{lines}"), cut)
+}
+
+/// What a step of a graph runs on this computer, as far as that is known before
+/// the first step.
+#[derive(Clone, Debug)]
+pub(crate) enum Runs {
+    Program(kinds::Outlined),
+    /// What the kind says of it, where only the kind knows the program.
+    Says(String),
+}
+impl Runs {
+    /// For `--preflight`. A piece of text is the same whatever the input is.
+    pub(crate) fn json(&self, operation: &str) -> Value {
+        let part = |part: &Part| match part {
+            Part::Fixed(text) => json!(text),
+            Part::Member(name) => json!({"member": name}),
+            Part::Expression(text) => json!({"expression": text}),
+            Part::Input => json!({"input": true}),
+        };
+        match self {
+            Self::Says(says) => json!({"operation": operation, "says": says}),
+            Self::Program(it) => json!({
+                "operation": operation,
+                "file": it.file.to_string_lossy(),
+                "words": it.fixed.words.iter().map(part).collect::<Vec<_>>(),
+                "folder": it.folder.to_string_lossy(),
+                "environment": it.environment,
+                "stdin": it.fixed.stdin.as_ref().map(part),
+            }),
+        }
+    }
+}
+
+/// What a person sees before the first step of a graph that the OBI that `about`
+/// names has: everything that its steps, each with its operation, run here. As in
+/// [`shown`], this says where something is left out.
+pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: bool) -> String {
+    let mut shown = format!("{about} runs programs on this computer:");
+    let (mut cut, mut open) = (false, false);
+    for (operation, runs) in steps {
+        let operation = quoted(operation);
+        let operation = text::visible(&operation);
+        let it = match runs {
+            Runs::Program(it) => it,
+            Runs::Says(says) => {
+                shown.push_str(&format!("\n  {says}\n    for {operation}"));
+                continue;
+            }
+        };
+        let (line, words_cut) = words(&it.file, &it.fixed.words);
+        let folder = it.folder.display().to_string();
+        let names = it.environment.as_ref();
+        let variables = variables(names.map(|names| names.iter().map(String::as_str)));
+        let (input, input_cut) = match &it.fixed.stdin {
+            None => input(None, asks),
+            Some(Part::Fixed(text)) => input(Some(text.as_bytes()), asks),
+            Some(part) if it.fixed.words.last() == Some(part) => {
+                ("with input from the same".into(), false)
+            }
+            Some(part) => (format!("with {} as its input", piece(part).0), false),
+        };
+        shown.push_str(&format!(
+            "\n  {line}\n    for {operation}, in {}, {variables}, {input}",
+            text::visible(&folder)
+        ));
+        let mut parts = it.fixed.words.iter().chain(&it.fixed.stdin);
+        open |= parts.any(|part| !matches!(part, Part::Fixed(_)));
+        cut |= words_cut || input_cut;
+    }
+    if open {
+        shown.push_str(
+            "\nWhat stands in < > depends on what the step gets, often from an earlier step, so ob cannot show it yet.",
+        );
+    }
+    if let Some(width) = output::error_columns() {
+        shown = fitted(&shown, width);
+    }
+    if cut {
+        shown.push_str("\nNot everything is shown in full. --preflight shows it and runs nothing.");
+    }
     shown
 }
 
@@ -349,24 +439,44 @@ fn fitted(shown: &str, width: usize) -> String {
 }
 
 /// The program's file and its words, and whether some of it is left out.
-fn words(start: &Start<'_>) -> (String, bool) {
-    let mut line = text::visible(&text::shell(&start.file.display().to_string())).into_owned();
+fn words(file: &Path, words: &[Part]) -> (String, bool) {
+    let mut line = text::visible(&text::shell(&file.display().to_string())).into_owned();
     let mut cut = false;
-    for (at, next) in start.words.iter().enumerate() {
+    for (at, next) in words.iter().enumerate() {
         line.push(' ');
         if line.len() > WORDS {
-            let left = start.words.len() - at;
+            let left = words.len() - at;
             line.push_str(&format!("...[and {left} more]"));
             return (line, true);
         }
-        let first = first(next, WORD);
-        line.push_str(&text::visible(&text::shell(first)));
-        if first.len() < next.len() {
-            line.push_str(&format!("...[{} in all]", bytes(next.len())));
-            cut = true;
-        }
+        let (word, word_cut) = piece(next);
+        line.push_str(&word);
+        cut |= word_cut;
     }
     (line, cut)
+}
+/// One word. `<` and `>` stand only around what is not known yet, as they have
+/// quotes everywhere else.
+fn piece(part: &Part) -> (String, bool) {
+    let (text, before) = match part {
+        Part::Input => return ("<what the step gets>".into(), false),
+        Part::Fixed(text) => (text, None),
+        Part::Member(name) => (name, Some("")),
+        Part::Expression(text) => (text, Some("what this makes of what the step gets: ")),
+    };
+    let first = first(text, WORD);
+    let mut shown = match before {
+        None => text::visible(&text::shell(first)).into_owned(),
+        Some(before) => format!("<{before}{}", text::visible(first)),
+    };
+    let cut = first.len() < text.len();
+    if cut {
+        shown.push_str(&format!("...[{} in all]", bytes(text.len())));
+    }
+    if before.is_some() {
+        shown.push('>');
+    }
+    (shown, cut)
 }
 
 /// The input's first lines, each on a line of its own that nothing else ob

@@ -1,0 +1,73 @@
+{
+ "cases": [
+  {
+   "id": "nobody-reads-and-the-host-is-full",
+   "about": "The caller takes no value, and the host holds ten. The feed has to wait with the next one. The case names no limit of time, and the run must end all the same.",
+   "rules": ["OG-032", "OG-034"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "feed": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": "feed"}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"}
+     }
+    }
+   },
+   "suppliers": {"feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"giveNumbersTo": 300}]}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"holds": 10, "timeLimit": "own", "waitAfterStop": 200},
+     "caller": {"neverReads": true},
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"feed": [["x"]]},
+      "effects": {},
+      "varies": ["feed"],
+      "nodeMayBeNamed": true,
+      "report": {"cause": "host", "calls": {"feed": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "nobody-reads-and-all-calls-have-ended",
+   "about": "The feed has given three values and ended well, and the caller takes none of them. The caller does not have all values, so this is no success. The run must end all the same.",
+   "rules": ["OG-032", "OG-034"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "feed": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": "feed"}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"}
+     }
+    }
+   },
+   "suppliers": {"feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2, 3]}]}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"timeLimit": "own", "waitAfterStop": 200},
+     "caller": {"neverReads": true},
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"feed": [["x"]]},
+      "effects": {},
+      "nodeMayBeNamed": true,
+      "report": {"cause": "host", "calls": {"feed": {"completed": 1}}}
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,541 @@
+{
+ "cases": [
+  {
+   "id": "filter-gives-nothing",
+   "about": "A filter gives nothing. What it feeds is not called. `null` and `[]` are values and do begin the call.",
+   "rules": ["OG-026"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keep": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"keep": "keep", "pay": "pay"}, "edges": [["$input", "keep"], ["keep", "pay"], ["pay", "$output"]]}
+      },
+      "keep": {"operation": "keep", "source": "local", "data": "keep"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keep": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [{"to": "no", "give": []}, {"to": null, "give": [null]}, {"to": [], "give": [[]]}, {"to": "yes", "give": ["yes"]}]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "nothing",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["no"],
+     "expect": {"end": "success", "outputs": [], "calls": {"keep": [["no"]]}, "effects": {}}
+    },
+    {
+     "name": "a value",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["yes"],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"keep": [["yes"]], "pay": [["yes"]]}, "effects": {"pay": 1}}
+    },
+    {
+     "name": "null",
+     "run": {"document": "main", "binding": "main"},
+     "input": [null],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"keep": [[null]], "pay": [[null]]}, "effects": {"pay": 1}}
+    },
+    {
+     "name": "an empty list",
+     "run": {"document": "main", "binding": "main"},
+     "input": [[]],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"keep": [[[]]], "pay": [[[]]]}, "effects": {"pay": 1}}
+    }
+   ]
+  },
+  {
+   "id": "caller-gives-nothing",
+   "about": "A node that only the caller feeds is called without a value. A node behind another one is not called.",
+   "rules": ["OG-026"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "list": {}, "count": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"list": "list", "count": "count"}, "edges": [["$input", "list"], ["list", "count"], ["count", "$output"]]}
+      },
+      "list": {"operation": "list", "source": "remote", "data": "list"},
+      "count": {"operation": "count", "source": "local", "data": "count"}
+     }
+    }
+   },
+   "suppliers": {
+    "list": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [], "give": [], "end": "success"}, {"to": ["open"], "give": ["t1"]}]},
+    "count": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": [], "give": [0]}, {"to": ["t1"], "give": [1]}]}
+   },
+   "runs": [
+    {
+     "name": "no value",
+     "run": {"document": "main", "binding": "main"},
+     "input": [],
+     "expect": {"end": "success", "outputs": [], "calls": {"list": [[]]}, "effects": {}}
+    },
+    {
+     "name": "a value",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["open"],
+     "expect": {"end": "success", "outputs": [1], "calls": {"list": [["open"]], "count": [["t1"]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "count-directly",
+   "about": "The same `count` directly behind the input says 0, as if the caller had called it.",
+   "rules": ["OG-026"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "count": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"count": "count"}, "edges": [["$input", "count"], ["count", "$output"]]}},
+      "count": {"operation": "count", "source": "local", "data": "count"}
+     }
+    }
+   },
+   "suppliers": {"count": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": [], "give": [0]}, {"to": ["a", "b"], "give": [2]}]}},
+   "runs": [
+    {
+     "name": "no value",
+     "run": {"document": "main", "binding": "main"},
+     "input": [],
+     "expect": {"end": "success", "outputs": [0], "calls": {"count": [[]]}, "effects": {}}
+    },
+    {
+     "name": "two values in one call",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["a", "b"],
+     "expect": {"end": "success", "outputs": [2], "calls": {"count": [["a", "b"]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "two-branches-one-combine",
+   "about": "One value goes to two services. Their answers meet in one call. The speed of the services does not matter.",
+   "rules": ["OG-025", "OG-028", "OG-031"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "getCustomer": {}, "listOrders": {}, "combine": {}, "render": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"customer": "getCustomer", "orders": "listOrders", "join": "combine", "render": "render"},
+        "edges": [["$input", "customer"], ["$input", "orders"], ["customer", "join"], ["orders", "join"], ["join", "render"], ["render", "$output"]]
+       }
+      },
+      "getCustomer": {"operation": "getCustomer", "source": "remote", "data": "getCustomer"},
+      "listOrders": {"operation": "listOrders", "source": "remote", "data": "listOrders"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "render": {"operation": "render", "source": "local", "data": "render"}
+     }
+    }
+   },
+   "suppliers": {
+    "getCustomer": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["c1"], "give": [{"customer": "Ana"}]}]},
+    "listOrders": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["c1"], "give": [{"orders": [3, 4]}]}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"customer": "Ana"}, {"orders": [3, 4]}], "give": [{"customer": "Ana", "orders": [3, 4]}], "anyOrder": true},
+      {"to": [{"customer": "Ana"}], "give": [{"customer": "Ana"}]}
+     ]
+    },
+    "render": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"customer": "Ana", "orders": [3, 4]}], "give": ["Ana: 7"]}, {"to": [{"customer": "Ana"}], "give": ["Ana: no orders"]}]
+    }
+   },
+   "runs": [
+    {
+     "name": "plain",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: 7"],
+      "calls": {
+       "getCustomer": [["c1"]],
+       "listOrders": [["c1"]],
+       "combine": [{"anyOrder": [{"customer": "Ana"}, {"orders": [3, 4]}]}],
+       "render": [[{"customer": "Ana", "orders": [3, 4]}]]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "slow customer",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["getCustomer"],
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: 7"],
+      "calls": {
+       "getCustomer": [["c1"]],
+       "listOrders": [["c1"]],
+       "combine": [{"anyOrder": [{"customer": "Ana"}, {"orders": [3, 4]}]}],
+       "render": [[{"customer": "Ana", "orders": [3, 4]}]]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "slow orders",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["listOrders"],
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: 7"],
+      "calls": {
+       "getCustomer": [["c1"]],
+       "listOrders": [["c1"]],
+       "combine": [{"anyOrder": [{"customer": "Ana"}, {"orders": [3, 4]}]}],
+       "render": [[{"customer": "Ana", "orders": [3, 4]}]]
+      },
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-branches-one-silent",
+   "about": "One of the branches gives nothing. `combine` is still told that no more will come, and does not wait for ever.",
+   "rules": ["OG-028"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "getCustomer": {}, "listOrders": {}, "combine": {}, "render": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"customer": "getCustomer", "orders": "listOrders", "join": "combine", "render": "render"},
+        "edges": [["$input", "customer"], ["$input", "orders"], ["customer", "join"], ["orders", "join"], ["join", "render"], ["render", "$output"]]
+       }
+      },
+      "getCustomer": {"operation": "getCustomer", "source": "remote", "data": "getCustomer"},
+      "listOrders": {"operation": "listOrders", "source": "remote", "data": "listOrders"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "render": {"operation": "render", "source": "local", "data": "render"}
+     }
+    }
+   },
+   "suppliers": {
+    "getCustomer": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["c1"], "give": [{"customer": "Ana"}]}]},
+    "listOrders": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["c1"], "give": []}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"customer": "Ana"}, {"orders": [3, 4]}], "give": [{"customer": "Ana", "orders": [3, 4]}], "anyOrder": true},
+      {"to": [{"customer": "Ana"}], "give": [{"customer": "Ana"}]}
+     ]
+    },
+    "render": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"customer": "Ana", "orders": [3, 4]}], "give": ["Ana: 7"]}, {"to": [{"customer": "Ana"}], "give": ["Ana: no orders"]}]
+    }
+   },
+   "runs": [
+    {
+     "name": "plain",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: no orders"],
+      "calls": {"getCustomer": [["c1"]], "listOrders": [["c1"]], "combine": [[{"customer": "Ana"}]], "render": [[{"customer": "Ana"}]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "slow silence",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["listOrders"],
+     "input": ["c1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["Ana: no orders"],
+      "calls": {"getCustomer": [["c1"]], "listOrders": [["c1"]], "combine": [[{"customer": "Ana"}]], "render": [[{"customer": "Ana"}]]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-branches-to-the-caller",
+   "about": "Two branches give the caller one value each. No order is promised.",
+   "rules": ["OG-031", "OG-046"],
+   "open": [6],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "first": {}, "second": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"a": "first", "b": "second"}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"], ["b", "$output"]]}
+      },
+      "first": {"operation": "first", "source": "local", "data": "first"},
+      "second": {"operation": "second", "source": "local", "data": "second"}
+     }
+    }
+   },
+   "suppliers": {
+    "first": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["A"]}]},
+    "second": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["B"]}]}
+   },
+   "runs": [
+    {
+     "name": "plain",
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "success", "outputs": {"anyOrder": ["A", "B"]}, "calls": {"first": [[1]], "second": [[1]]}, "effects": {}}
+    },
+    {
+     "name": "slow first",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["first"],
+     "input": [1],
+     "expect": {"end": "success", "outputs": {"anyOrder": ["A", "B"]}, "calls": {"first": [[1]], "second": [[1]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "same-operation-twice",
+   "about": "Two nodes name the same operation. They are two calls, and a report tells them apart.",
+   "rules": ["OG-005", "OG-025", "OG-036"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "checkDocument": {}, "removePrivateFields": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"before": "checkDocument", "redact": "removePrivateFields", "after": "checkDocument"},
+        "edges": [["$input", "before"], ["before", "redact"], ["redact", "after"], ["after", "$output"]]
+       }
+      },
+      "checkDocument": {"operation": "checkDocument", "source": "local", "data": "checkDocument"},
+      "removePrivateFields": {"operation": "removePrivateFields", "source": "local", "data": "removePrivateFields"}
+     }
+    }
+   },
+   "suppliers": {
+    "checkDocument": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"text": "x", "phone": "1"}], "give": [{"text": "x", "phone": "1"}]},
+      {"to": [{"text": "x"}], "give": [{"text": "x"}]},
+      {"to": ["bad"], "give": ["bad"]},
+      {"to": ["still bad"], "give": [], "end": "refused", "noEffect": true}
+     ]
+    },
+    "removePrivateFields": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"text": "x", "phone": "1"}], "give": [{"text": "x"}]}, {"to": ["bad"], "give": ["still bad"]}]
+    }
+   },
+   "runs": [
+    {
+     "name": "both succeed",
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"text": "x", "phone": "1"}],
+     "expect": {
+      "end": "success",
+      "outputs": [{"text": "x"}],
+      "calls": {"checkDocument": [[{"text": "x", "phone": "1"}], [{"text": "x"}]], "removePrivateFields": [[{"text": "x", "phone": "1"}]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "the second refuses",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["bad"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"checkDocument": [["bad"], ["still bad"]], "removePrivateFields": [["bad"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "after",
+       "outcome": "refused",
+       "calls": {"before": {"completed": 1}, "redact": {"completed": 1}, "after": {"noEffect": 1}}
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "values-arrive-unchanged",
+   "about": "Numbers, text, null and empty things arrive exactly as they were given. One value also goes from the input straight to the output.",
+   "rules": ["OG-015", "OG-031"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keep": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"keep": "keep"}, "edges": [["$input", "keep"], ["$input", "$output"]]}},
+      "keep": {"operation": "keep", "source": "local", "data": "keep"}
+     }
+    }
+   },
+   "suppliers": {"keep": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["not used"]}]}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"n": 9007199254740993, "d": 0.1, "t": "é é 😀", "x": null, "l": [[], {}]}],
+     "expect": {
+      "end": "success",
+      "outputs": [{"n": 9007199254740993, "d": 0.1, "t": "é é 😀", "x": null, "l": [[], {}]}],
+      "calls": {"keep": [[{"n": 9007199254740993, "d": 0.1, "t": "é é 😀", "x": null, "l": [[], {}]}]]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "slow-side-branch",
+   "about": "`audit` leads nowhere. The run is not over before it is.",
+   "rules": ["OG-015", "OG-034"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "audit": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "audit": "audit"}, "edges": [["$input", "pay"], ["$input", "audit"], ["pay", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "audit": {"operation": "audit", "source": "local", "data": "audit"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true},
+    "audit": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["noted"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["audit"],
+     "input": [1],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"pay": [[1]], "audit": [[1]]}, "effects": {"pay": 1, "audit": 1}}
+    }
+   ]
+  },
+  {
+   "id": "a-node-named-x-ray",
+   "about": "A name that begins with `x-` is a name like any other. The payment is made.",
+   "rules": ["OG-010", "OG-011"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"x-ray": "pay"}, "edges": [["$input", "x-ray"], ["x-ray", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"pay": [[1]]}, "effects": {"pay": 1}}
+    }
+   ]
+  },
+  {
+   "id": "caller-waits-for-an-answer",
+   "about": "The caller gives the second question only after the answer to the first. So the call must begin with the first one, and its answer must come at once.",
+   "rules": ["OG-029", "OG-031", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "answer": {}, "polish": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"answer": "answer", "polish": "polish"}, "edges": [["$input", "answer"], ["answer", "polish"], ["polish", "$output"]]}
+      },
+      "answer": {"operation": "answer", "source": "remote", "data": "answer"},
+      "polish": {"operation": "polish", "source": "local", "data": "polish"}
+     }
+    }
+   },
+   "suppliers": {
+    "answer": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": "q1", "give": ["a1"]}, {"to": "q2", "give": ["a2"]}]},
+    "polish": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": "a1", "give": ["A1"]}, {"to": "a2", "give": ["A2"]}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "caller": {"waitsForAnswer": true},
+     "input": ["q1", "q2"],
+     "expect": {"end": "success", "outputs": ["A1", "A2"], "calls": {"answer": [["q1", "q2"]], "polish": [["a1", "a2"]]}, "effects": {}}
+    }
+   ]
+  }
+ ]
+}
