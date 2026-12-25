@@ -84,10 +84,13 @@ inside eight others, and exits 3.
 
 Stopping
 At the --timeout deadline or Ctrl-C, ob asks the program and its process group
-to stop, and kills them a second later, so ob can end up to two seconds late. It
-says that the call may have taken effect. Something the program started
-separately may still run, such as the background jobs of a script with set -m.
-If ob itself is killed, the program goes on.
+to stop, and kills them a second later, so ob can end up to two seconds late, or
+six on macOS while they go on starting programs. It says that the call may have
+taken effect. Something the program started separately may still run, such as
+the background jobs of a script with set -m. On macOS some of the group may too,
+if it starts others faster than ob can stop them for five seconds, or if a
+sandbox hides the list of processes from ob. Where ob gives up, it says so. If
+ob itself is killed, the program goes on.
 
 On Windows ob kills the program and all that it has started, at once, and they
 also end if ob is killed. Only what another program started for it may still

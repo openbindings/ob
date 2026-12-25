@@ -152,14 +152,14 @@ impl Process {
     }
 
     /// Kill everything in the job. This blocks the thread, as a dropped call can
-    /// await nothing.
-    pub fn stop(&mut self, _: Duration, _: &mut Pipes) {
+    /// await nothing. It is false if some of it may still run.
+    pub fn stop(&mut self, _: Duration, _: &mut Pipes) -> bool {
         let limit = Instant::now() + KILLED;
         loop {
             self.job.kill();
             let gone = has_ended(&self.program, 0) && !self.job.inhabited();
             if gone || Instant::now() >= limit {
-                return;
+                return gone;
             }
             thread::sleep(LOOK);
         }

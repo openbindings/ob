@@ -28,6 +28,7 @@ const PATIENT: Limits = Limits {
     stderr: 64 << 10,
     stop: Duration::from_secs(15),
     linger: Duration::from_secs(15),
+    outlived: || {},
 };
 const SOON: Duration = Duration::from_secs(5);
 

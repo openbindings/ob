@@ -28,7 +28,11 @@ impl promises::Bench for Programs {
     fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver {
         let folders = [Path::new(TOOLS), Path::new(WITNESS).parent().unwrap()];
         let path = std::env::join_paths(folders).unwrap();
-        Process { path, allow }
+        Process {
+            path,
+            allow,
+            outlived: || {},
+        }
     }
     fn tool(&self) -> Tool {
         self.0.clone()
@@ -66,6 +70,7 @@ async fn a_program_starts_only_once_it_is_allowed() {
     for answer in [Err("ob was not allowed to run".to_owned()), Ok(())] {
         let delivery = Process {
             path: PathBuf::from(WITNESS).parent().unwrap().into(),
+            outlived: || {},
             allow: async |start: &Start<'_>| {
                 assert!(!folder.path().join("starts").exists());
                 asked.borrow_mut().push((
@@ -129,6 +134,7 @@ async fn what_cannot_start_on_windows_is_said_in_its_words() {
     let on_path = || {
         let delivery = Process {
             path: folder.path().into(),
+            outlived: || {},
             allow: (|_| ready(Ok(()))) as Allow,
         };
         async move {
@@ -201,6 +207,7 @@ async fn what_cannot_start_is_said_in_the_words_of_the_system() {
     fs::set_permissions(at("tool"), fs::Permissions::from_mode(0o644)).unwrap();
     let delivery = Process {
         path: folder.path().into(),
+        outlived: || {},
         allow: (|_| ready(Ok(()))) as Allow,
     };
     let result = delivery
@@ -230,6 +237,7 @@ async fn what_cannot_start_is_said_in_the_words_of_the_system() {
 async fn an_end_without_a_status_is_said() {
     let delivery = Process {
         path: "/bin".into(),
+        outlived: || {},
         allow: (|_| ready(Ok(()))) as Allow,
     };
     let run = plain("sh", &["-c", "echo part; kill -9 $$"]);
@@ -246,6 +254,7 @@ async fn an_output_that_stays_open_is_said() {
     let folder = tempfile::tempdir().unwrap();
     let delivery = Process {
         path: PathBuf::from(WITNESS).parent().unwrap().into(),
+        outlived: || {},
         allow: (|_| ready(Ok(()))) as Allow,
     };
     let run = plain(
@@ -273,6 +282,7 @@ fn plain(name: &str, words: &[&str]) -> Run {
 async fn status(run: Run) -> Result<Status, NotStarted> {
     let delivery = Process {
         path: TOOLS.into(),
+        outlived: || {},
         allow: (|_| ready(Ok(()))) as Allow,
     };
     let ended = delivery.deliver(run, &Limits::default()).await;
