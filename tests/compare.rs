@@ -647,7 +647,7 @@ fn a_reference_is_named_without_the_password_in_it() {
     let shown = "https://schemas.example [userinfo removed]";
     let says = |args: &[&str], code: i32, cause: &str| {
         let out = f.run(args, code);
-        let said = stdout(&out) + &stderr(&out);
+        let said = [stdout(&out), stderr(&out)].concat();
         assert!(said.contains(cause), "{said}");
         assert!(!said.contains("pass-1") && !said.contains("me:"), "{said}");
     };

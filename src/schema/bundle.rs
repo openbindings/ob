@@ -196,7 +196,10 @@ fn unreferenced(doc: &Document, inventory: &Inventory, uri: &str, obi: &str) -> 
     let message = format!("{label} is not an external schema the document references");
     let uris: Vec<&str> = inventory.uris.iter().map(String::as_str).collect();
     if let Some(close) = crate::names::closest(uri, uris.iter().copied()) {
-        return Error::trouble(message).hint(format!("did you mean {}?", text::visible(close)));
+        return Error::trouble(message).hint(format!(
+            "did you mean {}?",
+            text::visible(&text::without_userinfo(close))
+        ));
     }
     let clause = match uris.len() {
         0 => "; it references no external schemas".to_owned(),
@@ -207,10 +210,12 @@ fn unreferenced(doc: &Document, inventory: &Inventory, uri: &str, obi: &str) -> 
     let conformant = doc
         .validate()
         .is_ok_and(|checked| checked.conformant().is_some());
+    let shown: Vec<_> = uris.iter().map(|uri| text::without_userinfo(uri)).collect();
+    let shown: Vec<_> = shown.iter().map(AsRef::as_ref).collect();
     let there = crate::names::There {
         holder: "it",
         noun: ("external schema", "external schemas"),
-        names: &uris,
+        names: &shown,
         list: conformant.then(|| format!("ob validate {}", text::hint_document(obi))),
     };
     let listed = there.fallback();
