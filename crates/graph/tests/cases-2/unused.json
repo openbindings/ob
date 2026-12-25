@@ -1,0 +1,129 @@
+{
+ "cases": [
+  {
+   "id": "nobody-uses-the-receipt",
+   "about": "`pay` is the last node on its branch, and no edge takes its receipt. The payment is made all the same, and the run waits for it. If the payment fails, the run fails.",
+   "rules": ["OG-056", "OG-033", "OG-034"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "read": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"read": "read", "pay": "pay"}, "edges": [["$input", "read"], ["read", "$output"], ["read", "pay"]]}
+      },
+      "read": {"operation": "read", "source": "local", "data": "read"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "read": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["r1"]}, {"to": ["r2"], "give": ["r2"]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["receipt"]}, {"to": ["r2"], "give": [], "end": "failed"}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "it is paid",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["pay"],
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": ["r1"], "calls": {"read": [["r1"]], "pay": [["r1"]]}, "effects": {"pay": 1}}
+    },
+    {
+     "name": "the payment fails",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["pay"],
+     "input": ["r2"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["r2"],
+      "calls": {"read": [["r2"]], "pay": [["r2"]]},
+      "effects": {"pay": 1},
+      "report": {"cause": "call", "node": "pay", "outcome": "failed", "calls": {"read": {"completed": 1}, "pay": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "nothing-for-the-caller",
+   "about": "No edge leads to `$output`. Both operations are called, and the run ends in success without a value. If the last one fails, the run fails.",
+   "rules": ["OG-056", "OG-034"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "book": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "book": "book"}, "edges": [["$input", "pay"], ["pay", "book"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "book": {"operation": "book", "source": "remote", "data": "book"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["receipt 1"]}, {"to": ["r2"], "give": ["receipt 2"]}], "effect": true},
+    "book": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["receipt 1"], "give": ["booked"]}, {"to": ["receipt 2"], "give": [], "end": "failed"}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "both end well",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": [], "calls": {"pay": [["r1"]], "book": [["receipt 1"]]}, "effects": {"pay": 1, "book": 1}}
+    },
+    {
+     "name": "the last one fails",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r2"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"pay": [["r2"]], "book": [["receipt 2"]]},
+      "effects": {"pay": 1, "book": 1},
+      "report": {"cause": "call", "node": "book", "outcome": "failed", "calls": {"pay": {"completed": 1}, "book": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "the-binding-leaves-a-member-out",
+   "about": "The binding of `pay` hands on only the refund's `id` and `amount`, and not its `note`. The call has taken the whole value, so nothing is lost, and the run ends in success.",
+   "rules": ["OG-052", "OG-033"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "leavesOut": ["note"], "answers": [{"to": [{"id": "r1", "amount": 50}], "give": ["receipt"]}], "effect": true, "saysTaken": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r1", "amount": 50, "note": "a gift"}],
+     "expect": {"end": "success", "outputs": ["receipt"], "calls": {"pay": [[{"id": "r1", "amount": 50, "note": "a gift"}]]}, "effects": {"pay": 1}}
+    }
+   ]
+  }
+ ]
+}

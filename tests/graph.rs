@@ -986,6 +986,69 @@ fn a_script_in_a_graph_from_an_address_is_shown() {
     assert!(desk.log().is_empty());
 }
 
+/// A step can be there for what it does. Its answer goes nowhere, and it is called,
+/// waited for and reported like any other.
+#[test]
+fn a_step_whose_answer_nobody_uses_is_called_and_its_failure_counts() {
+    let beside: &[_] = &[("$input", "check"), ("check", "$output"), ("check", "pay")];
+    let last: &[_] = &[("$input", "check"), ("check", "pay")];
+    for (edges, out) in [(beside, "\"o1\"\n"), (last, "")] {
+        let desk = Shop::new(&graph(edges));
+        desk.write("pay.before", "sleep 0.5; touch \"$here/paid\"");
+        let end = desk.order(&[]);
+        assert_eq!((end.code, &*end.out), (Some(0), out), "{end:?}");
+        assert!(desk.path("paid").exists(), "nobody waited for the payment");
+        assert_eq!(desk.log(), ["check o1", "pay o1"]);
+
+        desk.write("pay.after", "exit 4");
+        let report = desk.fails(1);
+        assert_eq!(
+            (&report["cause"], &report["node"]),
+            (&json!("call"), &json!("pay"))
+        );
+        let calls = json!({"check": {"completed": 1}, "pay": {"mayHaveActed": 1}});
+        assert_eq!(report["calls"], calls);
+    }
+}
+/// What a binding leaves out is what its author wanted, and no loss.
+#[test]
+fn a_binding_can_leave_a_part_of_a_value_out() {
+    let mut obi = obi(&[("order", graph(&[("$input", "pay"), ("pay", "$output")]))]);
+    obi["bindings"]["pay.cli"]["data"]["input"] = json!("{'args': {'word': id}}");
+    let desk = Shop::of(&obi);
+    let refund = r#"{"id":"r1","note":"a gift"}"#;
+    let out = desk.done(&["invoke", "shop.obi.json", "order", "--input", refund]);
+    assert_eq!((&*out, desk.log()), ("\"r1\"\n", vec!["pay r1".to_owned()]));
+}
+
+/// The same for the description of what a step needs, with a schema that is dropped
+/// at the place of its step, and without a place at all.
+#[test]
+fn a_need_that_would_be_too_long_is_shortened_and_says_so() {
+    for (length, shortened) in [(10, false), (21_000, true), (70_000, true)] {
+        let step = "n".repeat(length);
+        let nodes = json!({&step: "pay"});
+        let edges = json!([["$input", step]]);
+        let mut obi = obi(&[("order", json!({"nodes": nodes, "edges": edges}))]);
+        let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
+        obi["sources"]["cli"]["data"]["document"] = json!(usage);
+        let desk = Shop::of(&obi);
+        let end = desk.order(&["-F", "json"]);
+        let error = end.json();
+        assert_eq!(end.code, Some(3), "{}", first(&end.err));
+        assert_eq!(error["code"], "CONTEXT_REQUIRED");
+        let message = error["challenge"]["message"].as_str().unwrap();
+        let says = message.ends_with("(this description is shortened, as it would be too long)");
+        assert_eq!(says, shortened, "{}", first(message));
+        let place = &error["challenge"]["schema"]["properties"]["nodes"];
+        assert_eq!(place.is_object(), length < 70_000);
+        let line = "the description of what it needs is shortened, as it would be too long";
+        for err in [&end.err, &desk.order(&[]).err] {
+            assert_eq!(err.contains(line), shortened, "{}", first(err));
+        }
+    }
+}
+
 /// A command that somebody distributes as an OBI, and a macro that a person wrote.
 /// The programs are those of the system and this `ob`.
 #[test]

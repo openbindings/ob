@@ -101,7 +101,6 @@
    "id": "value-left-and-said",
    "about": "`payFirst` gets all three refunds, waits until its input has closed, and ends well. It says that it took one. Only this word shows that two were left.",
    "rules": ["OG-033", "OG-035"],
-   "open": [3],
    "documents": {
     "main": {
      "openbindings": "0.2.0",

@@ -87,6 +87,10 @@ fit, put the change in a binding's `input` or `output`, not in the graph. A grap
 holds no conditions and cannot name a binding: each step uses the one binding of
 its operation that `ob` can call.
 
+Every step must be reachable from `$input`. Nothing has to come after a step, and
+no edge has to lead to `$output`. A step whose answer nobody uses is called all the
+same, the graph waits for it, and its failure is a failure of the graph.
+
 `ob validate FILE --kinds` checks the names and that no edge leads back to an
 earlier step. `ob invoke FILE OPERATION --preflight` looks through the whole
 graph, starts nothing and lists the programs that it would start, with what the
@@ -180,9 +184,36 @@ may have acted, it is 1. `-F json` has the same as `graph`, for programs:
 {"cause":"call","node":"pay","outcome":"failed","calls":{"reserve":{"completed":1},"pay":{"mayHaveActed":1}}}
 ```
 
-The `cause` is `host` if `ob` did not let a step begin, for example because the
-registered interface was removed meanwhile. A report that would be longer than 60
-KiB is shortened, and its `message` says so.
+This form is `ob`'s own. The kind says what a report must tell, and not how. The
+members, of which `cause` is always there:
+
+| Member | What it holds |
+| --- | --- |
+| `cause` | Why the graph ended. `graph`: the document or the graph is not valid. `supplier`: a step has no binding that `ob` can use. `loop`: a graph is inside itself. `several`: several values for a step that takes one. `call`: a step did not end well. `notTaken`: a step left a value unread. `input`: the input broke off. `cancelled`: somebody cancelled, or the graph around this one ended. `host`: `ob` did not let a step begin, for example because the registered interface was removed meanwhile, or one of its limits was reached |
+| `node` | The step, if one is concerned |
+| `outcome` | With `call`: `refused`, `contextRequired` or `failed` |
+| `identifier` | The error code of the step, if it had one |
+| `data`, `reason` | What the step said when it ended, unchanged. For a step that is a graph, `data` is its own report |
+| `needs` | What the step needs before it can be called. `nodes` leads to the step, from the outside in, and `description` is what its call said |
+| `calls` | For each step that was called, how often it `completed`, had `noEffect` or `mayHaveActed`. A step that is not named was not called |
+| `finishedRuns` | With `each`: how many runs ended well |
+| `within` | The graphs inside this one that were still at work, each with its `node` and `report` |
+| `message` | A text for people. Its words can change |
+
+A report that would be longer than 60 KiB is shortened, and the `message` then ends
+with `(this report is shortened, as it would be too long)`. `ob` leaves out only as
+much as it must, in this order, also in the reports inside it:
+
+1. `needs`, `reason`, `data` of a step that is no graph, and the end of a message of
+   more than 1,000 characters
+2. `within`
+3. `data` of a step that is a graph
+4. `calls`
+5. `node`, `outcome` and `identifier`
+
+So if a shortened report has no `calls`, that does not say that nothing was called.
+The exit status and the code of the error are never left out. The description of a
+sign-in or a program that is missing is shortened above 60 KiB too, and says so.
 
 If something of a step may still run, because `ob` could not stop it, that is said
 too, with the name of the step.

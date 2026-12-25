@@ -4,7 +4,6 @@
    "id": "value-left-and-said",
    "about": "`payFirst` takes several values, pays the first and ends well. Its kind says how many it took. The other two refunds must not vanish.",
    "rules": ["OG-033"],
-   "open": [3],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -55,7 +54,6 @@
    "id": "value-left-and-not-said",
    "about": "The same, but nobody says how many values were taken. If one comes after the call has ended, the runner knows. Otherwise it cannot.",
    "rules": ["OG-033", "OG-046", "OG-047"],
-   "open": [3],
    "documents": {
     "main": {
      "openbindings": "0.2.0",

@@ -714,8 +714,13 @@ impl Session {
         let mut said = beside.map(|(_, said)| said.clone()).unwrap_or_default();
         said.message = message;
         said.details.splice(0..0, lines(&report.calls));
-        let (code, data) = match (ending, report.challenge()) {
-            (Ending::ContextRequired, Some(challenge)) => ("CONTEXT_REQUIRED", challenge),
+        let challenge = report.challenge();
+        if ending == Ending::ContextRequired && matches!(challenge, Some((_, true))) {
+            let why = "the description of what it needs is shortened, as it would be too long";
+            said.details.push(why.into());
+        }
+        let (code, data) = match (ending, challenge) {
+            (Ending::ContextRequired, Some((challenge, _))) => ("CONTEXT_REQUIRED", challenge),
             (Ending::Failed, _) => (FAILED, report.json()),
             (Ending::Cancelled, _) => ("ERR_CANCELLED", report.json()),
             _ => ("ERR_REFUSED", report.json()),

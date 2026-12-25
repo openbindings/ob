@@ -8,6 +8,7 @@ const MOST: usize = 60 << 10;
 /// The most characters of a message in one that is shortened.
 const MESSAGE: usize = 1000;
 const SHORTENED: &str = "(this report is shortened, as it would be too long)";
+const SHORTENED_NEED: &str = "(this description is shortened, as it would be too long)";
 
 /// What a report that would be too long leaves out, each of them also what stands
 /// before it. Who did what comes last.
@@ -259,8 +260,9 @@ impl Report {
 
     /// What the whole run needs, if it ended because a call needs a context: the
     /// description that the call gave, at the place of its node (OG-042). One that
-    /// would be too long says only what is missing.
-    pub fn challenge(&self) -> Option<JsonValue> {
+    /// would be too long is shortened to what is missing (OG-043). Its message says
+    /// so, and so does the second value.
+    pub fn challenge(&self) -> Option<(JsonValue, bool)> {
         let Needs { nodes, description } = self.stop.needs.as_deref()?;
         let own = description.view();
         let said = own.get("message").and_then(JsonRef::as_str);
@@ -279,17 +281,22 @@ impl Report {
             let name = quoted(name);
             format!(r#"{{"type":"object","required":[{name}],"properties":{{{name}:{schema}}}}}"#)
         };
-        let any = || "true".to_owned();
+        // The SDK takes no challenge whose schema is no object.
+        let any = || "{}".to_owned();
         let at_its_place = |schema: String| {
             let nodes = nodes.iter();
             nodes.rfold(schema, |schema, node| around(around(schema, node), "nodes"))
         };
-        let whole = (quoted(&message), at_its_place(schema.unwrap_or_else(any)));
-        let short = quoted(&cut(&message));
-        let forms = [whole, (short.clone(), at_its_place(any())), (short, any())];
-        let mut forms = forms.into_iter();
-        forms.find_map(|(message, schema)| {
-            fits(format!(r#"{{"message":{message},"schema":{schema}}}"#))
+        let short = format!("{} {SHORTENED_NEED}", cut(&message));
+        let forms = [
+            (&message, at_its_place(schema.unwrap_or_else(any)), false),
+            (&short, at_its_place(any()), true),
+            (&short, any(), true),
+        ];
+        forms.into_iter().find_map(|(message, schema, shortened)| {
+            let message = quoted(message);
+            let form = fits(format!(r#"{{"message":{message},"schema":{schema}}}"#));
+            Some((form?, shortened))
         })
     }
 

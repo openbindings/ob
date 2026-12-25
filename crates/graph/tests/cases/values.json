@@ -302,7 +302,6 @@
    "id": "two-branches-to-the-caller",
    "about": "Two branches give the caller one value each. No order is promised.",
    "rules": ["OG-031", "OG-046"],
-   "open": [6],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
