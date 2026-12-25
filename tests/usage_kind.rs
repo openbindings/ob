@@ -1,13 +1,18 @@
 //! `ob invoke` and `ob validate` with a tool that a Usage file describes. The
-//! tool is a script that records each start beside itself.
-#![cfg(unix)]
+//! tool is a script that records each start beside itself. Windows starts no
+//! script, so there it is a program that does the same (tests/program/tool.rs).
+#[path = "support/programs.rs"]
+mod programs;
+
+use programs::{press_ctrl_c, python, runs, support, with_ctrl_c};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -24,6 +29,7 @@ cmd "wait" { }
 "#;
 
 /// Answers in the way its first word asks for.
+#[cfg(unix)]
 const TOOL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo start >> "$here/starts"
@@ -54,7 +60,20 @@ impl Desk {
         desk
     }
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        programs::real(self.dir.path()).join(name)
+    }
+    /// The file of a tool.
+    fn tool(&self, name: &str) -> PathBuf {
+        self.path(&format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+    /// The folder, as ob shows it.
+    fn folder(&self) -> String {
+        let folder = self.path("").display().to_string();
+        folder.trim_end_matches(std::path::MAIN_SEPARATOR).into()
+    }
+    fn search_path(&self) -> std::ffi::OsString {
+        let folders = programs::FOLDERS.iter().map(PathBuf::from);
+        std::env::join_paths([self.path("")].into_iter().chain(folders)).unwrap()
     }
     fn write(&self, name: &str, text: &str) {
         fs::write(self.path(name), text).unwrap();
@@ -62,27 +81,63 @@ impl Desk {
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.path(name)).unwrap_or_default()
     }
+    /// Puts one of the tools there, which are `notes`, `feed` and `stubborn`.
+    #[cfg(windows)]
     fn install(&self, name: &str) {
-        self.script(name, TOOL);
+        programs::install(&self.tool(name));
     }
+    #[cfg(unix)]
+    fn install(&self, name: &str) {
+        self.script(
+            name,
+            match name {
+                "notes" => TOOL,
+                "feed" => FEED,
+                "stubborn" => STUBBORN,
+                other => panic!("{other}"),
+            },
+        );
+    }
+    #[cfg(unix)]
     fn script(&self, name: &str, text: &str) {
         self.write(name, text);
-        fs::set_permissions(self.path(name), PermissionsExt::from_mode(0o755)).unwrap();
+        programs::executable(&self.path(name));
+    }
+    /// Makes `notes` note how deep it is and call ob itself with these words. What
+    /// ob says goes to `said`.
+    fn notes_calls_ob(&self, words: &[&str]) {
+        let ob = env!("CARGO_BIN_EXE_ob");
+        #[cfg(windows)]
+        self.write("notes.calls", &[&[ob], words].concat().join("\n"));
+        #[cfg(unix)]
+        self.script(
+            "notes",
+            &format!(
+                "#!/bin/sh\ncd '{}'\necho $OB_PROGRAM_DEPTH >> starts\nexec '{ob}' '{}' 2>> said\n",
+                self.path("").display(),
+                words.join("' '"),
+            ),
+        );
     }
     fn starts(&self) -> usize {
         self.read("starts").lines().count()
     }
-    fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
-        let path = format!("{}:/usr/bin:/bin", self.path("").display());
+    fn here(&self, mut command: Command) -> Command {
         command
-            .env("PATH", path)
+            .env("PATH", self.search_path())
             .env("OB_CONFIG_DIR", self.path("config"))
             .current_dir(self.path(""));
         command
     }
     fn ob(&self, args: &[&str]) -> Command {
-        let mut command = self.command(env!("CARGO_BIN_EXE_ob"));
+        let mut command = self.here(Command::new(env!("CARGO_BIN_EXE_ob")));
+        command.args(args).stdin(Stdio::null());
+        command
+    }
+    /// ob, for a test that presses Ctrl-C.
+    fn ob_with_ctrl_c(&self, args: &[&str]) -> Command {
+        let ob = env!("CARGO_BIN_EXE_ob");
+        let mut command = self.here(with_ctrl_c(&self.path(""), ob));
         command.args(args).stdin(Stdio::null());
         command
     }
@@ -94,18 +149,9 @@ impl Desk {
         self.terminal_of(5000, args, answers)
     }
     fn terminal_of(&self, columns: u16, args: &[&str], answers: &[(&str, &str)]) -> End {
-        let driver = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/support/service_terminal.py"
-        );
-        // The driver's own Python may be outside the tool's path.
-        let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|folder| folder.join("python3"))
-            .find(|file| file.exists())
-            .unwrap();
-        let mut command = self.command(python.to_str().unwrap());
+        let mut command = self.here(Command::new(python()));
         command
-            .arg(driver)
+            .arg(support(programs::TERMINAL))
             .arg(env!("CARGO_BIN_EXE_ob"))
             .args(args)
             .env("OB_SERVICE_TTY_COLUMNS", columns.to_string())
@@ -229,17 +275,19 @@ fn an_obi_from_a_file_or_a_pipe_runs_its_program_once_without_a_question() {
 #[test]
 fn calls_in_a_circle_come_to_an_end() {
     let desk = Desk::new();
-    let path = format!("{}:/usr/bin:/bin", desk.path("").display());
-    let all = json!({"environment": {"PATH": path, "OB_CONFIG_DIR": desk.path("config")}});
-    desk.write("all.json", &all.to_string());
-    for context in ["", " --context @all.json"] {
+    let mut all = json!({
+        "PATH": desk.search_path().to_str(),
+        "OB_CONFIG_DIR": desk.path("config"),
+    });
+    if cfg!(windows) {
+        // Programs find the system's own files by it.
+        all["SystemRoot"] = json!(std::env::var("SystemRoot").unwrap());
+    }
+    desk.write("all.json", &json!({"environment": all}).to_string());
+    for context in [&[][..], &["--context", "@all.json"]] {
         let _ = fs::remove_file(desk.path("starts"));
-        let again = format!(
-            "#!/bin/sh\ncd '{}'\necho $OB_PROGRAM_DEPTH >> starts\nexec '{}' invoke notes.obi.json addNote --input '{NOTE}'{context} 2>> said\n",
-            desk.path("").display(),
-            env!("CARGO_BIN_EXE_ob"),
-        );
-        desk.write("notes", &again);
+        let again = ["invoke", "notes.obi.json", "addNote", "--input", NOTE];
+        desk.notes_calls_ob(&[&again, context].concat());
         let ended = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", NOTE]);
         assert_ne!(ended.code, Some(0), "{ended:?}");
         assert_eq!(desk.read("starts"), "1\n2\n3\n4\n5\n6\n7\n8\n");
@@ -411,13 +459,12 @@ fn the_application_that_comes_with_ob_answers_about_a_document() {
     let desk = Desk::new();
     let restored = desk.run(&["runtime", "restore", "documents"]);
     assert_eq!(restored.code, Some(0), "{restored:?}");
-    let programs = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
-    let path = format!("{}:/usr/bin:/bin", programs.parent().unwrap().display());
+    let path = Path::new(env!("CARGO_BIN_EXE_ob")).parent().unwrap();
     for (operations, conclusion) in [(json!({}), "conformant"), (json!([]), "non-conformant")] {
         let document = json!({"openbindings": "0.2.0", "operations": operations});
         let input = json!({"document": document.to_string()}).to_string();
         let mut call = desk.ob(&["docs", "validate", "--input", &input]);
-        let answered = End::of(call.env("PATH", &path).output().unwrap());
+        let answered = End::of(call.env("PATH", path).output().unwrap());
         assert_eq!(answered.code, Some(0), "{answered:?}");
         let answer: Value = serde_json::from_str(&answered.out).unwrap();
         assert_eq!(answer["conclusion"], conclusion, "{answer}");
@@ -478,6 +525,7 @@ fn a_list_of_commands_offers_what_ob_can_call() {
     // support any kind, and so may a registration that ob cannot read.
     let delegates = desk.path("config/delegates");
     fs::create_dir(&delegates).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&delegates, PermissionsExt::from_mode(0o700)).unwrap();
     let whole = ["add-note", "archive", "find", "wait"].map(str::to_owned);
     for (record, offered) in [
@@ -490,8 +538,11 @@ fn a_list_of_commands_offers_what_ob_can_call() {
             ("d_0001.obi", format!("{record}\n{EMPTY}").as_str()),
         ] {
             fs::write(delegates.join(name), text).unwrap();
-            let mode = PermissionsExt::from_mode(0o600);
-            fs::set_permissions(delegates.join(name), mode).unwrap();
+            #[cfg(unix)]
+            {
+                let mode = PermissionsExt::from_mode(0o600);
+                fs::set_permissions(delegates.join(name), mode).unwrap();
+            }
         }
         let page = desk.run(&["mine", "--help"]);
         let (_, rows) = page.out.split_once("\nCommands:\n").unwrap();
@@ -722,8 +773,8 @@ fn a_fetched_obi_that_a_person_saved_is_their_own() {
 fn shown(desk: &Desk, url: &str) -> String {
     format!(
         "using binding addNote.notes\n{url} runs a program on this computer:\n  {} add --tag home --tag 'two words' -- '-buy milk'\n  in {}\n  with all of ob's environment variables\n  with 8 bytes of input",
-        desk.path("notes").display(),
-        desk.path("").display().to_string().trim_end_matches('/'),
+        desk.tool("notes").display(),
+        desk.folder(),
     )
 }
 
@@ -912,13 +963,12 @@ fn no_message_shows_the_secret_part_of_the_address() {
 fn preflight_shows_the_program_and_never_asks_or_runs() {
     let desk = Desk::new();
     let url = serve(obi().to_string());
-    let folder = desk.path("").display().to_string();
     let run = json!({
         "delivery": "process",
         "deliveryReason": "it is another program than this ob",
-        "file": desk.path("notes"),
+        "file": desk.tool("notes"),
         "words": ["add", "--tag", "home", "--tag", "two words", "--", "-buy milk"],
-        "folder": folder.trim_end_matches('/'),
+        "folder": desk.folder(),
         "environment": null,
         "stdin": "2 litres",
     });
@@ -1049,7 +1099,7 @@ fn a_member_that_the_map_does_not_name_is_only_pointed_out() {
     let register = ["runtime", "register", "other", "other.obi.json"];
     let end = desk.run(&[&register[..], &["--at", "other"]].concat());
     assert_eq!(end.code, Some(0), "{end:?}");
-    fs::remove_file(desk.path("notes")).unwrap();
+    fs::remove_file(desk.tool("notes")).unwrap();
     for (name, why) in [
         ("mine", "no program file is known for notes"),
         (
@@ -1268,7 +1318,7 @@ fn a_failure_after_the_start_says_what_the_tool_said() {
 #[test]
 fn a_tool_that_is_not_there_is_asked_for() {
     let desk = Desk::new();
-    fs::rename(desk.path("notes"), desk.path("notes-2")).unwrap();
+    fs::rename(desk.tool("notes"), desk.tool("notes-2")).unwrap();
     let call = ["invoke", "notes.obi.json", "addNote", "--input", NOTE];
     let end = desk.run(&call);
     assert_eq!((end.code, &*end.out), (Some(3), ""));
@@ -1281,7 +1331,7 @@ fn a_tool_that_is_not_there_is_asked_for() {
     // The file that context names has another name, and the words are the same.
     desk.write(
         "context",
-        &json!({"program": desk.path("notes-2")}).to_string(),
+        &json!({"program": desk.tool("notes-2")}).to_string(),
     );
     let end = desk.run(&[&call[..], &["--context", "@context"]].concat());
     end.is(0, "\"added\"\n", "using binding addNote.notes\n");
@@ -1291,7 +1341,12 @@ fn a_tool_that_is_not_there_is_asked_for() {
     );
     let end = desk.run(&[&call[..], &["--context", "@context"]].concat());
     let file = desk.path("notes.obi.json");
-    end.is(3, "", &format!("using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: {} is not executable (ERR_REFUSED)\n", file.display()));
+    let why = if cfg!(windows) {
+        "is not a program that this computer can start"
+    } else {
+        "is not executable"
+    };
+    end.is(3, "", &format!("using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: {} {why} (ERR_REFUSED)\n", file.display()));
     assert_eq!(desk.starts(), 1);
 }
 
@@ -1314,28 +1369,33 @@ fn a_deadline_or_a_signal_stops_the_program_before_ob_ends() {
         end.err
     );
     assert!(!end.err.contains("sent"), "{}", end.err);
-    let limit = "ob stopped the program and its process group. Something the program started separately may still run";
+    let limit = if cfg!(windows) {
+        "ob stopped the program and all that it had started. Something that another program started for it, such as a Windows service, may still run"
+    } else {
+        "ob stopped the program and its process group. Something the program started separately may still run"
+    };
     assert!(end.err.contains(limit), "{}", end.err);
-    assert_eq!((desk.starts(), &*desk.read("stopped")), (1, "stopped\n"));
+    assert_eq!(desk.starts(), 1);
+    assert_notes_stopped(&desk);
 
-    for (signal, code) in [("INT", 130), ("QUIT", 131), ("TERM", 143)] {
+    // Windows has only the first of them.
+    let signals = [("INT", 130), ("QUIT", 131), ("TERM", 143)];
+    for (signal, code) in signals.into_iter().take(if cfg!(windows) { 1 } else { 3 }) {
         fs::remove_file(desk.path("ready")).unwrap();
-        fs::remove_file(desk.path("stopped")).unwrap();
-        let mut ob = desk.ob(&["invoke", "notes.obi.json", "wait"]);
+        let mut ob = desk.ob_with_ctrl_c(&["invoke", "notes.obi.json", "wait"]);
         let ob = ob
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         until("the tool starts", || desk.path("ready").exists());
-        let id = ob.id().to_string();
-        assert!(
-            Command::new("kill")
-                .args(["-s", signal, &id])
-                .status()
-                .unwrap()
-                .success()
-        );
+        match signal {
+            "INT" => press_ctrl_c(&desk.path(""), ob.id()),
+            #[cfg(unix)]
+            other => assert!(programs::send(other, &ob.id().to_string())),
+            #[cfg(windows)]
+            other => panic!("{other}"),
+        }
         let end = End::of(ob.wait_with_output().unwrap());
         assert_eq!((end.code, &*end.out), (Some(code), ""), "{}", end.err);
         assert!(
@@ -1345,36 +1405,100 @@ fn a_deadline_or_a_signal_stops_the_program_before_ob_ends() {
             "{}",
             end.err
         );
+        assert_notes_stopped(&desk);
+    }
+}
+
+/// The tool heard that it is to stop, and took its time to say so. Windows has no
+/// such word to a program, so there it is gone.
+fn assert_notes_stopped(desk: &Desk) {
+    #[cfg(unix)]
+    {
         assert_eq!(desk.read("stopped"), "stopped\n");
+        fs::remove_file(desk.path("stopped")).unwrap();
+    }
+    #[cfg(windows)]
+    for entry in fs::read_dir(desk.path("")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(id) = name.strip_prefix("alive-") {
+            until("the tool is gone", || !runs(&desk.path(""), id));
+        }
     }
 }
 
 /// An ob inside another has to kill its program before it is killed itself. Here
-/// it hears of the stop late, as on a busy computer.
+/// it hears of the stop late, as on a busy computer. Windows has a test of its own.
+#[cfg(unix)]
 #[test]
 fn a_program_of_an_ob_inside_another_is_stopped_too() {
     stops_the_inner_program("echo $$ > inner; exec OB");
 }
 
 /// The script between the two ends at once, and holds none of the outer ob's
-/// pipes open for the inner one.
+/// pipes open for the inner one. Unix only: on Windows an ob waits for nothing
+/// before it ends its programs, and theirs end with them.
+#[cfg(unix)]
 #[test]
 fn a_program_of_an_ob_inside_a_script_is_stopped_too() {
     stops_the_inner_program("OB > /dev/null 2>&1 & echo $! > inner; wait");
 }
 
-fn send(signal: &str, id: &str) -> bool {
-    let mut kill = Command::new("kill");
-    let sent = kill.args(["-s", signal, id.trim()]).stderr(Stdio::null());
-    sent.status().unwrap().success()
+/// The document of `notes`, whose tool is `stubborn`.
+fn with_a_stubborn_tool() -> Value {
+    let mut document = obi();
+    let usage = document["sources"].to_string().replace("notes", "stubborn");
+    document["sources"] = usage.parse().unwrap();
+    document
+}
+
+/// Notes its process when it is ready, and does not end when asked to.
+#[cfg(unix)]
+const STUBBORN: &str = "#!/bin/sh\ntrap '' TERM\necho $$ > id\nmv id stubborn.id\nwhile [ -e stubborn.id ]; do sleep 0.05; done\n";
+
+/// A stop, a limit of time and a kill of the outer ob all reach the program of an
+/// ob inside it: whatever an ob starts ends with it.
+#[cfg(windows)]
+#[test]
+fn a_program_of_an_ob_inside_another_ends_with_the_outer_one() {
+    for how in ["Ctrl-C", "--timeout", "a kill"] {
+        let desk = Desk::new();
+        desk.write("inner.obi.json", &with_a_stubborn_tool().to_string());
+        desk.install("stubborn");
+        desk.notes_calls_ob(&["invoke", "inner.obi.json", "wait"]);
+        let mut call = vec!["invoke", "notes.obi.json", "wait"];
+        if how == "--timeout" {
+            call.extend(["--timeout", "5s"]);
+        }
+        let mut ob = match how {
+            "Ctrl-C" => desk.ob_with_ctrl_c(&call),
+            _ => desk.ob(&call),
+        };
+        let mut ob = ob
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        until("the program starts", || desk.path("stubborn.id").exists());
+        match how {
+            "Ctrl-C" => press_ctrl_c(&desk.path(""), ob.id()),
+            "a kill" => ob.kill().unwrap(),
+            _ => {}
+        }
+        let end = End::of(ob.wait_with_output().unwrap());
+        let code = if how == "Ctrl-C" { 130 } else { 1 };
+        assert_eq!((end.code, &*end.out), (Some(code), ""), "{how}: {end:?}");
+        assert_notes_stopped(&desk);
+    }
 }
 
 /// What a test started. If the test fails, each of them is killed, from the
 /// outside to the inside, so that none starts another meanwhile.
+#[cfg(unix)]
 struct Started<'a> {
     desk: &'a Desk,
     ob: Option<Child>,
 }
+#[cfg(unix)]
 impl Drop for Started<'_> {
     fn drop(&mut self) {
         if let Some(ob) = &mut self.ob {
@@ -1386,19 +1510,17 @@ impl Drop for Started<'_> {
             for id in ["inner", "stubborn.id"].map(|name| self.desk.read(name)) {
                 // Without a number this would be for the group of the test.
                 if id.trim().parse::<u32>().is_ok_and(|id| id > 1) {
-                    send("KILL", &id);
+                    programs::send("KILL", &id);
                 }
             }
         }
     }
 }
 
+#[cfg(unix)]
 fn stops_the_inner_program(script: &str) {
     let desk = Desk::new();
-    let mut inner = obi();
-    let usage = inner["sources"].to_string().replace("notes", "stubborn");
-    inner["sources"] = usage.parse().unwrap();
-    desk.write("inner.obi.json", &inner.to_string());
+    desk.write("inner.obi.json", &with_a_stubborn_tool().to_string());
     let call = concat!(
         "'",
         env!("CARGO_BIN_EXE_ob"),
@@ -1410,10 +1532,7 @@ fn stops_the_inner_program(script: &str) {
         "notes",
         &format!("#!/bin/sh\ncd '{}'\n{script}\n", here.display()),
     );
-    desk.script(
-        "stubborn",
-        "#!/bin/sh\ntrap '' TERM\necho $$ > id\nmv id stubborn.id\nwhile [ -e stubborn.id ]; do sleep 0.05; done\n",
-    );
+    desk.install("stubborn");
     let mut ob = desk.ob(&["invoke", "notes.obi.json", "wait"]);
     let ob = ob.stdout(Stdio::piped()).stderr(Stdio::piped());
     let id = |ob: &Child| ob.id().to_string();
@@ -1423,18 +1542,20 @@ fn stops_the_inner_program(script: &str) {
     };
     until("the program starts", || desk.path("stubborn.id").exists());
     let inner = desk.read("inner");
-    assert!(send("STOP", &inner) && send("INT", &id(started.ob.as_ref().unwrap())));
+    assert!(
+        programs::send("STOP", &inner) && programs::send("INT", &id(started.ob.as_ref().unwrap()))
+    );
     // The inner ob is done half a second before the outer one kills it. This takes
     // some of that, and leaves the most of it to a computer that is slow itself.
     thread::sleep(Duration::from_millis(100));
-    assert!(send("CONT", &inner));
+    assert!(programs::send("CONT", &inner));
     let ob = started.ob.take().unwrap();
     let end = End::of(ob.wait_with_output().unwrap());
     assert_eq!((end.code, &*end.out), (Some(130), ""), "{}", end.err);
     // One that was killed may take a moment to go. One that was not goes on.
     let id = desk.read("stubborn.id");
     let limit = Instant::now() + Duration::from_secs(5);
-    while send("0", &id) {
+    while programs::send("0", &id) {
         assert!(
             Instant::now() < limit,
             "the program went on after both had ended"
@@ -1548,6 +1669,7 @@ fn the_documented_notebook_works() {
 }
 
 /// Writes a line, and goes on as the file `then` says.
+#[cfg(unix)]
 const FEED: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo $$ >> "$here/starts"
@@ -1580,7 +1702,7 @@ esac
 /// A desk with a tool that writes JSON Lines.
 fn feed(then: &str) -> Desk {
     let desk = Desk::new();
-    desk.script("feed", FEED);
+    desk.install("feed");
     desk.write("then", then);
     let usage = r#"
 bin "feed"
@@ -1609,8 +1731,7 @@ cmd "follow" {
 const FOLLOW: [&str; 3] = ["invoke", "feed.obi.json", "follow"];
 
 /// Start ob and wait for its first line. The rest of its output is not read.
-fn first(desk: &Desk, args: &[&str]) -> (Child, BufReader<std::process::ChildStdout>, String) {
-    let mut ob = desk.ob(args);
+fn first(mut ob: Command) -> (Child, BufReader<std::process::ChildStdout>, String) {
     ob.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ob = ob.spawn().unwrap();
     let mut out = BufReader::new(ob.stdout.take().unwrap());
@@ -1623,18 +1744,14 @@ fn first(desk: &Desk, args: &[&str]) -> (Child, BufReader<std::process::ChildStd
 fn assert_feed_gone(desk: &Desk) {
     let id = desk.read("starts");
     assert_eq!(id.lines().count(), 1, "{id}");
-    until("the feed ends", || {
-        let mut look = Command::new("kill");
-        let look = look.args(["-0", id.trim()]).stderr(Stdio::null());
-        !look.status().unwrap().success()
-    });
+    until("the feed ends", || !runs(&desk.path(""), &id));
 }
 
 #[test]
 fn each_line_is_an_output_while_the_tool_still_runs() {
     let desk = feed("waits");
     desk.write("end", "0");
-    let (ob, mut out, line) = first(&desk, &FOLLOW);
+    let (ob, mut out, line) = first(desk.ob(&FOLLOW));
     assert_eq!(line, "{\"n\":1}\n");
     // The feed goes on only now.
     desk.write("go", "");
@@ -1680,11 +1797,9 @@ fn a_deadline_or_a_signal_stops_a_tool_between_two_lines() {
     assert_feed_gone(&desk);
 
     let desk = feed("rests");
-    let (ob, _out, line) = first(&desk, &FOLLOW);
+    let (ob, _out, line) = first(desk.ob_with_ctrl_c(&FOLLOW));
     assert_eq!(line, "{\"n\":1}\n");
-    let id = ob.id().to_string();
-    let sent = Command::new("kill").args(["-s", "INT", &id]).status();
-    assert!(sent.unwrap().success());
+    press_ctrl_c(&desk.path(""), ob.id());
     let end = End::of(ob.wait_with_output().unwrap());
     assert_eq!(end.code, Some(130), "{}", end.err);
     assert_feed_gone(&desk);
@@ -1737,7 +1852,7 @@ fn a_command_that_is_read_by_line_is_offered_and_gives_each_line() {
 fn a_filter_that_lets_nothing_through_does_not_hold_back_the_end() {
     for (rest, code) in [(&["--timeout", "2s"][..], 1), (&[], 130)] {
         let desk = feed("repeats");
-        let mut ob = desk.ob(&[&["invoke", "feed.obi.json", "pick"], rest].concat());
+        let mut ob = desk.ob_with_ctrl_c(&[&["invoke", "feed.obi.json", "pick"], rest].concat());
         ob.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut ob = ob.spawn().unwrap();
         until("the feed starts", || desk.path("starts").exists());
@@ -1745,9 +1860,7 @@ fn a_filter_that_lets_nothing_through_does_not_hold_back_the_end() {
         if rest.is_empty() {
             // It has begun to read by now.
             thread::sleep(Duration::from_secs(1));
-            let id = ob.id().to_string();
-            let sent = Command::new("kill").args(["-s", "INT", &id]).status();
-            assert!(sent.unwrap().success());
+            press_ctrl_c(&desk.path(""), ob.id());
             ends = Instant::now();
         }
         while ob.try_wait().unwrap().is_none() {
@@ -1767,7 +1880,12 @@ fn a_filter_that_lets_nothing_through_does_not_hold_back_the_end() {
 #[test]
 fn calls_by_line_in_a_circle_come_to_an_end() {
     let desk = feed("calls");
-    desk.write("ob", env!("CARGO_BIN_EXE_ob"));
+    let ob = env!("CARGO_BIN_EXE_ob");
+    if cfg!(windows) {
+        desk.write("feed.calls", &[&[ob], &FOLLOW[..]].concat().join("\n"));
+    } else {
+        desk.write("ob", ob);
+    }
     let ended = desk.run(&FOLLOW);
     assert_eq!(ended.code, Some(1), "{ended:?}");
     assert_eq!(desk.read("depths"), "1\n2\n3\n4\n5\n6\n7\n8\n");
@@ -1785,8 +1903,8 @@ fn ob_asks_once_before_a_tool_that_is_read_by_line() {
     let call = ["invoke", &url, "follow"];
     let shown = format!(
         "using binding follow.feed\n{url} runs a program on this computer:\n  {} follow\n  in {}\n  with all of ob's environment variables\n  with no input\n",
-        desk.path("feed").display(),
-        desk.path("").display().to_string().trim_end_matches('/'),
+        desk.tool("feed").display(),
+        desk.folder(),
     );
     let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
@@ -1807,7 +1925,7 @@ fn ob_asks_once_before_a_tool_that_is_read_by_line() {
 #[test]
 fn a_slow_reader_makes_the_tool_wait_and_one_that_leaves_ends_it() {
     let desk = feed("floods");
-    let (mut ob, out, line) = first(&desk, &FOLLOW);
+    let (mut ob, out, line) = first(desk.ob(&FOLLOW));
     assert_eq!(line, "{\"n\":1}\n");
     let count = || desk.read("count").trim().parse::<usize>().unwrap_or(0);
     let mut before = count();

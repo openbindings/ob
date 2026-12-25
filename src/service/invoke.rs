@@ -1165,6 +1165,9 @@ impl Deadline {
                 Some(Ok(false)) => {
                     "ob stopped the command, which ran inside this ob. Something the command started separately may still run"
                 }
+                _ if cfg!(windows) => {
+                    "ob stopped the program and all that it had started. Something that another program started for it, such as a Windows service, may still run"
+                }
                 _ => {
                     "ob stopped the program and its process group. Something the program started separately may still run"
                 }
