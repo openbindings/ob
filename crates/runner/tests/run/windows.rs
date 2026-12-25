@@ -1,0 +1,201 @@
+//! What only Windows does, or does by other means.
+use super::*;
+
+/// The probe's other echo gives the words as Rust reads them.
+#[test]
+fn the_c_runtime_reads_each_word_as_it_was_given() {
+    test(|| async {
+        let folder = Folder::new();
+        let given = [
+            "a b",
+            "",
+            r#"""#,
+            r#"a"b"#,
+            r#""quoted""#,
+            r"\",
+            r"C:\a folder\",
+            r#"\\" \""#,
+            r#"a\\"#,
+            "\t",
+            "a\r\nb",
+            "%PATH%",
+            "^&|<>()!",
+            "'a b'",
+            "*",
+            "@file",
+            "héllo 🦀",
+            "/c",
+            "--",
+        ];
+        let words = [&["echo-c"], &given[..]].concat();
+        let ended = probe(&folder, &words, b"", Limits::default()).await;
+        let read = String::from_utf8(ended.unwrap().stdout).unwrap();
+        let read: Vec<_> = read.split_terminator('\0').collect();
+        assert_eq!(read, given);
+        folder.assert_gone(1);
+    });
+}
+
+#[test]
+fn a_status_has_all_of_its_32_bits() {
+    test(|| async {
+        let folder = Folder::new();
+        for status in [256, 0x7fff_ffff, 0xc000_0005, u32::MAX] {
+            let step = format!("exit={}", status.cast_signed());
+            let ended = probe(&folder, &[&step], b"", Limits::default()).await;
+            let ended = ended.unwrap().status.code().map(i32::cast_unsigned);
+            assert_eq!(ended, Some(status));
+        }
+        folder.assert_gone(4);
+    });
+}
+
+#[test]
+fn a_file_for_the_shell_is_refused_however_it_is_named() {
+    test(|| async {
+        let folder = Folder::new();
+        let script = b"@echo ran> \"%~dp0proof\"\r\n";
+        fs::write(folder.path().join("a.bat"), script).unwrap();
+        fs::write(folder.path().join("b.cmd"), script).unwrap();
+        // Windows takes the last three for the same two files.
+        for name in ["a.bat", "b.cmd", "B.CMD", "a.bat.", "b.cmd. ."] {
+            let program = Program {
+                file: &folder.path().join(name),
+                words: &words(&["a\" & echo b"]),
+                stdin: None,
+                folder: folder.path(),
+                environment: None,
+                mark: None,
+            };
+            let result = run(&program, &Limits::default()).await;
+            assert!(
+                matches!(result, Err(Failure::NotStarted(NotStarted::ShellScript))),
+                "{name}: {result:?}"
+            );
+        }
+        assert!(!folder.path().join("proof").exists());
+    });
+}
+
+/// Another part of this process has a handle that any program could inherit.
+#[test]
+fn the_program_has_no_handle_but_its_streams() {
+    use std::{io::Read, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    test(|| async {
+        let folder = Folder::new();
+        let (mut held, holds) = io::pipe().unwrap();
+        // SAFETY: the handle is open.
+        let set = unsafe {
+            SetHandleInformation(
+                holds.as_raw_handle(),
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            )
+        };
+        assert_ne!(set, 0, "{}", io::Error::last_os_error());
+        let mut call = Box::pin(probe(&folder, &["sleep"], b"", Limits::default()));
+        tokio::select! {
+            ended = &mut call => panic!("ended by itself: {ended:?}"),
+            () = wait_for(&folder, 1) => {}
+        }
+        drop(holds);
+        // It has an end only if the program holds no other end of it.
+        let (tell, told) = mpsc::channel();
+        thread::spawn(move || tell.send(held.read(&mut [0])));
+        let end = told.recv_timeout(SOON);
+        assert_eq!(
+            folder.alive().len(),
+            1,
+            "it must still run for this to count"
+        );
+        assert!(matches!(end, Ok(Ok(0))), "{end:?}");
+        drop(call);
+        folder.assert_gone(1);
+    });
+}
+
+#[test]
+fn a_child_that_left_everything_else_is_still_stopped() {
+    test(|| async {
+        let folder = Folder::new();
+        let steps = ["child-detached=sleep", "sleep"];
+        drop_midway(&folder, &steps, b"", PATIENT, 2).await;
+        folder.assert_gone(2);
+        // It asks to be started outside, and Windows does not do it.
+        let ended = probe(&folder, &["child-outside=sleep"], b"", PATIENT).await;
+        assert_eq!(ended.unwrap().stdout, b"Err(PermissionDenied)");
+        folder.assert_gone(3);
+    });
+}
+
+/// The documented difference: Windows hands on more than the child was given.
+#[test]
+fn a_child_with_other_streams_can_still_hold_the_output() {
+    test(|| async {
+        let folder = Folder::new();
+        let steps = ["child-careless=sleep", "say=done"];
+        let result = probe(&folder, &steps, b"", Limits::default()).await;
+        assert!(
+            matches!(
+                result,
+                Err(Failure::Started {
+                    cause: Cause::OutputHeld(_),
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        folder.assert_gone(2);
+    });
+}
+
+#[test]
+fn the_program_has_a_console_of_its_own() {
+    test(|| async {
+        let folder = Folder::new();
+        let ended = probe(&folder, &["console"], b"", Limits::default()).await;
+        let ended = String::from_utf8(ended.unwrap().stdout).unwrap();
+        assert_eq!(ended, "1, alone true");
+        folder.assert_gone(1);
+    });
+}
+
+/// This test starts itself again to have a process that it can kill.
+#[test]
+fn what_runs_ends_with_the_process_that_ran_it() {
+    const HERE: &str = "OB_RUNNER_TEST_FOLDER";
+    const STEPS: [&str; 2] = ["child-apart=sleep", "sleep"];
+    if let Some(folder) = std::env::var_os(HERE) {
+        test(|| async move {
+            let program = Program {
+                file: Path::new(PROBE),
+                words: &words(&STEPS),
+                stdin: None,
+                folder: Path::new(&folder),
+                environment: None,
+                mark: None,
+            };
+            panic!("{:?}", run(&program, &PATIENT).await);
+        });
+    }
+    test(|| async {
+        let folder = Folder::new();
+        let mut host = std::process::Command::new(std::env::current_exe().unwrap());
+        host.args([
+            "--exact",
+            "windows::what_runs_ends_with_the_process_that_ran_it",
+        ]);
+        let mut host = host.env(HERE, folder.path()).spawn().unwrap();
+        let begun = Instant::now();
+        while folder.started().len() < 2 && begun.elapsed() < SOON * 2 {
+            assert_eq!(host.try_wait().unwrap(), None, "the host ended by itself");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let ran = folder.alive().len();
+        host.kill().unwrap();
+        host.wait().unwrap();
+        assert_eq!(ran, 2);
+        folder.assert_gone(2);
+    });
+}
