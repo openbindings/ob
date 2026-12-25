@@ -216,7 +216,9 @@ class Console:
                 "ReadConsoleOutputCharacterW", self.handle(self.screen), room,
                 wintypes.DWORD(COLUMNS), Coord(0, row), ctypes.byref(read),
             )
-            rows.append(room[: read.value].rstrip(EMPTY + "\0"))
+            row = room[: read.value].rstrip(EMPTY + "\0")
+            # A tab leaves places empty. A person sees no difference to a space.
+            rows.append(row.replace(EMPTY, " "))
         return "\n".join(rows)
 
     def types(self, text):
