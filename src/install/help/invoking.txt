@@ -79,15 +79,15 @@ The clock pauses for a person answering a challenge, confirming execution
 or typing --context - at a terminal. A deadline reading the document
 means ob could not read it (exit 2). ob reports a wait for the context
 store lock. A deadline waiting for that lock gives ERR_CONTEXT_LOCKED.
-A deadline or binding that cancels the call before dispatch exits 2
-and says nothing was sent. After dispatch a deadline gives ERR_CANCELLED
-and exits 1. A deadline awaiting a preflight answer exits 4.
+A call that ends before anything was sent exits 2 and says so. ob says it
+only when it knows. After that a deadline gives ERR_CANCELLED and exits 1.
+A deadline awaiting a preflight answer exits 4.
 
 Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
-SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same.
-A signal ignored when ob started stays ignored. ob says whether the call may
-have taken effect. If not, it says that nothing was sent or run, or that each
-attempt asked for no change or was rejected.
+SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same,
+unless ignored when ob started. ob says that the call may have taken effect,
+also where a kind does not tell ob what it sent. Otherwise nothing was sent or
+run, or each attempt asked for no change or was rejected, and ob says which.
 
 Without --timeout, ob sets no deadline for the whole call. Reading a
 document by URL has a 30-second limit. The call's deadline can shorten
@@ -117,8 +117,8 @@ input. challenge gives the binding's message and schema. contextRejected is true
 when the binding asks for context again after the call supplied it.
 mayHaveTakenEffect stays true while any attempt could have made a change.
 It concerns only the change the call requested. False means the binding
-refused the call, nothing was sent, or each attempt asked for no change
-or was rejected. A server may still have received, logged or counted a
+refused the call, ob knows that nothing was sent, or each attempt asked for no
+change or was rejected. A server may still have received, logged or counted a
 request, as against a quota.
 A selected binding is named with its source. Problems describe binding
 selection failures.

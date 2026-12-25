@@ -101,7 +101,7 @@ Exit status:
        published at the origin given
   2    nothing sent: bad arguments, an unreadable document or input,
        no usable binding, a service the binding could not reach, or a
-       deadline or binding that cancelled the call before dispatch
+       call that ended while ob knew that nothing was sent
   3    refused: the document failed a check, a
        binding choice or approval is needed, or the binding refused
        the call or needs context
@@ -155,7 +155,8 @@ operation on another. A script stores one with ob context set
 run alone, and a warning gives the ob context set command. ob then tries the
 call again. Without a terminal it stops (exit 3) and gives the ob context
 set command, or --context for one call, and the ob invoke --preflight
-command that prints the schema.
+command that prints the schema, if that gives the same challenge:
+--preflight does not know what the input holds.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's path,
@@ -258,12 +259,12 @@ credentials alone, or returns the challenge. A choice that an operation does
 not offer is replaced by no other: ob asks, or returns the challenge. The
 same goes for a choice in --context, which ob uses whole.
 
-The last challenge's schema names the members to supply. ob invoke
---preflight prints it, ob source add and ob source pull print it
-when they stop for want of context, and ob invoke, when it stops, gives
-the --preflight command and names what the stored object lacks. ob does
-not check the object against that schema here: the kind consumes it on the
-next attempt and challenges again if something is missing.
+The last challenge's schema names the members to supply. ob invoke --preflight
+prints it, ob source add and ob source pull print it when they stop for want of
+context, and ob invoke, when it stops, gives the --preflight command if that
+gives the same challenge, and names what the stored object lacks. ob does not
+check the object against that schema here: the kind consumes it on the next
+attempt and challenges again if something is missing.
 
 With --operation, the object holds the choices for one operation of
 <source>, named by its key or an alias: the members its kind elects per

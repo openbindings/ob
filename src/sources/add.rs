@@ -1282,13 +1282,10 @@ fn kept_context_warnings(
     check: crate::kinds::KeptContextCheck<'_>,
 ) {
     let mut targets = std::collections::BTreeMap::<Cow<'_, str>, Vec<JsonRef<'_>>>::new();
-    if !record.choices.is_empty()
-        && let Some(bindings) = doc.value().get("bindings").and_then(|v| v.members())
-    {
+    if let Some(bindings) = doc.value().get("bindings").and_then(|v| v.members()) {
         for binding in bindings.map(|m| m.value) {
             if binding.get("source").and_then(JsonRef::as_str).as_deref() == Some(key)
                 && let Some(op) = binding.get("operation").and_then(JsonRef::as_str)
-                && record.choices.contains_key(&*op)
                 && let Some(data) = binding.get("data")
             {
                 targets.entry(op).or_default().push(data);
@@ -1296,15 +1293,14 @@ fn kept_context_warnings(
         }
     }
     let mut notes = Vec::new();
-    let mut warn = |messages: Vec<String>, select: &str, context: JsonRef<'_>| {
+    let mut warn = |messages: Vec<String>, select: &str, note: String| {
         if messages.is_empty() {
             return;
         }
         let hint = format!(
-            "ob context set {} {}{select} - {}",
+            "ob context set {} {}{select} - {note}",
             hint_document(path),
             text::shell(key),
-            context::replacement_note(context)
         );
         let mut messages = messages.into_iter().peekable();
         while let Some(message) = messages.next() {
@@ -1320,25 +1316,58 @@ fn kept_context_warnings(
         }
     };
     // One that calls did the same with before is no change.
-    let check = |context: JsonRef<'_>, targets: Option<[&[JsonRef<'_>]; 2]>| {
+    let check = |context: JsonRef<'_>, targets: Option<[&[JsonRef<'_>]; 2]>, own: bool| {
         let asked = crate::kinds::KeptContext {
             contexts: [context; 2],
             targets,
-            own: targets.is_some(),
+            own,
         };
         (check(asked).into_iter())
             .filter(|one| one.before)
             .map(|one| one.said)
-            .collect()
+            .collect::<Vec<_>>()
     };
     let context = record.context.value().value().view();
-    warn(check(context, None), "", context);
-    for (op, bindings) in targets {
-        let context = record.choices[&*op].value().value().view();
+    let of_all = check(context, None, false);
+    // One that some operation still offers can be lost to another.
+    let mut of_some = std::collections::BTreeMap::<String, Vec<&str>>::new();
+    if of_all.is_empty() {
+        for (op, bindings) in &targets {
+            if !record.choices.contains_key(&**op) {
+                for said in check(context, Some([bindings; 2]), false) {
+                    of_some.entry(said).or_default().push(op);
+                }
+            }
+        }
+    }
+    warn(of_all, "", context::replacement_note(context).to_string());
+    for (said, operations) in of_some {
+        let (first, more) = crate::output::shown_items(&operations);
+        let mut names: Vec<_> = first.iter().map(|name| text::excerpt(name)).collect();
+        if more > 0 {
+            names.push(format!("{} more", text::grouped(more)));
+        }
+        let first = text::excerpt(operations[0]);
+        let others = match operations.len() - 1 {
+            0 => String::new(),
+            1 => format!(". {} needs one too", text::excerpt(operations[1])),
+            more => format!(". The other {} need one too", text::grouped(more)),
+        };
         warn(
-            check(context, Some([&bindings; 2])),
-            &format!(" --operation {}", text::shell(&op)),
-            context,
+            vec![format!("{said}: {}", text::series(&names, "and"))],
+            &format!(" --operation {}", text::shell(operations[0])),
+            format!("stores another choice for operation {first}{others}"),
+        );
+    }
+    for (op, bindings) in &targets {
+        let Some(choice) = record.choices.get(&**op) else {
+            continue;
+        };
+        let context = choice.value().value().view();
+        warn(
+            check(context, Some([bindings; 2]), true),
+            &format!(" --operation {}", text::shell(op)),
+            context::replacement_note(context).to_string(),
         );
     }
     if !notes.is_empty() {

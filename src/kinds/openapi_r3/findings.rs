@@ -124,6 +124,12 @@ pub(super) fn explain(
             explained.sentence = Some("give a sequence or event stream as one value".into());
         }
         SourceFinding::Loss {
+            code: "openbindings.openapi.response-media-unlisted",
+            ..
+        } => {
+            explained.sentence = Some("leave the output open".into());
+        }
+        SourceFinding::Loss {
             code: "openbindings.openapi.relative-server-url",
             message,
             ..

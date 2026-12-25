@@ -57,6 +57,7 @@ pub struct Planned {
     pub in_memory: Result<(), String>,
 }
 
+/// `programs` tells of each program before it starts ([super::program_starting]).
 pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let usage = Rc::new(Usage {
         programs,
@@ -107,6 +108,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         }))
         .marked_local_preflight()
         .marked_own_errors()
+        .marked_reporting()
         .marked_one_input()
         .marked_preview();
     registry.register(provider);

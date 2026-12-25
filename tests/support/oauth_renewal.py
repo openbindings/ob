@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shlex
 import signal
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -133,9 +134,15 @@ class State:
         self.events.clear()
 
 
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):  # HTTPServer also looks up the host's name
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def server(stack, state, tls):
     port = (19905 if tls else 19906) if os.environ.get("OB_TEST_REFUSAL_PORTS") else 0
-    instance = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    instance = LoopbackServer(("127.0.0.1", port), Handler)
     stack.callback(instance.server_close)
     instance.state = state
     if tls:

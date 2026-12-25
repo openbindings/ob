@@ -40,7 +40,8 @@ contextRejected means the binding asked again after receiving context.
 Read the kind's diagnostic.reason to distinguish a service rejection from
 a refusal during request preparation. With --timeout, diagnostic can give
 reason deadline, the phase, limit caller-deadline, limitSeconds and any
-HTTP status received. A deadline before the call may have no kind.
+HTTP status received. A deadline before the call may have no kind. The phase
+after-dispatch includes a call whose kind does not tell ob what it sent.
 
 On success, invoke may end standard error with a note giving
 formatVersion, binding and diagnostic. The diagnostic holds the kind's

@@ -478,14 +478,20 @@ pub(super) enum Keep {
     Nothing,
 }
 /// Ask, in one question, whether to store an answer and which operations
-/// its choice is for. No answer is taken for one: Enter asks again.
-pub(super) async fn keep(question: &str, operation: &str) -> Result<Keep> {
+/// its choice is for. Whether one for all of them `replaces` another is said,
+/// since that changes other calls. No answer is taken for one: Enter asks again.
+pub(super) async fn keep(question: &str, operation: &str, replaces: bool) -> Result<Keep> {
     if !interactive() {
         return Ok(Keep::Nothing);
     }
     writeln!(
         crate::output::stderr(),
-        "{question}\n  1) for every operation of this API   2) only for {}   3) do not store",
+        "{question}\n  1) for every operation of this API{}   2) only for {}   3) do not store",
+        if replaces {
+            ", in place of the choice stored now"
+        } else {
+            ""
+        },
         text::visible(operation)
     )?;
     loop {

@@ -79,7 +79,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
     let own = root.find_subcommand("invoke").expect("invoke command");
     let (options, named) = given.split_at(own_options(own, &given).min(given.len()));
     let known = |word: &String| root.find_subcommand(word).is_some();
-    let (help, named) = after_help(root, options, named);
+    let (help, named) = after_help(options, named);
     let Some(first) = named.first() else {
         return Words::Ob(args);
     };
@@ -214,10 +214,10 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
 }
 
 /// ob help <command> is ob <command> --help, as it is for ob's own: whether
-/// the words ask so, and those that name the command.
-fn after_help<'a>(root: &Command, options: &[String], named: &'a [String]) -> (bool, &'a [String]) {
-    let ours =
-        |word: &String| root.find_subcommand(word).is_some() || commands::topic(word).is_some();
+/// the words ask so, and those that name the command. A command that ob gained
+/// later may be a person's here, so it is looked up as a call of it is.
+fn after_help<'a>(options: &[String], named: &'a [String]) -> (bool, &'a [String]) {
+    let ours = |word: &String| paths::fixed(word) || commands::topic(word).is_some();
     match named {
         [first, rest @ ..]
             if options.is_empty() && first == "help" && !rest.first().is_some_and(ours) =>
@@ -240,7 +240,7 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
         return (vec![], false);
     }
     let (options, named) = before.split_at(at);
-    let (help, named) = after_help(root, options, named);
+    let (help, named) = after_help(options, named);
     let first = named.first();
     if first.is_some_and(|first| paths::fixed(first) || !names::shaped(first)) {
         return (vec![], true);
@@ -387,7 +387,45 @@ fn root_page(root: &Command, short: bool, all: &[Facts], unread: Option<String>)
     } else {
         root.clone().render_long_help().to_string()
     };
-    Some(format!("{}\n{end}", page.trim_end()))
+    Some(format!("{}\n{end}", replaced(root, page.trim_end(), all)))
+}
+/// ob's own page, where the row of each command that ob gained later says that
+/// a person's runs in its place, if one does, and how to have ob's.
+fn replaced(root: &Command, page: &str, all: &[Facts]) -> String {
+    let mut taken: BTreeMap<&str, Vec<Accepted>> = BTreeMap::new();
+    for one in every(all) {
+        let first = &one.1.address.words()[0];
+        if !paths::fixed(first) && root.find_subcommand(first).is_some() {
+            taken.entry(first).or_default().push(one);
+        }
+    }
+    let mut shown = String::new();
+    let mut lines = page.lines().peekable();
+    while let Some(line) = lines.next() {
+        shown.push_str(line);
+        shown.push('\n');
+        let row = line.strip_prefix("  ").and_then(|row| row.split_once("  "));
+        // The commands come before the topics, which can have the same names.
+        let Some(yours) = row.and_then(|(name, _)| taken.remove(name)) else {
+            continue;
+        };
+        while let Some(more) = lines.next_if(|line| line.starts_with("   ")) {
+            shown.push_str(more);
+            shown.push('\n');
+        }
+        let note = match &yours[..] {
+            [(facts, exposed)] => format!(
+                "yours takes its place; ob runtime unexpose {} --at {} frees it",
+                facts.registration.name,
+                text::shell(&exposed.address.to_string())
+            ),
+            _ => "yours take its place; ob runtime unexpose frees it once it has taken each away"
+                .to_owned(),
+        };
+        shown.push_str(&format!("{:16}{note}\n", ""));
+    }
+    shown.truncate(shown.trim_end().len());
+    shown
 }
 fn below(all: &[Facts], above: &[String]) -> String {
     let path = above.join(" ");
@@ -793,6 +831,17 @@ pub(super) fn recalled(
     )
 }
 
+/// What a binding calls, in the words of its kind.
+pub(super) fn call_name(
+    builtins: &Registry,
+    document: &ConformantDocument,
+    binding: &str,
+) -> Option<String> {
+    let binding = document.binding(binding)?;
+    let data = binding.data()?;
+    (builtins.for_invoke(&binding.source().kind())?).call_name(data.view())
+}
+
 /// What ob can say of a binding without starting or asking anything.
 struct Supported<'a> {
     registration: &'a Registration,
@@ -1102,9 +1151,63 @@ mod tests {
                 page.contains("\n  trace two   every operation of app:mine\n"),
                 "{page}"
             );
-            let words = ["validate", "it"];
-            assert!(matches!(read(root, &words), Words::Ob(args) if args[1..] == words));
+            // Its help is that of the command that runs.
+            let Words::Page(help) = read(root, &["help", "trace"]) else {
+                panic!("the person's commands");
+            };
+            assert_eq!(help, page);
+            for words in [&["validate", "it"][..], &["help", "validate", "it"]] {
+                assert!(matches!(read(root, words), Words::Ob(args) if args[1..] == *words));
+            }
         }
+        // One that no person has is ob's, and so is its help.
+        let later = later.subcommand(Command::new("free"));
+        let words = ["help", "free"];
+        assert!(matches!(read(&later, &words), Words::Ob(args) if args[1..] == words));
+    }
+
+    /// The person's command runs on, so ob's page does not offer its own of
+    /// that name as if it could be called.
+    #[test]
+    fn a_command_that_a_person_has_is_marked_on_the_page_of_ob() {
+        let own = "  trace         Follow a call\n                and what it sends\n";
+        let again = "  again         Call once more\n";
+        let topic = "  trace            What a trace holds\n";
+        let page = |notes: [&str; 2]| {
+            let [one, two] = notes;
+            format!("Calls:\n{own}{one}{again}{two}  kind          See\n\nHelp topics:\n{topic}")
+        };
+        let later = commands::root()
+            .subcommand(Command::new("trace"))
+            .subcommand(Command::new("again"));
+        let of = |paths: &[&str]| {
+            let (mut all, _) = applications();
+            all.truncate(1);
+            let path = |path: &&str| Exposed {
+                address: Path::read(path).unwrap(),
+                operation: None,
+            };
+            all[0].exposures = paths.iter().map(path).collect();
+            all
+        };
+        let said = |all: &[Facts]| replaced(&later, &page(["", ""]), all) + "\n";
+        let single =
+            "                yours takes its place; ob runtime unexpose mine --at trace frees it\n";
+        assert_eq!(said(&of(&["trace"])), page([single, ""]));
+        let below = "                yours takes its place; ob runtime unexpose mine --at 'again now' frees it\n";
+        assert_eq!(said(&of(&["again now"])), page(["", below]));
+        let several = "                yours take its place; ob runtime unexpose frees it once it has taken each away\n";
+        assert_eq!(said(&of(&["trace one", "trace two"])), page([several, ""]));
+        // Those of today's ob are never taken, so nothing is said of them.
+        assert_eq!(said(&of(&["kind", "other"])), page(["", ""]));
+        // It is on the page that ob prints.
+        let root = later
+            .clone()
+            .override_help(format!("ob\n\n{}", page(["", ""])));
+        let Words::Page(shown) = read(&root, &["--help"]) else {
+            panic!("a page");
+        };
+        assert!(shown.contains(&format!("{own}{several}")), "{shown}");
     }
 
     /// What a record that ob cannot read may hold is never run as another

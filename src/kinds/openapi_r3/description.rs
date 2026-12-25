@@ -36,6 +36,7 @@ mod reach;
 pub(super) use kept_server::{left_out, logins_of, unused_choice, without_login};
 pub(super) use reach::{held, reach};
 mod review;
+mod servers;
 
 impl crate::kinds::Provider {
     /// Options to add to a file refresh command for this source's description.
@@ -558,6 +559,12 @@ fn too_large(what: &str, size: Option<u64>, limit: usize) -> Error {
     )))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many descriptions this thread has read with [`parse`].
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The description read as the kind reads it (OA31-012): JSON as JSON, else
 /// one YAML document, each scalar mapping key as its text, so a status code
 /// written `200:` is the key "200", the tolerance the kind names (adoption
@@ -567,6 +574,8 @@ pub(super) fn parse(
     location: Option<&str>,
     options: &openbindings_openapi::Options,
 ) -> std::result::Result<OpenApi, Diagnostic> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     let input = match location {
         Some(uri) => ResourceInput::at(uri, bytes.to_vec())?,
         None => ResourceInput::anonymous(bytes.to_vec()),
@@ -591,6 +600,49 @@ pub(super) fn bound_operation(
     Some(bound(binding)?.1)
 }
 
+/// The operation `binding` names, where it holds a `$ref` itself. A preflight
+/// has already read the whole description once. In one embedded as an object,
+/// this looks only at the operation, and reads the rest again only for an
+/// operation that holds a `$ref` or whose Path Item does.
+pub(super) fn operation_beside_reference(
+    binding: &openbindings::Binding,
+) -> Option<dynamic_openapi_client::Operation> {
+    let data = binding.data()?;
+    let source = binding.source();
+    let paths = source.value().at("/data/document/paths");
+    if let Some(item) = paths.and_then(|paths| paths.get(&data.get("path")?.as_str()?))
+        && item.get("$ref").is_none()
+    {
+        let named = match data.get("additionalMethod") {
+            Some(token) => item.get("additionalOperations")?.get(&token.as_str()?)?,
+            None => item.get(&data.get("method")?.as_str()?)?,
+        };
+        named.get("$ref")?;
+    }
+    bound_operation(binding).filter(|operation| operation.value().get("$ref").is_some())
+}
+
+/// How many logins the operation of `binding` lists, its own or the document's,
+/// where a description embedded as an object says so without a `$ref` to it.
+/// Reading the whole description again takes seconds for a large one.
+pub(super) fn listed_logins(binding: &openbindings::Binding) -> Option<usize> {
+    let data = binding.data()?;
+    let source = binding.source();
+    let document = source.value().at("/data/document")?;
+    let item = document.get("paths")?.get(&data.get("path")?.as_str()?)?;
+    let operation = match data.get("additionalMethod") {
+        Some(token) => item.get("additionalOperations")?.get(&token.as_str()?)?,
+        None => item.get(&data.get("method")?.as_str()?)?,
+    };
+    if item.get("$ref").or_else(|| operation.get("$ref")).is_some() {
+        return None;
+    }
+    let listed = operation
+        .get("security")
+        .or_else(|| document.get("security"))?;
+    Some(listed.elements()?.len())
+}
+
 /// The description of `binding`'s source, and the operation it names there.
 fn bound(binding: &openbindings::Binding) -> Option<(OpenApi, dynamic_openapi_client::Operation)> {
     let data = binding.data()?;
@@ -612,6 +664,19 @@ pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)
         )),
         _ => None,
     }
+}
+
+/// The method and path of a binding's request, such as `GET /orders`. A path
+/// that could pass for words of this ob, since it has a space, is in quotes.
+pub(super) fn call_name(data: JsonRef<'_>) -> Option<String> {
+    let path = data.get("path")?.as_str()?;
+    let (_, method) = binding_method(data)?;
+    let is_plain = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | '\\');
+    let path = match path.chars().all(is_plain) {
+        true => text::cut(&path),
+        false => text::excerpt(&path),
+    };
+    Some(format!("{} {path}", text::cut(method.as_str())))
 }
 
 fn server_change(old: JsonRef<'_>, new: JsonRef<'_>, verb: &str) -> Option<String> {
@@ -1225,9 +1290,9 @@ fn needs_base(description: &OpenApi) -> bool {
     let swagger = swagger(description);
     description
         .operations()
-        .any(|operation| match operation.servers() {
-            Ok(servers) => servers.iter().all(relative_server),
-            Err(_) => swagger,
+        .any(|operation| match servers::of(description, &operation) {
+            Some(servers) => servers.iter().all(relative_server),
+            None => swagger,
         })
 }
 
@@ -1235,9 +1300,8 @@ fn needs_base(description: &OpenApi) -> bool {
 /// its location is the base of (OA31-090).
 fn offers_relative(description: &OpenApi) -> bool {
     description.operations().any(|operation| {
-        operation
-            .servers()
-            .is_ok_and(|servers| servers.iter().any(relative_server))
+        servers::of(description, &operation)
+            .is_some_and(|servers| servers.iter().any(relative_server))
     })
 }
 

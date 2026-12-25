@@ -6,21 +6,22 @@ local.openapi-2.0.r3, and OpenAPI 3.2 gets local.openapi-3.2.r4.
 A refresh moves a source from 3.2, or to or from 2.0, only by --kind.
 
 Credentials
-ob invoke <obi> <operation> --preflight --no-input shows any challenge. Key
-credentials by origin, then by OpenAPI scheme name. The security array names
-one alternative. Where an operation offers several, holding a credential does
-not choose one: set security, or answer at a terminal. A security choice that
-the operation does not offer, also one for the whole source, is replaced by no
-other: ob asks, or returns the challenge. The call goes on without a login only
-if none is needed and nothing is stored for another one offered. If the service
-rejects the credentials, ob never sends another login's. It asks for them again
-at a terminal if it can ask for those alone, or returns the challenge.
-If a scheme the operation offers needs a resource ob lacks, supply it or set
-security to the exact keys of a fully resolved alternative with unambiguous
-scopes or roles. An empty set selects only a declared anonymous alternative. An
-administrator can store a security or server choice for every operation, or
-with --operation for one. Credentials stay in the source context, keyed by
-origin. For this example, place {"security":["bearerAuth"]} in choice.json.
+ob invoke <obi> <operation> --preflight --no-input shows any challenge. It does
+not know the input. Key credentials by origin, then by scheme name. The security
+array names one alternative. Where an operation offers several, holding a
+credential does not choose one: set security, or answer at a terminal. A
+security choice that the operation does not offer, also one for the whole
+source, is replaced by no other: ob asks, or returns the challenge. The call
+goes on without a login only if none is needed and nothing is stored for another
+one offered. If the service rejects the credentials, ob never sends another
+login's. It asks for them again at a terminal if it can ask for those alone, or
+returns the challenge. A required parameter that a login could fill chooses
+none: give its value in the input, or choose that login. If a scheme the
+operation offers needs a resource ob lacks, supply it or set security to the
+exact keys of a fully resolved alternative with unambiguous scopes or roles. An
+empty set selects only a declared anonymous one. Store a security or server
+choice for every operation, or with --operation for one. Credentials stay in the
+source context. In this example, choice.json holds {"security":["bearerAuth"]}.
   ob context set tasks.obi.json httpApi --all-operations @choice.json
 Callers run plain ob invoke tasks.obi.json listTasks. See 'ob help invoking'.
 
@@ -92,7 +93,7 @@ and x-gzip. An invalid gzip stream sets invalidGzip to true in the diagnostic.
 Responses and invocation diagnostics
 Under OpenAPI 3.2, a 2xx NDJSON, JSON Lines or JSON text sequence gives one
 value per record as it arrives, and an event stream one per event. For the same
-in 3.0 and 3.1, set "responseRecords":true and responseMedia in the binding's
+in other editions, set "responseRecords":true and responseMedia in the binding's
 data, and make the operation's output describe one record. An event is an object
 with its text in data. "output":"$json(data)" gives the JSON in that text, and
 "output":"data = '[DONE]' ? () : $json(data)" also skips a last [DONE].
@@ -107,17 +108,16 @@ For example, application/json can match a declaration of application/json;
 profile=v1. Pull proposes an output change if broadening the selector admits
 a different schema. If only the received parameters differ, the error suggests
 a selector that keeps the constraints the response met.
-By default, a 2xx response supplies its content as output. The binding's
-failure member can accept other statuses. A 401 can lead to a challenge
-for new credentials. An unmapped status can end the call with
+By default, a 2xx response supplies its content as output. The binding's failure
+member can accept other statuses. A 401 can lead to a challenge for new
+credentials. An unmapped status can end the call with
 openbindings.openapi.status. When a 403 carries a Bearer challenge with
 error="insufficient_scope", ob names the scopes declared for the selected
-alternative. The JSON diagnostic gives bearerError and scopes.
-On failure, ob shows available status, Retry-After and masked content.
-It does not wait on Retry-After. It masks credentials everywhere and sent
-header, cookie and query values in exchanges and in values quoted by the
-adapter, decoded forms included, so page=1 masks each 1 in the content shown. A
-redirected 401 can show where ob sent no credential.
+alternative. The JSON diagnostic gives bearerError and scopes. On failure, ob
+shows the available status, Retry-After and masked content. It does not wait on
+Retry-After. It masks credentials everywhere and sent header, cookie and query
+values in exchanges and in values quoted by the adapter, decoded forms included,
+so page=1 masks each 1. A redirected 401 can show where ob sent no credential.
 Malformed JSON is for the service to correct, including a truncated body.
 With ob invoke -F json, diagnostic.kind names the kind that carried the call.
 On refusal, reason is qualified and class is its OA31-135 class when known.

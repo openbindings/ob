@@ -455,7 +455,9 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     assert_eq!((code, lines[0]), (3, "using binding secret.api"));
     assert!(lines[1].ends_with(" (CONTEXT_REQUIRED)"), "{said}");
     assert_eq!(lines[2], format!("  {UNWRITTEN}"));
-    assert!(lines[3].starts_with("hint: ") && lines.len() == 4, "{said}");
+    let missing = "  missing login for operation secret: key (no credential)";
+    assert_eq!(lines[3], missing);
+    assert!(lines[4].starts_with("hint: ") && lines.len() == 5, "{said}");
     assert!(requests.try_recv().is_err());
     // Closing the result reader after an invocation opens still fails delivery.
     for frames in [&[][..], &["--frames"]] {
@@ -698,7 +700,14 @@ fn a_message_on_standard_error_is_written_at_once() {
     );
     starts(
         &["invoke", "s.obi.json", "secret"],
-        &[&["using binding secret.api"], &["error: ", "hint: "]],
+        &[
+            &["using binding secret.api"],
+            &[
+                "error: ",
+                "  missing login for operation secret: key (no credential)",
+                "hint: ",
+            ],
+        ],
     );
     // A warning and what explains it, then the error.
     starts(

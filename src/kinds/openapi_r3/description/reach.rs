@@ -4,6 +4,7 @@ use super::{
     super::credential_path,
     OpenApi, Value, binding_method, embedded,
     kept_server::{kept_url, kept_variables, said_variables},
+    servers,
 };
 use crate::{
     kinds::{Address, Destination, Given, Held, Reach, Sent, Server, unread_choice},
@@ -23,8 +24,7 @@ pub(in crate::kinds::openapi_r3) fn reach(
     let Some((source, description)) = source.and_then(|it| Some((it, embedded(it)?))) else {
         return Reach::default();
     };
-    let base = (source.get("location").and_then(JsonRef::as_str))
-        .and_then(|location| reqwest::Url::parse(&location).ok());
+    let base = servers::base(source);
     // Of an operation that ob does not find it can tell nothing.
     let operations: Option<Vec<_>> = match bindings {
         Some(bindings) => (bindings.iter())
@@ -36,7 +36,7 @@ pub(in crate::kinds::openapi_r3) fn reach(
         return Reach::default();
     };
     let to = |operation: &Operation| {
-        let servers = operation.servers().ok()?;
+        let servers = servers::of(&description, operation)?;
         Some(
             servers
                 .into_iter()
@@ -44,7 +44,8 @@ pub(in crate::kinds::openapi_r3) fn reach(
         )
     };
     let to: Option<Vec<_>> = operations.iter().map(to).collect();
-    let (credentials, partial) = credentials(&operations, base.as_ref(), bindings.is_none());
+    let (credentials, partial) =
+        credentials(&description, &operations, base.as_ref(), bindings.is_none());
     Reach {
         to: to.map(|to| to.into_iter().flatten().collect()),
         credentials,
@@ -221,6 +222,7 @@ fn origin(url: &str, base: Option<&reqwest::Url>) -> Option<String> {
 /// One that cannot be read, such as for a scheme in a file that is not here,
 /// leaves all of it untold, or with `in_part` only its own.
 fn credentials(
+    description: &OpenApi,
     operations: &[Operation],
     base: Option<&reqwest::Url>,
     in_part: bool,
@@ -230,19 +232,18 @@ fn credentials(
     for operation in operations {
         let cancellation = Cancellation::default();
         let read = operation.describe_for_security_selection(&cancellation);
-        let Ok((description, None)) = read else {
+        let Ok((read, None)) = read else {
             if !in_part {
                 return (None, false);
             }
             partial = true;
             continue;
         };
-        let servers = operation.servers().ok();
-        let to = servers.and_then(|servers| {
+        let to = servers::of(description, operation).and_then(|servers| {
             let origins = servers.iter().map(|server| origin(&server.url, base));
             origins.collect::<Option<BTreeSet<_>>>()
         });
-        for needed in description.security.iter().flat_map(|it| &it.requirements) {
+        for needed in read.security.iter().flat_map(|it| &it.requirements) {
             let sent = found
                 .entry(needed.name.clone())
                 .or_insert_with(|| sent(&needed.scheme, base));

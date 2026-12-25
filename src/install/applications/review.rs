@@ -283,6 +283,15 @@ impl SignIn {
             .any(|one| one.calls.iter().any(all))
     }
 
+    /// The same for its calls through one of several bindings that differ.
+    pub fn sends_none_through(&self, operation: &str, binding: &str) -> bool {
+        let one =
+            |it: &Through| it.binding.as_deref() == Some(binding) && it.operation == operation;
+        (self.unoffered.iter())
+            .filter(|one| matches!(one.then, Then::Stops | Then::NoLogin))
+            .any(|not| not.calls.iter().any(one))
+    }
+
     /// Whether calls with this choice stop for a credential, since one that its
     /// login takes stays behind.
     pub fn lacks_one(&self, held: &Held) -> bool {

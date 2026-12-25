@@ -506,6 +506,114 @@ fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
     );
 }
 
+/// That nothing was sent is said only where it is known. A kind that reports
+/// what it sends and reported nothing shows it. One that does not report leaves
+/// it open, and an output value shows the contrary whatever was reported. The
+/// words, the exit status, the report and the advice all follow from that.
+#[test]
+fn nothing_was_sent_is_said_only_where_it_is_known() {
+    let d = Dir::new();
+    let (echo, reporting) = ("fixture.echo", kinds::REPORTING_KIND);
+    const NOTHING: &str = "nothing was sent";
+    const MAY: &str = "the call may have taken effect";
+    let cases = [
+        // How it ends, whether the kind reports, the status, the words.
+        ("expire-before-dispatch", reporting, 2, NOTHING),
+        ("expire-before-dispatch", echo, 1, MAY),
+        ("expire-complete", reporting, 1, MAY),
+        ("cancelled", reporting, 2, NOTHING),
+        ("cancelled", echo, 1, MAY),
+        ("fail", reporting, 2, NOTHING),
+        ("fail", echo, 1, MAY),
+        // A refusal asserts that there was no effect, whoever makes it.
+        ("refused-before-sending", echo, 3, "refused the call"),
+        ("output-then-expire", reporting, 1, MAY),
+        ("output-then-expire", echo, 1, MAY),
+        ("output-then-fail", reporting, 1, MAY),
+        #[cfg(unix)]
+        ("interrupt-before-dispatch", reporting, 130, NOTHING),
+        #[cfg(unix)]
+        ("interrupt-before-dispatch", echo, 130, MAY),
+        #[cfg(unix)]
+        ("output-then-interrupt", reporting, 130, MAY),
+    ];
+    for (mode, kind, status, words) in cases {
+        d.echo(mode, kind, "");
+        let run = d.run(
+            &["invoke", "echo", "echo", "-Fjson", "--timeout", "60s"],
+            "",
+        );
+        let at = format!("{mode} {kind}: {}", run.err);
+        assert_eq!(run.code, status, "{at}");
+        let report: serde_json::Value =
+            serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+        let message = report["message"].as_str().unwrap();
+        assert!(message.contains(words), "{at}");
+        assert_eq!(message.contains(NOTHING), words == NOTHING, "{at}");
+        assert_eq!(report["mayHaveTakenEffect"], words == MAY, "{at}");
+        let again = ["run the command again", "retry when the provider is ready"];
+        if words != NOTHING {
+            assert!(!again.iter().any(|it| run.err.contains(it)), "{at}");
+        } else if status == 130 || mode == "cancelled" {
+            assert!(again.iter().any(|it| run.err.contains(it)), "{at}");
+        }
+        let phase = &report["diagnostic"]["phase"];
+        match mode {
+            "expire-before-dispatch" if kind == echo => assert_eq!(phase, "after-dispatch", "{at}"),
+            "expire-before-dispatch" => assert_eq!(phase, "call-preparation", "{at}"),
+            _ => (),
+        }
+    }
+    // Input that ob cannot read ends a call that is open. One value waits at a
+    // time, so the kind has the call by the time ob reads the third.
+    for (kind, status, words) in [(reporting, 2, NOTHING), (echo, 1, "may have taken effect")] {
+        d.echo("take-and-wait", kind, "");
+        let ended = d.run(&["invoke", "echo", "echo", "--input", "-"], "1 2 3 {x");
+        assert_eq!(ended.code, status, "{kind}: {}", ended.err);
+        assert!(ended.err.contains(words), "{kind}: {}", ended.err);
+    }
+}
+
+/// The request was sent, and then ob cannot store what a person answered. That
+/// is no end where nothing was sent, and the call's own failure is not lost.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
+    use std::os::unix::fs::PermissionsExt;
+    const MAY: &str = "the call may have taken effect";
+    for (mode, out) in [
+        ("region-unstored", "\"eu-west\"\n"),
+        ("region-unstored-fail", ""),
+    ] {
+        for json in [&[][..], &["-Fjson"]] {
+            let d = Dir::new();
+            d.echo(mode, kinds::REPORTING_KIND, "");
+            let r = terminal(
+                &d,
+                &[&["invoke", "echo", "echo"][..], json].concat(),
+                &[("  region: ", "eu-west"), ("[Y/n] ", "y")],
+            );
+            let store = d.path("config").join("contexts");
+            fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!((r.code, r.out.as_str()), (1, out), "{mode}: {}", r.err);
+            let unstored = "cannot write config/contexts: permission denied";
+            let ends = match mode {
+                "region-unstored" => format!("{unstored}; {MAY}"),
+                _ => format!("b did not complete; {MAY}"),
+            };
+            assert!(r.err.contains(&ends), "{mode}: {}", r.err);
+            let warned = format!("warning: the answer for source s was not stored: {unstored}\n");
+            let fails = mode == "region-unstored-fail";
+            assert_eq!(r.err.contains(&warned), fails, "{mode}: {}", r.err);
+            if !json.is_empty() {
+                let report: serde_json::Value =
+                    serde_json::from_str(r.err.lines().last().unwrap()).unwrap();
+                assert_eq!(report["mayHaveTakenEffect"], true, "{mode}: {}", r.err);
+            }
+        }
+    }
+}
+
 /// A delegate call ends before any frame came back. What the kind carrying
 /// it reports decides what ob says: only a refusal or a request for context
 /// states that the call had no effect. A connection lost after the request
@@ -1138,7 +1246,10 @@ fn an_unasked_answer_never_changes_a_value_the_caller_gave() {
     d.run(&call, "").exact(
         3,
         "",
-        "using binding b\nerror: b needs different context for s: Choose the operation server to send the request to. (CONTEXT_REQUIRED)\n  the context gives a server.url the binding does not accept, and ob does not choose another in its place\nhint: ob invoke echo echo --preflight prints what to supply; correct the object in ctx.json\n",
+        &format!(
+            "using binding b\nerror: b needs different context for s: Choose the operation server to send the request to. (CONTEXT_REQUIRED)\n  the context gives a server.url the binding does not accept, and ob does not choose another in its place\nhint: ob invoke echo echo --context {} --preflight prints what to supply; correct the object in ctx.json\n",
+            at("ctx.json")
+        ),
     );
 }
 /// `@file`, as a hint gives it: quoted for the shell it is written for, as
@@ -1217,7 +1328,7 @@ fn interruption_wins_before_publication_in_the_same_poll() {
         #[cfg(unix)]
         ("interrupt-output", 130, true),
     ] {
-        d.echo(mode, "fixture.echo", "");
+        d.echo(mode, kinds::REPORTING_KIND, "");
         let preflight = mode == "expire-preflight";
         let flag = if preflight { "--preflight" } else { "--frames" };
         let run = d.run(
@@ -1403,7 +1514,7 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         closed.out,
         "{\"kind\":\"input_closed\",\"binding\":\"b\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
-    d.echo("wait-before-dispatch", "fixture.echo", "");
+    d.echo("wait-before-dispatch", kinds::REPORTING_KIND, "");
     // The input reader encounters malformed JSON before a request can leave.
     let invalid_stream = d.run(
         &["invoke", "echo", "echo", "--input", "-", "--frames"],
@@ -2088,7 +2199,7 @@ fn a_schema_without_a_verdict_does_not_affect_delivery() {
     let exact = r#"[9007199254740993123456789,1.23000e+34,"\ud800","\n"]"#;
     d.run(&[&args[..], &["--input", "-"]].concat(), exact)
         .exact(0, &format!("{exact}\n"), "using binding b\n");
-    d.echo("cancelled", "fixture.echo", "");
+    d.echo("cancelled", kinds::REPORTING_KIND, "");
     let cancelled = d.run(&args, "");
     assert_eq!(cancelled.code, 2);
     assert!(cancelled.err.contains("nothing was sent"));
@@ -2904,7 +3015,7 @@ fn the_first_streamed_value_is_parsed_before_the_call_opens() {
     );
     d.echo(
         "wait-before-dispatch",
-        "fixture.echo",
+        kinds::REPORTING_KIND,
         r#""input":{"type":"integer"}"#,
     );
     let later = echo(&["--input", "-"], &format!("{spaces}1 {{x"));
@@ -3515,6 +3626,31 @@ fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
     );
     assert!(!r.err.contains("good"), "{}", r.err);
 }
+/// The first request was sent and rejected, and the second could not be sent.
+/// That is no end where nothing was sent, and nothing took effect.
+#[cfg(unix)]
+#[test]
+fn a_retry_that_could_not_be_sent_does_not_end_as_if_nothing_was_sent() {
+    let d = Dir::new();
+    d.echo("rejected-unsent", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"bad"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo", "-Fjson"],
+        &[("> ", "2"), ("not echoed):", "good"), ("[Y/n] ", "y")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (1, ""), "{}", r.err);
+    let report: serde_json::Value = serde_json::from_str(r.err.lines().last().unwrap()).unwrap();
+    let message = report["message"].as_str().unwrap();
+    assert!(message.contains("could not send the retry"), "{}", r.err);
+    assert!(
+        message.ends_with("; each attempt asked for no change or was rejected"),
+        "{}",
+        r.err
+    );
+    assert_eq!(report["mayHaveTakenEffect"], false, "{}", r.err);
+}
 /// A service that rejects every answer is asked at most three times in one
 /// call: then ob stops with the challenge and how to store what it asks
 /// for, rather than send a request for every answer without end.
@@ -3891,7 +4027,10 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(
         3,
         "",
-        "using binding listTasks.http\nerror: listTasks.http needs more context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; correct the object in ci-context.json\n",
+        &format!(
+            "using binding listTasks.http\nerror: listTasks.http needs more context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --context {} --preflight prints what to supply; correct the object in ci-context.json\n",
+            at("ci-context.json")
+        ),
     );
     let preflight = d.invoke(&["listTasks", "--context", "@ci-context.json", "--preflight"]);
     assert_eq!(preflight.code, 3);
@@ -4115,7 +4254,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
 #[test]
 fn a_timeout_reported_by_the_provider_offers_the_other_binding() {
     let d = Dir::new();
-    fs::write(d.path("two"), r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"}},"bindings":{"first":{"operation":"echo","source":"api","data":"attempt-timeout"},"second":{"operation":"echo","source":"api"}}}"#).unwrap();
+    fs::write(d.path("two"), r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.reporting"}},"bindings":{"first":{"operation":"echo","source":"api","data":"attempt-timeout"},"second":{"operation":"echo","source":"api"}}}"#).unwrap();
     let result = d.run(
         &["invoke", "two", "echo", "--binding", "first", "-Fjson"],
         "",

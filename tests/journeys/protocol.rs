@@ -337,13 +337,14 @@ fn a_store_error_after_completion_does_not_print_an_error_frame() {
             std::fs::write(contexts, "").unwrap();
         }),
     );
+    // The request was sent and answered, so not 2, which says that nothing was sent.
     let result = j.terminal(
         &["invoke", DOC, "read", "--frames", "-Fjson"],
         &[
             ("tag (not echoed):", "journey-test-save"),
             ("once used? [Y/n] ", "y"),
         ],
-        2,
+        1,
     );
     let frames: Vec<serde_json::Value> = result
         .out
@@ -356,7 +357,11 @@ fn a_store_error_after_completion_does_not_print_an_error_frame() {
         .collect();
     assert_eq!(terminal.len(), 1, "{}", result.out);
     assert_eq!(terminal[0]["kind"], "complete");
-    result.says(&["ERR_USAGE", "contexts"]);
+    result.says(&[
+        "ERR_INVOKE_FAILED",
+        "contexts",
+        "each attempt asked for no change",
+    ]);
     j.finish();
 }
 

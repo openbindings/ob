@@ -86,6 +86,8 @@ pub trait CallHints {
 type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, Option<&[JsonRef<'_>]>) -> super::Reach>;
 /// One call as it was, and as it is.
 type Recall = Rc<dyn Fn(super::CallData<'_>, super::CallData<'_>) -> super::Recalled>;
+/// What the data of a binding calls, in few words of the kind.
+type CallName = fn(JsonRef<'_>) -> Option<String>;
 /// The kind's context, as stored. None where it is not the kind's.
 type HeldBy = fn(JsonRef<'_>) -> Option<super::Held>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
@@ -223,6 +225,9 @@ pub struct Explanation {
     /// already says what they say. With [Self::unoffered_choice], what a person can
     /// choose instead.
     pub open_choice: Vec<String>,
+    /// A text line that names the one login a call can take, and what it lacks.
+    /// A terminal's question already names it.
+    pub missing_login: Option<String>,
     /// A text detail the host prints only once across context questions.
     pub context_note: Option<String>,
     pub hints: Vec<String>,
@@ -442,6 +447,7 @@ pub struct Provider {
     context_warnings: Option<ContextWarnings>,
     unused_choice: Option<UnusedChoice>,
     left_out: Option<LeftOut>,
+    call_name: Option<CallName>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
@@ -451,6 +457,7 @@ pub struct Provider {
     credential_aliases: bool,
     local_preflight: bool,
     own_errors: bool,
+    reports_sends: bool,
 }
 
 pub trait ProviderError {
@@ -589,6 +596,7 @@ impl Provider {
             context_warnings: None,
             unused_choice: None,
             left_out: None,
+            call_name: None,
             context_summary_group: None,
             protect_input: None,
             elected_formats: None,
@@ -598,6 +606,7 @@ impl Provider {
             credential_aliases: false,
             local_preflight: false,
             own_errors: false,
+            reports_sends: false,
         }
     }
 
@@ -711,6 +720,19 @@ impl Provider {
 
     pub fn preflight_sends_nothing(&self) -> bool {
         self.origin == "built-in" && self.local_preflight
+    }
+
+    /// Mark a provider that reports each request before it is sent
+    /// ([super::dispatch_started]) and each program before it starts
+    /// ([super::program_starting]), or hands its calls to one that does. Where
+    /// such a one reported nothing, ob says that nothing was sent. Of any
+    /// other, ob says that the call may have taken effect. ob believes the mark,
+    /// so a kind has it only with a test that stops a call after its request and
+    /// expects those words.
+    #[must_use]
+    pub fn marked_reporting(mut self) -> Self {
+        self.reports_sends = true;
+        self
     }
 
     /// Mark built-in support whose calls end only in errors of the kind's
@@ -943,6 +965,20 @@ impl Provider {
     pub(super) fn with_recall(mut self, recall: Recall) -> Self {
         self.recall = Some(recall);
         self
+    }
+
+    /// Attach the kind's name for the call that a binding makes.
+    #[must_use]
+    pub(super) fn with_call_name(mut self, name: CallName) -> Self {
+        self.call_name = Some(name);
+        self
+    }
+
+    /// The call that a binding with this data makes, in the kind's words, such
+    /// as `GET /orders`. What the document's author wrote is escaped and cut,
+    /// so two calls can have one name. None where the kind has none for it.
+    pub fn call_name(&self, data: JsonRef<'_>) -> Option<String> {
+        self.call_name.filter(|_| self.origin == "built-in")?(data)
     }
 
     /// What became of a call when its source or binding changed. It calls
@@ -1489,7 +1525,14 @@ impl BindingInvoker for Provider {
         c: CancellationToken,
     ) -> Self::Invoke<'_> {
         match &self.invoke {
-            Some((_, invoke)) => invoke((r, io), c),
+            Some((_, invoke)) if self.reports_sends => invoke((r, io), c),
+            Some((_, invoke)) => {
+                let call = invoke((r, io), c);
+                Box::pin(async move {
+                    super::exchange::unreported_attempt();
+                    call.await
+                })
+            }
             None => Box::pin(async { Err(InvocationError::refused()) }),
         }
     }

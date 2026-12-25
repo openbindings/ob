@@ -1,7 +1,7 @@
 //! Where the effective OpenAPI parameters supply an API key (OA31-098).
 use super::Exchange;
 use super::description;
-use dynamic_openapi_client::{ParameterLocation, inspect::Parameter};
+use dynamic_openapi_client::{Operation, ParameterLocation, inspect::Parameter};
 use openbindings::{Binding, JsonMember, JsonRef, JsonValue};
 
 pub(crate) fn fields(parameters: &[Parameter]) -> impl Iterator<Item = (&str, &str)> {
@@ -33,6 +33,48 @@ fn member<'a>(value: Option<JsonRef<'a>>, location: &str, name: &str) -> Option<
 
 pub(crate) fn parameters(binding: &Binding) -> Option<Vec<Parameter>> {
     description::bound_operation(binding)?.parameters().ok()
+}
+
+/// The parameters that need a value and share their field with a login, each by the
+/// schemes of those logins. Where the input gives none, only a credential of the
+/// chosen login does, so the kind offers no login without one of these schemes. A
+/// value that `data`, the binding's own, always gives is none to ask for.
+pub(crate) fn awaited(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<Vec<String>> {
+    (awaiting(operation, data).into_iter())
+        .map(|one| one.api_keys)
+        .collect()
+}
+
+/// Whether the value that a refusal asks for at `target`, as the adapter points to
+/// it, is one of those parameters. No, where it points to the whole input or to an
+/// expression that makes it: which parameter lacks its value is not known then.
+pub(crate) fn is_awaited(operation: &Operation, data: Option<JsonRef<'_>>, target: &str) -> bool {
+    let map = data.and_then(|data| data.get("input"));
+    let token = super::explanation::pointer_key;
+    awaiting(operation, data).iter().any(|one| {
+        let Some((location, name)) = fields(std::slice::from_ref(one)).next() else {
+            return false;
+        };
+        let slot = member(map, location, name).and_then(|slot| slot.value.as_str());
+        let parent = match (map, slot) {
+            (_, Some(input)) => return *target == format!("/{}", token(&input)),
+            // The map has no place for it, so the binding is what lacks one.
+            (Some(_), None) => format!("/input/{location}/"),
+            (None, None) => format!("/{location}/"),
+        };
+        (target.strip_prefix(&parent)).is_some_and(|at| same_name(location, &token(name), at))
+    })
+}
+
+fn awaiting(operation: &Operation, data: Option<JsonRef<'_>>) -> Vec<Parameter> {
+    let map = data.and_then(|data| data.get("input"));
+    let is_given = |one: &Parameter| {
+        (fields(std::slice::from_ref(one)).next())
+            .is_none_or(|field| supplied_values(field, map, None).is_some())
+    };
+    (operation.parameters().into_iter().flatten())
+        .filter(|one| one.required() && !is_given(one))
+        .collect()
 }
 
 pub(crate) fn supplied_values<'a>(

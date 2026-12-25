@@ -7,6 +7,7 @@ use crate::kinds::{
     CallEnd, CallHints, Content, Exchange, Explanation, ProtectedChoice, RedirectConsent, Rejected,
     Response,
 };
+use dynamic_openapi_client::Operation;
 use openbindings::{Document, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_openapi::{
@@ -150,6 +151,8 @@ pub(super) fn explain<T: Transport>(
                     let origin = anonymous.then(|| exchange.shown_origin(&hop.origin, &mask));
                     explain_unauthorized(&mut explanation, &mut exchange);
                     if let Some(origin) = origin {
+                        (explanation.missing_login, explanation.open_choice) =
+                            logins(&challenge, hints, true, &mask);
                         if let Some(context) = hints.and_then(CallHints::context)
                             && explicitly_anonymous(context)
                         {
@@ -163,12 +166,9 @@ pub(super) fn explain<T: Transport>(
                         "rejected"
                     }
                 } else {
-                    explanation.open_choice = open_logins(
-                        &challenge,
-                        hints.and_then(CallHints::context),
-                        !exchange.hops.is_empty(),
-                        &mask,
-                    );
+                    let sent = !exchange.hops.is_empty();
+                    (explanation.missing_login, explanation.open_choice) =
+                        logins(&challenge, hints, sent, &mask);
                     challenge_reason(
                         &challenge,
                         hints.and_then(CallHints::context),
@@ -212,13 +212,10 @@ pub(super) fn explain<T: Transport>(
             explanation
         }
         CallEnd::Challenge(challenge) => {
+            let (missing_login, open_choice) = logins(challenge, hints, false, &mask);
             let mut explanation = Explanation {
-                open_choice: open_logins(
-                    challenge,
-                    hints.and_then(CallHints::context),
-                    false,
-                    &mask,
-                ),
+                missing_login,
+                open_choice,
                 ..Explanation::default()
             };
             let reason = challenge_reason(
@@ -246,23 +243,9 @@ pub(super) fn explain<T: Transport>(
         }
     };
     if let Some((_, label)) = &mut explained.unoffered_choice
-        && let Some(choice) = hints.and_then(CallHints::context).and_then(elected)
+        && let Some(said) = said_choice(hints, &mask)
     {
-        if choice.is_empty() {
-            *label = "no credentials".into();
-        } else if let Some(source) = hints
-            .and_then(CallHints::binding)
-            .and_then(|b| b.source().data())
-            && let Some(declared) = super::declared_schemes(source.view())
-        {
-            // A name the description does not declare can be a credential
-            // stored in the wrong place, so it is not shown.
-            *label = if choice.iter().all(|name| declared.contains(&**name)) {
-                election_names(choice.into_iter(), &mask)
-            } else {
-                "it names a login the API description does not declare".into()
-            };
-        }
+        *label = said;
     }
     // The host's own sentences can also contain a credential.
     for line in explained
@@ -271,6 +254,7 @@ pub(super) fn explain<T: Transport>(
         .chain(&mut explained.outcome)
         .chain(&mut explained.notes)
         .chain(&mut explained.text_details)
+        .chain(&mut explained.missing_login)
         .chain(&mut explained.open_choice)
         .chain(&mut explained.context_note)
         .chain(&mut explained.json_details)
@@ -561,6 +545,76 @@ fn elected(context: &JsonValue) -> Option<BTreeSet<Cow<'_, str>>> {
     names.map(JsonRef::as_str).collect()
 }
 
+/// The login that the context chooses, in words that show no credential.
+fn said_choice(hints: Option<&dyn CallHints>, mask: &MessageMask) -> Option<String> {
+    let hints = hints?;
+    let choice = elected(hints.context()?)?;
+    if choice.is_empty() {
+        return Some("no credentials".into());
+    }
+    let declared = super::declared_schemes(hints.binding()?.source().data()?.view())?;
+    // A name the description does not declare can be a credential stored in the
+    // wrong place, so it is not shown.
+    Some(match choice.iter().all(|name| declared.contains(&**name)) {
+        true => election_names(choice.into_iter(), mask),
+        false => "it names a login the API description does not declare".into(),
+    })
+}
+/// That the operation has no such login as the context chooses, where that is so.
+fn unknown_choice(
+    operation: &Operation,
+    hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
+) -> Option<String> {
+    let choice = elected(hints?.context()?)?;
+    let known = super::description::logins_of(operation)?;
+    let is_choice = |login: &BTreeSet<String>| {
+        login.len() == choice.len() && login.iter().all(|name| choice.contains(name.as_str()))
+    };
+    if known.iter().any(is_choice) {
+        return None;
+    }
+    if choice.is_empty() {
+        return Some("the context chooses no login, and this operation needs one".into());
+    }
+    let said = said_choice(hints, mask)?;
+    Some(format!(
+        "the context chooses a login that this operation does not have: {said}"
+    ))
+}
+
+/// The logins that each could fill a required parameter which the binding, whose
+/// data is `data`, gives no value, where there are several and a call uses one.
+fn filling_logins(
+    operation: &Operation,
+    data: Option<JsonRef<'_>>,
+    mask: &MessageMask,
+) -> Option<String> {
+    let awaited = super::keys::awaited(operation, data);
+    let mut logins = super::description::logins_of(operation)?;
+    logins.retain(|login| awaited.iter().flatten().any(|name| login.contains(name)));
+    let said = |login: &BTreeSet<String>| {
+        let names: Vec<_> = (login.iter())
+            .map(|name| super::public_scheme(name, mask))
+            .collect();
+        match &names[..] {
+            [first, more @ ..] if !more.is_empty() => {
+                format!("{first} together with {}", crate::text::series(more, "and"))
+            }
+            _ => names.concat(),
+        }
+    };
+    let offers = "the API description offers several logins, and a call uses only one of them";
+    let all: Vec<_> = logins.iter().map(said).collect();
+    match &all[..] {
+        [] | [_] => None,
+        [rest @ .., last] if all.len() <= 10 => {
+            Some(format!("{offers}: {}, or {last}", rest.join(", ")))
+        }
+        _ => Some(offers.into()),
+    }
+}
+
 /// How a call carries the security alternative `context` elects.
 fn with(context: &JsonValue) -> String {
     match elected(context) {
@@ -604,7 +658,9 @@ fn reask_security(
 }
 
 /// Ask the adapter what this operation needs without a stored, unoffered
-/// choice. Where it then needs nothing, the call goes on without a login if one
+/// choice. It does not know the input then. Where that changes what it asks for,
+/// such as a login for a parameter that the input gives, `challenge` stands, which
+/// knew it. Where it then needs nothing, the call goes on without a login if one
 /// is not needed and nothing is stored for another. It then says so itself, so
 /// that the adapter elects none. Another login that a credential is there for
 /// is none that a person chose, so the challenge stays.
@@ -633,7 +689,17 @@ pub(super) fn stored_challenge<T>(
         openbindings_invocation::BindingRequest::new(binding.document().clone(), binding.key());
     request.context = Some(context.clone());
     match api.preflight_details(&request, control).ok()? {
-        Preflight::Challenge(ch) => Some((Some(ch), context)),
+        Preflight::Challenge(ch) => {
+            let same = ch.schema().value().semantic_eq(challenge.schema().value());
+            Some((
+                Some(if same == Some(true) {
+                    ch
+                } else {
+                    challenge.clone()
+                }),
+                context,
+            ))
+        }
         Preflight::Ready => {
             let offered = super::description::bound_operation(binding)
                 .and_then(|operation| super::description::logins_of(&operation));
@@ -690,64 +756,149 @@ pub(super) fn stored_entries(
     entries
 }
 
-/// The logins a challenge leaves open, by name, and which of them the
-/// context has credentials for: never a value. Empty where the context
-/// chose one, or where the challenge offers no more than one.
-fn open_logins(
-    challenge: &openbindings_context::ContextChallenge,
-    context: Option<&JsonValue>,
+/// A login that a challenge offers, by the names of its schemes.
+struct Offered<'a> {
+    names: BTreeSet<Cow<'a, str>>,
+    /// What it still needs, by the schema: a credential for one of the schemes in
+    /// each group. A value in the input can stand for one, and then none is needed.
+    lacks: Vec<Vec<String>>,
+    /// Whether the context has a credential for one of its schemes.
+    held: bool,
+}
+impl<'a> Offered<'a> {
+    fn of(branch: JsonRef<'a>, credentials: Option<JsonRef<'_>>) -> Option<Self> {
+        let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
+        let origin = branch
+            .at("/properties/credentials/required/0")
+            .and_then(JsonRef::as_str);
+        let entry = (origin.as_ref()).and_then(|origin| credentials?.get(origin));
+        let is_held = |name: &str| entry.is_some_and(|entry| entry.get(name).is_some());
+        let needs = (origin.as_ref())
+            .and_then(|origin| branch.at("/properties/credentials/properties")?.get(origin));
+        let mut lacks = needs.map(needed).unwrap_or_default();
+        lacks.retain(|group| !group.iter().any(|name| is_held(name)));
+        Some(Self {
+            held: names.iter().any(|name| is_held(name)),
+            names,
+            lacks,
+        })
+    }
+    /// Its names and what it lacks, and never a value.
+    fn said(&self, mask: &MessageMask) -> String {
+        let shown = |names: Vec<&str>, word| {
+            let names: Vec<_> = (names.into_iter())
+                .map(|name| super::public_scheme(name, mask))
+                .collect();
+            crate::text::series(&names, word)
+        };
+        let lacks = |name: &str| self.lacks.iter().flatten().any(|lacked| lacked == name);
+        let of = || {
+            let each = |group: &Vec<_>| shown(group.iter().map(String::as_str).collect(), "or");
+            crate::text::series(&self.lacks.iter().map(each).collect::<Vec<_>>(), "and")
+        };
+        let state = match (self.lacks.is_empty(), self.names.is_empty()) {
+            (true, true) => return "no login".into(),
+            (true, false) if self.held => "has a credential".into(),
+            (true, false) => "needs no credential".into(),
+            (false, false) if self.names.iter().all(|name| lacks(name)) => "no credential".into(),
+            (false, _) => format!("no credential for {}", of()),
+        };
+        let names = match self.names.is_empty() {
+            true => "no login".into(),
+            false => shown(self.names.iter().map(|name| &**name).collect(), "and"),
+        };
+        format!("{names} ({state})")
+    }
+}
+/// The credentials that a schema of one origin requires. Of a group, any one does.
+fn needed(schema: JsonRef<'_>) -> Vec<Vec<String>> {
+    fn required<'a>(of: JsonRef<'a>) -> impl Iterator<Item = String> + 'a {
+        let names = of.get("required").and_then(JsonRef::elements);
+        (names.into_iter().flatten()).filter_map(|name| Some(name.as_str()?.into_owned()))
+    }
+    let shared = schema.get("allOf").and_then(JsonRef::elements);
+    let shared = (shared.into_iter().flatten())
+        .filter_map(|one| one.get("anyOf")?.elements())
+        .map(|each| each.flat_map(required).collect());
+    required(schema)
+        .map(|name| vec![name])
+        .chain(shared)
+        .collect()
+}
+
+/// Whether the operation has a login that is not `offered` only because the input
+/// leaves a parameter without a value that a credential of the others fills. The
+/// one that is offered is then no more chosen than any other.
+fn leaves_out(binding: &openbindings::Binding, offered: &[Offered<'_>]) -> bool {
+    if super::description::listed_logins(binding).is_some_and(|listed| listed <= offered.len()) {
+        return false;
+    }
+    let Some(operation) = super::description::bound_operation(binding) else {
+        return false;
+    };
+    let data = binding.data();
+    let awaited = super::keys::awaited(&operation, data.as_ref().map(|data| data.view()));
+    let is_offered = |login: &BTreeSet<String>| {
+        (offered.iter()).any(|one| {
+            one.names.len() == login.len() && one.names.iter().all(|name| login.contains(&**name))
+        })
+    };
+    let lacks_value = |login: &BTreeSet<String>| {
+        (awaited.iter()).any(|names| !names.iter().any(|name| login.contains(name)))
+    };
+    super::description::logins_of(&operation)
+        .is_some_and(|all| all.iter().any(|it| lacks_value(it) && !is_offered(it)))
+}
+
+/// In words, the login that a call lacks a credential for, where it is the chosen
+/// or the only one, or else each login that the call can take, in the order of the
+/// description, and which of them the context has credentials for: never a value.
+/// None of several is said to be the better one.
+fn logins(
+    challenge: &ContextChallenge,
+    hints: Option<&dyn CallHints>,
     sent: bool,
     mask: &MessageMask,
-) -> Vec<String> {
+) -> (Option<String>, Vec<String>) {
+    let context = hints.and_then(CallHints::context);
+    let operation = (hints.and_then(CallHints::binding))
+        .map(|binding| format!(" for operation {}", binding.operation_key()))
+        .unwrap_or_default();
     let schema = challenge.schema();
-    let root = schema.value().view();
-    if context.is_some_and(|c| c.get("security").is_some()) {
-        return Vec::new();
-    }
     let credentials = context.and_then(|c| c.get("credentials"));
-    let mut held = false;
-    let logins: Vec<_> = branches(root)
-        .filter_map(|branch| {
-            let names: BTreeSet<_> = offered_schemes(branch.at("/properties/security")?).collect();
-            if names.is_empty() {
-                return Some("no login".to_owned());
-            }
-            let entry = branch
-                .at("/properties/credentials/required/0")
-                .and_then(JsonRef::as_str)
-                .and_then(|origin| credentials?.get(&origin));
-            let shown = |names: &BTreeSet<_>| {
-                let names: Vec<_> = (names.iter())
-                    .map(|name: &Cow<'_, str>| super::public_scheme(name, mask))
-                    .collect();
-                crate::text::series(&names, "and")
-            };
-            let missing: BTreeSet<_> = (names.iter())
-                .filter(|name| entry.and_then(|e| e.get(name)).is_none())
-                .cloned()
-                .collect();
-            let state = if missing.is_empty() {
-                held = true;
-                "has a credential".to_owned()
-            } else if missing.len() == names.len() {
-                "no credential".to_owned()
-            } else {
-                format!("no credential for {}", shown(&missing))
-            };
-            Some(format!("{} ({state})", shown(&names)))
-        })
+    let mut offered: Vec<_> = branches(schema.value().view())
+        .filter_map(|branch| Offered::of(branch, credentials))
         .collect();
+    // A service that refused the call without a login refused that choice.
+    let chosen = context
+        .filter(|c| c.get("security").is_some())
+        .filter(|c| !(sent && explicitly_anonymous(c)));
+    if let Some(context) = chosen {
+        let chosen = elected(context);
+        offered.retain(|login| Some(&login.names) == chosen.as_ref());
+    }
+    let held = (offered.iter()).any(|login| login.held && login.lacks.is_empty());
+    let binding = hints.and_then(CallHints::binding);
+    let is_open = chosen.is_none() && binding.is_some_and(|binding| leaves_out(binding, &offered));
+    if let [login] = &offered[..]
+        && !login.lacks.is_empty()
+        && !is_open
+    {
+        let said = login.said(mask);
+        return (Some(format!("missing login{operation}: {said}")), vec![]);
+    }
     // The only login offered is open too where its credential is held and
     // the kind still asked before any request.
-    if logins.len() < 2 && (sent || !held) {
-        return Vec::new();
+    if chosen.is_some() || offered.is_empty() || offered.len() < 2 && !is_open && (sent || !held) {
+        return (None, vec![]);
     }
-    let mut lines = vec![format!("possible logins: {}", logins.join(", "))];
+    let each: Vec<_> = offered.iter().map(|login| login.said(mask)).collect();
+    let mut lines = vec![format!("possible logins{operation}: {}", each.join(", "))];
     if held && !sent {
         lines
             .push("nothing was sent, because having a credential does not choose the login".into());
     }
-    lines
+    (None, lines)
 }
 
 /// What a person can choose in place of a login that is not offered, as the
@@ -1458,6 +1609,23 @@ fn describe(
                 })
             })
     };
+    if matches!(code, "security-unusable" | "parameter-required-absent")
+        && let Some(binding) = hints.and_then(CallHints::binding)
+        && let Some(operation) = super::description::bound_operation(binding)
+    {
+        let data = binding.data();
+        let data = data.as_ref().map(|data| data.view());
+        // Any other parameter lacks its value whatever the login is.
+        let by_login = super::keys::is_awaited(&operation, data, remedy.target());
+        if by_login {
+            (explanation.details).extend(filling_logins(&operation, data, mask));
+        }
+        // The kind refuses for the logins that are left, and does not say that the
+        // chosen one is none of them.
+        if by_login || code == "security-unusable" {
+            (explanation.details).extend(unknown_choice(&operation, hints, mask));
+        }
+    }
     let body_media_named = code == "body-unsendable"
         && remedy.kind() == "bindingData"
         && remedy.target() == "/media"

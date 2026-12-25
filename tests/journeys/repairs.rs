@@ -227,7 +227,7 @@ fn an_anonymous_election_names_available_credentialed_alternatives() {
     assert!(
         !report
             .err
-            .contains("the context gives a security the binding does not accept")
+            .contains("this call cannot take the login choice in the context")
     );
     j.finish();
 }

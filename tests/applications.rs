@@ -2603,7 +2603,7 @@ fn an_update_shows_what_it_would_change() {
         "error: app:acme would change, and nothing was changed (ERR_APPLICATION)",
         "new.obi, and not",
         "calls \"list-tasks\" now, and not \"listTasks\" (ob acme list-tasks). It can use a sign-in you gave",
-        "calls \"secret\" in another way: the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
+        "calls \"secret\" in another way: GET /secret becomes GET /open; the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
         "calls an address it did not: \"http://127.0.0.1:8/\", for the source \"api\"\n",
         "the sign-in for the source \"api\" stays in use; ob will ask for one for http://127.0.0.1:8\n",
         "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
@@ -2780,7 +2780,7 @@ fn each_registration_has_its_own_sign_in() {
     let first = review.lines().nth(1).unwrap();
     assert!(
         first
-            == "  calls \"secret\" in another way: the binding \"secret.http\" has method \"delete\", and not \"get\" (ob acme secret, ob more, ob tell). It can use a sign-in you gave",
+            == "  calls \"secret\" in another way: GET /secret becomes DELETE /secret; the binding \"secret.http\" has method \"delete\", and not \"get\" (ob acme secret, ob more, ob tell). It can use a sign-in you gave",
         "{review}"
     );
     assert!(
@@ -3451,7 +3451,7 @@ fn a_review_always_shows_a_changed_method() {
     new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
     let said = first(&work, &new);
     let whole = format!(
-        "  calls \"secret\" in another way: the binding \"secret.http\" has {method} (ob acme"
+        "  calls \"secret\" in another way: GET /secret becomes DELETE /secret; the binding \"secret.http\" has {method} (ob acme"
     );
     assert!(said.starts_with(&whole), "{said}");
     // A constant in the input, and what a document puts beside a method.
@@ -3472,9 +3472,68 @@ fn a_review_always_shows_a_changed_method() {
         binding["data"]["method"] = json!("delete");
         bindings.insert("z".into(), binding);
         let said = first(&work, &new);
-        let other = format!("the binding \"z\", in place of \"secret.http\", has {method}");
+        let other = format!(
+            "GET /secret becomes DELETE /secret; the binding \"z\", in place of \"secret.http\", has {method}"
+        );
         assert!(said.contains(&other), "{said}");
     }
+    // Under the kind of another edition, which is another kind.
+    let mut new = old.clone();
+    new["sources"]["api"]["kind"] = json!("local.openapi-3.0.r3");
+    new["sources"]["api"]["data"]["document"]["openapi"] = json!("3.0.4");
+    new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
+    let becomes = "in another way: GET /secret becomes DELETE /secret; ";
+    let said = first(&work, &new);
+    assert!(said.contains(becomes), "{said}");
+    // A path cannot write the words of ob, or push the methods out.
+    let hostile = [
+        "/secret becomes GET /secret; ob",
+        &format!("/{}", "s".repeat(5_000)),
+    ];
+    for path in hostile {
+        let mut new = old.clone();
+        let data = &mut new["bindings"]["secret.http"]["data"];
+        (data["path"], data["method"]) = (json!(path), json!("delete"));
+        let said = first(&work, &new);
+        let shown = match path.contains(' ') {
+            true => format!("{path:?}; "),
+            false => format!("/{}... (5,001 characters); ", "s".repeat(199)),
+        };
+        let start = format!("GET /secret becomes DELETE {shown}the binding");
+        assert!(said.contains(&start), "{start}: {said}");
+    }
+    // A new command says what it calls.
+    let mut new = old.clone();
+    new["operations"]["purge"] = json!({});
+    let mut binding = new["bindings"]["secret.http"].clone();
+    binding["operation"] = json!("purge");
+    binding["data"]["method"] = json!("delete");
+    new["bindings"]["purge.http"] = binding;
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let adds = "  adds \"purge\", which calls DELETE /secret (ob acme purge)";
+    assert!(review.contains(adds), "{review}");
+}
+
+/// A binding that stands elsewhere in the document is told as any other.
+#[test]
+fn a_binding_given_by_reference_shows_its_method_and_path() {
+    let work = Work::new();
+    let mut old = pulled(NOWHERE, 0);
+    let get = old["bindings"]["secret.http"].clone();
+    let mut delete = get.clone();
+    delete["data"]["method"] = json!("delete");
+    old["x-calls"] = json!({"get": get, "delete": delete});
+    old["bindings"]["secret.http"] = json!({"$ref": "#/x-calls/get"});
+    work.file("tasks.obi", old.to_string());
+    let register = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
+    work.run(&register, 0);
+    let mut new = old;
+    new["bindings"]["secret.http"] = json!({"$ref": "#/x-calls/delete"});
+    work.file("new.obi", new.to_string());
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let said = "  calls \"secret\" in another way: GET /secret becomes DELETE /secret; ";
+    assert!(review.contains(said), "{review}");
 }
 
 /// Holding a key is no choice of a login: where the one that a person chose is
@@ -3637,6 +3696,22 @@ fn a_choice_that_one_of_several_bindings_does_not_offer_is_told() {
     let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
     let told = "a call stops until you choose again: \"open\" through the binding \"open.more\"\n";
     assert!(review.contains(told), "{review}");
+    // The line of a new binding claims no use of the login that it does not take.
+    new["bindings"]["open.more"]["data"] = old["bindings"]["open.http"]["data"].clone();
+    for (path, signs_in) in [("/secret", false), ("/open", true)] {
+        new["bindings"]["open.new"] =
+            json!({"operation": "open", "source": "api", "data": {"path": path, "method": "get"}});
+        work.file("new.obi", new.to_string());
+        let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+        let is_new = format!("calls \"open\" in another way: GET {path} is new; ");
+        let line = review.lines().find(|line| line.contains(&is_new));
+        let line = line.unwrap_or_else(|| panic!("{review}"));
+        assert_eq!(
+            line.contains("It can use a sign-in you gave"),
+            signs_in,
+            "{line}"
+        );
+    }
 }
 
 /// A server chosen by its variables alone is a choice as any other. It goes on

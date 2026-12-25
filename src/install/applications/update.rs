@@ -436,12 +436,17 @@ fn compared(saved: Facts, old: ConformantDocument, new: &New) -> Update {
         })
         .collect();
     let builtins = installed_kinds::builtins();
-    let recalled = |was: &str, is: &str| run::recalled(&builtins, documents, (was, is));
+    let kinds = Kinds {
+        recalled: &|was, is| run::recalled(&builtins, documents, (was, is)),
+        was: &|binding| run::call_name(&builtins, &old, binding),
+        is: &|binding| run::call_name(&builtins, &new.document, binding),
+        used: &|operation| after.used.get(operation).cloned(),
+    };
     let of_document = Lines::each(
         "lines about the document itself",
         vouched(was, &registration),
     );
-    let mut lines = told(&review, recalled, of_document, &new.shows);
+    let mut lines = told(&review, &kinds, of_document, &new.shows);
     let compared = callers(&review, &old, &new.document);
     lines.push(Lines::some("lines about inputs and outputs", compared));
     // A sign-in that stays as it is is no change.
@@ -519,14 +524,20 @@ fn names(named: &Named) -> String {
     format!(" ({})", some(&names, ", "))
 }
 
+/// What the lines about calls ask of the kinds of both versions.
+struct Kinds<'a> {
+    /// What became of the call of the first binding, which is the second now.
+    recalled: &'a dyn Fn(&str, &str) -> Option<Recalled>,
+    /// What a binding called before, and what one calls now.
+    was: &'a dyn Fn(&str) -> Option<String>,
+    is: &'a dyn Fn(&str) -> Option<String>,
+    /// The binding that calls of an operation use now, if ob knows it.
+    used: &'a dyn Fn(&str) -> Option<String>,
+}
+
 /// The review in words, with what matters most first: names and operations that
 /// do something else now, while a sign-in that a person gave stays in use.
-fn told(
-    review: &Review,
-    recalled: impl Fn(&str, &str) -> Option<Recalled>,
-    of_document: Lines,
-    shows: &str,
-) -> Vec<Lines> {
+fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> Vec<Lines> {
     let moved = review.moved.iter().map(|moved| {
         let was = text::excerpt(&moved.was);
         let is = text::excerpt(&moved.is.operation);
@@ -553,7 +564,11 @@ fn told(
         )
     });
     let key = |named: &Named| text::excerpt(&named.operation);
-    let added = (review.added.iter()).map(|added| Line::of(added, format!("adds {}", key(added))));
+    let added = review.added.iter().map(|added| {
+        let calls = (kinds.used)(&added.operation).and_then(|binding| (kinds.is)(&binding));
+        let calls = calls.map_or_else(String::new, |calls| format!(", which calls {calls}"));
+        Line::of(added, format!("adds {}{calls}", key(added)))
+    });
     // No call of these is left that could use a sign-in.
     let of_none = |named: &Named, text: String| Line {
         signs_in: None,
@@ -580,7 +595,10 @@ fn told(
     let parts = (!parts.is_empty()).then(|| format!("changes {}", some(&parts, " and ")));
     let destinations = review.destinations.iter().flat_map(destination);
     let sign_ins = review.sign_ins.iter().flat_map(sign_in);
-    let (rebound, sources) = changed(&review.changed, recalled, shows);
+    let stops = |operation: &str, binding: &str| {
+        (review.sign_ins.iter()).any(|one| one.sends_none_through(operation, binding))
+    };
+    let (rebound, sources) = changed(&review.changed, kinds, stops, shows);
     let of_use = |line: &Line| line.signs_in.is_some();
     let (signed, moved): (Vec<_>, Vec<_>) = moved.partition(of_use);
     let (called, rebound): (Vec<_>, Vec<_>) = rebound.into_iter().partition(of_use);
@@ -606,9 +624,11 @@ fn told(
 /// differs in its bindings, and then each changed source with those that use it.
 fn changed(
     changed: &[Changed],
-    recalled: impl Fn(&str, &str) -> Option<Recalled>,
+    kinds: &Kinds<'_>,
+    stops: impl Fn(&str, &str) -> bool,
     shows: &str,
 ) -> (Vec<Line>, Vec<String>) {
+    let recalled = kinds.recalled;
     let mut lines = vec![];
     let mut using: BTreeMap<(bool, &str), Vec<String>> = BTreeMap::new();
     let mut untold = vec![];
@@ -623,9 +643,17 @@ fn changed(
                 Some(Recalled::Untold) => {
                     format!("ob cannot tell what is different for {of}: {data}")
                 }
-                None => format!("calls {of} in another way: {data}"),
+                None => format!(
+                    "calls {of} in another way: {}{data}",
+                    becomes(binding, kinds)
+                ),
             };
-            lines.push(Line::of(&changed.is, line).whole());
+            let mut line = Line::of(&changed.is, line).whole();
+            // Through this one a call stops, or goes on without a login.
+            if stops(&changed.is.operation, &binding.key) {
+                line.signs_in = None;
+            }
+            lines.push(line);
         }
         for (source, bindings) in &changed.sources {
             for said in bindings.iter().filter_map(|(was, is)| recalled(was, is)) {
@@ -657,6 +685,19 @@ fn changed(
         format!("ob cannot tell whether these are still called the same: {untold}")
     });
     (lines, sources.chain(untold).collect())
+}
+/// What a binding called and what it calls, where the kind has names for both
+/// that differ. Two long ones may not, and the binding's data then says it.
+fn becomes(binding: &Binding, kinds: &Kinds<'_>) -> String {
+    let before = binding.before.as_ref().unwrap_or(&binding.key);
+    let was = binding.was.as_ref().and_then(|_| (kinds.was)(before));
+    let is = (binding.is.as_ref()).and_then(|_| (kinds.is)(&binding.key));
+    match (was, is) {
+        (Some(was), Some(is)) if was != is => format!("{was} becomes {is}; "),
+        (None, Some(is)) if binding.was.is_none() => format!("{is} is new; "),
+        (Some(was), None) if binding.is.is_none() => format!("{was} is gone; "),
+        _ => String::new(),
+    }
 }
 /// How one binding differs from what it was, or from the one that a call used
 /// before. Each place is there, and those that say most in the least words come
@@ -1359,10 +1400,16 @@ mod tests {
             };
             let (lines, sources) = changed(
                 &[own, of_source],
-                |was, is| {
-                    assert!([("a", "b"), ("c", "c")].contains(&(was, is)));
-                    recalled.clone()
+                &Kinds {
+                    recalled: &|was, is| {
+                        assert!([("a", "b"), ("c", "c")].contains(&(was, is)));
+                        recalled.clone()
+                    },
+                    was: &|_| None,
+                    is: &|_| None,
+                    used: &|_| None,
                 },
+                |_, _| false,
                 "ob show new.obi",
             );
             let lines = lines.into_iter().map(|line| line.text);
@@ -1398,6 +1445,75 @@ mod tests {
         let (lines, sources) = one(None);
         assert_eq!(lines, [format!("calls \"list\" in another way: {data}")]);
         assert_eq!(sources, [source]);
+    }
+
+    /// A kind that has a name for each call gives both, whatever key the
+    /// binding has, and the data stays beside them.
+    #[test]
+    fn a_changed_call_is_told_by_its_two_names() {
+        let data = |of: &str| {
+            Some(openbindings::JsonValue::from_serializable(&json!({"data": of})).unwrap())
+        };
+        let line = |before: Option<&str>, names: [Option<&str>; 2], there: [bool; 2], stops| {
+            let changed = Changed {
+                is: Named {
+                    operation: "list".into(),
+                    commands: vec![],
+                    signs_in: Some(vec![]),
+                },
+                bindings: vec![Binding {
+                    key: "b".into(),
+                    before: before.map(str::to_owned),
+                    was: data("1").filter(|_| there[0]),
+                    is: data("2").filter(|_| there[1]),
+                }],
+                sources: BTreeMap::new(),
+            };
+            let kinds = Kinds {
+                recalled: &|_, _| None,
+                was: &|key| {
+                    assert_eq!(key, before.unwrap_or("b"));
+                    names[0].map(str::to_owned)
+                },
+                is: &|key| {
+                    assert_eq!(key, "b");
+                    names[1].map(str::to_owned)
+                },
+                used: &|_| None,
+            };
+            let stops = |operation: &str, binding: &str| {
+                assert_eq!((operation, binding), ("list", "b"));
+                stops
+            };
+            let (mut lines, _) = self::changed(&[changed], &kinds, stops, "ob show new.obi");
+            let line = lines.remove(0);
+            assert!(lines.is_empty());
+            line
+        };
+        let (get, delete) = (Some("GET /orders"), Some("DELETE /orders"));
+        let way = "calls \"list\" in another way: ";
+        for before in [None, Some("a")] {
+            let said = line(before, [get, delete], [true; 2], false).text;
+            let start = format!("{way}GET /orders becomes DELETE /orders; the binding \"b\"");
+            assert!(said.starts_with(&start), "{said}");
+            assert!(said.ends_with(" has data \"2\", and not \"1\""), "{said}");
+        }
+        // The same name, or none, says nothing that the data does not.
+        for names in [[get, get], [None, get], [get, None], [None, None]] {
+            let said = line(None, names, [true; 2], false).text;
+            assert!(said.starts_with(&format!("{way}the binding")), "{said}");
+        }
+        let said = line(None, [None, delete], [false, true], false).text;
+        let start = format!("{way}DELETE /orders is new; the binding \"b\" is new");
+        assert!(said.starts_with(&start), "{said}");
+        let said = line(None, [get, None], [true, false], false).text;
+        let gone = format!("{way}GET /orders is gone; the binding \"b\" is gone");
+        assert_eq!(said, gone);
+        // A login that this binding does not take is of no use to its calls.
+        for stops in [false, true] {
+            let line = line(None, [get, delete], [true; 2], stops);
+            assert_eq!(line.signs_in.is_none(), stops);
+        }
     }
 
     fn data_line(was: Option<Value>, is: Option<Value>) -> String {

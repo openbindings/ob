@@ -596,7 +596,7 @@ fn incomplete_security_requires_a_choice_without_selecting_another_binding() {
     for said in [
         "CONTEXT_REQUIRED",
         "The document of one security scheme is not supplied",
-        "possible logins: local (has a credential), other (no credential), no login",
+        "possible logins for operation read: local (has a credential), other (no credential), no login",
         "nothing was sent, because having a credential does not choose the login",
     ] {
         assert!(notes(&open).contains(said), "{}", notes(&open));

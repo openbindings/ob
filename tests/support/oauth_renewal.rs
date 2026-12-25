@@ -52,6 +52,7 @@ fn without_local_preflight() -> crate::kinds::Registry {
         let inner = Rc::new(provider.clone());
         registry.register(
             Provider::new(provider.kind(), "built-in", inner.clone())
+                .marked_reporting()
                 .with_invoker(inner.clone(), 0)
                 .with_explanation(Rc::new(move |end, hints| inner.explain(end, hints))),
         );
@@ -69,6 +70,7 @@ fn with_approval() -> crate::kinds::Registry {
         let inner = Rc::new(provider.clone());
         registry.register(
             Provider::new(provider.kind(), "built-in", inner.clone())
+                .marked_reporting()
                 .with_invoker(Rc::new(Approval(provider.clone())), 0)
                 .with_explanation(Rc::new(move |end, hints| inner.explain(end, hints))),
         );
