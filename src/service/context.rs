@@ -49,7 +49,7 @@ pub(crate) async fn supplied(arg: &str, option: &'static str, doc: &str) -> Resu
         object(values::parse(text, &label)?, &label)
     };
     #[cfg(windows)]
-    let read = super::windows::counted(read);
+    let read = super::windows::counted(typed, read);
     read_on_worker(read).await
 }
 /// The document `doc`, read as every context command reads one, each
