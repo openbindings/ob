@@ -25,7 +25,7 @@ mod loopback;
 mod names;
 mod native;
 mod network;
-#[cfg(all(unix, test))]
+#[cfg(test)]
 #[path = "../tests/support/oauth_renewal.rs"]
 mod oauth_renewal;
 mod obi;

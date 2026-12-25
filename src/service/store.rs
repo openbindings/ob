@@ -776,7 +776,7 @@ fn failed<'a>(path: &'a Path, access: &'static str) -> impl FnOnce(io::Error) ->
     }
 }
 pub(super) fn record_limit() -> u64 {
-    #[cfg(all(unix, test))]
+    #[cfg(test)]
     if let Some(limit) = crate::oauth_renewal::RECORD_LIMIT.get() {
         return *limit;
     }
