@@ -59,7 +59,10 @@ pub(crate) fn file() -> Option<PathBuf> {
 fn runs_from(path: &Path) -> bool {
     let own = OWN.get().and_then(Option::as_ref);
     own.and_then(|own| own.file.as_ref())
-        .is_some_and(|own| open(path).is_ok_and(|now| now == *own))
+        .is_some_and(|own| is(own, path))
+}
+fn is(file: &(same_file::Handle, State), path: &Path) -> bool {
+    open(path).is_ok_and(|now| now == *file)
 }
 
 /// More than this in all goes to a process, which a system may refuse to start
@@ -163,5 +166,64 @@ impl Asked {
             _ => None,
         };
         inside.ok_or_else(|| format!("{} with these words does not run inside ob", self.path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name of the file is the file, a copy of it is not, and neither is what
+    /// has its name later.
+    #[test]
+    fn a_file_is_known_by_what_it_is_and_not_by_its_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        let file = at("a program of a long name.exe");
+        fs::write(&file, "one").unwrap();
+        let own = open(&file).unwrap();
+        fs::hard_link(&file, at("linked.exe")).unwrap();
+        fs::create_dir(at("sub")).unwrap();
+        #[allow(unused_mut, reason = "Windows has more names for a file")]
+        let mut names = vec![at("linked.exe"), at("sub/../linked.exe")];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, at("symbolic")).unwrap();
+            names.push(at("symbolic"));
+        }
+        #[cfg(windows)]
+        {
+            names.push(at("A PROGRAM of a long name.EXE"));
+            names.push(short(&file));
+            names.push(file.canonicalize().unwrap());
+        }
+        for name in names {
+            assert!(is(&own, &name), "{}", name.display());
+        }
+        fs::copy(&file, at("copy.exe")).unwrap();
+        assert!(!is(&own, &at("copy.exe")));
+
+        // The program can be moved while it runs, also on Windows.
+        fs::rename(&file, at("moved.exe")).unwrap();
+        assert!(is(&own, &at("moved.exe")));
+        assert!(!is(&own, &file));
+        fs::write(&file, "one").unwrap();
+        assert!(!is(&own, &file));
+        fs::write(at("moved.exe"), "three").unwrap();
+        assert!(!is(&own, &at("moved.exe")));
+    }
+
+    /// The name of 8 and 3 characters that Windows gives a file beside a longer
+    /// one. A disk can be without them, and then this is the longer one.
+    #[cfg(windows)]
+    fn short(file: &Path) -> PathBuf {
+        use std::os::windows::process::CommandExt;
+        let mut shell = std::process::Command::new("cmd");
+        let said = shell.raw_arg(format!(
+            "/d /c for %I in (\"{}\") do @echo %~sI",
+            file.display()
+        ));
+        let said = String::from_utf8(said.output().unwrap().stdout).unwrap();
+        said.trim_end().into()
     }
 }
