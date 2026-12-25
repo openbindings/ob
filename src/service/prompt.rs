@@ -1080,7 +1080,8 @@ impl<'a> Walk<'a> {
                 Shape::Object(level) => {
                     self.describe(name, *spec)?;
                     let marked = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
-                    let shown = title.unwrap_or(name);
+                    let public = text::login_name(name);
+                    let shown = title.unwrap_or(&public);
                     let held = held.filter(|v| v.members().is_some());
                     let walked = self.object(level, held, Some(shown), at, secret || marked);
                     if let Some(asked) = walked.await? {
@@ -1111,7 +1112,7 @@ impl<'a> Walk<'a> {
                         .map_or_else(|| v.text().into_owned(), Cow::into_owned)
                 })
                 .collect();
-            let n = choose(Some(title.unwrap_or(name)), &labels).await?;
+            let n = choose(Some(title.unwrap_or(&text::login_name(name))), &labels).await?;
             return Ok(Some(Asked::typed(values[n].text().into_owned())));
         }
         self.leaf((name, title, at), places, required, secret, true)
@@ -1129,7 +1130,7 @@ impl<'a> Walk<'a> {
                 crate::output::stderr(),
                 "  {} says of {}: {}",
                 text::visible(self.from),
-                text::visible(name),
+                text::visible(&text::login_name(name)),
                 description
                     .split('\n')
                     .map(text::visible)
@@ -1501,7 +1502,9 @@ async fn property(
         required,
         secret,
     } = entry;
-    let shown = text::visible(title.unwrap_or(name));
+    // The answer is stored under the exact name.
+    let public = text::login_name(name);
+    let shown = text::visible(title.unwrap_or(&public));
     if let Some(ann) = spec
         .get("oauth2")
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
@@ -1551,7 +1554,7 @@ async fn property(
     // A secret (context, Security) is typed without echo. Any other value
     // is shown as it is typed, so a typo can be seen.
     let notes: Vec<_> = [
-        title.map(|_| text::visible(name)),
+        title.map(|_| text::visible(&public)),
         secret.then_some("not echoed".into()),
     ]
     .into_iter()

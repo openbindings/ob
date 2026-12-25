@@ -1173,3 +1173,66 @@ fn a_corrected_description_and_binding_admit_the_received_response() {
     assert_eq!(call(&j, "hello", &[], 0).json(), "hello");
     j.finish();
 }
+
+/// An LF, a CR and a CR LF, as they are given and as CR LF each.
+const LINES: [&str; 2] = ["a%0Ab%0Dc%0D%0Ad", "a%0D%0Ab%0D%0Ac%0D%0Ad"];
+
+/// 3.0 and 3.1 make each line break of a text parameter in the query a CR LF (OA31-081), and
+/// 3.2 sends it as given (OA32-018).
+#[test]
+#[ignore = "requires loopback to check the bytes of a query parameter"]
+fn a_line_break_in_a_text_parameter_follows_the_version() {
+    let [given, crlf] = LINES;
+    for (version, plain) in [("3.0.4", crlf), ("3.1.2", crlf), ("3.2.0", given)] {
+        let j = Journey::new(format!("send lines in an OpenAPI {version} query"), 1);
+        let host = &j.servers[0];
+        let mut read = empty("read");
+        read["parameters"] = json!([
+            {"in":"query","name":"plain","content":{"text/plain":{"schema":{"type":"string"}}}},
+            {"in":"query","name":"styled","schema":{"type":"string"}}
+        ]);
+        add(&j, &api(version, &host.url, json!({"/read":{"get":read}})));
+        host.expect(
+            Wire::new("GET", format!("/read?plain={plain}&styled={given}"), "*/*"),
+            Reply::new(204, ""),
+        );
+        let input = json!({"plain":"a\nb\rc\r\nd","styled":"a\nb\rc\r\nd"}).to_string();
+        call(&j, "read", &["--input", &input], 0);
+        j.finish();
+    }
+}
+
+/// The `arrayFormat` that a pull writes for one member leaves the line breaks of the others to
+/// the version: CR LF in 3.0 and 3.1 (OA31-081), as given in 3.2 (OA32-018).
+#[test]
+#[ignore = "requires loopback to check the bytes of a form"]
+fn a_line_break_in_a_form_with_an_array_format_follows_the_version() {
+    let form = "application/x-www-form-urlencoded";
+    let [given, crlf] = LINES;
+    for (version, note) in [("3.0.4", crlf), ("3.1.2", crlf), ("3.2.0", given)] {
+        let j = Journey::new(format!("send lines in an OpenAPI {version} form"), 1);
+        let host = &j.servers[0];
+        let mut op = empty("write");
+        op["requestBody"] = json!({"content":{form:{
+            "schema":{"type":"object","properties":{
+                "filter":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}}}},
+                "note":{"type":"string"}
+            }},
+            "encoding":{"filter":{"style":"deepObject","explode":true}}
+        }}});
+        add(&j, &api(version, &host.url, json!({"/write":{"post":op}})));
+        assert_eq!(
+            j.obi()["bindings"]["write.kiln"]["data"]["arrayFormat"],
+            json!({"body":{"filter":"brackets"}}),
+            "{version}"
+        );
+        host.expect(
+            Wire::new("POST", "/write", "*/*")
+                .body(form, format!("filter%5Bids%5D%5B%5D=1&note={note}")),
+            Reply::new(204, ""),
+        );
+        let input = json!({"payload":{"filter":{"ids":[1]},"note":"a\nb\rc\r\nd"}}).to_string();
+        call(&j, "write", &["--input", &input], 0);
+        j.finish();
+    }
+}

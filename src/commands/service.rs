@@ -362,7 +362,8 @@ whose kind ob cannot identify shows only member names at every depth.
 A path under the current directory is shown relative to it. Other paths
 and URLs are absolute. -F json prints contexts, each with document (the
 absolute path or URL), source and context. Masked objects keep their
-member names. Other masked values, including arrays, appear as
+member names, but a URL in one is shown without its userinfo and the
+values of its query. Other masked values, including arrays, appear as
 {"masked":true}. The choices object, when present, lists each operation's
 context the same way.
 

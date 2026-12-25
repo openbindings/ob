@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "c3dde3a296c576ffde995c2e167892d02f6b9261" }
 tokio = { version = "1.54.1", features = ["macros", "sync", "time"] }
 
 [dev-dependencies]

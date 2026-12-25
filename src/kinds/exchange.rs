@@ -1066,7 +1066,9 @@ impl Exchange {
         {
             let mask = MessageMask::for_call(None);
             let schemes = || hop.credentials.iter().map(|c| c.scheme.as_str());
-            let shown: Vec<_> = schemes().map(|name| mask.words(name)).collect();
+            let shown: Vec<_> = schemes()
+                .map(|name| mask.words(&crate::text::login_name(name)))
+                .collect();
             let names = match shown.split_last() {
                 Some((last, [])) => last.clone(),
                 Some((last, rest)) => format!("{} and {last}", rest.join(", ")),

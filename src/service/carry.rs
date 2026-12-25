@@ -138,7 +138,7 @@ pub(crate) struct Credential {
 }
 impl Credential {
     pub fn shown(&self) -> String {
-        let name = text::excerpt(&self.name);
+        let name = text::excerpt(&text::login_name(&self.name));
         match &self.origin {
             Some(origin) => format!("{name} for {}", text::visible(origin)),
             None => name,
@@ -167,7 +167,8 @@ impl Scopes {
             ([], fewer) => format!("no longer need {}", of(fewer)),
             (more, fewer) => format!("need {} now, and no longer {}", of(more), of(fewer)),
         };
-        let (credential, source) = (text::excerpt(&self.credential), text::excerpt(source));
+        let credential = text::excerpt(&text::login_name(&self.credential));
+        let source = text::excerpt(source);
         format!("calls with {credential} of the source {source} {what}")
     }
 }

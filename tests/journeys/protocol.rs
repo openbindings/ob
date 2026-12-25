@@ -515,9 +515,11 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         Some(&context.to_string()),
         0,
     );
+    // The path stays, as in every sentence that names a login, so that two of one
+    // host can be told apart.
     saved.says(&[
-        "<masked>-copy",
-        "https://kiln.example.test [userinfo removed]",
+        r#"credential scheme "<masked>-copy""#,
+        r#"credential scheme "https://kiln.example.test/path""#,
     ]);
     let machine = call(&j, "read", &["--preflight", "-Fjson"], 3);
     let report: serde_json::Value =

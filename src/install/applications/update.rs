@@ -913,7 +913,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
     lines.extend(sign_in.resent.iter().map(|resent| {
         let sends = format!(
             "sends {} of the source {source} {}",
-            text::excerpt(&resent.credential),
+            text::excerpt(&text::login_name(&resent.credential)),
             resent.is
         );
         match &resent.was {
