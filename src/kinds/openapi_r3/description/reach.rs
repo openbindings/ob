@@ -289,6 +289,14 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
         | SecurityScheme::OAuth2 { .. }
         | SecurityScheme::OpenIdConnect { .. } => ("a token", "as a bearer token".into(), false),
         SecurityScheme::MutualTls => ("a certificate", "as a client certificate".into(), false),
+        // It lacks what a request needs, so no call sends a credential for it. No
+        // other login has its form, so that what is stored for it does not go on
+        // to a sound one either.
+        SecurityScheme::Malformed { .. } => (
+            "an incompletely described login",
+            "in no request".into(),
+            false,
+        ),
         // What ob does not know may be anything.
         _ => (
             "something ob does not know",
