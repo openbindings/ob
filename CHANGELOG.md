@@ -1238,8 +1238,9 @@ and is not kept.
 
 - An answer that ob cannot store no longer ends a call that still gives values.
   ob says so, and fails with the same message once the call is complete. Where
-  ob cannot check the store first, the answer serves the call alone. A deadline
-  or a signal no longer hides that an answer was not stored.
+  ob cannot check the store first, the answer serves the call alone. Where ob
+  tried to store it and then a deadline or a signal ends the call, ob still says
+  that it is not stored.
 
 - ob says before it asks whether to store a login that its renewal token does
   not fit beside it. It left the token out in silence.
