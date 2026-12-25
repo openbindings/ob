@@ -4252,6 +4252,42 @@ fn another_query_is_another_place_to_sign_in() {
     assert_eq!(work.stored()[0].1, json!(false));
 }
 
+/// One update deletes the key, since it would be sent in an address now, and
+/// keeps the login that was chosen. The next review does not speak of a
+/// sign-in that is still there.
+#[test]
+fn a_login_whose_key_an_update_deleted_is_no_sign_in() {
+    let work = Work::new();
+    let of = |place: &str, title: &str| {
+        let mut document: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+        let api = document.pointer_mut("/sources/api/data/document").unwrap();
+        api["info"]["title"] = json!(title);
+        api["components"]["securitySchemes"]["key"] =
+            json!({"type": "apiKey", "in": place, "name": "key"});
+        document.to_string()
+    };
+    work.file("tasks.obi", of("header", "a"));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"security": ["key"], "credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.file("new.obi", of("query", "a"));
+    accept(&work, "acme", "new.obi");
+    assert!(
+        !work
+            .json(&["context", "list", "app:acme"])
+            .to_string()
+            .contains(NOWHERE)
+    );
+    work.file("new.obi", of("query", "b"));
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let called = "the source \"api\" is still called, with the login \"key\" that you chose\n";
+    assert!(
+        review.contains(called) && !review.contains("stays in use"),
+        "{review}"
+    );
+}
+
 /// Where the description does not say as it should where people sign in, ob cannot tell
 /// that it is the same place. An update says so and does not use what was given before.
 /// The same description of it in both versions changes nothing.

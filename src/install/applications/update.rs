@@ -856,7 +856,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
     let going: Vec<_> = (sign_in.credentials.iter())
         .filter(|one| one.not.is_none())
         .collect();
-    let none = going.is_empty() && !sign_in.credentials.is_empty();
+    let none = going.is_empty() && (!sign_in.credentials.is_empty() || sign_in.only_chooses());
     let mut lines = vec![];
     match sign_in.fate {
         _ if sign_in.idle => {
@@ -873,7 +873,7 @@ fn sign_in(sign_in: &SignIn) -> Vec<String> {
         Fate::Checked if sign_in.stored.is_none() => lines.push(format!(
             "{which} stays in use where this version sends it as before, and nowhere else"
         )),
-        Fate::Same | Fate::Checked if none && !words.is_empty() => {
+        Fate::Same | Fate::Checked | Fate::Again if none && !words.is_empty() => {
             lines.push(format!("the source {source} is still called{words}"));
         }
         Fate::Same | Fate::Checked if none => {}
@@ -1263,6 +1263,21 @@ mod tests {
         );
         let list = "the login \"user\" that you chose for \"list\" is not used either";
         assert!(gone.contains(&list.to_owned()), "{gone:?}");
+    }
+
+    /// An earlier update can have deleted the key and kept the chosen login.
+    #[test]
+    fn a_login_without_any_key_is_no_sign_in() {
+        for fate in [Fate::Same, Fate::Checked, Fate::Again] {
+            let mut left = stored(fate, [None, None], true);
+            left.credentials.clear();
+            left.chosen.clear();
+            let held = left.stored.as_mut().unwrap().held.as_mut().unwrap();
+            held.login = Some(vec!["key".into()]);
+            let called =
+                "the source \"api\" is still called, with the login \"admin\" that you chose";
+            assert_eq!(sign_in(&left), [called]);
+        }
     }
 
     /// A login whose key stays behind is not said to be of use.

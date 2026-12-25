@@ -46,6 +46,13 @@ impl Stored {
         (self.held.as_ref())
             .is_some_and(|held| !held.unread || !held.given.is_empty() || !held.choices.is_empty())
     }
+    /// Whether what is left is a choice of a login or of a server, and no
+    /// credential. A program's environment can hold one.
+    pub fn only_chooses(&self) -> bool {
+        (self.held.as_ref()).is_some_and(|held| {
+            held.given.is_empty() && !held.unread && (held.login.is_some() || held.server.is_some())
+        })
+    }
 }
 
 /// What becomes of all that is stored for a source.
