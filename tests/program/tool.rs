@@ -206,6 +206,7 @@ impl Script {
                 let token = env::var("TOKEN").unwrap_or_default();
                 say(&format!("{}\n", self.with[0].replace("$TOKEN", &token)));
             }
+            "reads" => say(&format!("got <{}>\n", io::read_to_string(io::stdin()).unwrap())),
             "acme" => self.acme(),
             "tells" => self.tells(),
             "gives" => gives(Path::new(&self.with[0])),

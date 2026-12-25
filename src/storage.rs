@@ -17,6 +17,8 @@ use tempfile::{Builder, NamedTempFile};
 pub(crate) mod access;
 mod cleanup;
 #[cfg(windows)]
+pub(crate) use cleanup::on_signal::handle as end_on_ctrl_c;
+#[cfg(windows)]
 pub(crate) mod windows;
 
 /// The `version` a record in ob's per-user state carries, stored context and
@@ -112,7 +114,26 @@ fn regular(meta: &fs::Metadata) -> io::Result<()> {
 /// Open a file that was found to be regular. A FIFO that has taken its place
 /// since is opened too, with no wait for its other end.
 fn open(path: &Path) -> io::Result<fs::File> {
-    opening().read(true).open(path)
+    patient(|| opening().read(true).open(path))
+}
+/// Open a document that another ob on Windows can have to itself for the moment in
+/// which it compares it ([compared_alone]). On a share that takes several answers of
+/// the server, and more for a large document. So wait for that, a second at most.
+pub(crate) fn patient(open: impl Fn() -> io::Result<fs::File>) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        let began = std::time::Instant::now();
+        loop {
+            match open() {
+                Err(e) if obi::in_use(&e) && began.elapsed().as_secs() < 1 => {
+                    std::thread::sleep(windows::PAUSE);
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    open()
 }
 fn opening() -> fs::OpenOptions {
     #[allow(unused_mut)]
@@ -152,7 +173,7 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
     loop {
         match lock_current(path) {
             // --force replaces the file as given, read-only or not, as cp -f does.
-            Ok(_lock) => return stage(path, bytes, Over::Any)?.publish(),
+            Ok(lock) => return stage(path, bytes, Over::Any)?.publish(lock, None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(unwritable(path, &e)),
         }
@@ -161,7 +182,7 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
             Err(Error::Command(Status::Refused, _)) => {
                 // A dangling symlink also occupies an entry with no openable file.
                 if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
-                    return stage(path, bytes, Over::Any)?.publish();
+                    return stage(path, bytes, Over::Any)?.publish((), None);
                 }
             }
             result => return result,
@@ -184,7 +205,7 @@ fn taken(path: &str) -> Error {
 /// Write a new document. An edit of an existing one publishes through
 /// [replace].
 fn write(path: &str, bytes: &[u8]) -> Result<()> {
-    stage(path, bytes, Over::Nothing)?.publish()
+    stage(path, bytes, Over::Nothing)?.publish((), None)
 }
 
 /// What a new text is to be published over.
@@ -211,6 +232,13 @@ struct Staged<'a> {
     over: Over,
 }
 
+/// The folder of the file `path`.
+fn beside(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
     // Replace the contents of an existing document reached through a symlink.
     // A new file, including force-creation over a dangling link, uses its named path.
@@ -232,10 +260,7 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
         None
     };
     let dest = resolved.unwrap_or_else(|| PathBuf::from(path));
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = beside(&dest);
     let failure = |e: io::Error| unwritable(path, &e);
     if over == Over::Document {
         // What is not a file, such as a FIFO, whose opening would wait for a
@@ -245,7 +270,7 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
             .map_err(|e| unreadable(path, &e))?;
         // Opening for writing changes nothing; it asks the system whether
         // this user may write the file, as an editor saving it in place would.
-        match opening().write(true).open(&dest) {
+        match patient(|| opening().write(true).open(&dest)) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 let readonly = fs::metadata(&dest).is_ok_and(|m| m.permissions().readonly());
                 return Err(if readonly {
@@ -331,7 +356,50 @@ impl Temporary {
     }
     pub(crate) fn persist(self, dest: impl AsRef<Path>) -> std::result::Result<(), Unpersisted> {
         #[cfg(windows)]
-        return self.named(|file| match windows::rename(file.path(), dest.as_ref()) {
+        return (self.renamed(windows::rename, dest.as_ref())).or_else(|e| match e.error.kind() {
+            io::ErrorKind::Unsupported => {
+                let Ok(result) =
+                    (e.file).closed(dest.as_ref(), || Ok::<_, std::convert::Infallible>(Ok(())));
+                result
+            }
+            _ => Err(e),
+        });
+        #[cfg(not(windows))]
+        self.named(|file| file.persist(dest))
+    }
+    /// Take the name `dest` by the rename that an open handle on the file there
+    /// stops, which is tried for 2 seconds. `check` comes right before each rename,
+    /// and its inner error, as of a file that is open elsewhere, is a try that
+    /// failed too. Outside the rename a signal can end ob.
+    #[cfg(windows)]
+    fn closed<E>(
+        mut self,
+        dest: &Path,
+        mut check: impl FnMut() -> std::result::Result<io::Result<()>, E>,
+    ) -> std::result::Result<std::result::Result<(), Unpersisted>, E> {
+        let began = std::time::Instant::now();
+        loop {
+            let tried = match check()? {
+                Ok(()) => self.renamed(windows::rename_closed, dest),
+                Err(error) => Err(Unpersisted { error, file: self }),
+            };
+            match tried {
+                Err(e) if windows::denied(&e.error) && began.elapsed().as_secs() < 2 => {
+                    self = e.file;
+                    self.mark.own();
+                    std::thread::sleep(windows::PAUSE);
+                }
+                result => return Ok(result),
+            }
+        }
+    }
+    #[cfg(windows)]
+    fn renamed(
+        self,
+        rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+        dest: &Path,
+    ) -> std::result::Result<(), Unpersisted> {
+        self.named(|file| match rename(file.path(), dest) {
             Ok(()) => {
                 // Nothing is left under the temporary name to remove.
                 let (file, mut name) = file.into_parts();
@@ -339,9 +407,7 @@ impl Temporary {
                 Ok(file)
             }
             Err(error) => Err(tempfile::PersistError { error, file }),
-        });
-        #[cfg(not(windows))]
-        self.named(|file| file.persist(dest))
+        })
     }
     fn persist_noclobber(self, dest: &Path) -> std::result::Result<(), Unpersisted> {
         self.named(|file| file.persist_noclobber(dest))
@@ -374,6 +440,10 @@ impl Temporary {
 impl Drop for Temporary {
     fn drop(&mut self) {
         self.hold();
+        #[cfg(windows)]
+        if let Some(file) = &self.file {
+            windows::deletable(file.path());
+        }
         self.file = None;
     }
 }
@@ -461,6 +531,11 @@ pub(crate) fn scratch() -> io::Result<fs::File> {
 /// A name in a message as [text::name] shows it (STYLE S3).
 fn unwritable(path: &str, e: &io::Error) -> Error {
     let step = match e.kind() {
+        _ if obi::in_use(e) => "close it in the other program",
+        // What another program has open can also be refused so.
+        io::ErrorKind::PermissionDenied if cfg!(windows) => {
+            "close it in any other program that has it open, or choose a regular file in a directory you can write"
+        }
         io::ErrorKind::IsADirectory => "give a file path inside the directory",
         io::ErrorKind::FileTooLarge => {
             "reduce the document size or choose a destination that accepts larger files"
@@ -481,10 +556,7 @@ fn unwritable(path: &str, e: &io::Error) -> Error {
 /// Why the file that is to become `path` could not be created beside it: the
 /// temporary file goes in the document's directory, so a failure names it.
 fn no_sibling(path: &str, e: &io::Error, replace: bool) -> Error {
-    let parent = Path::new(path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = beside(Path::new(path));
     // Windows finds no name under a file, where Unix finds no directory.
     let file = || fs::metadata(parent).is_ok_and(|meta| !meta.is_dir());
     let shown = text::name(&parent.to_string_lossy()).into_owned();
@@ -508,6 +580,24 @@ fn no_sibling(path: &str, e: &io::Error, replace: bool) -> Error {
     }
 }
 
+/// Why ob did not get its turn, for which it opens `file`.
+#[cfg(windows)]
+fn no_turn(path: &str, file: &Path, e: &io::Error) -> Error {
+    let file = file.to_string_lossy();
+    let (path, name) = (text::name(path), text::name(&file));
+    if obi::in_use(e) {
+        return Error::usage(format!(
+            "cannot write {path}: another ob is probably at work in its folder and has {name} open"
+        ))
+        .hint("run the command again when that one has ended");
+    }
+    Error::usage(format!(
+        "cannot write {path}: ob cannot use {name}, which it opens there while it replaces a document: {}",
+        obi::reason(e)
+    ))
+    .hint(format!("remove {}, which ob makes when it needs it", text::shell(&file)))
+}
+
 impl Staged<'_> {
     /// Publish over the document, if it still holds `old`, the bytes the edit
     /// was planned from. An editor takes no lock, so its save can follow any
@@ -515,20 +605,13 @@ impl Staged<'_> {
     /// the document, which shows what it was published over. A system with no
     /// such exchange has the rename alone, right after the comparison.
     fn replace(self, old: &[u8]) -> Result<()> {
-        let snapshot = lock_snapshot(self.path, old)?;
-        #[cfg(test)]
-        seam::reached(seam::Step::Compared);
-        // The destination, then the name, which differ where it is a symlink.
-        let names = [self.dest.as_path(), Path::new(self.path)];
-        if !names.into_iter().all(|name| snapshot.is_still(name)) {
-            return Err(changed(self.path));
-        }
+        let snapshot = compared(self.path, &self.dest, old)?;
         #[cfg(test)]
         seam::reached(seam::Step::Looked);
         self.temp.hold();
         match exchange(&self.temp, &self.dest) {
             Ok(()) => self.settle(old),
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => self.publish(),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => self.publish(snapshot, Some(old)),
             Err(_) if !snapshot.is_still(&self.dest) => Err(changed(self.path)),
             Err(e) => Err(unwritable(self.path, &e)),
         }
@@ -582,12 +665,42 @@ impl Staged<'_> {
     }
 
     /// One rename. A new document's checks that its name is free, so racing
-    /// creators cannot replace each other.
-    fn publish(self) -> Result<()> {
+    /// creators cannot replace each other. `lock` holds the document that goes,
+    /// and `old` is what it has to hold still.
+    fn publish(self, lock: impl Sized, old: Option<&[u8]>) -> Result<()> {
         let result = match self.over {
             Over::Nothing => self.temp.persist_noclobber(&self.dest),
+            #[cfg(not(windows))]
             Over::Any | Over::Document => self.temp.persist(&self.dest),
+            #[cfg(windows)]
+            Over::Any | Over::Document => match self.temp.renamed(windows::rename, &self.dest) {
+                // This volume replaces no open file, so the lock on the document
+                // goes. Every ob that finds the volume so takes a turn in its place.
+                Err(e) if e.error.kind() == io::ErrorKind::Unsupported => {
+                    drop(lock);
+                    // What it wrote is still ob's own, also while it waits.
+                    e.file.mark.own();
+                    // Only --force comes this far with one, and the other rename
+                    // does not replace it.
+                    if fs::metadata(&self.dest).is_ok_and(|meta| meta.permissions().readonly()) {
+                        return Err(Error::usage(format!(
+                            "cannot write {}: it is read-only, and --force cannot replace such a file on this volume",
+                            text::name(self.path)
+                        ))
+                        .hint("make it writable and run the command again"));
+                    }
+                    let file = beside(&self.dest).join(".ob-turn");
+                    let _turn = windows::turn(&file).map_err(|e| no_turn(self.path, &file, &e))?;
+                    e.file.closed(&self.dest, || match old {
+                        Some(old) => compared_alone(self.path, &self.dest, old),
+                        None => Ok(Ok(())),
+                    })?
+                }
+                result => result,
+            },
         };
+        #[cfg(not(windows))]
+        let _ = (lock, old);
         match result {
             Ok(_) => Ok(()),
             Err(e)
@@ -678,6 +791,9 @@ impl Snapshot {
     /// Whether `name` is this file, with no write since its bytes were read:
     /// one look, where reading them again would leave time for a save.
     fn is_still(&self, name: &Path) -> bool {
+        // This look is no use of the file, so nobody who has it alone stops it.
+        #[cfg(windows)]
+        let open = windows::look;
         open(name).and_then(Handle::from_file).is_ok_and(|now| {
             now == self.file
                 && now.as_file().metadata().is_ok_and(|now| {
@@ -700,6 +816,43 @@ pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Snapshot> {
         return Err(changed(path));
     }
     Ok(snapshot)
+}
+
+/// [lock_snapshot] of a document that `dest` and the name given reach still,
+/// which differ where it is a symlink.
+fn compared(path: &str, dest: &Path, old: &[u8]) -> Result<Snapshot> {
+    let snapshot = lock_snapshot(path, old)?;
+    #[cfg(test)]
+    seam::reached(seam::Step::Compared);
+    if ![dest, Path::new(path)]
+        .into_iter()
+        .all(|name| snapshot.is_still(name))
+    {
+        return Err(changed(path));
+    }
+    Ok(snapshot)
+}
+
+/// [compared] where the rename that follows needs a document that nobody has open.
+/// Whoever has it open could save and close it after a comparison, and the rename
+/// would then replace the save. So ob has the document to itself as it compares, which
+/// fails, as the inner error, while anybody has it open that the server of a share
+/// knows of. Who opens, saves and closes it before the rename is not seen.
+#[cfg(windows)]
+fn compared_alone(path: &str, dest: &Path, old: &[u8]) -> Result<io::Result<()>> {
+    let unreadable = |e: io::Error| unreadable(path, &e);
+    let file = match windows::alone(dest) {
+        Ok(file) => file,
+        Err(e) if windows::denied(&e) => return Ok(Err(e)),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let snapshot =
+        Snapshot::of(Handle::from_file(file).map_err(unreadable)?).map_err(unreadable)?;
+    let current = snapshot.read(old.len() as u64 + 1).map_err(unreadable)?;
+    if current != old || !snapshot.is_still(Path::new(path)) {
+        return Err(changed(path));
+    }
+    Ok(Ok(()))
 }
 
 fn changed(path: &str) -> Error {
@@ -884,6 +1037,48 @@ mod tests {
         let mut read = String::new();
         file.read_to_string(&mut read).unwrap();
         assert_eq!(read, "secret");
+    }
+    /// The same on Windows, where it has a name: nobody else can open it by
+    /// that, and it goes when it is closed.
+    #[cfg(windows)]
+    #[test]
+    fn a_scratch_file_is_private_and_goes_when_closed() {
+        use std::{
+            io::{Read, Seek, SeekFrom, Write},
+            os::windows::{ffi::OsStringExt, io::AsRawHandle},
+        };
+        use windows_sys::Win32::{
+            Foundation::ERROR_SHARING_VIOLATION,
+            Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_DOS},
+        };
+        let mut file = scratch().unwrap();
+        file.write_all(b"secret").unwrap();
+        let mut name = [0; 1024];
+        // SAFETY: the handle is open, and no more is written than there is room.
+        let length = unsafe {
+            let room = name.len() as u32;
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                name.as_mut_ptr(),
+                room,
+                VOLUME_NAME_DOS,
+            )
+        };
+        assert!(length > 0, "{}", io::Error::last_os_error());
+        let name = std::ffi::OsString::from_wide(&name[..length as usize]);
+        let name = PathBuf::from(name);
+        assert!(name.exists(), "{}", name.display());
+        assert!(windows::exposed(Part::Open(&file), false).is_none());
+        let refused = fs::File::open(&name).unwrap_err();
+        let held = Some(ERROR_SHARING_VIOLATION.cast_signed());
+        assert_eq!(refused.raw_os_error(), held, "{refused}");
+        assert!(fs::remove_file(&name).is_err());
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut read = String::new();
+        file.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "secret");
+        drop(file);
+        assert!(!name.exists(), "{}", name.display());
     }
     /// `file` holds `text`, and a write left nothing beside it.
     fn alone(file: &Path, text: &str) {
