@@ -441,8 +441,14 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     assert_eq!(facts("piped"), (piped.clone(), json!(false)));
     if cfg!(unix) {
         work.piped(&["runtime", "register", "device", "/dev/stdin"], &text, 0);
-        assert_eq!(facts("device"), (piped, json!(false)));
+        assert_eq!(facts("device"), (piped.clone(), json!(false)));
     }
+    let pipe = programs::Pipe::new(&work.path(""), "tasks.pipe");
+    let (name, given) = (pipe.name.clone(), text.clone());
+    let writer = thread::spawn(move || pipe.gives(&given, || {}));
+    work.run(&["runtime", "register", "pipe", &name], 0);
+    writer.join().unwrap();
+    assert_eq!(facts("pipe"), (piped, json!(false)));
     work.file("tasks.obi", &text);
     work.run(&["runtime", "register", "file", "tasks.obi"], 0);
     let path = work.path("tasks.obi");

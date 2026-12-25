@@ -301,7 +301,20 @@ def play(console, child):
         time.sleep(pause)
         if isinstance(answer, dict):
             # Something else that happens while the question waits.
-            subprocess.run(answer["run"], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            if "run" in answer:
+                subprocess.run(answer["run"], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            # Keys and no Enter after them.
+            if "types" in answer:
+                console.types(answer["types"].replace("\n", "\r"))
+                continue
+            # A key that somebody goes on to press until the CLI has ended.
+            if "holds" in answer:
+                for _ in range(200):
+                    if child.poll() is not None:
+                        break
+                    console.types(answer["holds"])
+                    time.sleep(0.001)
+                continue
             answer = answer["reply"]
         # Whatever says that it is not echoed has to be.
         if "not echoed" in end and console.echoes():

@@ -737,6 +737,10 @@ fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
 }
 /// A person who takes `pause` seconds to answer each prompt.
 fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, &str)]) -> Run {
+    terminal_with(d, pause, args, &serde_json::json!(steps))
+}
+/// With steps that do more than answer. The scripts in tests/support know them.
+fn terminal_with(d: &Dir, pause: f64, args: &[&str], steps: &serde_json::Value) -> Run {
     let out = programs::at_a_terminal()
         .arg(std::env::current_exe().unwrap())
         .current_dir(d.dir.path())
@@ -744,10 +748,7 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
             "OB_SERVICE_FIXTURE_ARGS",
             serde_json::to_string(args).unwrap(),
         )
-        .env(
-            "OB_SERVICE_TTY_STEPS",
-            serde_json::to_string(steps).unwrap(),
-        )
+        .env("OB_SERVICE_TTY_STEPS", steps.to_string())
         // Relative, so a question that names it reads one way everywhere.
         .env("OB_CONFIG_DIR", "config")
         .env("TMPDIR", d.dir.path())
@@ -1201,6 +1202,90 @@ fn a_late_challenge_replays_input_without_consuming_the_terminal_answer() {
         assert_eq!(run.out, "{\"number\":9007199254740993}\n");
         assert!(!run.err.contains("private-fixture-key"));
         assert!(!d.path("config").exists());
+    }
+}
+
+/// Somebody types on while ob still reads the input, and then ob needs a secret.
+/// That open read would take the secret, and some consoles of Windows would show
+/// it. So ob ends the read itself there, and elsewhere asks for Enter.
+#[test]
+fn a_secret_never_goes_to_the_read_that_was_open_before() {
+    use serde_json::json;
+    let d = Dir::new();
+    d.echo("secret-after-input", "fixture.echo", "");
+    let goes_on = [
+        programs::python().to_str().unwrap().to_owned(),
+        "-c".into(),
+        "open('typed', 'w').close()".into(),
+    ];
+    let reading = format!("the terminal; end with {}", programs::END);
+    let mut steps = vec![
+        json!([reading, {"types": "{\"number\":1}\ntyped-too-early"}]),
+        // A console shows this only once a read has taken it.
+        json!(["typed-too-early", {"run": goes_on, "types": ""}]),
+    ];
+    if cfg!(unix) {
+        steps.push(json!(["press Enter to finish the previous input", ""]));
+    }
+    steps.push(json!(["not echoed):", "private-fixture-key"]));
+    steps.push(json!(["[Y/n] ", "n"]));
+    let args = ["invoke", "echo", "echo", "--input", "-"];
+    let run = terminal_with(&d, 0.0, &args, &json!(steps));
+    assert_eq!(
+        (run.code, &*run.out),
+        (0, "{\"number\":1}\n"),
+        "{}",
+        run.err
+    );
+    assert!(!run.err.contains("private"), "{}", run.err);
+    let early = run.err.matches("typed-too-early").count();
+    assert_eq!(early, 1, "{}", run.err);
+    let asks = run.err.contains("the previous input");
+    assert_eq!(asks, cfg!(unix), "{}", run.err);
+    say_which_console();
+}
+/// Ctrl-C ends a question whose answer is not echoed, while somebody types it and
+/// goes on. What was typed must not appear once the echo is back.
+#[test]
+fn a_half_typed_secret_is_not_shown_when_the_question_is_stopped() {
+    use serde_json::json;
+    let d = Dir::new();
+    d.echo("titled", "fixture.echo", "");
+    let pasted = format!("not echoed; end with {}", programs::END);
+    let calls: [(&[&str], &str, &str); 3] = [
+        (&["invoke", "echo", "echo"], "not echoed):", "private-half"),
+        (
+            &["invoke", "echo", "echo", "--context", "-"],
+            &pasted,
+            "{\"private\":\n\"private-half",
+        ),
+        (
+            &["context", "set", "echo", "s", "-"],
+            &pasted,
+            "{\"private\":\n\"private-half",
+        ),
+    ];
+    for (args, question, half) in calls {
+        let steps = json!([
+            [question, {"types": half}],
+            ["", "<Ctrl-C>"],
+            ["", {"holds": "x"}],
+        ]);
+        let run = terminal_with(&d, 0.2, args, &steps);
+        assert_eq!((run.code, &*run.out), (130, ""), "{args:?}: {}", run.err);
+        assert!(!run.err.contains("private"), "{args:?}: {}", run.err);
+    }
+    say_which_console();
+}
+/// What the two tests before this show, they show for the console that ran. So the
+/// log names it, also when they pass.
+fn say_which_console() {
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        let version = Command::new("cmd").args(["/d", "/c", "ver"]).output();
+        let version = String::from_utf8_lossy(&version.unwrap().stdout).into_owned();
+        writeln!(std::io::stderr(), "the console of {}", version.trim()).unwrap();
     }
 }
 
@@ -3053,7 +3138,11 @@ fn a_pipe_given_as_a_file_has_its_first_value_parsed_before_the_call_opens() {
     let mut piped = |extra: &[&str], text: &'static str| {
         pipes += 1;
         let pipe = programs::Pipe::new(&d.path(""), &format!("pipe-{pipes}"));
-        let name = pipe.name.clone();
+        // Windows knows the same pipe by another name too.
+        let name = match pipes % 2 {
+            0 => pipe.name.replace(r"\\.\pipe\", r"\\?\Pipe\"),
+            _ => pipe.name.clone(),
+        };
         let writer = std::thread::spawn(move || pipe.gives(text, || {}));
         let given = format!("@{name}");
         let mut args = vec!["invoke", "echo", "echo"];
@@ -3085,6 +3174,20 @@ fn a_pipe_given_as_a_file_has_its_first_value_parsed_before_the_call_opens() {
         "",
         "error: --input file pipe holds no JSON value\nhint: supply one, or leave --input out to call with no input\n",
     );
+}
+/// ob looks whether the words before and after a document are in the wrong order. A
+/// pipe that can be opened only once is not used up by that.
+#[test]
+fn a_document_can_come_from_a_pipe_that_opens_once() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", "");
+    let text = fs::read_to_string(d.path("echo")).unwrap();
+    let pipe = programs::Pipe::new(&d.path(""), "document");
+    let name = pipe.name.clone();
+    let writer = std::thread::spawn(move || pipe.gives(&text, || {}));
+    let run = d.run(&["invoke", &name, "echo", "--input", "1"], "");
+    writer.join().unwrap();
+    run.exact(0, "1\n", "using binding b\n");
 }
 /// An empty pipe is what a script's earlier step leaves when it failed. It
 /// refuses before ob asks for context or opens the call, as does an empty

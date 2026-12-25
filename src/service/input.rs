@@ -37,7 +37,7 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
                 label,
             ))
         } else if let Some(path) = values::file(arg) {
-            if is_device(path) {
+            if obi::is_device(path) {
                 streams.push(i);
             } else {
                 let meta = std::fs::metadata(path)
@@ -87,16 +87,6 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
         }
     }
     Ok(holds.then_some(inputs))
-}
-/// Whether a path names a device of Windows, such as the pipe `\\.\pipe\x`. The
-/// system calls that a file. But it may give its text only once, and to a pipe even
-/// a look at it is a reader.
-fn is_device(path: &str) -> bool {
-    use std::path::{Component, Path, Prefix};
-    match Path::new(path).components().next() {
-        Some(Component::Prefix(start)) => matches!(start.kind(), Prefix::DeviceNS(_)),
-        _ => false,
-    }
 }
 /// Look for a value in the files named, before ob waits for context.
 /// [prepare] reuses the bytes and reports any read errors.

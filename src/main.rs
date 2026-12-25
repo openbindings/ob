@@ -544,8 +544,9 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     if let Err(message) = syntax::validate(id, &leaf, definition) {
         return Err(usage_error(syntax::refusal(&path, message), Some(&leaf)));
     }
-    let on_disk = |path: &str| std::path::Path::new(path).exists();
-    let a_file = |path: &str| std::path::Path::new(path).is_file();
+    // A device is there and no file. A look at it could use up what it gives.
+    let on_disk = |path: &str| obi::is_device(path) || std::path::Path::new(path).exists();
+    let a_file = |path: &str| !obi::is_device(path) && std::path::Path::new(path).is_file();
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return Err(usage_error(usage, Some(&leaf)));
     }

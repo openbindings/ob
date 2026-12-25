@@ -144,9 +144,10 @@ pub struct Pipe {
     pub name: String,
     #[cfg(windows)]
     runtime: tokio::runtime::Runtime,
-    /// Each opening takes one of them, also one that only looks what it is.
+    /// The only one: whoever opens the pipe a second time, if only to look what it
+    /// is, hears that it is busy.
     #[cfg(windows)]
-    servers: Vec<tokio::net::windows::named_pipe::NamedPipeServer>,
+    server: tokio::net::windows::named_pipe::NamedPipeServer,
     #[cfg(unix)]
     path: PathBuf,
 }
@@ -168,15 +169,15 @@ impl Pipe {
             .enable_all()
             .build()
             .unwrap();
-        let servers = {
+        let server = {
             let _entered = runtime.enter();
-            let options = tokio::net::windows::named_pipe::ServerOptions::new();
-            (0..8).map(|_| options.create(&name).unwrap()).collect()
+            let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
+            options.max_instances(1).create(&name).unwrap()
         };
         Self {
             name,
             runtime,
-            servers,
+            server,
         }
     }
     /// Waits until somebody has opened it, does this, and gives the text.
@@ -195,29 +196,19 @@ impl Pipe {
         use std::os::windows::io::AsRawHandle;
         use tokio::io::AsyncWriteExt;
         use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
-        let mut first = Some(first);
+        let mut server = self.server;
+        let opened = |why| panic!("{} was opened and not read: {why}", self.name);
         self.runtime.block_on(async {
-            let mut opened = tokio::task::JoinSet::new();
-            for server in self.servers {
-                opened.spawn(async move { server.connect().await.map(|()| server) });
-            }
-            while let Some(server) = opened.join_next().await {
-                // One that only looked may have left already.
-                let Ok(mut server) = server.unwrap() else {
-                    continue;
-                };
-                if let Some(first) = first.take() {
-                    first();
-                }
-                let given = server.write_all(text.as_bytes()).await;
-                // SAFETY: the handle is open. This waits until all was read, and
-                // fails if the other end is closed before that.
-                if given.is_ok() && unsafe { FlushFileBuffers(server.as_raw_handle()) } != 0 {
-                    return;
-                }
-            }
-            panic!("nobody read what {} gives", self.name);
+            server.connect().await.unwrap_or_else(opened);
+            first();
+            let given = server.write_all(text.as_bytes()).await;
+            given.unwrap_or_else(opened);
         });
+        // SAFETY: the handle is open. This waits until all was read, and fails if the
+        // other end is closed before that.
+        if unsafe { FlushFileBuffers(server.as_raw_handle()) } == 0 {
+            opened(std::io::Error::last_os_error());
+        }
     }
 }
 
