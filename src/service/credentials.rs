@@ -187,7 +187,6 @@ mod asks {
     pub const LIMIT: usize = 2560;
 
     fn used(how: &str, id: &str) -> Result<PathBuf> {
-        #[cfg(unix)]
         if how != "read" {
             crate::loopback::writes();
         }

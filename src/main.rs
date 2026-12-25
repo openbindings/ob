@@ -19,7 +19,7 @@ use openbindings_cli::{document_limits, kinds};
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;
-#[cfg(all(unix, test))]
+#[cfg(test)]
 #[path = "../tests/support/loopback.rs"]
 mod loopback;
 mod names;
@@ -391,7 +391,7 @@ struct Asked {
     leaf: clap::ArgMatches,
     /// What a call read of the registration that it is of.
     taken: Option<Taken>,
-    #[cfg(all(unix, test))]
+    #[cfg(test)]
     words: Vec<OsString>,
 }
 impl Asked {
@@ -409,7 +409,7 @@ impl Asked {
         run.clone().within(|| ended(self.dispatch(&run), &run))
     }
     fn dispatch(self, run: &Run) -> io::Result<u8> {
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         loopback::entered(&self.words, run);
         let run = &run.clone().with(self.taken);
         let quiet = self.leaf.try_get_one::<bool>("quiet").ok().flatten();
@@ -565,7 +565,7 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
         path,
         leaf,
         taken,
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         words: args,
     })
 }

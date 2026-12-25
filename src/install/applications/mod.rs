@@ -110,7 +110,7 @@ impl Taken {
         let sources: Vec<_> = (operation.bindings().iter())
             .map(|binding| binding.source())
             .collect();
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         crate::loopback::begins();
         // A call whose document has native references uses nothing stored. It
         // asks only whether there is something.

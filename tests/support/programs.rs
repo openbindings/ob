@@ -1,5 +1,5 @@
-//! What tests/usage_kind.rs needs of the system: a tool's file, whether a process
-//! runs, Ctrl-C and a terminal.
+//! What tests/usage_kind.rs and loopback.rs need of the system: a tool's file,
+//! whether a process runs, Ctrl-C and a terminal.
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -56,10 +56,9 @@ mod system {
         let path = path.to_str().unwrap();
         path.strip_prefix(r"\\?\").unwrap_or(path).into()
     }
-    /// A copy of tests/program/tool.rs, which knows its work by its name. This
-    /// compiles it once. Cargo would build and pack a program of this package with
-    /// ob itself.
-    pub fn install(file: &Path) {
+    /// tests/program/tool.rs, compiled once. Cargo would build and pack a program
+    /// of this package with ob itself.
+    fn tool() -> &'static Path {
         static TOOL: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
         let (_, tool) = TOOL.get_or_init(|| {
             let folder = tempfile::tempdir().unwrap();
@@ -76,7 +75,20 @@ mod system {
             assert!(made.status.success(), "{said}");
             (folder, tool)
         });
-        fs::copy(tool, file).unwrap();
+        tool
+    }
+    /// A copy that knows its work by its name.
+    pub fn install(file: &Path) {
+        fs::copy(tool(), file).unwrap();
+    }
+    /// A copy that has its work in it: the name it was made with, the folder of the
+    /// record, the work and what that needs to know.
+    pub fn install_script(file: &Path, lines: &[&str]) {
+        let text = lines.join("\n");
+        let length = u32::try_from(text.len()).unwrap().to_le_bytes();
+        let program = fs::read(tool()).unwrap();
+        let parts = [&program[..], text.as_bytes(), &length, b"#ob-test-tool"];
+        fs::write(file, parts.concat()).unwrap();
     }
     /// The tool holds a file open that nobody else can open meanwhile.
     pub fn runs(desk: &Path, id: &str) -> bool {

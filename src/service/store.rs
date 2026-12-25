@@ -1923,7 +1923,7 @@ impl Store {
         crate::storage::access::unlisted(Part::Open(temp.as_file())).map_err(write())?;
         temp.as_file().write_all(bytes).map_err(write())?;
         temp.as_file().sync_all().map_err(write())?;
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         crate::loopback::writes();
         temp.persist(self.dir.join(id))
             .map_err(|e| write()(e.error))?;
@@ -2477,7 +2477,7 @@ impl Store {
         if present {
             backend.remove(id)?;
         }
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         crate::loopback::writes();
         fs::remove_file(self.dir.join(id)).map_err(failed(&self.dir, WRITE))?;
         Ok(present)

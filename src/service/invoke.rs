@@ -978,7 +978,7 @@ pub(crate) fn expire_invocation() {
 }
 
 /// Does `work` as one call of an OBI that a person's own file holds.
-#[cfg(all(unix, test))]
+#[cfg(test)]
 pub(crate) async fn in_a_call<T>(work: impl Future<Output = T>) -> T {
     let deadline = Rc::new(Deadline::new(None));
     deadline.approval.set(Some(Approval {

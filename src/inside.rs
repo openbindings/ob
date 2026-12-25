@@ -72,7 +72,7 @@ const WORDS: usize = 64 << 10;
 /// The code of this ob that `start` would lead to, or why it needs a process of
 /// its own.
 pub(crate) fn code(start: &Start<'_>) -> Result<Code, String> {
-    #[cfg(any(feature = "measure", all(unix, test)))]
+    #[cfg(any(feature = "measure", test))]
     if env::var_os("OB_MEASURE_DELIVERY").is_some_and(|forced| forced == "process") {
         return Err("OB_MEASURE_DELIVERY asks for a process".into());
     }
