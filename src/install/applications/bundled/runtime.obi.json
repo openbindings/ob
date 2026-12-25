@@ -2,10 +2,10 @@
   "openbindings": "0.2.0",
   "name": "Application runtime",
   "version": "0.0-draft",
-  "description": "Provisional. What an application runtime offers for managing the applications registered with it, and the document tools those applications can build on. A runtime offers the operations it has, and its own copy of this document says which.\n\nWhat an operation's description says can happen is an output value, a refusal included. Anything else, such as an unreadable store, a missing permission or a stopped call, ends the invocation as unsuccessful.\n\nWhose applications these are follows from who calls, never from the input. Being allowed to manage applications is a permission of its own, which registering an application does not give it.",
+  "description": "Provisional. What an application runtime offers for managing the interfaces registered with it, and the document tools that applications can build on. A runtime offers the operations it has, and its own copy of this document says which.\n\nWhat an operation's description says can happen is an output value, a refusal included. Anything else, such as an unreadable store, a missing permission or a stopped call, ends the invocation as unsuccessful.\n\nWhose registered interfaces these are follows from who calls, never from the input. Being allowed to manage them is a permission of its own, which registering an interface does not give it.",
   "operations": {
     "listApplications": {
-      "description": "List the applications registered here. One whose record cannot be read is named in unreadable, and the others are still listed. Calls no application.",
+      "description": "List the interfaces registered here. One whose record cannot be read is named in unreadable, and the others are still listed. Calls none of their operations.",
       "output": {
         "type": "object",
         "properties": {
@@ -22,7 +22,7 @@
               "properties": {
                 "name": {
                   "type": "string",
-                  "description": "The name the application is registered under here."
+                  "description": "The name the interface is registered under here."
                 },
                 "message": {
                   "type": "string"
@@ -74,13 +74,13 @@
       }
     },
     "getApplication": {
-      "description": "Give what the runtime keeps of one registered interface beside its document, or null when none has that name. A damaged record, or another that cannot be read, ends the call as a failure and does not give null. Calls no application.",
+      "description": "Give what the runtime keeps of one registered interface beside its document, or null when none has that name. A damaged record, or another that cannot be read, ends the call as a failure and does not give null. Calls none of its operations.",
       "input": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name the application is registered under here."
+            "description": "The name the interface is registered under here."
           }
         },
         "required": [
@@ -127,13 +127,13 @@
       }
     },
     "registerApplication": {
-      "description": "Keep an interface document under a name, so that its operations can be called here. The exact text is kept. This gives the application no address and no permission. Nobody vouches for a document that comes in a call, so the runtime asks a person before it starts a program that one names. Refused with name-taken, name-not-allowed or document-not-accepted, the last for a document that does not conform, whose conformance could not be decided, or that declares a version of OpenBindings not read here.",
+      "description": "Keep an interface document under a name, so that its operations can be called here. The exact text is kept. This gives the interface no address and no permission. Nobody vouches for a document that comes in a call, so the runtime asks a person before it starts a program that one names. Refused with name-taken, name-not-allowed or document-not-accepted, the last for a document that does not conform, whose conformance could not be decided, or that declares a version of OpenBindings not read here.",
       "input": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name the application is registered under here."
+            "description": "The name the interface is registered under here."
           },
           "document": {
             "$ref": "#/schemas/DocumentText"
@@ -211,13 +211,13 @@
       }
     },
     "removeApplication": {
-      "description": "Remove an application, every address that leads to it and every sign-in stored for it. Other applications keep theirs. Works for a damaged record, and warns if a sign-in may be left. Removing one that is not there succeeds and says absent. It then finishes an earlier removal that was stopped. Refused with record-not-usable for a record that the runtime cannot open, or that others could have written.",
+      "description": "Remove a registered interface, every address that leads to it and every sign-in stored for it. Other interfaces keep theirs. Works for a damaged record, and warns if a sign-in may be left. Removing one that is not there succeeds and says absent. It then finishes an earlier removal that was stopped. Refused with record-not-usable for a record that the runtime cannot open, or that others could have written.",
       "input": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name the application is registered under here."
+            "description": "The name the interface is registered under here."
           }
         },
         "required": [
@@ -238,7 +238,7 @@
           },
           "contextRemoved": {
             "type": "boolean",
-            "description": "Whether something was stored for the application, such as a sign-in, and is removed too. When outcome is absent, whether something was that a stopped removal had left. Absent when outcome is refused."
+            "description": "Whether something was stored for the interface, such as a sign-in, and is removed too. When outcome is absent, whether something was that a stopped removal had left. Absent when outcome is refused."
           },
           "warnings": {
             "type": "array",
@@ -273,13 +273,13 @@
       }
     },
     "exposeApplication": {
-      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-application, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another application or operation could now reach this one.",
+      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-application, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another interface or operation could now reach this one.",
       "input": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name the application is registered under here."
+            "description": "The name the interface is registered under here."
           },
           "exposure": {
             "$ref": "#/schemas/Exposure",
@@ -363,7 +363,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name the application is registered under here."
+            "description": "The name the interface is registered under here."
           },
           "address": {
             "type": "string",
@@ -420,7 +420,7 @@
       }
     },
     "listBundledApplications": {
-      "description": "List the applications that this build carries, whether or not they are registered. Needs nothing that was saved here and no network. A runtime that carries none answers with an empty list.",
+      "description": "List the bundled interfaces, which this build carries, whether or not they are registered. Needs nothing that was saved here and no network. A runtime that carries none answers with an empty list.",
       "output": {
         "type": "object",
         "properties": {
@@ -455,13 +455,13 @@
       }
     },
     "getBundledApplication": {
-      "description": "Give the document of one bundled application as it was shipped, or null when this build carries none of that name. Needs nothing that was saved here and no network. Changes nothing, so a caller can edit the text and register it under another name.",
+      "description": "Give the document of one bundled interface as it was shipped, or null when this build carries none of that name. Needs nothing that was saved here and no network. Changes nothing, so a caller can edit the text and register it under another name.",
       "input": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name of an application that this build carries."
+            "description": "The name of an interface that this build carries."
           }
         },
         "required": [
@@ -515,13 +515,13 @@
       }
     },
     "restoreBundledApplication": {
-      "description": "Bring back the shipped document of one bundled application together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the application already has is left out, with a warning. Needs no network, runs no application and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an application that did not come from this build, with address-taken, with address-used-before when a call saved for another application could now reach a shipped address, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+      "description": "Bring back the shipped document of one bundled interface together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the interface already has is left out, with a warning. Needs no network, calls none of its operations and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an interface that did not come from this build, with address-taken, with address-used-before when a call saved for another interface could now reach a shipped address, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
       "input": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name of an application that this build carries."
+            "description": "The name of an interface that this build carries."
           },
           "replacing": {
             "$ref": "#/schemas/Digest",
@@ -706,7 +706,7 @@
         },
         "application": {
           "type": "string",
-          "description": "The application involved, such as the one that has the address. It can be the one that the call is about."
+          "description": "The registered interface involved, such as the one that has the address. It can be the one that the call is about."
         },
         "address": {
           "type": "string",
@@ -727,7 +727,7 @@
     },
     "Exposure": {
       "type": "object",
-      "description": "One address that leads to an application. It gives no permission, and an operation without one is not protected by that.",
+      "description": "One address that leads to a registered interface. It gives no permission, and an operation without one is not protected by that.",
       "properties": {
         "address": {
           "type": "string",
@@ -735,7 +735,7 @@
         },
         "operation": {
           "type": "string",
-          "description": "The operation's exact key. Absent when the address leads to every operation of the application, each at an address below it."
+          "description": "The operation's exact key. Absent when the address leads to every operation of the interface, each at an address below it."
         }
       },
       "required": [
@@ -747,7 +747,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "The name the application is registered under here."
+          "description": "The name the interface is registered under here."
         },
         "id": {
           "type": "string",
@@ -809,7 +809,7 @@
         },
         "bundled": {
           "type": "string",
-          "description": "The bundled application its document came from. Absent for any other. It may be registered under another name."
+          "description": "The bundled interface its document came from. Absent for any other. It may be registered under another name."
         },
         "distribution": {
           "type": "string",
@@ -836,7 +836,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "The name of an application that this build carries."
+          "description": "The name of an interface that this build carries."
         },
         "title": {
           "type": "string",

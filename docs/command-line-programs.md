@@ -17,8 +17,9 @@ Two texts are involved:
 You need `ob`, which [Install](getting-started.md#install) puts on your `PATH`,
 and Python 3. The practice files include a small notebook program, `notes`, its
 Usage file and an OBI for it. `notes` is a script, and on Windows `ob` runs only
-programs such as an `.exe` file, so these calls need macOS or Linux. All else on
-this page is the same there.
+programs such as an `.exe` file, so `notes` needs macOS or Linux. What this page
+says of writing the source and its bindings also applies on Windows, for a program
+that `ob` can run there.
 
 Put the path of the practice files in the first line. They are in `examples/cli`
 of a release candidate folder, or in `docs/examples` of a checkout.

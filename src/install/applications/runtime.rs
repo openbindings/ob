@@ -128,7 +128,7 @@ fn list(_: &Input) -> Answered {
         let all = store.all(|path| {
             warnings.push(
                 Warning::new(format!(
-                    "ignored {}: its name is not an application's, so ob did not write it",
+                    "ignored {}: its name is not a registered interface's, so ob did not write it",
                     folder::shown(&path)
                 ))
                 .hints(vec!["move that file out of the directory".into()]),
@@ -291,7 +291,7 @@ fn restore(input: &Input) -> Answered {
         Err(Stopped::by(code, &name, problem))
     };
     let Some(bundled) = bundled::named(&name) else {
-        let message = format!("no application {} comes with this ob", json::quoted(&name));
+        let message = format!("no interface {} comes with this ob", json::quoted(&name));
         return refused("unknown-application", message);
     };
     let agreed = |saved: &str| replacing.as_deref() == Some(saved);

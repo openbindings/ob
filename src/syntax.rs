@@ -692,7 +692,7 @@ pub(crate) fn swapped_document<S: AsRef<str>>(
     let places = positional_words(leaf, words, path.split(' ').count() - 1);
     let (&at, &other) = (places.first()?, places.get(1)?);
     let (name, document) = (words[at].as_ref(), words[other].as_ref());
-    // A URL or a registered application, which are no files.
+    // A URL or a registered interface, which are no files.
     let url = crate::obi::read_only;
     if name == "-" || url(name) || exists(name) || document == "-" {
         return None;

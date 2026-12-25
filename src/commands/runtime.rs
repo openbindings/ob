@@ -8,7 +8,7 @@ pub(super) fn commands() -> Vec<Command> {
 fn cmd_runtime() -> Command {
     group(
         "runtime",
-        "Register applications by name (preview)",
+        "Register interfaces by name (preview)",
         PAGE_RUNTIME,
         "ob runtime <command> [options]",
     )
@@ -24,20 +24,21 @@ fn cmd_runtime() -> Command {
     .subcommand(cmd_call())
     .subcommand(cmd_validate_document())
 }
-const PAGE_RUNTIME: &str = r####"Register applications by name (preview)
+const PAGE_RUNTIME: &str = r####"Register interfaces by name (preview)
 
 Usage: ob runtime <command> [options]
 
-An application is an OBI that ob keeps under a name you choose. Every
-command that reads an OBI then takes app:<name> in its place, from any
-directory, and calls what was registered even after the original file or
-page changes. ob runtime update puts a new version in place after a review.
+A registered interface is an OBI that ob keeps under a name you choose.
+Every command that reads an OBI then takes app:<name> in its place, from
+any directory, and calls what was registered even after the original file
+or page changes. ob runtime update puts a new version in place after a
+review.
 
-An application has no command until you give it one. ob runtime expose
-puts all its operations below a path you choose, or one operation at the
-path itself. ob --help then lists the path, and --help after it shows what
-it takes. ob runtime describe prints an OBI of these commands, for programs
-and people that call them on this computer.
+A registered interface has no command until you give it one. ob runtime
+expose puts all its operations below a path you choose, or one operation
+at the path itself. ob --help then lists the path, and --help after it
+shows what it takes. ob runtime describe prints an OBI of these commands,
+for programs and people that call them on this computer.
 
 ob keeps an exact copy of the document. What you store for app:<name>
 with ob context set, or at a prompt during a call, belongs to that
@@ -45,7 +46,7 @@ registration alone. Commands that change a document refuse app:<name>.
 A file whose own name starts with app: is ./app:<name>.
 
 app:runtime is an OBI for programs that do this: its operations register,
-list, remove and restore applications, give and take their commands, and
+list, remove and restore interfaces, give and take their commands, and
 check a document. ob invoke calls them, and ob show app:runtime lists them.
 ob runtime list, show, remove and unexpose call them too.
 
@@ -53,14 +54,14 @@ These commands, and the app: form, are a preview and may change before
 the next release.
 
 Commands:
-  register   Register an application
-  list       List the registered applications
-  show       Show what ob knows of an application
-  describe   Print an OBI of an application's commands
-  remove     Remove an application and what is stored for it
-  expose     Give an application a command
-  unexpose   Take a command of an application away
-  restore    Bring back an application that comes with ob
+  register   Register an interface
+  list       List the registered interfaces
+  show       Show what ob knows of a registered interface
+  describe   Print an OBI of a registered interface's commands
+  remove     Remove a registered interface and what is stored for it
+  expose     Give a registered interface a command
+  unexpose   Take a command away from a registered interface
+  restore    Bring back an interface that comes with ob
   update     Replace a registered interface's document after a review
 
 Options:
@@ -71,7 +72,7 @@ Run 'ob runtime <command> --help' for details."####;
 fn cmd_register() -> Command {
     page(
         "register",
-        "Register an application",
+        "Register an interface",
         PAGE_REGISTER,
         "ob runtime register [options] <name> <obi>",
     )
@@ -82,7 +83,7 @@ fn cmd_register() -> Command {
     .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_REGISTER: &str = r####"Register an application
+const PAGE_REGISTER: &str = r####"Register an interface
 
 Usage: ob runtime register [options] <name> <obi>
 
@@ -105,9 +106,9 @@ It warns, as ob validate does, when the data of a source or binding fails
 the check of a kind built into this ob.
 
 Arguments:
-  <name>    The name to call the application by
+  <name>    The name to register it under
   <obi>     Its OBI: a path, - for standard input, a URL, or another
-            registered application (ob help documents)
+            registered interface (ob help documents)
 
 Options:
       --at <path>          Also give it commands below this path, as ob
@@ -132,7 +133,7 @@ Exit status:
   2    bad arguments, a file that does not exist, or a document ob cannot
        read
   3    refused, nothing registered: the name or the path is taken, or a
-       call saved for another application could now reach this one
+       call saved for another interface could now reach this one
        (ERR_APPLICATION), or the OBI declares another OpenBindings line
        (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
@@ -142,17 +143,17 @@ Exit status:
 fn cmd_list() -> Command {
     page(
         "list",
-        "List the registered applications",
+        "List the registered interfaces",
         PAGE_LIST,
         "ob runtime list [options]",
     )
     .arg(format(&["text", "json"]))
 }
-const PAGE_LIST: &str = r####"List the registered applications
+const PAGE_LIST: &str = r####"List the registered interfaces
 
 Usage: ob runtime list [options]
 
-List each application's name, what its document calls itself, the paths of
+List each interface's name, what its document calls itself, the paths of
 its commands, where the document came from, and when it was registered. A
 registration ob cannot read is named in a warning, and the others are
 listed.
@@ -162,7 +163,7 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Every application
+  # Every registered interface
   ob runtime list
 
   # Their names, for a script
@@ -170,20 +171,21 @@ Examples:
 
 Exit status:
   0    listed, including when nothing is registered
-  2    bad arguments, or ob cannot read its directory of applications
+  2    bad arguments, or ob cannot read its directory of registered
+       interfaces
   See 'ob help exit-codes'."####;
 
 fn cmd_show() -> Command {
     page(
         "show",
-        "Show what ob knows of an application",
+        "Show what ob knows of a registered interface",
         PAGE_SHOW,
         "ob runtime show [options] <name>",
     )
     .arg(positional("name", true, false))
     .arg(format(&["text", "json"]))
 }
-const PAGE_SHOW: &str = r####"Show what ob knows of an application
+const PAGE_SHOW: &str = r####"Show what ob knows of a registered interface
 
 Usage: ob runtime show [options] <name>
 
@@ -196,7 +198,7 @@ To see the document itself, run ob show app:<name>. To check whether ob
 can use its sources and bindings, run ob validate app:<name> --kinds.
 
 Arguments:
-  <name>    The application's name, as ob runtime list shows it
+  <name>    The registered interface's name, as ob runtime list shows it
 
 Options:
   -F, --format <format>    Output format: text or json [default: text]
@@ -208,28 +210,27 @@ Examples:
 
 Exit status:
   0    shown
-  2    bad arguments, no such application, or a registration ob cannot
-       read
+  2    bad arguments, no such interface, or a registration ob cannot read
   See 'ob help exit-codes'."####;
 
 fn cmd_describe() -> Command {
     page(
         "describe",
-        "Print an OBI of an application's commands",
+        "Print an OBI of a registered interface's commands",
         PAGE_DESCRIBE,
         "ob runtime describe <name>",
     )
     .arg(positional("name", true, false))
 }
-const PAGE_DESCRIBE: &str = r####"Print an OBI of an application's commands
+const PAGE_DESCRIBE: &str = r####"Print an OBI of a registered interface's commands
 
 Usage: ob runtime describe <name>
 
-Print an OBI that says how to call the commands an application has in ob
-now. Its operations are the application's, with their inputs and outputs,
-and each is bound to its command. A caller needs this OBI and an ob that
-has the commands, and nothing of the application's own document, address or
-sign-in. It calls and saves nothing.
+Print an OBI that says how to call the commands a registered interface has
+in ob now. Its operations are that interface's, with their inputs and
+outputs, and each is bound to its command. A caller needs this OBI and an
+ob that has the commands, and nothing of the registered document, the
+service's address or your sign-in. It calls and saves nothing.
 
 It names each command by the operation's exact key. So a caller that has
 an older OBI reaches the same operation after others are added, or is told
@@ -238,10 +239,10 @@ that there is no such command.
 Schemas are copied whole, so an example, a note or an x- member inside one
 is told too. When a call fails, the caller sees what the command writes on
 standard error. That can name the address of the service, the binding and
-the application. Whoever has your account here could look these up. If you
-offer the commands to others in another way, that text goes to them as well.
-When a call succeeds or is stopped, ob does not show that text, warnings
-included.
+the registered interface. Whoever has your account here could look these
+up. If you offer the commands to others in another way, that text goes to
+them as well. When a call succeeds or is stopped, ob does not show that
+text, warnings included.
 
 A warning names what callers are not told, such as an operation that ob
 cannot call, or a member that is not OpenBindings' own. Where an operation
@@ -251,48 +252,48 @@ arrived in the forms tested. Very long numbers reach the limit sooner: a
 list of 2,000 64-bit IDs arrived, and one of 3,000 did not.
 
 Arguments:
-  <name>    The application's name, as ob runtime list shows it
+  <name>    The registered interface's name, as ob runtime list shows it
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
-  # Give a program the commands of an application
+  # Give a program the commands of a registered interface
   ob runtime describe tasks > tasks-commands.obi.json
   ob invoke tasks-commands.obi.json getTask --input '{"id":"t_1"}'
 
 Exit status:
   0    printed
-  2    bad arguments, no such application, one without a command, or one
+  2    bad arguments, no such interface, one without a command, or one
        whose commands ob cannot describe
   See 'ob help exit-codes'."####;
 
 fn cmd_remove() -> Command {
     page(
         "remove",
-        "Remove an application and what is stored for it",
+        "Remove a registered interface and what is stored for it",
         PAGE_REMOVE,
         "ob runtime remove <name>",
     )
     .arg(positional("name", true, false))
 }
-const PAGE_REMOVE: &str = r####"Remove an application and what is stored for it
+const PAGE_REMOVE: &str = r####"Remove a registered interface and what is stored for it
 
 Usage: ob runtime remove <name>
 
-Remove an application: ob's copy of its document, its commands, and the
-context stored for app:<name>, sign-ins included. The file or page it
-came from stays as it is. A name that no application has is already
-absent: ob says so and exits 0, so a script can run twice.
+Remove a registered interface: ob's copy of its document, its commands,
+and the context stored for app:<name>, sign-ins included. The file or page
+it came from stays as it is. A name that no registered interface has is
+already absent: ob says so and exits 0, so a script can run twice.
 
 Arguments:
-  <name>    The application's name, as ob runtime list shows it
+  <name>    The registered interface's name, as ob runtime list shows it
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
-  # Remove one application
+  # Remove one interface
   ob runtime remove tasks
 
 Exit status:
@@ -303,7 +304,7 @@ Exit status:
 fn cmd_expose() -> Command {
     page(
         "expose",
-        "Give an application a command",
+        "Give a registered interface a command",
         PAGE_EXPOSE,
         "ob runtime expose [options] <name> [<operation>] --at <path>",
     )
@@ -314,20 +315,20 @@ fn cmd_expose() -> Command {
     .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_EXPOSE: &str = r####"Give an application a command
+const PAGE_EXPOSE: &str = r####"Give a registered interface a command
 
 Usage: ob runtime expose [options] <name> [<operation>] --at <path>
 
-Put every operation of a registered application below a path, or one
+Put every operation of a registered interface below a path, or one
 operation at the path itself. ob then has a command for each, with an
 option for each member of the operation's input, and calls it as ob invoke
-does. An application can have several paths, and none of them affects
-another. It calls nothing now.
+does. An interface can have several paths, and none of them affects
+another. This command itself calls nothing.
 
 A path is up to 8 words, given as one argument. Each has lowercase
 letters, digits and hyphens, and starts with a letter. ob refuses one that
 starts with a command of ob, and one that equals, begins or continues the
-path of another command. A path that an application has stays its own when
+path of another command. A path that an interface has stays its own when
 a later ob gains a command of that name.
 
 At a terminal, ob asks for each required option that is left out, before it
@@ -335,24 +336,24 @@ calls anything. Without one, or with --no-input, it refuses the command.
 
 ob's own options, such as --timeout, go before the path. For one operation
 ob saves the key, so another never takes its place. Below a path for all of
-them, a changed application may give a spelled name to another operation. A
+them, a changed interface may give a spelled name to another operation. A
 script is safe from that with --exact before the name, which takes only a
 key or an alias: ob tasks --exact getTask. The path of one operation carries
-no name, and another application may have the same key. There only the
+no name, and another interface may have the same key. There only the
 question below stands between an old call and another operation.
 
-A script or an OBI may still call a path that an application gave up. If
+A script or an OBI may still call a path that an interface gave up. If
 such a call could now reach something else, ob asks first, and without a
-terminal it refuses unless you give --reuse. An application that comes back
+terminal it refuses unless you give --reuse. An interface that comes back
 is no such case, unless a name leads to another operation now. ob knows only
 of paths given up here: it cannot ask about a call that comes from another
-computer, or once its directory of applications was deleted.
+computer, or once its directory of registered interfaces was deleted.
 
 A command gives nobody a permission, and an operation without one can
 still be called with ob invoke app:<name>.
 
 Arguments:
-  <name>         The application's name, as ob runtime list shows it
+  <name>         The registered interface's name, as ob runtime list shows it
   <operation>    The one operation to put at the path, by its key or an
                  alias. Without it, all of them go below the path
 
@@ -365,7 +366,7 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Every operation of an application, such as ob tasks get-task
+  # Every operation of a registered interface, such as ob tasks get-task
   ob runtime expose tasks --at tasks
 
   # One operation, as ob get-task
@@ -373,7 +374,7 @@ Examples:
 
 Exit status:
   0    the command is there, also when it was before
-  2    bad arguments, no such application or operation, or a registration ob
+  2    bad arguments, no such interface or operation, or a registration ob
        cannot read
   3    refused, nothing changed: the path is ob's own or overlaps another,
        or a saved call could now reach something else (ERR_APPLICATION)
@@ -382,41 +383,41 @@ Exit status:
 fn cmd_unexpose() -> Command {
     page(
         "unexpose",
-        "Take a command of an application away",
+        "Take a command away from a registered interface",
         PAGE_UNEXPOSE,
         "ob runtime unexpose <name> --at <path>",
     )
     .arg(positional("name", true, false))
     .arg(text("at").value_name("path").required(true))
 }
-const PAGE_UNEXPOSE: &str = r####"Take a command of an application away
+const PAGE_UNEXPOSE: &str = r####"Take a command away from a registered interface
 
 Usage: ob runtime unexpose <name> --at <path>
 
-Remove one path of an application. Its other commands, its registration
-and what is stored for it stay. A path the application does not have is
+Remove one path of a registered interface. Its other commands, its
+registration and what is stored for it stay. A path it does not have is
 already absent: ob says so and exits 0, so a script can run twice.
 
 Arguments:
-  <name>    The application's name, as ob runtime list shows it
+  <name>    The registered interface's name, as ob runtime list shows it
 
 Options:
       --at <path>    The path, as ob runtime show gives it
   -h, --help         Print help (see a summary with '-h')
 
 Examples:
-  # Remove ob get-task, and keep the application
+  # Remove ob get-task, and keep the interface registered
   ob runtime unexpose tasks --at get-task
 
 Exit status:
   0    removed, or already absent
-  2    bad arguments, no such application, or a registration ob cannot read
+  2    bad arguments, no such interface, or a registration ob cannot read
   See 'ob help exit-codes'."####;
 
 fn cmd_restore() -> Command {
     page(
         "restore",
-        "Bring back an application that comes with ob",
+        "Bring back an interface that comes with ob",
         PAGE_RESTORE,
         "ob runtime restore [options] <name>",
     )
@@ -427,30 +428,30 @@ fn cmd_restore() -> Command {
     .arg(boolean("no-input"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_RESTORE: &str = r####"Bring back an application that comes with ob
+const PAGE_RESTORE: &str = r####"Bring back an interface that comes with ob
 
 Usage: ob runtime restore [options] <name>
 
-Register an application that comes inside ob, as it came, with the
-commands it starts with. It needs no network and works when ob's record of
-the application, or of any other, is damaged. It is an application like
-any other: that it comes with ob gives it no permission. ob comes with
-one, as an example: documents, below ob docs.
+Register a bundled interface, one that comes inside ob, as it came, with
+the commands it starts with. This needs no network and works when ob's
+record of that interface, or of any other, is damaged. Once registered, it
+is an interface like any other: that it comes with ob gives it no
+permission. ob comes with one, as an example: documents, below ob docs.
 
-Where ob still has the record of the application, what is stored for the
-application stays, and so do other commands you gave it. Where the record
-is gone, or too damaged to say which one it was, this is a new
-registration: ob uses no sign-in stored before, and says so where one may
-be left. ob context set stores it again. ob keeps a damaged file beside
-the new one. If the saved document is whole and this ob comes with
-another version, ob says what differs and replaces it only after a yes.
+Where ob still has the record of the interface, what is stored for it
+stays, and so do other commands you gave it. Where the record is gone, or
+too damaged to say which one it was, this is a new registration: ob uses
+no sign-in stored before, and says so where one may be left. ob context
+set stores it again. ob keeps a damaged file beside the new one. If the
+saved document is whole and this ob comes with another version, ob says
+what differs and replaces it only after a yes.
 
-Every other application stays as it is. If one of them has the name or a
-command that this one starts with, ob refuses and changes nothing. --at
-gives this one a command at another path.
+Every other registered interface stays as it is. If one of them has the
+name or a command that this one starts with, ob refuses and changes
+nothing. --at gives this one a command at another path.
 
 Arguments:
-  <name>    The name of an application that comes with ob
+  <name>    The name of an interface that comes with ob
 
 Options:
       --at <path>          Give it commands below this path, and not the
@@ -471,10 +472,10 @@ Examples:
 
 Exit status:
   0    restored
-  2    bad arguments, no such application comes with ob, or ob cannot open
+  2    bad arguments, no such interface comes with ob, or ob cannot open
        or read a file it needs, and then nothing is changed
   3    refused, nothing changed: its name or a command it starts with
-       belongs to another application, a call saved for another could now
+       belongs to another interface, a call saved for another could now
        reach this one, or the saved document is whole and another version
        (ERR_APPLICATION)
   See 'ob help exit-codes'."####;
@@ -569,10 +570,10 @@ const PAGE_CALL: &str = r####"Answer an operation of app:runtime, for a program
 
 Usage: ob runtime call <operation>
 
-app:runtime is the OBI of ob's own applications. It is part of ob, and is
-there whatever has happened to ob's files. ob invoke calls its operations,
-and each call runs this command, which reads the operation's input from
-standard input and prints its output, each as one JSON value.
+app:runtime is the OBI for managing ob's registered interfaces. It is part
+of ob, and is there whatever has happened to ob's files. ob invoke calls its
+operations, and each call runs this command, which reads the operation's
+input from standard input and prints its output, each as one JSON value.
 
 A change that ob refuses is an output too: its outcome is refused, and
 problems says why. ob show app:runtime lists the operations, and
@@ -585,7 +586,7 @@ Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
-  # The registered applications
+  # The registered interfaces
   ob runtime call listApplications
 
   # The same operation through its OBI
@@ -594,7 +595,7 @@ Examples:
 Exit status:
   0    answered, also when the answer is that nothing was changed
   2    bad arguments, input the operation cannot take, or ob cannot use its
-       directory of applications
+       directory of registered interfaces
   See 'ob help exit-codes'."####;
 
 /// For programs, and for bindings above all: a person has ob validate, so no

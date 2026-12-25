@@ -141,7 +141,7 @@ pub(in crate::install) fn register(
     };
     Ok(answer
         .summary(summary)
-        .done(format!("application {name} was registered"))
+        .done(format!("interface {name} was registered"))
         .warnings(warnings))
 }
 /// Saves a new registration, unless its name or a path of it is taken.
@@ -286,7 +286,7 @@ fn give_up(
         Err(unread) => (unusable_paths(store, &unread), forgetting(store, &unread)),
     };
     let warning = Warning::new(format!(
-        "ob will not ask before another application gets the path {given}, where a saved call could reach it: {why}"
+        "ob will not ask before another interface gets the path {given}, where a saved call could reach it: {why}"
     ));
     Some(warning.hints(hint.into_iter().collect()))
 }
@@ -297,7 +297,7 @@ pub(super) fn free(store: &Store, name: &str) -> Change<()> {
     let taken = Problem::new(
         Status::Refused,
         CODE,
-        format!("an application is already registered as {name}"),
+        format!("an interface is already registered as {name}"),
     )
     .hint(format!(
         "register this one under another name; or ob runtime update {name} <obi> reviews it as a new version of that one"
@@ -328,7 +328,7 @@ pub(super) fn mistaken(
         None => command()?,
     };
     Some(Warning::new(format!(
-        "{} is not the application {} that comes with ob, which uses {what} too",
+        "{} is not the interface {} that comes with ob, which uses {what} too",
         argument(name),
         bundled.name
     )))
@@ -358,7 +358,7 @@ fn accepted(
             Ok(facts) => all.push((name, facts.exposures)),
             Err(unread) if !proposed.is_empty() => warnings.push(
                 Warning::new(format!(
-                    "cannot tell whether application {name} has the same command: {}",
+                    "cannot tell whether the registered interface {name} has the same command: {}",
                     unread.reason(&store.path(&name))
                 ))
                 .hints(repairs(store, &name, unread)),
@@ -382,7 +382,7 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> C
             ..Reason::of(
                 "address-not-allowed",
                 refused(format!(
-                    "{path} cannot lead to an application: ob keeps the word {} for itself",
+                    "{path} cannot lead to a registered interface: ob keeps the word {} for itself",
                     path.words()[0]
                 ))
                 .hint("--at takes a path that starts with another word".into()),
@@ -563,7 +563,7 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
     let bundled = bundled::named(name).ok_or_else(|| {
         let names: Vec<_> = bundled::ALL.iter().map(|b| b.name.to_owned()).collect();
         uncoded(format!(
-            "no application {} comes with ob",
+            "no interface {} comes with ob",
             text::visible(&crate::json::quoted(name))
         ))
         .hint(format!("ob comes with {}", text::series(&names, "and")))
@@ -645,7 +645,7 @@ impl Back {
                 "restored {name} as it comes with this ob; its commands: {}",
                 commands(&self.facts.exposures)
             ))
-            .done(format!("application {name} was restored"))
+            .done(format!("interface {name} was restored"))
             .warnings(self.warnings)
     }
 }
@@ -681,7 +681,7 @@ pub(super) fn restored(
                 Status::Refused,
                 CODE,
                 format!(
-                    "{} is another application, from {}",
+                    "{} is another interface, from {}",
                     argument(name),
                     shown(&facts.registration)
                 ),
@@ -720,7 +720,7 @@ pub(super) fn restored(
                     Status::Refused,
                     CODE,
                     format!(
-                        "{} is another application, and its registration is damaged",
+                        "{} is another interface, and its registration is damaged",
                         argument(name)
                     ),
                 )
@@ -784,7 +784,7 @@ pub(super) fn restored(
             said.push_str(". ob could not tell whose it was, so it may have been your own");
         }
         if lost {
-            said.push_str(". Other commands it gave the application are not restored");
+            said.push_str(". Other commands it gave the interface are not restored");
         }
         warnings.push(Warning::new(said));
     }
@@ -918,7 +918,11 @@ pub(in crate::install) fn list(json: bool) -> Called {
     let mut warnings = own::warnings(&listed);
     for unread in listed["unreadable"].as_array().into_iter().flatten() {
         let part = |member: &str| unread[member].as_str().unwrap_or_default();
-        let skipped = format!("skipped application {}: {}", part("name"), part("message"));
+        let skipped = format!(
+            "skipped the registered interface {}: {}",
+            part("name"),
+            part("message")
+        );
         warnings.push(Warning::new(skipped).hints(own::hints(unread)));
     }
     let answer = if json {
@@ -1019,9 +1023,9 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Called {
     }
     let too = removed["contextRemoved"] == true;
     let mut summary = if removed["outcome"] == "absent" {
-        format!("already absent: application {}", text::visible(name))
+        format!("already absent: interface {}", text::visible(name))
     } else {
-        format!("removed application {name}")
+        format!("removed interface {name}")
     };
     summary.push_str(match (too, removed["outcome"] == "absent") {
         (false, _) => "",
@@ -1094,7 +1098,7 @@ pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
     }));
     if key.is_none() {
         let why = match twin {
-            Some(twin) => format!("application {twin} has the same ID"),
+            Some(twin) => format!("the registered interface {twin} has the same ID"),
             None => format!("ob could not read the registration of {name}"),
         };
         warnings.push(
@@ -1240,7 +1244,7 @@ pub(super) fn report(facts: &Facts) -> Json {
 fn random_id() -> Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|e| trouble(format!("cannot make an ID for the application: {e}")))?;
+        .map_err(|e| trouble(format!("cannot make an ID for the interface: {e}")))?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 /// A time as RFC 3339 writes it in UTC, to the second.

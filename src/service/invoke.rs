@@ -743,7 +743,7 @@ fn identify(
                     .is_some_and(|mut sources| sources.next().is_some())
             {
                 let doc = copyable(opts.doc);
-                // A pull reads no URL and no registered application.
+                // A pull reads no URL and no registered interface.
                 let check = if obi::read_only(opts.doc) {
                     format!("ob show {doc} -F json | ob source pull - --check")
                 } else {
@@ -4277,7 +4277,7 @@ impl Call<'_> {
         Ok(Some(next))
     }
 
-    /// Where the registered application that is called came from, once in a
+    /// Where the registered interface that is called came from, once in a
     /// call: with its first question, or with the end that names what is missing.
     fn registered_from(&self) -> Option<String> {
         let said = self.origin_said.replace(true);

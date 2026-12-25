@@ -2,7 +2,7 @@
   "openbindings": "0.2.0",
   "name": "documents",
   "version": "1",
-  "description": "Checks OpenBindings interface documents with the ob on this computer. An example of an application that comes with ob.",
+  "description": "Checks OpenBindings interface documents with the ob on this computer. An example of an interface that comes with ob.",
   "operations": {
     "validate": {
       "description": "Check the text of one document, and report what is wrong with it.",

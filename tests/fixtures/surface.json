@@ -1353,8 +1353,8 @@
       "path": "ob runtime",
       "id": "",
       "usage": "ob runtime <command> [options]",
-      "summary": "Register applications by name (preview)",
-      "description": "An application is an OBI that ob keeps under a name you choose. Every\ncommand that reads an OBI then takes app:<name> in its place, from any\ndirectory, and calls what was registered even after the original file or\npage changes. ob runtime update puts a new version in place after a review.\n\nAn application has no command until you give it one. ob runtime expose\nputs all its operations below a path you choose, or one operation at the\npath itself. ob --help then lists the path, and --help after it shows what\nit takes. ob runtime describe prints an OBI of these commands, for programs\nand people that call them on this computer.\n\nob keeps an exact copy of the document. What you store for app:<name>\nwith ob context set, or at a prompt during a call, belongs to that\nregistration alone. Commands that change a document refuse app:<name>.\nA file whose own name starts with app: is ./app:<name>.\n\napp:runtime is an OBI for programs that do this: its operations register,\nlist, remove and restore applications, give and take their commands, and\ncheck a document. ob invoke calls them, and ob show app:runtime lists them.\nob runtime list, show, remove and unexpose call them too.\n\nThese commands, and the app: form, are a preview and may change before\nthe next release.",
+      "summary": "Register interfaces by name (preview)",
+      "description": "A registered interface is an OBI that ob keeps under a name you choose.\nEvery command that reads an OBI then takes app:<name> in its place, from\nany directory, and calls what was registered even after the original file\nor page changes. ob runtime update puts a new version in place after a\nreview.\n\nA registered interface has no command until you give it one. ob runtime\nexpose puts all its operations below a path you choose, or one operation\nat the path itself. ob --help then lists the path, and --help after it\nshows what it takes. ob runtime describe prints an OBI of these commands,\nfor programs and people that call them on this computer.\n\nob keeps an exact copy of the document. What you store for app:<name>\nwith ob context set, or at a prompt during a call, belongs to that\nregistration alone. Commands that change a document refuse app:<name>.\nA file whose own name starts with app: is ./app:<name>.\n\napp:runtime is an OBI for programs that do this: its operations register,\nlist, remove and restore interfaces, give and take their commands, and\ncheck a document. ob invoke calls them, and ob show app:runtime lists them.\nob runtime list, show, remove and unexpose call them too.\n\nThese commands, and the app: form, are a preview and may change before\nthe next release.",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
@@ -1364,22 +1364,22 @@
           "path": "ob runtime register",
           "id": "runtime-register",
           "usage": "ob runtime register [options] <name> <obi>",
-          "summary": "Register an application",
+          "summary": "Register an interface",
           "description": "Keep an exact copy of an OBI under a name, and print app:<name>, which\nstands for it in other commands. The OBI must be conformant, as it must\nbe for ob invoke. Registering calls nothing, and makes no command unless\nyou ask for one with --at.\n\nA name is up to 64 lowercase letters, digits and hyphens, and starts with\na letter. A name that is taken is refused: ob runtime update gives that\ninterface another document, and shows what changes, such as the addresses\nit calls. Removing it and registering its file again shows no such change.\n\nob records where the document came from: the file's absolute path, or the\nURL without its credentials, query and fragment. A document from standard\ninput, a pipe or a device has an unknown origin. What the document calls\nitself is its own claim, which ob repeats and does not confirm.\n\nIt warns, as ob validate does, when the data of a source or binding fails\nthe check of a kind built into this ob.",
           "examples": "  # Keep an OBI under a name, then call it\n  ob runtime register tasks tasks.obi.json\n  ob invoke app:tasks getTask --input '{\"id\":\"t_1\"}'\n\n  # One that a service publishes, with its operations below ob tasks\n  ob runtime register tasks https://tasks.example.com --at tasks",
-          "exitStatus": "  0    registered\n  1    no OBI is published at the URL given\n  2    bad arguments, a file that does not exist, or a document ob cannot\n       read\n  3    refused, nothing registered: the name or the path is taken, or a\n       call saved for another application could now reach this one\n       (ERR_APPLICATION), or the OBI declares another OpenBindings line\n       (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
+          "exitStatus": "  0    registered\n  1    no OBI is published at the URL given\n  2    bad arguments, a file that does not exist, or a document ob cannot\n       read\n  3    refused, nothing registered: the name or the path is taken, or a\n       call saved for another interface could now reach this one\n       (ERR_APPLICATION), or the OBI declares another OpenBindings line\n       (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The name to call the application by"
+              "help": "The name to register it under"
             },
             {
               "name": "obi",
               "required": true,
               "repeated": false,
-              "help": "Its OBI: a path, - for standard input, a URL, or another registered application (ob help documents)"
+              "help": "Its OBI: a path, - for standard input, a URL, or another registered interface (ob help documents)"
             }
           ],
           "flags": [
@@ -1422,10 +1422,10 @@
           "path": "ob runtime list",
           "id": "runtime-list",
           "usage": "ob runtime list [options]",
-          "summary": "List the registered applications",
-          "description": "List each application's name, what its document calls itself, the paths of\nits commands, where the document came from, and when it was registered. A\nregistration ob cannot read is named in a warning, and the others are\nlisted.",
-          "examples": "  # Every application\n  ob runtime list\n\n  # Their names, for a script\n  ob runtime list -F json | jq -r '.applications[].name'",
-          "exitStatus": "  0    listed, including when nothing is registered\n  2    bad arguments, or ob cannot read its directory of applications\n  See 'ob help exit-codes'.",
+          "summary": "List the registered interfaces",
+          "description": "List each interface's name, what its document calls itself, the paths of\nits commands, where the document came from, and when it was registered. A\nregistration ob cannot read is named in a warning, and the others are\nlisted.",
+          "examples": "  # Every registered interface\n  ob runtime list\n\n  # Their names, for a script\n  ob runtime list -F json | jq -r '.applications[].name'",
+          "exitStatus": "  0    listed, including when nothing is registered\n  2    bad arguments, or ob cannot read its directory of registered\n       interfaces\n  See 'ob help exit-codes'.",
           "arguments": [],
           "flags": [
             {
@@ -1444,16 +1444,16 @@
           "path": "ob runtime show",
           "id": "runtime-show",
           "usage": "ob runtime show [options] <name>",
-          "summary": "Show what ob knows of an application",
+          "summary": "Show what ob knows of a registered interface",
           "description": "Show the facts of one registration: what the document calls itself, where\nit came from, the SHA-256 digest of its exact bytes, when it was\nregistered and last updated, the registration's ID, and its commands. ob\nchecks the copy it keeps against the digest.\n\nTo see the document itself, run ob show app:<name>. To check whether ob\ncan use its sources and bindings, run ob validate app:<name> --kinds.",
           "examples": "  # What was registered, and from where\n  ob runtime show tasks",
-          "exitStatus": "  0    shown\n  2    bad arguments, no such application, or a registration ob cannot\n       read\n  See 'ob help exit-codes'.",
+          "exitStatus": "  0    shown\n  2    bad arguments, no such interface, or a registration ob cannot read\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The application's name, as ob runtime list shows it"
+              "help": "The registered interface's name, as ob runtime list shows it"
             }
           ],
           "flags": [
@@ -1473,16 +1473,16 @@
           "path": "ob runtime describe",
           "id": "runtime-describe",
           "usage": "ob runtime describe <name>",
-          "summary": "Print an OBI of an application's commands",
-          "description": "Print an OBI that says how to call the commands an application has in ob\nnow. Its operations are the application's, with their inputs and outputs,\nand each is bound to its command. A caller needs this OBI and an ob that\nhas the commands, and nothing of the application's own document, address or\nsign-in. It calls and saves nothing.\n\nIt names each command by the operation's exact key. So a caller that has\nan older OBI reaches the same operation after others are added, or is told\nthat there is no such command.\n\nSchemas are copied whole, so an example, a note or an x- member inside one\nis told too. When a call fails, the caller sees what the command writes on\nstandard error. That can name the address of the service, the binding and\nthe application. Whoever has your account here could look these up. If you\noffer the commands to others in another way, that text goes to them as well.\nWhen a call succeeds or is stopped, ob does not show that text, warnings\nincluded.\n\nA warning names what callers are not told, such as an operation that ob\ncannot call, or a member that is not OpenBindings' own. Where an operation\nrequires an input, a call without one is refused before it starts anything.\nSo is one that is too large for the binding. Up to 5,000 values and 200 KB\narrived in the forms tested. Very long numbers reach the limit sooner: a\nlist of 2,000 64-bit IDs arrived, and one of 3,000 did not.",
-          "examples": "  # Give a program the commands of an application\n  ob runtime describe tasks > tasks-commands.obi.json\n  ob invoke tasks-commands.obi.json getTask --input '{\"id\":\"t_1\"}'",
-          "exitStatus": "  0    printed\n  2    bad arguments, no such application, one without a command, or one\n       whose commands ob cannot describe\n  See 'ob help exit-codes'.",
+          "summary": "Print an OBI of a registered interface's commands",
+          "description": "Print an OBI that says how to call the commands a registered interface has\nin ob now. Its operations are that interface's, with their inputs and\noutputs, and each is bound to its command. A caller needs this OBI and an\nob that has the commands, and nothing of the registered document, the\nservice's address or your sign-in. It calls and saves nothing.\n\nIt names each command by the operation's exact key. So a caller that has\nan older OBI reaches the same operation after others are added, or is told\nthat there is no such command.\n\nSchemas are copied whole, so an example, a note or an x- member inside one\nis told too. When a call fails, the caller sees what the command writes on\nstandard error. That can name the address of the service, the binding and\nthe registered interface. Whoever has your account here could look these\nup. If you offer the commands to others in another way, that text goes to\nthem as well. When a call succeeds or is stopped, ob does not show that\ntext, warnings included.\n\nA warning names what callers are not told, such as an operation that ob\ncannot call, or a member that is not OpenBindings' own. Where an operation\nrequires an input, a call without one is refused before it starts anything.\nSo is one that is too large for the binding. Up to 5,000 values and 200 KB\narrived in the forms tested. Very long numbers reach the limit sooner: a\nlist of 2,000 64-bit IDs arrived, and one of 3,000 did not.",
+          "examples": "  # Give a program the commands of a registered interface\n  ob runtime describe tasks > tasks-commands.obi.json\n  ob invoke tasks-commands.obi.json getTask --input '{\"id\":\"t_1\"}'",
+          "exitStatus": "  0    printed\n  2    bad arguments, no such interface, one without a command, or one\n       whose commands ob cannot describe\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The application's name, as ob runtime list shows it"
+              "help": "The registered interface's name, as ob runtime list shows it"
             }
           ],
           "flags": [],
@@ -1492,16 +1492,16 @@
           "path": "ob runtime remove",
           "id": "runtime-remove",
           "usage": "ob runtime remove <name>",
-          "summary": "Remove an application and what is stored for it",
-          "description": "Remove an application: ob's copy of its document, its commands, and the\ncontext stored for app:<name>, sign-ins included. The file or page it\ncame from stays as it is. A name that no application has is already\nabsent: ob says so and exits 0, so a script can run twice.",
-          "examples": "  # Remove one application\n  ob runtime remove tasks",
+          "summary": "Remove a registered interface and what is stored for it",
+          "description": "Remove a registered interface: ob's copy of its document, its commands,\nand the context stored for app:<name>, sign-ins included. The file or page\nit came from stays as it is. A name that no registered interface has is\nalready absent: ob says so and exits 0, so a script can run twice.",
+          "examples": "  # Remove one interface\n  ob runtime remove tasks",
           "exitStatus": "  0    removed, or already absent\n  2    bad arguments, or something could not be read or removed\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The application's name, as ob runtime list shows it"
+              "help": "The registered interface's name, as ob runtime list shows it"
             }
           ],
           "flags": [],
@@ -1511,16 +1511,16 @@
           "path": "ob runtime expose",
           "id": "runtime-expose",
           "usage": "ob runtime expose [options] <name> [<operation>] --at <path>",
-          "summary": "Give an application a command",
-          "description": "Put every operation of a registered application below a path, or one\noperation at the path itself. ob then has a command for each, with an\noption for each member of the operation's input, and calls it as ob invoke\ndoes. An application can have several paths, and none of them affects\nanother. It calls nothing now.\n\nA path is up to 8 words, given as one argument. Each has lowercase\nletters, digits and hyphens, and starts with a letter. ob refuses one that\nstarts with a command of ob, and one that equals, begins or continues the\npath of another command. A path that an application has stays its own when\na later ob gains a command of that name.\n\nAt a terminal, ob asks for each required option that is left out, before it\ncalls anything. Without one, or with --no-input, it refuses the command.\n\nob's own options, such as --timeout, go before the path. For one operation\nob saves the key, so another never takes its place. Below a path for all of\nthem, a changed application may give a spelled name to another operation. A\nscript is safe from that with --exact before the name, which takes only a\nkey or an alias: ob tasks --exact getTask. The path of one operation carries\nno name, and another application may have the same key. There only the\nquestion below stands between an old call and another operation.\n\nA script or an OBI may still call a path that an application gave up. If\nsuch a call could now reach something else, ob asks first, and without a\nterminal it refuses unless you give --reuse. An application that comes back\nis no such case, unless a name leads to another operation now. ob knows only\nof paths given up here: it cannot ask about a call that comes from another\ncomputer, or once its directory of applications was deleted.\n\nA command gives nobody a permission, and an operation without one can\nstill be called with ob invoke app:<name>.",
-          "examples": "  # Every operation of an application, such as ob tasks get-task\n  ob runtime expose tasks --at tasks\n\n  # One operation, as ob get-task\n  ob runtime expose tasks getTask --at get-task",
-          "exitStatus": "  0    the command is there, also when it was before\n  2    bad arguments, no such application or operation, or a registration ob\n       cannot read\n  3    refused, nothing changed: the path is ob's own or overlaps another,\n       or a saved call could now reach something else (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
+          "summary": "Give a registered interface a command",
+          "description": "Put every operation of a registered interface below a path, or one\noperation at the path itself. ob then has a command for each, with an\noption for each member of the operation's input, and calls it as ob invoke\ndoes. An interface can have several paths, and none of them affects\nanother. This command itself calls nothing.\n\nA path is up to 8 words, given as one argument. Each has lowercase\nletters, digits and hyphens, and starts with a letter. ob refuses one that\nstarts with a command of ob, and one that equals, begins or continues the\npath of another command. A path that an interface has stays its own when\na later ob gains a command of that name.\n\nAt a terminal, ob asks for each required option that is left out, before it\ncalls anything. Without one, or with --no-input, it refuses the command.\n\nob's own options, such as --timeout, go before the path. For one operation\nob saves the key, so another never takes its place. Below a path for all of\nthem, a changed interface may give a spelled name to another operation. A\nscript is safe from that with --exact before the name, which takes only a\nkey or an alias: ob tasks --exact getTask. The path of one operation carries\nno name, and another interface may have the same key. There only the\nquestion below stands between an old call and another operation.\n\nA script or an OBI may still call a path that an interface gave up. If\nsuch a call could now reach something else, ob asks first, and without a\nterminal it refuses unless you give --reuse. An interface that comes back\nis no such case, unless a name leads to another operation now. ob knows only\nof paths given up here: it cannot ask about a call that comes from another\ncomputer, or once its directory of registered interfaces was deleted.\n\nA command gives nobody a permission, and an operation without one can\nstill be called with ob invoke app:<name>.",
+          "examples": "  # Every operation of a registered interface, such as ob tasks get-task\n  ob runtime expose tasks --at tasks\n\n  # One operation, as ob get-task\n  ob runtime expose tasks getTask --at get-task",
+          "exitStatus": "  0    the command is there, also when it was before\n  2    bad arguments, no such interface or operation, or a registration ob\n       cannot read\n  3    refused, nothing changed: the path is ob's own or overlaps another,\n       or a saved call could now reach something else (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The application's name, as ob runtime list shows it"
+              "help": "The registered interface's name, as ob runtime list shows it"
             },
             {
               "name": "operation",
@@ -1569,16 +1569,16 @@
           "path": "ob runtime unexpose",
           "id": "runtime-unexpose",
           "usage": "ob runtime unexpose <name> --at <path>",
-          "summary": "Take a command of an application away",
-          "description": "Remove one path of an application. Its other commands, its registration\nand what is stored for it stay. A path the application does not have is\nalready absent: ob says so and exits 0, so a script can run twice.",
-          "examples": "  # Remove ob get-task, and keep the application\n  ob runtime unexpose tasks --at get-task",
-          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, no such application, or a registration ob cannot read\n  See 'ob help exit-codes'.",
+          "summary": "Take a command away from a registered interface",
+          "description": "Remove one path of a registered interface. Its other commands, its\nregistration and what is stored for it stay. A path it does not have is\nalready absent: ob says so and exits 0, so a script can run twice.",
+          "examples": "  # Remove ob get-task, and keep the interface registered\n  ob runtime unexpose tasks --at get-task",
+          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, no such interface, or a registration ob cannot read\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The application's name, as ob runtime list shows it"
+              "help": "The registered interface's name, as ob runtime list shows it"
             }
           ],
           "flags": [
@@ -1598,16 +1598,16 @@
           "path": "ob runtime restore",
           "id": "runtime-restore",
           "usage": "ob runtime restore [options] <name>",
-          "summary": "Bring back an application that comes with ob",
-          "description": "Register an application that comes inside ob, as it came, with the\ncommands it starts with. It needs no network and works when ob's record of\nthe application, or of any other, is damaged. It is an application like\nany other: that it comes with ob gives it no permission. ob comes with\none, as an example: documents, below ob docs.\n\nWhere ob still has the record of the application, what is stored for the\napplication stays, and so do other commands you gave it. Where the record\nis gone, or too damaged to say which one it was, this is a new\nregistration: ob uses no sign-in stored before, and says so where one may\nbe left. ob context set stores it again. ob keeps a damaged file beside\nthe new one. If the saved document is whole and this ob comes with\nanother version, ob says what differs and replaces it only after a yes.\n\nEvery other application stays as it is. If one of them has the name or a\ncommand that this one starts with, ob refuses and changes nothing. --at\ngives this one a command at another path.",
+          "summary": "Bring back an interface that comes with ob",
+          "description": "Register a bundled interface, one that comes inside ob, as it came, with\nthe commands it starts with. This needs no network and works when ob's\nrecord of that interface, or of any other, is damaged. Once registered, it\nis an interface like any other: that it comes with ob gives it no\npermission. ob comes with one, as an example: documents, below ob docs.\n\nWhere ob still has the record of the interface, what is stored for it\nstays, and so do other commands you gave it. Where the record is gone, or\ntoo damaged to say which one it was, this is a new registration: ob uses\nno sign-in stored before, and says so where one may be left. ob context\nset stores it again. ob keeps a damaged file beside the new one. If the\nsaved document is whole and this ob comes with another version, ob says\nwhat differs and replaces it only after a yes.\n\nEvery other registered interface stays as it is. If one of them has the\nname or a command that this one starts with, ob refuses and changes\nnothing. --at gives this one a command at another path.",
           "examples": "  # Add it, or bring it back\n  ob runtime restore documents\n\n  # With its operations below ob papers\n  ob runtime restore documents --at papers",
-          "exitStatus": "  0    restored\n  2    bad arguments, no such application comes with ob, or ob cannot open\n       or read a file it needs, and then nothing is changed\n  3    refused, nothing changed: its name or a command it starts with\n       belongs to another application, a call saved for another could now\n       reach this one, or the saved document is whole and another version\n       (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
+          "exitStatus": "  0    restored\n  2    bad arguments, no such interface comes with ob, or ob cannot open\n       or read a file it needs, and then nothing is changed\n  3    refused, nothing changed: its name or a command it starts with\n       belongs to another interface, a call saved for another could now\n       reach this one, or the saved document is whole and another version\n       (ERR_APPLICATION)\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "name",
               "required": true,
               "repeated": false,
-              "help": "The name of an application that comes with ob"
+              "help": "The name of an interface that comes with ob"
             }
           ],
           "flags": [

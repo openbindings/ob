@@ -88,8 +88,8 @@ provider needs.
 
 ## Give a document its own commands
 
-`ob` can keep an OBI under a name, as an application, and give it commands. This
-is a preview.
+`ob` can keep an OBI under a name, as a registered interface, and give it
+commands. This is a preview.
 
 ```sh
 ob runtime register tasks tasks.obi.json   # app:tasks now stands for a copy of it
@@ -99,8 +99,8 @@ ob tasks --exact createTask --input -      # for scripts: the exact key, never a
 ob runtime expose tasks getTask --at task  # one operation, at a path of its own
 ob runtime unexpose tasks --at task        # takes that path away again
 ob runtime update tasks                    # what a new version changes; asks before it replaces
-ob runtime remove tasks                    # the application, its commands and stored keys
-ob runtime restore documents               # an application that comes with ob
+ob runtime remove tasks                    # the interface, its commands and stored keys
+ob runtime restore documents               # an interface that comes with ob
 ```
 
 A registration needs no command: `ob invoke app:tasks listTasks` works without

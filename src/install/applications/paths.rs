@@ -1,4 +1,4 @@
-//! The words after `ob` that lead to a registered application.
+//! The words after `ob` that lead to a registered interface.
 use super::{exposure::Address, names};
 use serde::{Deserialize, Serialize};
 use std::fmt;
