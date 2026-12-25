@@ -31,6 +31,11 @@ Windows does not replace a program while it runs. If a later build or copy ends
 with `Access is denied`, end each `ob` that is still running, for example a call
 that waits in another window, and try again. Task Manager lists them as `ob.exe`.
 
+If you were given `ob` in a folder with an `INSTALL.md` instead, install it as
+that file says. Its practice files are in `examples/cli`. Wherever these guides
+copy from `docs/examples`, copy from there. In the next block, leave out the line
+that puts `target/release` on your `PATH`.
+
 Now make a practice folder beside the checkout. Its `OB_CONFIG_DIR` keeps
 anything `ob` stores inside that folder, away from your own settings.
 
@@ -112,14 +117,21 @@ of each.
 ## From an OpenAPI description to a call
 
 In a second terminal, go to the `ob-practice` folder and start the practice
-service. It listens only on your own machine, at port 4010.
+service. It listens only on your own machine.
 
 ```sh
 python3 tasks_service.py
 ```
 
-If it says that port 4010 is in use, stop the program that is using it. An
-earlier copy of the service is the usual cause.
+Wait for this line before you go on:
+
+```text
+Task service on http://127.0.0.1:4010. Press Ctrl+C to stop.
+```
+
+If it says that the port is in use, leave the other program running. Change
+`4010` in `tasks.openapi.json` to another number, such as `4011`, and start the
+service again. Use your number wherever this page shows 4010.
 
 Back in the first terminal, start a document and add the service's
 description to it.
@@ -290,12 +302,14 @@ making the call.
 $ ob invoke tasks.obi.json whoAmI --preflight --no-input
 {"binding":"whoAmI.api","source":"api","challenge":{"message":"Supply the credentials of one security alternative for http://127.0.0.1:4010.","schema":{"title":"bearerAuth","type":"object","properties":{"security":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":1,"items":{"enum":["bearerAuth"]}},"credentials":{"type":"object","properties":{"http://127.0.0.1:4010":{"type":"object","properties":{"bearerAuth":{"type":"string","writeOnly":true,"description":"A bearer token, sent in the Authorization header."}},"required":["bearerAuth"]}},"required":["http://127.0.0.1:4010"]}},"required":["security","credentials"]}}}
 error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
+  missing login for operation whoAmI: bearerAuth (no credential)
 hint: supply it with ob context set tasks.obi.json api - (an object the schema above describes), or for one call with --context @FILE
 ```
 
 The JSON names the service, `http://127.0.0.1:4010`, and the credential,
-`bearerAuth`. Put the answer in a file named `context.json`. The practice
-service accepts the made-up token `example-token`.
+`bearerAuth`. Put the answer in a file named `context.json`. Use the address that
+the message above names. The practice service accepts the made-up token
+`example-token`.
 
 ```json
 {
@@ -483,6 +497,7 @@ $ ob --no-input tasks who-am-i
 using binding whoAmI.api
 error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
   app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+  missing login for operation whoAmI: bearerAuth (no credential)
 hint: ob invoke app:tasks whoAmI --no-input --preflight prints what to supply; ob context set app:tasks api - stores it
 $ echo '{"security":["bearerAuth"],"credentials":{"http://127.0.0.1:4010":{"bearerAuth":"example-token"}}}' > context.json
 $ ob context set app:tasks api @context.json
@@ -505,8 +520,8 @@ app:tasks would change:
   it calls itself "Tasks" "2", and not "Tasks"
   the sign-in for the source "api" stays as it is, with the login "bearerAuth" that you chose
 Update app:tasks? [y/N] y
-updated tasks to what /home/sam/ob-practice/tasks.obi.json had
 app:tasks
+updated tasks to what /home/sam/ob-practice/tasks.obi.json had
 ```
 
 `ob` first says what the new version would change: for example a command that
@@ -527,6 +542,7 @@ calls itself   "Tasks" "2"
 origin         /home/sam/ob-practice/tasks.obi.json
 digest         sha256:bf43306ffa38d5097a94115f30951f8010e71287713715d4920452101d6f405a
 registered     2026-12-24T07:19:16Z
+updated        2026-12-24T07:21:40Z
 id             3f025f04a5c21b894db24ae90d0c7793
 command        ob tasks (every operation)
 command        ob task ("getTask")

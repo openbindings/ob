@@ -1,15 +1,11 @@
 """Drive the source test provider through an actual terminal, including echo control."""
-import errno
 import json
 import os
-from pathlib import Path
-import pty
-import select
 import subprocess
 import sys
-import time
 
-binary, mode = sys.argv[1:]
+# service_terminal.py, or service_console.py on Windows.
+driver, binary, mode = sys.argv[1:]
 if mode == "choose":
     args = ["add", "doc", "api"]
     answers = [("Choose a kind:", "1"), ("Choose a form:", "1"), ("artifact (JSON, or @FILE):", "{}")]
@@ -58,11 +54,9 @@ elif mode == "quiet":
     args = ["pull", "doc", "--check", "-q"]
     answers = [("Run it? [y/N]", "y"), ("token (not echoed):", "test-secret")]
 elif mode == "paste":
-    # Pasted context, ended with Ctrl-D: nothing of it is echoed.
+    # Pasted context: nothing of it is echoed.
     args = ["add", "doc", "p", "--kind", "private@1", "--data", "null", "--context", "-"]
-    answers = [
-        ("reading the context object from the terminal, not echoed; end with Ctrl-D", '{"token":"test-secret"}\n\x04'),
-    ]
+    answers = [("<paste until EOF>", '{"token":"test-secret"}')]
 elif mode == "race":
     args = ["add", "doc", "api", "--kind", "test@1", "--data", "null"]
     answers = [("Replace source api? [y/N]", "y")]
@@ -70,85 +64,58 @@ else:
     args = ["add", "doc", "p", "--kind", "private@1", "--data", "null"]
     answers = [("token (not echoed):", "test-secret"), ("Store this for p in ", "y")]
 
-master, slave = pty.openpty()
-env = dict(os.environ, OB_SOURCE_FIXTURE_ARGS=json.dumps(["ob", "source"] + args))
-proc = subprocess.Popen([binary, "--exact", "source_cases::fixture_cli", "--nocapture", "--quiet"],
-                        stdin=slave, stdout=slave, stderr=slave, env=env)
-# This copy of the terminal stays open until the command has exited: on macOS
-# the last close of a terminal's child side discards output not yet read here.
-seen = b""
-start = 0
-deadline = time.monotonic() + 10
-try:
-    while time.monotonic() < deadline:
-        # The exit is looked at first, so output written just before it is
-        # still read.
-        exited = proc.poll() is not None
-        if not select.select([master], [], [], 0 if exited else 0.15)[0]:
-            if exited:
-                break
-            continue
-        try:
-            part = os.read(master, 8192)
-        except OSError as err:
-            if err.errno == errno.EIO:
-                break
-            raise
-        if not part:
-            break
-        seen += part
-        if answers and answers[0][0].encode() in seen[start:]:
-            _, answer = answers.pop(0)
-            if mode == "race":
-                Path("doc").write_bytes(Path("concurrent").read_bytes())
-            os.write(master, answer.encode() + b"\n")
-            start = len(seen)
-    if answers or proc.wait(timeout=2) != (3 if mode == "race" else 0):
-        raise AssertionError(f"source command did not complete the expected terminal dialogue: {seen!r}")
-    if mode == "choose":
-        menu = seen.split(b"Choose a form:")[0]
-        # The kind's forms, each with its own description, and no raw schema.
-        if b"Embedded" not in menu or b"The document is the source. Nothing is fetched." not in menu:
-            raise AssertionError("the form menu does not show the kind's titles and descriptions")
-        if b"oneOf" in seen or b"Source data schema" in seen:
-            raise AssertionError("the prompt printed the raw source-data schema")
-    if mode == "again":
-        if b"JSON value\r\n  " in seen:
-            raise AssertionError("untitled alternatives were offered as a menu")
-        if b"The document fails the kind's schema: " not in seen:
-            raise AssertionError("the answer was not checked against its schema")
-        if b"12345" in seen:
-            raise AssertionError("a secret answer was repeated")
-    if mode == "whole":
-        if b"1) " in seen:
-            raise AssertionError("untitled alternatives were offered as a menu")
-        if b"  the context fails the challenge's schema: " not in seen:
-            raise AssertionError("the answer was not checked against the challenge's schema")
-    if mode == "context" and b"writeOnly" in seen:
-        raise AssertionError("the context prompt printed the raw challenge schema")
-    if mode == "quiet":
-        # The questions, each with what it asks about, and nothing more.
-        said = [line.strip() for line in seen.replace(b"\r\n", b"\n").split(b"\n") if line.strip()]
-        said = [line for line in said if not line.startswith(b"running ")]
-        if said != [
-            b"exec@1 (built in) says of its pull of source e: Read the test description.",
-            b"Run it? [y/N] y",
-            b"private@1 asks for context for source p: A credential is needed.",
-            b"token (not echoed):",
-        ]:
-            raise AssertionError(f"-q printed more or less than its questions: {said}")
-    # The file as given, what was not done, the code (choice 76) and the way
-    # on (e2e6-ci F7).
-    if mode == "race" and (
-        b"error: doc changed after ob read it; nothing was written (ERR_DOCUMENT_CHANGED)" not in seen
-        or b"hint: run the same command again to start from the file as it is now" not in seen
-    ):
-        raise AssertionError("source command did not report the concurrent edit")
-    if b"test-secret" in seen:
-        raise AssertionError("context was echoed in terminal output")
-finally:
-    if proc.poll() is None:
-        proc.kill()
-        proc.wait()
-    os.close(slave)
-    os.close(master)
+if mode == "race":
+    # The document changes while the question waits.
+    save = [sys.executable, "-c", "import shutil; shutil.copyfile('concurrent', 'doc')"]
+    answers = [(question, {"run": save, "reply": reply}) for question, reply in answers]
+env = dict(
+    os.environ,
+    OB_SOURCE_FIXTURE_ARGS=json.dumps(["ob", "source"] + args),
+    OB_SERVICE_TTY_STEPS=json.dumps(answers),
+)
+cli = [binary, "--exact", "source_cases::fixture_cli", "--nocapture", "--quiet"]
+ran = subprocess.run([sys.executable, driver, *cli], env=env, capture_output=True)
+seen = ran.stderr + ran.stdout
+if ran.returncode != (3 if mode == "race" else 0):
+    raise AssertionError(f"source command did not complete the expected terminal dialogue: {seen!r}")
+if mode == "choose":
+    menu = seen.split(b"Choose a form:")[0]
+    # The kind's forms, each with its own description, and no raw schema.
+    if b"Embedded" not in menu or b"The document is the source. Nothing is fetched." not in menu:
+        raise AssertionError("the form menu does not show the kind's titles and descriptions")
+    if b"oneOf" in seen or b"Source data schema" in seen:
+        raise AssertionError("the prompt printed the raw source-data schema")
+if mode == "again":
+    if b"JSON value\n  " in seen:
+        raise AssertionError("untitled alternatives were offered as a menu")
+    if b"The document fails the kind's schema: " not in seen:
+        raise AssertionError("the answer was not checked against its schema")
+    if b"12345" in seen:
+        raise AssertionError("a secret answer was repeated")
+if mode == "whole":
+    if b"1) " in seen:
+        raise AssertionError("untitled alternatives were offered as a menu")
+    if b"  the context fails the challenge's schema: " not in seen:
+        raise AssertionError("the answer was not checked against the challenge's schema")
+if mode == "context" and b"writeOnly" in seen:
+    raise AssertionError("the context prompt printed the raw challenge schema")
+if mode == "quiet":
+    # The questions, each with what it asks about, and nothing more.
+    said = [line.strip() for line in seen.split(b"\n") if line.strip()]
+    said = [line for line in said if not line.startswith(b"running ")]
+    if said != [
+        b"exec@1 (built in) says of its pull of source e: Read the test description.",
+        b"Run it? [y/N] y",
+        b"private@1 asks for context for source p: A credential is needed.",
+        b"token (not echoed):",
+    ]:
+        raise AssertionError(f"-q printed more or less than its questions: {said}")
+# The file as given, what was not done, the code (choice 76) and the way
+# on (e2e6-ci F7).
+if mode == "race" and (
+    b"error: doc changed after ob read it; nothing was written (ERR_DOCUMENT_CHANGED)" not in seen
+    or b"hint: run the same command again to start from the file as it is now" not in seen
+):
+    raise AssertionError("source command did not report the concurrent edit")
+if b"test-secret" in seen:
+    raise AssertionError("context was echoed in terminal output")

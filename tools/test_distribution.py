@@ -374,7 +374,7 @@ class Replacing(Scratch):
             self.replace(1, ['process 7, ob invoke'])
 
     def test_the_waits_end(self):
-        with self.assertRaisesRegex(d.Failure, 'stayed locked for 6.3 s, and no process runs it'):
+        with self.assertRaisesRegex(d.Failure, 'stayed locked for 6.3 s, and no process that can be seen runs it'):
             self.replace(len(d.WAITS) + 1)
 
     def test_other_systems_do_not_wait(self):

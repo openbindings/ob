@@ -222,19 +222,12 @@ impl<A> Process<A> {
             Some(file) => file.clone(),
             None => ob_runner::find(name, &self.path).map_err(|why| match why {
                 NotFound::Name | NotFound::Missing => NotStarted::NoTool,
-                NotFound::NotExecutable(file) => {
-                    failed(name, &not_executable(&file))
-                }
-                NotFound::NotAllowed(file, why) => {
-                    failed(name, &not_allowed(&file, &io::Error::from_raw_os_error(why)))
-                }
-                NotFound::ShellScript(file) => failed(
+                NotFound::NotExecutable(file) => failed(name, &not_executable(&file)),
+                NotFound::NotAllowed(file, why) => failed(
                     name,
-                    &format!(
-                        "{} is a script that Windows runs through its shell, which can change the words",
-                        file.display()
-                    ),
+                    &not_allowed(&file, &io::Error::from_raw_os_error(why)),
                 ),
+                NotFound::ShellScript(file) => failed(name, &shell_script(&file)),
             })?,
         };
         let folder = match &run.folder {
@@ -261,6 +254,13 @@ fn not_allowed(file: &Path, why: &io::Error) -> String {
     )
 }
 
+fn shell_script(file: &Path) -> String {
+    format!(
+        "{} is a script that Windows runs through its shell, which can change the words",
+        file.display()
+    )
+}
+
 fn reason(file: &Path, folder: &Path, why: &ob_runner::NotStarted) -> String {
     use ob_runner::NotStarted::*;
     match why {
@@ -276,12 +276,16 @@ fn reason(file: &Path, folder: &Path, why: &ob_runner::NotStarted) -> String {
             }
         }
         File(error) | Setup(error) => said(error),
+        NotAProgram if cfg!(windows) => format!(
+            "{} is not a program that this computer can start",
+            file.display()
+        ),
         NotAProgram => format!(
             "{} is not a program that this computer can start. If it is a script, its first line must name its interpreter, such as #!/bin/sh",
             file.display()
         ),
         Folder(error) => format!("folder {}: {}", folder.display(), said(error)),
-        Unsupported => "ob does not run programs on this system yet".into(),
+        ShellScript => shell_script(file),
     }
 }
 
@@ -325,7 +329,8 @@ fn ended_by(_: ExitStatus) -> String {
     "ended in a way that is not known".into()
 }
 
-/// A sandbox forbids a start with another error than a missing permission.
+/// A sandbox forbids a start with another error than a missing permission. Unix
+/// only: Windows has no permission to execute that a file could lack.
 #[cfg(all(test, unix))]
 #[test]
 fn a_start_that_the_system_forbids_is_not_put_on_the_file() {

@@ -432,15 +432,18 @@ async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
 }
 
 /// Every case that says how a run ends, with a program that ends that way.
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_real_program_gives_the_same_ends() {
     let mut wrong = Vec::new();
     let mut started = 0;
     for case in cases().iter().filter(|case| applies(case)) {
         let told = |at: &str| case.at(at).is_some();
-        // Nobody can stage these with a program on this system.
-        let staged = !["/run/windowsStatus", "/run/unknown", "/implementation"]
+        // Nobody can stage these with a program, or not on this system.
+        let other = match cfg!(windows) {
+            true => "/run/signal",
+            false => "/run/windowsStatus",
+        };
+        let staged = !["/run/unknown", "/implementation", other]
             .iter()
             .any(|at| told(at));
         if told("/run") && staged {
@@ -461,7 +464,6 @@ async fn a_real_program_gives_the_same_ends() {
 
 /// By Usage's pages a program need not take `-x` as a value after `--k`, whatever the `double_dash`
 /// of that value. `allow_hyphen_values` says that it does.
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_program_gets_a_value_with_a_hyphen_attached_unless_its_flag_allows_one() {
     for (flag, words) in [
@@ -486,18 +488,23 @@ async fn a_program_gets_a_value_with_a_hyphen_attached_unless_its_flag_allows_on
     }
 }
 
-#[cfg(unix)]
 async fn with_a_program(case: &JsonValue) -> Result<(), String> {
     use std::collections::BTreeSet;
     let folder = tempfile::tempdir().unwrap();
-    let folder = folder.path().canonicalize().unwrap();
+    // As the program will see it. macOS has a link in the way.
+    let folder = match cfg!(windows) {
+        // It stands in JSON, where a backslash would be read as more.
+        true => folder.path().to_str().unwrap().replace('\\', "/").into(),
+        false => folder.path().canonicalize().unwrap(),
+    };
     let here = |name: &str| folder.join(name);
     let dir = folder.to_str().unwrap();
     let told = |at: &str| case.at(at);
 
     let end = match told("/run/signal") {
         Some(signal) => format!("signal {}", signal.text()),
-        None => told("/run/status").map_or("0".into(), |status| status.text().into_owned()),
+        None => (told("/run/status").or(told("/run/windowsStatus")))
+            .map_or("0".into(), |status| status.text().into_owned()),
     };
     fs::write(here("end"), end).unwrap();
     fs::write(here("output"), output(case)).unwrap();
@@ -515,7 +522,14 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
         much_input: told("/run/readsStdin").is_some(),
         runs: RefCell::default(),
     };
-    let end = call(case, context(case, dir).as_ref(), &delivery).await;
+    let mut end = call(case, context(case, dir).as_ref(), &delivery).await;
+    let why = told("/run/start").and_then(JsonRef::as_str);
+    if let (Some(why), End::Refused(refusal)) = (why, &mut end) {
+        // The case has the words of one system. This one has its own.
+        let missing = std::io::Error::from_raw_os_error(2).to_string();
+        let missing = missing.replace(" (os error 2)", "");
+        refusal.message = refusal.message.replace(&missing, &why);
+    }
     check_end(case, &end)?;
     let starts = fs::read(here("starts")).unwrap_or_default().len();
     let Some(run) = delivery.runs.take().pop() else {
@@ -537,7 +551,12 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
     }
     let own = std::env::current_dir().unwrap();
     let seen = run.folder.as_ref().unwrap_or(&own);
-    same("folder", saw("folder") == seen.to_str().unwrap())?;
+    let seen = seen.to_str().unwrap();
+    let seen = match cfg!(windows) {
+        true => seen.replace('/', "\\"),
+        false => seen.to_owned(),
+    };
+    same("folder", saw("folder") == seen)?;
     if let Some(environment) = &run.environment {
         let given: BTreeSet<_> = environment
             .iter()
@@ -552,21 +571,18 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
 }
 
 /// Runs the stand-in under the tool's name, or under the one in context.
-#[cfg(unix)]
 struct Real<'a> {
     folder: &'a Path,
     missing: bool,
     much_input: bool,
     runs: RefCell<Vec<Run>>,
 }
-#[cfg(unix)]
 impl Deliver for Real<'_> {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
         let (run, delivery) = self.prepare(run);
         delivery.deliver(run, limits).await
     }
 }
-#[cfg(unix)]
 impl Stream for Real<'_> {
     async fn stream(
         &self,
@@ -578,11 +594,11 @@ impl Stream for Real<'_> {
         delivery.stream(run, limits, take).await
     }
 }
-#[cfg(unix)]
 impl Real<'_> {
     fn prepare(&self, mut run: Run) -> (Run, impl Deliver + Stream) {
         self.runs.borrow_mut().push(run.clone());
         let file = self.folder.join(&run.tool.name);
+        let file = file.with_extension(std::env::consts::EXE_EXTENSION);
         if self.missing {
             run.tool.program = Some(file);
         } else {

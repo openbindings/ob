@@ -471,6 +471,24 @@ pub(crate) fn open(path: impl AsRef<std::path::Path>) -> io::Result<std::fs::Fil
     opened
 }
 
+/// Whether a path names a device of Windows, such as the pipe `\\.\pipe\x`, or a
+/// pipe in another way. The system calls that a file. But it may give its text only
+/// once, and to a pipe even a look at it is a reader.
+pub(crate) fn is_device(path: &str) -> bool {
+    use std::path::{Component, Path, Prefix};
+    let Some(Component::Prefix(start)) = Path::new(path).components().next() else {
+        return false;
+    };
+    match start.kind() {
+        Prefix::DeviceNS(_) => true,
+        // `\\?\pipe\x`, the same with slashes, and `\\computer\pipe\x`.
+        Prefix::Verbatim(place) | Prefix::UNC(_, place) | Prefix::VerbatimUNC(_, place) => {
+            place.eq_ignore_ascii_case("pipe")
+        }
+        _ => false,
+    }
+}
+
 /// Read at most one byte past ob's document admission limit: the SDK
 /// judges a longer text by that byte (byte-limit) without the rest.
 pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
@@ -578,6 +596,34 @@ pub(crate) fn reason(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_is_known_by_each_of_its_names() {
+        for name in [
+            r"\\.\pipe\x",
+            r"\\.\PIPE\x",
+            "//./pipe/x",
+            r"\\?\pipe\x",
+            r"\\?\Pipe\x",
+            "//?/pipe/x",
+            r"\\localhost\pipe\x",
+            r"\\?\UNC\localhost\pipe\x",
+        ] {
+            assert!(is_device(name), "{name}");
+        }
+        for name in [
+            r"\\?\C:\pipe\x",
+            r"C:\pipe\x",
+            r"pipe\x",
+            r"\pipe\x",
+            r"\\localhost\pipes\x",
+            "-",
+            "",
+        ] {
+            assert!(!is_device(name), "{name}");
+        }
+    }
 
     #[test]
     fn gated_hint_hands_off_to_a_tool_that_holds_the_credential() {

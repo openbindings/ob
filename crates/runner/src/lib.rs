@@ -9,22 +9,45 @@
 //! anything, whatever became of its answer. Nothing is worded here, and no
 //! permission is asked: the caller has it before it calls [run].
 //!
-//! What a stop does not reach: a process that left the program's group, or one
-//! that runs as another user. Leaving the group is usual. The jobs of a script
-//! with `set -m` do it, and so does what `timeout` runs. Nor, on macOS, does it
-//! surely reach a group that starts processes faster than they are killed: it
-//! gives up after a second. If ob itself is killed outright, the program goes on.
+//! On Windows a job object has the place of the process group. No process in it
+//! can leave it, and what is left in it ends with ob, also when ob is killed
+//! outright.
+//!
+//! What a stop does not reach on macOS and Linux: a process that left the
+//! program's group, or one that runs as another user. Leaving the group is usual.
+//! The jobs of a script with `set -m` do it, and so does what `timeout` runs. Nor,
+//! on macOS, does it surely reach a group that starts processes faster than they
+//! are killed: it gives up after a second. If ob itself is killed outright, the
+//! program goes on.
+//!
+//! What it does not reach on Windows: a process that another one starts for the
+//! program, which is then not its child. A service, a scheduled task, a program
+//! started through WMI and what runs inside WSL are such.
+//!
+//! What a program leaves running there usually still holds its standard output,
+//! also when it was given another. Windows hands on every handle that can be
+//! inherited, unless the program prevents it.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 use std::{io, ops::ControlFlow, path::Path, process::ExitStatus, time::Duration};
 
+mod exchange;
 mod find;
+#[cfg(any(windows, test))]
+mod line;
+#[cfg_attr(unix, path = "unix.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod system;
 pub use find::{NotFound, find, is_executable};
-#[cfg(unix)]
-mod unix;
 
 /// One program to run. The system starts the file itself, and no shell reads it
-/// or the words. A script needs a first line that names its interpreter.
+/// or the words. A script needs a first line that names its interpreter, and on
+/// Windows it cannot be started at all.
+///
+/// Windows gives a program one line of text, not words. The line is written so
+/// that the C runtime reads exactly these words from it, as nearly every program
+/// does. One that reads the line by rules of its own, as cmd.exe does, can see
+/// others.
 #[derive(Clone, Copy)]
 pub struct Program<'a> {
     /// The program's file, an absolute path. [find] gives one for a name.
@@ -51,7 +74,8 @@ pub struct Limits {
     /// How many bytes of the end of standard error are kept.
     pub stderr: usize,
     /// How long the program and the rest of its process group have to end once
-    /// asked to, before what is left is killed.
+    /// asked to, before what is left is killed. Windows has no such request that
+    /// every program hears, so there all of it is killed at once.
     pub stop: Duration,
     /// How long the outputs may stay open once the program has ended: what
     /// it started can hold them. A busy Mac has also been seen to end a pipe
@@ -107,8 +131,9 @@ pub enum NotStarted {
     Folder(io::Error),
     /// This process could not get what running a program needs.
     Setup(io::Error),
-    /// ob does not run programs on this system yet.
-    Unsupported,
+    /// Windows would run this file through its shell, which reads the words
+    /// again by its own rules.
+    ShellScript,
 }
 
 #[derive(Debug)]
@@ -130,13 +155,7 @@ pub enum Cause {
 ///
 /// Needs a tokio runtime with its I/O and time drivers.
 pub async fn run(program: &Program<'_>, limits: &Limits) -> Result<Ended, Failure> {
-    #[cfg(unix)]
-    return unix::run(program, limits).await;
-    #[cfg(not(unix))]
-    {
-        let _ = (program, limits);
-        Err(Failure::NotStarted(NotStarted::Unsupported))
-    }
+    exchange::run(program, limits).await
 }
 
 /// Run `program` as [run] does, and give `take` its standard output as it comes,
@@ -148,11 +167,5 @@ pub async fn stream(
     limits: &Limits,
     take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
 ) -> Result<Ended, Failure> {
-    #[cfg(unix)]
-    return unix::stream(program, limits, take).await;
-    #[cfg(not(unix))]
-    {
-        let _ = (program, limits, take);
-        Err(Failure::NotStarted(NotStarted::Unsupported))
-    }
+    exchange::stream(program, limits, take).await
 }

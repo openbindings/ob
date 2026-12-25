@@ -34,6 +34,10 @@ environment that permits loopback sockets; the tests must not silently skip
 those assertions. Nothing else uses the network; the SDK, `openapi` and
 `openapi-client` are git dependencies that Cargo fetches and locks.
 
+The guides in `docs` show commands and what they print. CI runs them on macOS and
+Linux. To do the same, build the release binary and run
+`python3 tests/guides/check.py target/release/ob`. It lists what it leaves out.
+
 After changing a dependency or `Cargo.lock`, run `python3 tools/attribution.py`
 (Python 3.11 or later) and commit `DEPENDENCIES.json` and
 `THIRD-PARTY-NOTICES.txt`. CI runs it with `--check`. A

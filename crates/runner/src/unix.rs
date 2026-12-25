@@ -7,7 +7,10 @@
 //! another process once the program is collected, so the program is collected
 //! last, after the last signal. Until then no stranger can have the group's ID,
 //! and only that is ever signalled, never a process by its own.
-use crate::{Cause, Ended, Failure, Limits, NotStarted, Program, Tail};
+use crate::{
+    NotStarted, Program,
+    exchange::{CHUNK, Pipes},
+};
 use rustix::{
     fs::{Access, access},
     io::Errno,
@@ -17,7 +20,6 @@ use std::{
     env,
     ffi::{CString, OsString, c_char},
     fs, io,
-    ops::ControlFlow,
     os::unix::{ffi::OsStringExt, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
@@ -26,17 +28,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     net::unix::pipe::{Receiver, Sender},
     signal::unix::{Signal as Signals, SignalKind, signal},
     time::sleep,
 };
 
-/// How much of a pipe is read at once: what one holds.
-const CHUNK: usize = 64 << 10;
-/// The most that a pipe holds, unless the system is told otherwise. What comes
-/// after this much once the program has ended is not the program's.
-const PIPE: usize = 1 << 20;
 /// How long a killed program is waited for. One that runs as another user, or
 /// that the system holds in a call, may not end at all.
 const KILLED: Duration = Duration::from_secs(1);
@@ -59,90 +56,18 @@ const UNSEEN: Duration = Duration::from_millis(250);
 /// inheriting it, so one started in between would hold it open.
 static STARTING: Mutex<()> = Mutex::new(());
 
-pub async fn run(program: &Program<'_>, limits: &Limits) -> Result<Ended, Failure> {
-    let mut stdout = Vec::new();
-    let ended = exchange(program, limits, async |piece: &[u8]| {
-        if piece.len() > limits.stdout - stdout.len() {
-            return Err(Cause::TooMuchOutput);
-        }
-        stdout.extend_from_slice(piece);
-        Ok(())
-    });
-    let (status, stderr) = ended.await?;
-    Ok(Ended {
-        status,
-        stdout,
-        stderr,
-    })
-}
+pub type Reader = Receiver;
+pub type Writer = Sender;
 
-pub async fn stream(
-    program: &Program<'_>,
-    limits: &Limits,
-    mut take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
-) -> Result<Ended, Failure> {
-    let ended = exchange(program, limits, async |piece: &[u8]| {
-        match take(piece).await {
-            ControlFlow::Continue(()) => Ok(()),
-            ControlFlow::Break(()) => Err(Cause::Unwanted),
-        }
-    });
-    let (status, stderr) = ended.await?;
-    Ok(Ended {
-        status,
-        stdout: Vec::new(),
-        stderr,
-    })
-}
-
-async fn exchange(
-    program: &Program<'_>,
-    limits: &Limits,
-    take: impl AsyncFnMut(&[u8]) -> Result<(), Cause>,
-) -> Result<(ExitStatus, Tail), Failure> {
-    let mut running = Running::start(program, limits.stop).map_err(Failure::NotStarted)?;
-    let mut stderr = Tail::default();
-    let input = program.stdin.unwrap_or_default();
-    match running.exchange(input, limits, take, &mut stderr).await {
-        Ok(status) => Ok((status, stderr)),
-        Err(cause) => Err(Failure::Started { cause, stderr }),
-    }
-}
-
-/// A started program, stopped when this is dropped unless it was collected.
-struct Running {
+/// A started program.
+pub struct Process {
     child: Child,
-    collected: bool,
     /// Tells when a child of this process may have ended.
     ended: Signals,
-    stop: Duration,
-    /// `None` if there is none, all of it is written, or the program stopped
-    /// reading. Otherwise it stays open until the program is stopped: a closed
-    /// input would tell it that what it had was all.
-    stdin: Option<Sender>,
-    /// `None` once it has ended, as is `stderr`.
-    stdout: Option<Receiver>,
-    stderr: Option<Receiver>,
 }
 
-impl Running {
-    fn start(program: &Program<'_>, stop: Duration) -> Result<Self, NotStarted> {
-        if !program.file.is_absolute() {
-            let why = "the program's file is not an absolute path";
-            return Err(NotStarted::File(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                why,
-            )));
-        }
-        // The system reports either missing in the same way.
-        if !program
-            .folder
-            .metadata()
-            .map_err(NotStarted::Folder)?
-            .is_dir()
-        {
-            return Err(NotStarted::Folder(io::ErrorKind::NotADirectory.into()));
-        }
+impl Process {
+    pub fn start(program: &Program<'_>) -> Result<(Self, Pipes), NotStarted> {
         access(program.folder, Access::EXEC_OK).map_err(|why| NotStarted::Folder(why.into()))?;
         // What can fail is done first, so that a failure means nothing ran.
         // Listening also ends an inherited wish to ignore the end of children,
@@ -165,105 +90,54 @@ impl Running {
 
         let (stdin, stdout, stderr) =
             connect(&mut command, program.stdin.is_some()).map_err(NotStarted::Setup)?;
-        Ok(Self {
-            child: command.spawn().map_err(|why| match why.raw_os_error() {
-                Some(libc::ENOEXEC) => NotStarted::NotAProgram,
-                _ => NotStarted::File(why),
-            })?,
-            collected: false,
-            ended,
-            stop,
+        let child = command.spawn().map_err(|why| match why.raw_os_error() {
+            Some(libc::ENOEXEC) => NotStarted::NotAProgram,
+            _ => NotStarted::File(why),
+        })?;
+        let pipes = Pipes {
             stdin,
             stdout: Some(stdout),
             stderr: Some(stderr),
-        })
+        };
+        Ok((Self { child, ended }, pipes))
     }
 
-    /// Give the program its input and take its outputs, all at once, until it
-    /// has ended and closed them. While `take` has a piece of standard output,
-    /// the rest waits.
-    async fn exchange(
-        &mut self,
-        mut input: &[u8],
-        limits: &Limits,
-        mut take: impl AsyncFnMut(&[u8]) -> Result<(), Cause>,
-        stderr: &mut Tail,
-    ) -> Result<ExitStatus, Cause> {
-        let (mut out, mut err) = (vec![0; CHUNK], vec![0; CHUNK]);
-        let mut ended = false;
-        // Whether standard output was read last, so that it is another's turn.
-        let mut others = false;
-        let mut linger = std::pin::pin!(sleep(Duration::ZERO));
-        // How much was read after the end.
-        let mut late = 0;
-        while !ended || self.stdout.is_some() || self.stderr.is_some() {
-            if input.is_empty() {
-                self.stdin = None;
-            }
-            // In this order nothing keeps the rest waiting for good. Standard
-            // output can go on without end, so after each piece of it one of
-            // the others has a turn. So can standard error, and it comes last.
-            tokio::select! { biased;
-                read = read(&mut self.stdout, &mut out), if !others => {
-                    match read.map_err(Cause::Lost)? {
-                        0 => self.stdout = None,
-                        n => {
-                            let given = Instant::now();
-                            take(&out[..n]).await?;
-                            others = true;
-                            late += if ended { n } else { 0 };
-                            // The program's own output is not lost because
-                            // whoever takes it is slow.
-                            if late <= PIPE {
-                                let later = linger.deadline() + given.elapsed();
-                                linger.as_mut().reset(later);
-                            }
-                        }
-                    }
-                }
-                () = end(&self.child, &mut self.ended), if !ended => {
-                    ended = true;
-                    linger.set(sleep(limits.linger));
-                }
-                () = &mut linger, if ended => break,
-                wrote = write(&mut self.stdin, input) => match wrote {
-                    Ok(n) => input = &input[n..],
-                    // The program needed no more of it.
-                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => input = &[],
-                    Err(e) => return Err(Cause::Lost(e)),
-                },
-                read = read(&mut self.stderr, &mut err) => match read.map_err(Cause::Lost)? {
-                    0 => self.stderr = None,
-                    n => stderr.keep(&err[..n], limits.stderr),
-                },
-                // None of them had anything to do.
-                () = std::future::ready(()), if others => others = false,
+    /// Waits until the program has ended.
+    pub async fn ended(&mut self) {
+        while !has_ended(&self.child) {
+            tokio::select! {
+                _ = self.ended.recv() => {}
+                () = sleep(UNSEEN) => {}
             }
         }
-        let held = self.stdout.is_some();
-        if held {
-            self.stop();
-        }
-        let status = self.child.wait().map_err(Cause::Lost)?;
-        self.collected = true;
-        if held {
-            return Err(Cause::OutputHeld(status));
-        }
-        Ok(status)
+    }
+
+    /// Collects a program that has ended. What it left behind goes on.
+    pub fn collect(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
     }
 
     /// Ask everything in the group to end and, after a while, kill what is
     /// left. This blocks the thread, as a dropped call can await nothing.
-    fn stop(&mut self) {
-        self.signal_until_quiet(Signal::TERM, self.stop, 1);
-        self.signal_until_quiet(Signal::KILL, KILLED, KILLS);
+    pub fn stop(&mut self, limit: Duration, pipes: &mut Pipes) {
+        self.signal_until_quiet(pipes, Signal::TERM, limit, 1);
+        self.signal_until_quiet(pipes, Signal::KILL, KILLED, KILLS);
+        // Not a wait: a program that could not be killed is left to the system,
+        // which collects it once ob has ended.
+        let _ = self.child.try_wait();
     }
 
     /// Send the signal `times` times at least and, if that is more than once,
     /// until all is quiet or the limit passes: the outputs are closed, and the
     /// whole group has ended. Where a signal can miss one, all is quiet when it
     /// found nobody that many times in a row.
-    fn signal_until_quiet(&mut self, signal: Signal, limit: Duration, times: usize) {
+    fn signal_until_quiet(
+        &mut self,
+        pipes: &mut Pipes,
+        signal: Signal,
+        limit: Duration,
+        times: usize,
+    ) {
         let limit = Instant::now() + limit;
         let mut scrap = vec![0; CHUNK];
         let mut sent = 0;
@@ -282,7 +156,7 @@ impl Running {
             }
             // Both are read, so that a program held by a full pipe goes on.
             let closed =
-                closed(&mut self.stdout, &mut scrap) & closed(&mut self.stderr, &mut scrap);
+                closed(&mut pipes.stdout, &mut scrap) & closed(&mut pipes.stderr, &mut scrap);
             let ended = sent >= times && closed && has_ended(&self.child);
             let quiet = ended && !inhabited(Path::new("/proc"), pid(&self.child));
             if quiet || Instant::now() >= limit {
@@ -378,26 +252,6 @@ fn connect(command: &mut Command, given: bool) -> io::Result<(Option<Sender>, Re
     ))
 }
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        if !self.collected {
-            self.stop();
-            // Not a wait: a program that could not be killed is left to the
-            // system, which collects it once ob has ended.
-            let _ = self.child.try_wait();
-        }
-    }
-}
-
-impl Tail {
-    fn keep(&mut self, more: &[u8], limit: usize) {
-        self.bytes.extend_from_slice(more);
-        let over = self.bytes.len().saturating_sub(limit);
-        self.bytes.drain(..over);
-        self.omitted += over as u64;
-    }
-}
-
 fn pid(child: &Child) -> Pid {
     Pid::from_child(child)
 }
@@ -441,28 +295,9 @@ fn listed(processes: &Path, group: Pid) -> bool {
         .is_ok_and(|all| (all.flatten().filter(listed)).any(|process| runs(process) == Some(true)))
 }
 
-async fn end(child: &Child, ended: &mut Signals) {
-    while !has_ended(child) {
-        tokio::select! {
-            _ = ended.recv() => {}
-            () = sleep(UNSEEN) => {}
-        }
-    }
-}
-
-/// Read some of an open pipe. A closed one never gives more.
-async fn read(pipe: &mut Option<Receiver>, into: &mut [u8]) -> io::Result<usize> {
-    match pipe {
-        Some(pipe) => pipe.read(into).await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn write(pipe: &mut Option<Sender>, from: &[u8]) -> io::Result<usize> {
-    match pipe {
-        Some(pipe) => pipe.write(from).await,
-        None => std::future::pending().await,
-    }
+/// Read some of an open pipe. Nothing read means that it has ended.
+pub async fn read(pipe: &mut Reader, into: &mut [u8]) -> io::Result<usize> {
+    pipe.read(into).await
 }
 
 /// Whether the pipe has ended, after dropping some of what it held.
@@ -478,6 +313,7 @@ fn closed(pipe: &mut Option<Receiver>, scrap: &mut [u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Limits, run};
     use std::path::Path;
 
     /// What Linux lists. The list is made up, so that this runs everywhere.
@@ -548,9 +384,9 @@ mod tests {
             mark: None,
         };
         for (signal, times) in [(Signal::TERM, 1), (Signal::KILL, KILLS)] {
-            let mut running = Running::start(&program, Limits::default().stop).unwrap();
+            let (mut running, mut pipes) = Process::start(&program).unwrap();
             let begun = Instant::now();
-            running.signal_until_quiet(signal, much, times);
+            running.signal_until_quiet(&mut pipes, signal, much, times);
             let took = begun.elapsed();
             assert!(has_ended(&running.child), "{signal:?}");
             assert!(took < much / 2, "{signal:?}: {took:?}");
@@ -570,9 +406,9 @@ mod tests {
             environment: None,
             mark: None,
         };
-        let running = Running::start(&program, Limits::default().stop).unwrap();
+        let (mut running, mut pipes) = Process::start(&program).unwrap();
         process::waitpid(Some(pid(&running.child)), process::WaitOptions::empty()).unwrap();
-        drop(running);
+        running.stop(Limits::default().stop, &mut pipes);
         let left = std::fs::read_to_string(folder.path().join("left")).unwrap();
         let left = Pid::from_raw(left.trim().parse().unwrap()).unwrap();
         // One that was signalled may take a moment to go.

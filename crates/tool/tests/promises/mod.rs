@@ -4,7 +4,12 @@
 //! not what the delivery says about it.
 //! `witness.rs` is the tool.
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Start, Status, Tool};
-use std::{cell::RefCell, fs, path::Path, time::Duration};
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// A delivery and the witness as its tool.
 pub trait Bench {
@@ -81,7 +86,7 @@ async fn the_tool_gets_exactly_the_run(bench: &impl Bench) {
         "--a=b",
     ];
     let folder = tempfile::tempdir().unwrap();
-    let folder = folder.path().canonicalize().unwrap();
+    let folder = as_seen(folder.path());
     let own_folder = std::env::current_dir().unwrap();
     let mut own_environment: Vec<_> = std::env::vars().collect();
     own_environment.sort_unstable();
@@ -134,6 +139,14 @@ async fn the_tool_gets_exactly_the_run(bench: &impl Bench) {
         }
     }
     assert!(plain > 1, "a run with nothing special was refused");
+}
+
+/// The folder as a program that runs in it sees it. macOS has a link in the way.
+fn as_seen(folder: &Path) -> PathBuf {
+    match cfg!(windows) {
+        true => folder.to_owned(),
+        false => folder.canonicalize().unwrap(),
+    }
 }
 
 fn start(text: &str) -> String {
@@ -266,7 +279,7 @@ async fn a_dropped_call_is_stopped(bench: &impl Bench) {
 async fn nothing_starts_before_the_host_agrees(bench: &impl Bench) {
     for answer in [Err("the host said no".to_owned()), Ok(())] {
         let record = Record::new();
-        let folder = record.path().canonicalize().unwrap();
+        let folder = as_seen(record.path());
         let asked = RefCell::new(Vec::new());
         let delivery = bench.asking(async |start: &Start<'_>| {
             assert_eq!(record.starts(), 0);

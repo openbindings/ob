@@ -8,6 +8,7 @@ use std::{
 };
 
 fn main() {
+    leave_another();
     let mut stdin = io::stdin();
     let null = is_null(&stdin);
     let input: Option<&mut dyn Read> = (!null).then_some(&mut stdin);
@@ -23,6 +24,20 @@ fn main() {
     std::process::exit(status);
 }
 
+/// With the word `leave` this starts itself again, to go on for longer, and ends.
+/// Only a program can do that.
+fn leave_another() {
+    let words: Vec<_> = env::args().skip(1).collect();
+    if let [record, act] = &words[..]
+        && act == "leave"
+    {
+        println!("part");
+        let mut other = std::process::Command::new(env::current_exe().unwrap());
+        other.args([record, "last"]).spawn().unwrap();
+        std::process::exit(4);
+    }
+}
+
 /// Whether the input is the null device, which is no input at all.
 #[cfg(unix)]
 fn is_null(input: &io::Stdin) -> bool {
@@ -35,7 +50,12 @@ fn is_null(input: &io::Stdin) -> bool {
     let null = std::fs::metadata("/dev/null").unwrap();
     input.file_type().is_char_device() && input.rdev() == null.rdev()
 }
-#[cfg(not(unix))]
-fn is_null(_: &io::Stdin) -> bool {
-    false
+/// Of the devices with characters, only a console is a terminal.
+#[cfg(windows)]
+fn is_null(input: &io::Stdin) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
+    // SAFETY: the handle is this program's standard input.
+    let kind = unsafe { GetFileType(input.as_raw_handle()) };
+    kind == FILE_TYPE_CHAR && !input.is_terminal()
 }

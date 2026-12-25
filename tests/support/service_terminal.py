@@ -74,7 +74,20 @@ try:
         time.sleep(pause)
         if isinstance(answer, dict):
             # Something else that happens while the question waits.
-            subprocess.run(answer["run"], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            if "run" in answer:
+                subprocess.run(answer["run"], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+            # Keys and no Enter after them.
+            if "types" in answer:
+                os.write(master, answer["types"].encode())
+                continue
+            # A key that somebody goes on to press until the CLI has ended.
+            if "holds" in answer:
+                for _ in range(200):
+                    if child.poll() is not None:
+                        break
+                    os.write(master, answer["holds"].encode())
+                    time.sleep(0.001)
+                continue
             answer = answer["reply"]
         if paste and termios.tcgetattr(slave)[3] & termios.ECHO:
             raise RuntimeError("terminal echo was not disabled")

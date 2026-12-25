@@ -1,26 +1,33 @@
 //! The delivery that starts a program.
-#![cfg(unix)]
 mod promises;
 
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Process, Run, Start, Status, Tool};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     cell::RefCell,
-    ffi::OsString,
     fs,
     future::{Ready, ready},
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const WITNESS: &str = env!("CARGO_BIN_EXE_ob-tool-witness");
+
+/// A folder of the system with programs, and one of them that fails.
+const TOOLS: &str = if cfg!(windows) {
+    r"C:\Windows\System32"
+} else {
+    "/usr/bin"
+};
+const FAILS: &str = if cfg!(windows) { "where" } else { "false" };
 
 type Allow = fn(&Start<'_>) -> Ready<Result<(), String>>;
 
 struct Programs(Tool);
 impl promises::Bench for Programs {
     fn asking<A: AsyncFn(&Start<'_>) -> Result<(), String>>(&self, allow: A) -> impl Deliver {
-        let mut path = OsString::from("/usr/bin:/bin:");
-        path.push(PathBuf::from(WITNESS).parent().unwrap());
+        let folders = [Path::new(TOOLS), Path::new(WITNESS).parent().unwrap()];
+        let path = std::env::join_paths(folders).unwrap();
         Process { path, allow }
     }
     fn tool(&self) -> Tool {
@@ -46,7 +53,7 @@ async fn a_program_file_that_is_named_is_the_one_that_runs() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("other");
     fs::copy(WITNESS, &file).unwrap();
-    let mut run = plain("false", &[folder.path().to_str().unwrap(), "exit", "3"]);
+    let mut run = plain(FAILS, &[folder.path().to_str().unwrap(), "exit", "3"]);
     run.tool.program = Some(file);
     assert_eq!(status(run).await, Ok(Status::Exit(3)));
 }
@@ -85,6 +92,71 @@ async fn a_program_starts_only_once_it_is_allowed() {
     assert_eq!(asked.into_inner(), [start.clone(), start]);
 }
 
+/// The same on Windows, where a script needs a shell and nothing has a permission
+/// to be executed that could be missing.
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+async fn what_cannot_start_on_windows_is_said_in_its_words() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    // In the language of this computer, without the number.
+    let system = |number| {
+        let said = std::io::Error::from_raw_os_error(number).to_string();
+        said.replace(&format!(" (os error {number})"), "")
+    };
+    let refused = |why: String| Err(NotStarted::Refused(format!("tool did not start: {why}")));
+    let script = "is a script that Windows runs through its shell, which can change the words";
+    for (name, why) in [
+        ("lines", "is not a program that this computer can start"),
+        ("a.CMD", script),
+    ] {
+        fs::write(at(name), "echo ran> proof\r\n").unwrap();
+        let mut run = plain("tool", &[]);
+        run.tool.program = Some(at(name));
+        let why = format!("{} {why}", at(name).display());
+        assert_eq!(status(run).await, refused(why));
+    }
+    let mut run = plain("tool", &[]);
+    run.tool.program = Some(at("missing"));
+    assert_eq!(status(run.clone()).await, refused(system(2)));
+    run.tool.program = Some(WITNESS.into());
+    run.folder = Some(at("gone"));
+    let why = format!("folder {}: {}", at("gone").display(), system(2));
+    assert_eq!(status(run).await, refused(why));
+
+    // The first that a shell would take is a script.
+    fs::write(at("tool.cmd"), "echo ran> proof\r\n").unwrap();
+    let on_path = || {
+        let delivery = Process {
+            path: folder.path().into(),
+            allow: (|_| ready(Ok(()))) as Allow,
+        };
+        async move {
+            let limits = Limits::default();
+            let ended = delivery.deliver(plain("tool", &[]), &limits).await;
+            ended.map(|ended| ended.status)
+        }
+    };
+    let why = format!("{} {script}", at("tool.cmd").display());
+    assert_eq!(on_path().await, refused(why));
+
+    // A program, and not for this user. Everyone goes by a number here.
+    fs::copy(WITNESS, at("tool.exe")).unwrap();
+    let mut deny = std::process::Command::new("icacls");
+    let deny = deny.arg(at("tool.exe")).args(["/deny", "*S-1-1-0:(X)"]);
+    let deny = deny.output().unwrap();
+    assert!(deny.status.success(), "{deny:?}");
+    let why = format!(
+        "the system did not allow the start of {}: {}",
+        at("tool.exe").display(),
+        system(5)
+    );
+    assert_eq!(on_path().await, refused(why));
+    assert!(!at("proof").exists());
+}
+
+/// Unix only: interpreters and permissions. Windows has a test of its own.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn what_cannot_start_is_said_in_the_words_of_the_system() {
     let folder = tempfile::tempdir().unwrap();
@@ -152,23 +224,35 @@ async fn what_cannot_start_is_said_in_the_words_of_the_system() {
     assert_eq!(result.map(|ended| ended.status), refused(why));
 }
 
+/// Unix only: on Windows every end has a status.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn an_end_without_a_status_or_with_open_output_is_said() {
-    let end = |script| async move {
-        let delivery = Process {
-            path: "/bin".into(),
-            allow: (|_| ready(Ok(()))) as Allow,
-        };
-        let run = plain("sh", &["-c", script]);
-        delivery.deliver(run, &Limits::default()).await.unwrap()
+async fn an_end_without_a_status_is_said() {
+    let delivery = Process {
+        path: "/bin".into(),
+        allow: (|_| ready(Ok(()))) as Allow,
     };
-    let ended = end("echo part; kill -9 $$").await;
+    let run = plain("sh", &["-c", "echo part; kill -9 $$"]);
+    let ended = delivery.deliver(run, &Limits::default()).await.unwrap();
     assert_eq!(
         ended.status,
         Status::Unknown("was ended by signal 9".into())
     );
     assert_eq!(ended.output, Ok(b"part\n".to_vec()));
-    let ended = end("echo part; sleep 60 & exit 4").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_output_that_stays_open_is_said() {
+    let folder = tempfile::tempdir().unwrap();
+    let delivery = Process {
+        path: PathBuf::from(WITNESS).parent().unwrap().into(),
+        allow: (|_| ready(Ok(()))) as Allow,
+    };
+    let run = plain(
+        "ob-tool-witness",
+        &[folder.path().to_str().unwrap(), "leave"],
+    );
+    let ended = delivery.deliver(run, &Limits::default()).await.unwrap();
     assert_eq!(ended.status, Status::Exit(4));
     assert_eq!(ended.output, Err(NotWhole::Open));
 }
@@ -188,7 +272,7 @@ fn plain(name: &str, words: &[&str]) -> Run {
 
 async fn status(run: Run) -> Result<Status, NotStarted> {
     let delivery = Process {
-        path: "/usr/bin".into(),
+        path: TOOLS.into(),
         allow: (|_| ready(Ok(()))) as Allow,
     };
     let ended = delivery.deliver(run, &Limits::default()).await;

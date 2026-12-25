@@ -2,8 +2,15 @@
 //! the measurement's switch asks, and as ob does it by itself, inside. Every ob
 //! here is this test program again, behind a small script that stands for the
 //! program file, so both deliveries run the same code. Each command that is
-//! entered is counted there, and each start of a program in its script.
+//! entered is counted there, and each start of a program in its script. Windows
+//! starts no script, so there it is a program that does the same
+//! (tests/program/tool.rs).
+#[path = "programs.rs"]
+#[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
+pub(crate) mod programs;
+
 use crate::run::Run;
+use programs::{press_ctrl_c, python, support};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -11,7 +18,6 @@ use std::{
     fs,
     io::{Read, Write},
     net::TcpListener,
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -23,6 +29,9 @@ const WORDS: &str = "OB_TEST_LOOPBACK_WORDS";
 const RECORD: &str = "OB_TEST_LOOPBACK_RECORD";
 /// The script that stands for the program file of the process.
 const FILE: &str = "OB_TEST_LOOPBACK_FILE";
+/// The handle of the process's own standard output.
+#[cfg(windows)]
+const OUT: &str = "OB_TEST_LOOPBACK_OUT";
 const DELIVERY: &str = "OB_MEASURE_DELIVERY";
 
 /// Holds this ob where the record asks for it, for as long as `held` is there.
@@ -113,9 +122,18 @@ fn the_ob() {
     let words = words.into_string().unwrap();
     std::io::stdout().flush().unwrap();
     // SAFETY: the script opened 3 for this, and nothing else uses it.
+    #[cfg(unix)]
     unsafe {
         assert_eq!(libc::dup2(3, 1), 1);
         libc::close(3);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{STD_OUTPUT_HANDLE, SetStdHandle};
+        let out: usize = env::var(OUT).unwrap().parse().unwrap();
+        // SAFETY: the program that started this one handed it on for this, and
+        // nothing else uses it.
+        assert_ne!(unsafe { SetStdHandle(STD_OUTPUT_HANDLE, out as _) }, 0);
     }
     let args = std::iter::once("ob").chain(words.split('\u{1f}'));
     let args = args.map(Into::into).collect();
@@ -294,6 +312,22 @@ struct Left {
     starts: Vec<String>,
 }
 
+/// What a program of a test does, but for counting its start.
+enum Does<'a> {
+    /// It is this ob.
+    Ob,
+    /// It reads its input, and writes this and the end of a line. `$TOKEN` in it is
+    /// the value of that variable.
+    Says(&'a str),
+    /// The tool of [acme].
+    Acme,
+    /// It writes all of the file `too-much`, and if it `ticks`, dots to `ticks`
+    /// at the same time.
+    Gives { ticks: bool },
+    /// It writes dots to this file, and never ends.
+    Ticks(&'a str),
+}
+
 struct Desk {
     dir: tempfile::TempDir,
     path: OsString,
@@ -311,12 +345,18 @@ impl Desk {
         desk.write("good.json", GOOD);
         desk.write("sub/inner.json", GOOD);
         desk.write("bad.json", BAD);
-        desk.program("own/ob");
+        desk.script("own/ob", Does::Ob);
         desk.path = desk.at("own").into();
         desk
     }
     fn at(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        let mut path = programs::real(self.dir.path());
+        path.extend(Path::new(name).components());
+        path
+    }
+    /// The file of a program.
+    fn file(&self, name: &str) -> PathBuf {
+        self.at(&format!("{name}{}", env::consts::EXE_SUFFIX))
     }
     fn write(&self, name: &str, text: &str) {
         fs::write(self.at(name), text).unwrap();
@@ -331,29 +371,91 @@ impl Desk {
         fs::write(&file, value.to_string()).unwrap();
         format!("@{}", file.display())
     }
-    fn script(&self, name: &str, lines: &str) {
-        let file = self.at(name);
+    /// Puts a program there, which records each start under this name.
+    #[cfg(unix)]
+    fn script(&self, name: &str, does: Does) {
+        let file = self.file(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let starts = self.at("record/starts");
-        let text = format!(
-            "#!/bin/sh\necho '{name}' >> '{}'\n{lines}\n",
-            starts.display()
-        );
+        let record = self.at("record");
+        let record = record.display();
+        let lines = match does {
+            Does::Ob => format!(
+                "IFS=$(printf '\\037')\nexport {WORDS}=\"$*\" {RECORD}='{record}' {FILE}='{}'\nexec '{}' --exact loopback::the_ob --nocapture 3>&1 >/dev/null",
+                file.display(),
+                env::current_exe().unwrap().display(),
+            ),
+            Does::Says(text) => {
+                let text = text.replace('"', "\\\"");
+                format!("/bin/cat > /dev/null; echo \"{text}\"")
+            }
+            Does::Acme => format!(
+                r#"case $1 in
+list) echo "{{\"account\":\"$ACCOUNT\"}}" ;;
+echo) read line; echo "$line" ;;
+meet) cd '{record}'; : > "met-$ACCOUNT"; at=0
+  while [ ! -e "met-$OTHER" ]; do at=$((at+1)); [ $at -gt 500 ] && exit 9; /bin/sleep 0.02; done
+  echo "{{\"met\":\"$OTHER\"}}" ;;
+fails) echo "no such $ACCOUNT" >&2; exit 5 ;;
+feed) at=0; while [ $at -lt "${{LINES_TO_GIVE:-3}}" ]; do echo "{{\"at\":$at,\"pad\":\"$PAD\"}}"; echo $at >> '{record}/fed'; at=$((at+1)); done ;;
+esac"#
+            ),
+            Does::Gives { ticks } => {
+                let begins = format!(
+                    "PATH=/bin:/usr/bin\ncd '{}' || exit 9\n",
+                    self.at("").display()
+                );
+                let gives = match ticks {
+                    false => "cat too-much",
+                    true => {
+                        "at=0; while [ $at -lt 1000 ]; do echo . >> ticks; at=$((at+1)); sleep 0.02; done & cat too-much; wait"
+                    }
+                };
+                begins + gives
+            }
+            Does::Ticks(to) => format!(
+                "while echo . >> '{}'; do /bin/sleep 0.05; done",
+                self.at(to).display()
+            ),
+        };
+        let text = format!("#!/bin/sh\necho '{name}' >> '{record}/starts'\n{lines}\n");
         fs::write(&file, text).unwrap();
-        fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+        programs::executable(&file);
     }
-    /// A program file of this ob.
-    fn program(&self, name: &str) {
-        let lines = format!(
-            "IFS=$(printf '\\037')\nexport {WORDS}=\"$*\" {RECORD}='{}' {FILE}='{}'\nexec '{}' --exact loopback::the_ob --nocapture 3>&1 >/dev/null",
-            self.at("record").display(),
-            self.at(name).display(),
-            env::current_exe().unwrap().display(),
-        );
-        self.script(name, &lines);
+    #[cfg(windows)]
+    fn script(&self, name: &str, does: Does) {
+        let file = self.file(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let text = |path: PathBuf| path.into_os_string().into_string().unwrap();
+        let (work, with) = match does {
+            Does::Ob => {
+                let ob = text(env::current_exe().unwrap());
+                ("ob", vec![ob, text(file.clone())])
+            }
+            Does::Says(what) => ("says", vec![what.to_owned()]),
+            Does::Acme => ("acme", vec![]),
+            Does::Gives { ticks: false } => ("gives", vec![text(self.at("too-much"))]),
+            Does::Gives { ticks: true } => {
+                let files = ["too-much", "ticks"].map(|name| text(self.at(name)));
+                ("gives and ticks", files.into())
+            }
+            Does::Ticks(to) => ("ticks", vec![text(self.at(to))]),
+        };
+        let record = text(self.at("record"));
+        let mut lines = vec![name, &record, work];
+        lines.extend(with.iter().map(String::as_str));
+        programs::install_script(&file, &lines);
     }
     fn ob(&self, by: By, words: &[&str]) -> Command {
-        let mut command = Command::new(self.at("own/ob"));
+        self.ob_by(Command::new(self.file("own/ob")), by, words)
+    }
+    /// ob, for a test that presses Ctrl-C.
+    fn ob_with_ctrl_c(&self, by: By, words: &[&str]) -> Command {
+        let _ = fs::remove_file(self.at("ctrl-c"));
+        let ob = self.file("own/ob");
+        let ob = programs::with_ctrl_c(&self.at(""), ob.to_str().unwrap());
+        self.ob_by(ob, by, words)
+    }
+    fn ob_by(&self, mut command: Command, by: By, words: &[&str]) -> Command {
         command
             .args(words)
             .env("PATH", &self.path)
@@ -368,8 +470,19 @@ impl Desk {
         }
         command
     }
+    /// The path of a test that needs the system's own programs too.
+    fn search_path(&self) -> OsString {
+        let folders = programs::FOLDERS.iter().map(PathBuf::from);
+        env::join_paths([self.at("own")].into_iter().chain(folders)).unwrap()
+    }
     fn command(&self, by: By, obi: &str, rest: &[&str]) -> Command {
         self.ob(by, &[&["invoke", obi], rest].concat())
+    }
+    fn command_with_ctrl_c(&self, by: By, obi: &str, rest: &[&str]) -> Command {
+        self.ob_with_ctrl_c(by, &[&["invoke", obi], rest].concat())
+    }
+    fn press_ctrl_c(&self, call: &Child) {
+        press_ctrl_c(&self.at(""), call.id());
     }
     /// Does what prepares a test, which calls nothing.
     #[track_caller]
@@ -534,7 +647,7 @@ fn a_call_that_is_refused_runs_nothing_either_way() {
     let ended = desk.same(RUNTIME, &["check", "--input", &good, "--preflight"], 0);
     assert_eq!(ended.code, Some(0), "{ended:?}");
     let shown: Value = serde_json::from_str(&ended.out).unwrap();
-    assert_eq!(shown["run"]["file"], json!(desk.at("own/ob")));
+    assert_eq!(shown["run"]["file"], json!(desk.file("own/ob")));
     assert_eq!(
         shown["run"]["words"],
         json!(["runtime", "validate-document"])
@@ -551,7 +664,7 @@ fn ob_asks_about_a_run_inside_itself_as_about_a_process() {
     assert_eq!(refused.code, Some(3), "{refused:?}");
     let shows = format!(
         "{url} runs a program on this computer:\n  {} runtime validate-document",
-        desk.at("own/ob").display()
+        desk.file("own/ob").display()
     );
     assert!(refused.err.contains(&shows), "{refused:?}");
     let allowed = desk.same(&url, &[&check[..], &["--yes"]].concat(), 1);
@@ -572,6 +685,14 @@ fn context_that_the_tool_has_no_use_for_reaches_nobody() {
     );
     assert_eq!(ended.code, Some(0), "{ended:?}");
     assert!(!format!("{ended:?}").contains("SECRET-1"));
+}
+
+/// Another name of a file. Windows makes a symbolic link only for some users.
+fn link(file: &Path, name: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(file, name).unwrap();
+    #[cfg(windows)]
+    fs::hard_link(file, name).unwrap();
 }
 
 /// What starts is what counts: the file, and the command its words lead to. Not
@@ -600,9 +721,9 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
 
     // A copy under another name and under ob's own, and links to ob's file: named
     // by the caller, and then found on the path.
-    fs::copy(desk.at("own/ob"), desk.at("copy")).unwrap();
-    symlink(desk.at("own/ob"), desk.at("link")).unwrap();
-    let program = |file: &str| desk.context(&json!({"program": desk.at(file)}));
+    fs::copy(desk.file("own/ob"), desk.file("copy")).unwrap();
+    link(&desk.file("own/ob"), &desk.file("link"));
+    let program = |file: &str| desk.context(&json!({"program": desk.file(file)}));
     // The copy is the same script, which records its first name.
     for (file, how, starts) in [
         ("own/ob", "memory", &[][..]),
@@ -618,10 +739,10 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
         ("copied", "process", &["own/ob"]),
     ] {
         fs::create_dir(desk.at(folder)).unwrap();
-        let file = desk.at(folder).join("ob");
+        let file = desk.file(&format!("{folder}/ob"));
         match folder {
-            "linked" => symlink(desk.at("own/ob"), file).unwrap(),
-            _ => drop(fs::copy(desk.at("own/ob"), file).unwrap()),
+            "linked" => link(&desk.file("own/ob"), &file),
+            _ => drop(fs::copy(desk.file("own/ob"), file).unwrap()),
         }
         desk.path = desk.at(folder).into();
         by(desk.call(By::Itself, RUNTIME, &check), how, starts);
@@ -629,47 +750,70 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
 
     // Another version first on the path is the tool, and this ob only where the
     // caller says so. The runtime's own OBI means this ob, whatever the path.
-    desk.script("newer/ob", r#"cat > /dev/null; echo '{"newer":true}'"#);
-    desk.path = format!("{}:/bin:/usr/bin", desk.at("newer").display()).into();
+    desk.script("newer/ob", Does::Says(r#"{"newer":true}"#));
+    desk.path = desk.at("newer").into();
     let ended = desk.call(By::Itself, RUNTIME, &check);
     assert_eq!((ended.code, &*ended.out), (Some(0), "{\"newer\":true}\n"));
     assert_eq!(
         (ended.runs.len(), &*ended.starts),
         (0, &["newer/ob".to_owned()][..])
     );
-    let own = desk.context(&json!({"program": desk.at("own/ob")}));
+    let own = desk.context(&json!({"program": desk.file("own/ob")}));
     let call = [&check[..], &["--context", &own]].concat();
     by(desk.call(By::Itself, RUNTIME, &call), "memory", &[]);
     desk.same("app:runtime", &["validateDocument", "--input", &good], 1);
 }
 
 /// A file that was replaced or removed since ob started is not what ob runs from.
+/// Windows writes to no program that runs and removes none. It can be moved, and
+/// so an installer replaces it.
 #[test]
 fn a_new_file_in_the_place_of_ob_is_another_program() {
+    let newer = "{\"newer\":true}\n";
     for (change, code, out, start) in [
-        ("rename", 0, "{\"newer\":true}\n", &["newer/ob"][..]),
-        ("rewrite", 0, "{\"newer\":true}\n", &["newer/ob"]),
+        ("rename", 0, newer, &["newer/ob"][..]),
+        #[cfg(unix)]
+        ("rewrite", 0, newer, &["newer/ob"]),
+        #[cfg(windows)]
+        ("rewrite", 0, "", &[]),
         ("remove", 3, "", &[]),
     ] {
         let desk = Desk::new();
-        desk.script("newer/ob", r#"cat > /dev/null; echo '{"newer":true}'"#);
-        let own = desk.context(&json!({"program": desk.at("own/ob")}));
+        desk.script("newer/ob", Does::Says(r#"{"newer":true}"#));
+        let own = desk.context(&json!({"program": desk.file("own/ob")}));
         let mut call = desk.command(
             By::Itself,
             RUNTIME,
             &["check", "--input", "-", "--context", &own],
         );
-        call.env("PATH", "/bin:/usr/bin");
+        call.env("PATH", desk.at("sub"));
         let mut call = call.stdin(Stdio::piped()).spawn().unwrap();
         wait(|| desk.at("record/up").exists());
+        let (own, newer) = (desk.file("own/ob"), desk.file("newer/ob"));
+        if cfg!(windows) && change != "rewrite" {
+            fs::rename(&own, desk.file("own/old")).unwrap();
+        }
         match change {
-            "rename" => fs::rename(desk.at("newer/ob"), desk.at("own/ob")).unwrap(),
-            "rewrite" => drop(fs::copy(desk.at("newer/ob"), desk.at("own/ob")).unwrap()),
-            _ => fs::remove_file(desk.at("own/ob")).unwrap(),
+            "rename" => fs::rename(newer, own).unwrap(),
+            "rewrite" if cfg!(windows) => {
+                fs::copy(newer, own).unwrap_err();
+            }
+            "rewrite" => drop(fs::copy(newer, own).unwrap()),
+            _ if cfg!(windows) => {}
+            _ => fs::remove_file(own).unwrap(),
         }
         let input = call.stdin.take();
         input.unwrap().write_all(document(GOOD).as_bytes()).unwrap();
         let ended = desk.left(call);
+        if cfg!(windows) && change == "rewrite" {
+            // Nothing has changed.
+            assert_eq!(
+                (ended.code, ended.by()),
+                (Some(code), vec!["memory"]),
+                "{ended:?}"
+            );
+            continue;
+        }
         assert_eq!(
             (ended.code, &*ended.out),
             (Some(code), out),
@@ -931,22 +1075,7 @@ impl Desk {
         let desk = Self::new();
         desk.write(CALLER, &caller().to_string());
         desk.write("acme.obi.json", &acme().to_string());
-        desk.script(
-            "own/acme",
-            &format!(
-                r#"case $1 in
-list) echo "{{\"account\":\"$ACCOUNT\"}}" ;;
-echo) read line; echo "$line" ;;
-meet) cd '{}'; : > "met-$ACCOUNT"; at=0
-  while [ ! -e "met-$OTHER" ]; do at=$((at+1)); [ $at -gt 500 ] && exit 9; /bin/sleep 0.02; done
-  echo "{{\"met\":\"$OTHER\"}}" ;;
-fails) echo "no such $ACCOUNT" >&2; exit 5 ;;
-feed) at=0; while [ $at -lt "${{LINES_TO_GIVE:-3}}" ]; do echo "{{\"at\":$at,\"pad\":\"$PAD\"}}"; echo $at >> '{}'; at=$((at+1)); done ;;
-esac"#,
-                desk.at("record").display(),
-                desk.at("record/fed").display()
-            ),
-        );
+        desk.script("own/acme", Does::Acme);
         for name in ["one", "two"] {
             desk.does(&["runtime", "register", name, "acme.obi.json", "--at", name]);
             desk.signs_in(name, &json!({"ACCOUNT": format!("ACCOUNT-{name}")}));
@@ -1138,11 +1267,8 @@ impl Desk {
 #[test]
 fn an_open_call_keeps_its_program() {
     let mut desk = Desk::new();
-    desk.script(
-        "other/ob",
-        "cat > /dev/null; echo \"{\\\"other\\\":\\\"$TOKEN\\\"}\"",
-    );
-    desk.path = env::join_paths([desk.at("other"), desk.at("own"), "/bin".into()]).unwrap();
+    desk.script("other/ob", Does::Says(r#"{"other":"$TOKEN"}"#));
+    desk.path = env::join_paths([desk.at("other"), desk.at("own")]).unwrap();
     let context = desk.context(&json!({"environment": {"TOKEN": "k-1"}}));
     let mut newer: Value = serde_json::from_str(include_str!(
         "../../src/install/applications/bundled/documents.obi.json"
@@ -1450,7 +1576,7 @@ fn nothing_that_a_killed_ob_left_stays() {
     let left = shop.killed(1, &["context", "set", "app:shop", "api", &keys]);
     assert_eq!(
         (left.code, shop.stored().len()),
-        (None, before.len() + 1),
+        (ABORTED, before.len() + 1),
         "{left:?}"
     );
     shop.desk.beside(&["context", "list"], 0);
@@ -1470,7 +1596,7 @@ fn nothing_that_a_killed_ob_left_stays() {
     let left = shop.killed(1, &update);
     assert_eq!(
         (left.code, shop.stored().len()),
-        (None, before.len() + 1),
+        (ABORTED, before.len() + 1),
         "{left:?}"
     );
     let remove = ["runtime", "remove", "shop"];
@@ -1479,7 +1605,7 @@ fn nothing_that_a_killed_ob_left_stays() {
 
     // A removal itself, once the registration is gone. Repeated, it finishes.
     let shop = Shop::new(true);
-    assert_eq!(shop.killed(3, &remove).code, None);
+    assert_eq!(shop.killed(3, &remove).code, ABORTED);
     assert!(!shop.stored().is_empty());
     let again = shop.desk.beside(&remove, 0);
     let says =
@@ -1524,7 +1650,7 @@ fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
             &digest,
         ];
         // The document is saved, and the store was not asked again yet.
-        assert_eq!(shop.killed(4, &update).code, None);
+        assert_eq!(shop.killed(4, &update).code, ABORTED);
         assert!(desk.at("config/contexts/next").exists());
 
         // What an update would do is said without a question.
@@ -1576,7 +1702,7 @@ fn what_is_stored_next_is_added_to_what_waits() {
             "--accept",
             &digest,
         ];
-        assert_eq!(shop.killed(4, &update).code, None);
+        assert_eq!(shop.killed(4, &update).code, ABORTED);
         assert!(desk.at("config/contexts/next").exists());
 
         let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
@@ -1607,7 +1733,7 @@ fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
             "--accept",
             &digest,
         ];
-        assert_eq!(shop.killed(3, &update).code, None);
+        assert_eq!(shop.killed(3, &update).code, ABORTED);
         assert!(desk.at("config/contexts/next").exists());
         let was = (Some(0), vec!["chosen /orders k-1".to_owned()]);
         assert_eq!(shop.orders(), was);
@@ -1689,7 +1815,7 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
             &digest,
         ];
         // The document is saved, and what goes with it is not in place yet.
-        assert_eq!(shop.killed(3, &update).code, None);
+        assert_eq!(shop.killed(3, &update).code, ABORTED);
         let next = fs::read_dir(desk.at("config/contexts/next")).unwrap();
         let next: Vec<_> = (next.map(|file| file.unwrap().path()))
             .filter(|path| path.file_name().unwrap().len() == 64)
@@ -1827,7 +1953,7 @@ fn a_change_that_is_killed_has_happened_or_has_not() {
                 assert_eq!(now, new);
                 break;
             }
-            assert_eq!(left.code, None, "{left:?}");
+            assert_eq!(left.code, ABORTED, "{left:?}");
             if now == old {
                 before += 1;
             } else {
@@ -1854,24 +1980,19 @@ fn a_yes_uses_no_sign_in_that_is_gone() {
         desk.does(&["runtime", "register", "one", &url, "--at", "one"]);
         desk.signs_in("one", &json!({"ACCOUNT": "ACCOUNT-one"}));
         let remove = [
-            desk.at("own/ob").display().to_string(),
+            desk.file("own/ob").display().to_string(),
             "context".into(),
             if removes { "remove" } else { "list" }.into(),
             "app:one".into(),
             if removes { "tool" } else { "-Fjson" }.into(),
         ];
         let steps = json!([["Run it? [y/N] ", {"run": remove, "reply": "y"}]]);
-        let done = Command::new("python3")
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/support/service_terminal.py"
-            ))
-            .arg(desk.at("own/ob"))
+        let done = Command::new(python())
+            .arg(support(programs::TERMINAL))
+            .arg(desk.file("own/ob"))
             .args(["one", "list"])
-            .env(
-                "PATH",
-                env::join_paths([desk.at("own"), "/usr/bin".into(), "/bin".into()]).unwrap(),
-            )
+            .env("PATH", desk.search_path())
+            .env("OB_SERVICE_TTY_COLUMNS", "1000")
             .env("OB_CONFIG_DIR", desk.at("config"))
             .env("OB_SERVICE_TTY_STEPS", steps.to_string())
             .output()
@@ -1977,19 +2098,18 @@ fn a_value_over_the_limit_ends_a_call_either_way() {
     // As long as one output can be. ob adds the end of the line.
     let most = ob_tool::Limits::default().output;
     let value = format!("\"{}\"", "x".repeat(most - 2));
-    ends_for_too_much("one.list", &value, "cat too-much", false);
+    ends_for_too_much("one.list", &value, false);
 }
 
 #[test]
 fn lines_over_the_limit_end_a_call_either_way() {
-    ends_for_too_much("one.whole", &too_many_lines(), "cat too-much", false);
+    ends_for_too_much("one.whole", &too_many_lines(), false);
 }
 
 /// The program that the command runs at that moment is stopped with it.
 #[test]
 fn a_program_that_goes_on_ends_with_too_much_output_either_way() {
-    let script = "at=0; while [ $at -lt 1000 ]; do echo . >> ticks; at=$((at+1)); sleep 0.02; done & cat too-much; wait";
-    ends_for_too_much("one.whole", &too_many_lines(), script, true);
+    ends_for_too_much("one.whole", &too_many_lines(), true);
 }
 
 fn too_many_lines() -> String {
@@ -1997,17 +2117,12 @@ fn too_many_lines() -> String {
     line.repeat(ob_tool::Limits::default().output / 100_000 + 50)
 }
 
-/// Runs a script in a folder that has the file `too-much`. It may leave its mark
-/// in `ticks` for as long as it runs.
-fn ends_for_too_much(operation: &str, too_much: &str, script: &str, ticks: bool) {
+/// Runs a program that writes the file `too-much`. It may leave its mark in `ticks`
+/// for as long as it runs.
+fn ends_for_too_much(operation: &str, too_much: &str, ticks: bool) {
     let desk = Desk::two();
     desk.write("too-much", too_much);
-    let folder = desk.at("too-much").parent().unwrap().to_owned();
-    let script = format!(
-        "PATH=/bin:/usr/bin\ncd '{}' || exit 9\n{script}",
-        folder.display()
-    );
-    desk.script("own/acme", &script);
+    desk.script("own/acme", Does::Gives { ticks });
     let marks = desk.at("ticks");
     let count = || fs::read_to_string(&marks).map_or(0, |all| all.lines().count());
     for more in [&[][..], &["-F", "json"]] {
@@ -2141,17 +2256,28 @@ fn a_crash_ends_the_command_alone_either_way() {
     }
 }
 
+/// The exit status of a process that ended itself at once, and of one whose stack
+/// was full. A signal ends both on Unix, which is no status.
+#[cfg(unix)]
+const ABORTED: Option<i32> = None;
+#[cfg(unix)]
+const OVERFLOWED: Option<i32> = None;
+#[cfg(windows)]
+const ABORTED: Option<i32> = Some(windows_sys::Win32::Foundation::STATUS_STACK_BUFFER_OVERRUN);
+#[cfg(windows)]
+const OVERFLOWED: Option<i32> = Some(windows_sys::Win32::Foundation::STATUS_STACK_OVERFLOW);
+
 /// The one difference between the deliveries, which ob accepts for itself: a
 /// command that overflows its stack or runs out of memory in ob ends that ob.
 /// It is not tried again either way.
 #[test]
 fn a_hard_crash_ends_all_of_ob_only_in_memory() {
-    use std::os::unix::process::ExitStatusExt;
-    for (what, says) in [
-        ("overflow", "has overflowed its stack"),
+    for (what, says, crash) in [
+        ("overflow", "has overflowed its stack", OVERFLOWED),
         (
             "memory",
             "memory allocation of 1152921504606846976 bytes failed",
+            ABORTED,
         ),
     ] {
         for (by, way) in [(By::Process, "process"), (By::Itself, "memory")] {
@@ -2164,11 +2290,17 @@ fn a_hard_crash_ends_all_of_ob_only_in_memory() {
                 stderr,
             } = ends(call);
             let err = String::from_utf8(stderr).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                let signal = (by == By::Itself).then_some(libc::SIGABRT);
+                assert_eq!(status.signal(), signal, "{what}: {err}");
+            }
             let expected = match by {
-                By::Process => (Some(1), None),
-                By::Itself => (None, Some(libc::SIGABRT)),
+                By::Process => Some(1),
+                By::Itself => crash,
             };
-            assert_eq!((status.code(), status.signal()), expected, "{what}: {err}");
+            assert_eq!(status.code(), expected, "{what}: {err}");
             assert!(stdout.is_empty());
             assert!(err.contains(says), "{what} {by:?}: {err}");
             assert_eq!(err.contains("ob said"), by == By::Process, "{err}");
@@ -2191,7 +2323,10 @@ fn values_come_one_at_a_time_either_way() {
     let fed = || fs::read_to_string(desk.at("record/fed")).map_or(0, |fed| fed.lines().count());
     for by in [By::Process, By::Itself] {
         let _ = fs::remove_file(desk.at("record/fed"));
-        let mut call = desk.command(by, CALLER, &["one.feed"]).spawn().unwrap();
+        let mut call = desk
+            .command_with_ctrl_c(by, CALLER, &["one.feed"])
+            .spawn()
+            .unwrap();
         let mut out = call.stdout.take().unwrap();
         // The first value is there while the program has most of them to give.
         let mut first = [0; 10];
@@ -2205,7 +2340,7 @@ fn values_come_one_at_a_time_either_way() {
         });
         // Four pipes of 64 KiB lie between the program and this test at most.
         assert!((1..1000).contains(&last), "{by:?}: {last} were given");
-        interrupt(&call);
+        desk.press_ctrl_c(&call);
         let mut rest = Vec::new();
         out.read_to_end(&mut rest).unwrap();
         let left = desk.left(call);
@@ -2244,9 +2379,8 @@ fn values_come_one_at_a_time_either_way() {
 #[test]
 fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
     let desk = Desk::new();
-    let pipe = std::ffi::CString::new(desk.at("pipe").to_str().unwrap()).unwrap();
-    // SAFETY: a path that ends in a zero byte.
-    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    // A pipe that nobody writes to.
+    let pipe = programs::Pipe::new(&desk.at(""), "pipe");
     let files = |files: &str| json!({"files": [files], "document": GOOD}).to_string();
     let limited = |input: &str| {
         let rest = ["files", "--input", input, "--timeout", "3s"];
@@ -2264,13 +2398,15 @@ fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
         drop(open);
         desk.left(call)
     };
-    let ended = limited(&files("pipe"));
+    let ended = limited(&files(&pipe.name));
     assert_eq!(
         (ended.code, ended.by()),
         (Some(1), vec!["process"]),
         "{ended:?}"
     );
     assert!(ended.err.contains("deadline"), "{ended:?}");
+    // Windows gives a program's own input no such name.
+    #[cfg(unix)]
     for own in ["/dev/stdin", "/dev/fd/0"] {
         let ended = limited(&files(own));
         assert_eq!(
@@ -2298,7 +2434,7 @@ fn wait(mut ready: impl FnMut() -> bool) {
 /// Waits for the end of a call. One that hangs is killed, so that its test
 /// fails and does not wait for ever.
 fn ends(call: Child) -> Output {
-    let id = call.id().cast_signed();
+    let id = call.id();
     let (ended, waits) = std::sync::mpsc::channel::<()>();
     let watch = thread::spawn(move || {
         if waits.recv_timeout(Duration::from_secs(60))
@@ -2306,7 +2442,15 @@ fn ends(call: Child) -> Output {
         {
             // SAFETY: the child is waited for only after its streams have closed,
             // which this brings about.
-            unsafe { libc::kill(id, libc::SIGKILL) };
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(id.cast_signed(), libc::SIGKILL)
+            };
+            // With what it started, which holds its streams too.
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &id.to_string()])
+                .output();
         }
     });
     let output = call.wait_with_output().unwrap();
@@ -2315,21 +2459,17 @@ fn ends(call: Child) -> Output {
     output
 }
 
-fn interrupt(call: &Child) {
-    // SAFETY: the child has not been waited for, so its id is still its own.
-    assert_eq!(
-        unsafe { libc::kill(call.id().cast_signed(), libc::SIGINT) },
-        0
-    );
-}
-
 /// ob stops a program and a command inside itself alike. It waits for one that
 /// may have something to put right, and for no other.
 #[test]
 fn a_call_stopped_while_it_runs_may_have_taken_effect() {
     let desk = Desk::two();
     let good = document(GOOD);
-    let stopped = "ob stopped the program and its process group. Something the program started separately may still run";
+    let stopped = if cfg!(windows) {
+        "ob stopped the program and all that it had started. Something that another program started for it, such as a Windows service, may still run"
+    } else {
+        "ob stopped the program and its process group. Something the program started separately may still run"
+    };
     for (obi, rest, waits, inside) in [
         (
             RUNTIME,
@@ -2352,13 +2492,13 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
                 if timeout {
                     rest.extend(["--timeout", "3s"]);
                 }
-                let mut call = desk.command(by, obi, &rest).spawn().unwrap();
+                let mut call = desk.command_with_ctrl_c(by, obi, &rest).spawn().unwrap();
                 wait(|| desk.entered());
                 if timeout {
                     // Its time began before the command did, so it is over.
                     thread::sleep(Duration::from_millis(3500));
                 } else {
-                    interrupt(&call);
+                    desk.press_ctrl_c(&call);
                 }
                 if by == By::Itself && waits {
                     thread::sleep(Duration::from_millis(300));
@@ -2386,21 +2526,15 @@ fn a_registered_command_stops_what_it_waits_for() {
     let desk = Desk::two();
     let ticks = desk.at("record/ticks");
     // It ends with the folder at the latest, if a test fails.
-    desk.script(
-        "own/acme",
-        &format!(
-            "while echo . >> '{}'; do /bin/sleep 0.05; done",
-            ticks.display()
-        ),
-    );
+    desk.script("own/acme", Does::Ticks("record/ticks"));
     let count = || fs::read_to_string(&ticks).map_or(0, |all| all.lines().count());
     let call = desk
-        .command(By::Itself, CALLER, &["one.list"])
+        .command_with_ctrl_c(By::Itself, CALLER, &["one.list"])
         .spawn()
         .unwrap();
     wait(|| count() > 3);
     let begun = Instant::now();
-    interrupt(&call);
+    desk.press_ctrl_c(&call);
     let left = desk.left(call);
     assert_eq!(
         (left.code, left.by()),
@@ -2416,7 +2550,7 @@ fn a_registered_command_stops_what_it_waits_for() {
     // Both read the store, so the command is held until the call has done that.
     desk.write("record/hold", "");
     let mut call = desk
-        .command(By::Itself, CALLER, &["one.list"])
+        .command_with_ctrl_c(By::Itself, CALLER, &["one.list"])
         .spawn()
         .unwrap();
     wait(|| desk.entered());
@@ -2425,7 +2559,7 @@ fn a_registered_command_stops_what_it_waits_for() {
     thread::sleep(Duration::from_millis(500));
     assert!(call.try_wait().unwrap().is_none(), "it did not wait");
     let begun = Instant::now();
-    interrupt(&call);
+    desk.press_ctrl_c(&call);
     let left = desk.left(call);
     assert_eq!((left.code, left.starts.len()), (Some(130), 0), "{left:?}");
     assert!(begun.elapsed() < Duration::from_secs(5));
@@ -2439,11 +2573,11 @@ fn a_call_stopped_before_it_runs_says_that_nothing_ran() {
     for by in [By::Process, By::Itself] {
         // The value does not come whole. More than a pipe holds has been
         // written once ob reads it, and by then ob handles signals.
-        let mut call = desk.command(by, RUNTIME, &["check", "--input", "-"]);
+        let mut call = desk.command_with_ctrl_c(by, RUNTIME, &["check", "--input", "-"]);
         let mut call = call.stdin(Stdio::piped()).spawn().unwrap();
         let mut input = call.stdin.take().unwrap();
         input.write_all(&[b' '; 1 << 20]).unwrap();
-        interrupt(&call);
+        desk.press_ctrl_c(&call);
         let left = desk.left(call);
         drop(input);
         assert_eq!(left.code, Some(130), "{left:?}");

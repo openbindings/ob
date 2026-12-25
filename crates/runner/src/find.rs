@@ -41,7 +41,7 @@ fn find_for(windows: bool, name: &str, path: &OsStr) -> Result<PathBuf, NotFound
             if !file.is_file() {
                 continue;
             }
-            if windows && has_suffix(&file.to_string_lossy(), &[".bat", ".cmd"]) {
+            if windows && has_suffix(&file.to_string_lossy(), &SCRIPTS) {
                 return Err(NotFound::ShellScript(file));
             }
             let Some(why) = refusal(&file) else {
@@ -52,6 +52,16 @@ fn find_for(windows: bool, name: &str, path: &OsStr) -> Result<PathBuf, NotFound
     }
     Err(refused.unwrap_or(NotFound::Missing))
 }
+
+/// Whether Windows would run the file through its shell. It passes over dots and
+/// spaces at the end of a name, and so does this.
+#[cfg(windows)]
+pub(crate) fn is_shell_script(file: &Path) -> bool {
+    let file = std::path::absolute(file).unwrap_or_else(|_| file.to_owned());
+    has_suffix(&file.to_string_lossy(), &SCRIPTS)
+}
+/// The names of files that Windows runs through its shell end like this.
+const SCRIPTS: [&str; 2] = [".bat", ".cmd"];
 
 /// Whether the file has an execute permission, for anyone.
 pub fn is_executable(file: &Path) -> bool {

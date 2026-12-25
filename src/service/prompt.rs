@@ -46,6 +46,19 @@ pub(crate) fn hidden(hide: bool) -> Result<Echo> {
             .hint("supply context with --context @FILE")
     })
 }
+/// Only a person can end a read here, and the terminal shows nothing of it once the
+/// echo is off.
+#[cfg(not(windows))]
+fn end_reads() -> bool {
+    false
+}
+const FINISH: &str = if cfg!(windows) {
+    "  press only Enter to finish the previous input; what you type here can be seen"
+} else {
+    "  press Enter to finish the previous input"
+};
+#[cfg(windows)]
+use super::windows::end_reads;
 #[cfg(windows)]
 pub(crate) use super::windows::hidden;
 #[cfg(not(any(unix, windows)))]
@@ -78,12 +91,15 @@ impl TerminalInput {
             return Ok(std::mem::take(&mut self.remaining));
         }
         if self.pending.is_none() {
-            self.pending = Some(reader_job(|| {
+            let read = || {
                 let mut bytes = vec![0; 8192];
                 let n = io::stdin().lock().read(&mut bytes)?;
                 bytes.truncate(n);
                 Ok(bytes)
-            })?);
+            };
+            #[cfg(windows)]
+            let read = super::windows::counted(true, read);
+            self.pending = Some(reader_job(read)?);
         }
         let next = self
             .pending
@@ -119,12 +135,18 @@ pub(crate) async fn line(question: &str, hide: bool, eof_hint: &str) -> Result<S
     // Concurrent calls, such as a delegate's queries, may each ask. Holding
     // the terminal from the question to its answer keeps every answer with
     // the question it follows, and echo hidden only for its own question.
-    let mut reader = TERMINAL.lock().await;
+    let mut terminal = TERMINAL.lock().await;
+    // Windows ends the read of a hidden question that is stopped. What was typed
+    // until then is no answer to another question.
+    let mut own = TerminalInput {
+        remaining: Vec::new(),
+        pending: None,
+    };
     // A cancelled read may already have taken a line from the terminal.
     // Discard its result as well as any bytes split off by an earlier read.
     if hide {
-        reader.remaining.clear();
-        if let Some(pending) = reader.pending.as_mut() {
+        terminal.remaining.clear();
+        if let Some(pending) = terminal.pending.as_mut() {
             if matches!(
                 pending.try_recv(),
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty)
@@ -132,16 +154,19 @@ pub(crate) async fn line(question: &str, hide: bool, eof_hint: &str) -> Result<S
                 // The worker might have read the line before echo was disabled.
                 // Keep its receiver in the shared reader if this wait is cancelled.
                 let _echo = hidden(true)?;
-                writeln!(
-                    crate::output::stderr(),
-                    "  press Enter to finish the previous input"
-                )?;
-                reader.next().await?;
-            } else {
-                reader.pending = None;
+                if !end_reads() {
+                    writeln!(crate::output::stderr(), "{FINISH}")?;
+                    terminal.next().await?;
+                }
             }
+            terminal.pending = None;
         }
     }
+    let reader = if cfg!(windows) && hide {
+        &mut own
+    } else {
+        &mut *terminal
+    };
     let _echo = hidden(hide)?;
     {
         let mut err = crate::output::stderr();
@@ -201,9 +226,10 @@ fn append_member(json: &mut String, member: &str, value: &str, limit: usize) -> 
 /// Said before ob reads `what` from a terminal until its end, so a wait is
 /// not silence (STYLE S4); `how` says how, after the place.
 pub(crate) fn reading(what: &str, how: &str) -> Result<()> {
+    let end = if cfg!(windows) { "Ctrl-Z" } else { "Ctrl-D" };
     writeln!(
         crate::output::stderr(),
-        "reading {what} from the terminal{how}; end with Ctrl-D"
+        "reading {what} from the terminal{how}; end with {end}"
     )?;
     Ok(())
 }
@@ -1672,7 +1698,7 @@ fn terminal_boundaries_name_the_question_or_object_and_its_limit() {
     assert_eq!(object, "{");
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn unavailable_terminal_echo_offers_private_file_input() {
     if std::env::var_os("OB_TEST_CLOSED_ECHO").is_none() {
@@ -1693,11 +1719,17 @@ fn unavailable_terminal_echo_offers_private_file_input() {
     let Err(error) = hidden(true) else {
         panic!("expected non-terminal input")
     };
-    assert!(
-        error.message.contains("cannot disable terminal echo")
-            && error
-                .hints
-                .iter()
-                .any(|hint| hint.contains("supply context with --context @FILE"))
-    );
+    let (says, hint) = if cfg!(windows) {
+        (
+            "cannot disable console echo",
+            "give the context from a private file with --context @FILE",
+        )
+    } else {
+        (
+            "cannot disable terminal echo",
+            "supply context with --context @FILE",
+        )
+    };
+    assert!(error.message.contains(says), "{}", error.message);
+    assert_eq!(error.hints, [hint]);
 }

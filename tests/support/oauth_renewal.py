@@ -19,6 +19,10 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler
 
+WINDOWS = os.name == "nt"
+# How a program that stopped itself ended.
+ABORTED = 0xC0000409 if WINDOWS else -signal.SIGABRT
+
 
 def certificates():
     def openssl(*args):
@@ -181,21 +185,30 @@ def exercise(binary, stack, scenario):
         if limit_file_size:
             command = [sys.executable, __file__, "limit-file-size", *command]
         if steps is not None:
-            command = [sys.executable, str(support / "service_terminal.py"), *command]
+            command = [sys.executable, str(support / ("service_console.py" if WINDOWS else "service_terminal.py")), *command]
             options["OB_SERVICE_TTY_STEPS"] = json.dumps(steps)
+        flags = 0
+        press = Path("ctrl-c").resolve()
+        if interrupt and WINDOWS:
+            # All that is in a console hears its Ctrl-C, so this has one of its own.
+            command = [sys.executable, str(support / "press_ctrl_c.py"), str(press), *command]
+            flags = subprocess.CREATE_NO_WINDOW
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, env=options) as child:
+                              stderr=subprocess.PIPE, env=options, creationflags=flags) as child:
             try:
                 if interrupt:
                     assert interrupt.wait(10)
-                    child.send_signal(signal.SIGINT)
+                    if WINDOWS:
+                        press.touch()
+                    else:
+                        child.send_signal(signal.SIGINT)
                 out, err = child.communicate(input=stdin, timeout=25)
             finally:
                 if child.poll() is None:
                     child.kill()
         assert all(s not in out + err for s in protected), "token in output"
         assert child.returncode == code, (args, err.decode())
-        if code < 0:
+        if code == ABORTED:
             return "", ""  # Killed: the next one finds nothing that it left.
         for path in Path(".").rglob("*"):
             credential = path.resolve().parent == config / "contexts" and len(path.name) == 64
@@ -214,7 +227,8 @@ def exercise(binary, stack, scenario):
 
     def record():
         path, = (config / "contexts").glob("?" * 64)
-        assert path.stat().st_mode & 0o777 == 0o600
+        # tests/install.rs has the like for Windows.
+        assert WINDOWS or path.stat().st_mode & 0o777 == 0o600
         data = json.loads(path.read_bytes())
         assert all(s.decode() not in data["context"] for s in renewals)
         for grant in data.get("renewals", {}).values():
@@ -415,7 +429,7 @@ def exercise(binary, stack, scenario):
         state.response = (200, {"access_token": "access-two"})
         for at in (1, 2):
             (folder / "stop-at").write_text(str(at))
-            ob(*invoke, "--no-input", code=-signal.SIGABRT, record=folder)
+            ob(*invoke, "--no-input", code=ABORTED, record=folder)
             (folder / "stop-at").unlink()
             assert list((config / "contexts").glob(".ob-*"))
             ob("context", "list")
@@ -685,15 +699,17 @@ def exercise(binary, stack, scenario):
     state.saw("Bearer access-one")
 
     # The grant is already spent when atomic replacement of the record fails.
-    ob("context", "remove", doc, "api")
-    sign_in()
-    state.accepted = fresh
-    state.response = (200, {"access_token": fresh, "refresh_token": state.rotated * 128})
-    failed_renewal(limit_file_size=True)
-    assert fresh.encode() not in record()
-    state.saw("Bearer access-one", "refresh")
-    listed(False)
-    assert all(s not in record() for s in renewals)
+    # Windows has no such limit for a test to set.
+    if not WINDOWS:
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = fresh
+        state.response = (200, {"access_token": fresh, "refresh_token": state.rotated * 128})
+        failed_renewal(limit_file_size=True)
+        assert fresh.encode() not in record()
+        state.saw("Bearer access-one", "refresh")
+        listed(False)
+        assert all(s not in record() for s in renewals)
 
     ob("context", "remove", doc, "api")
     sign_in()
@@ -762,5 +778,7 @@ if __name__ == "__main__":
             assert callback.status == 200
     else:
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            # Windows removes no folder that a program is in.
+            stack.callback(os.chdir, os.getcwd())
             os.chdir(directory)
             exercise(sys.argv[1], stack, sys.argv[2])
