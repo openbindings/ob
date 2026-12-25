@@ -6,3 +6,5 @@
 /tools/attribution/retrieved/** -text
 /DEPENDENCIES.json -text
 /THIRD-PARTY-NOTICES.txt -text
+/crates/usage-reader/THIRD-PARTY-NOTICES.txt -text
+/crates/usage-reader/rust-*/** -text

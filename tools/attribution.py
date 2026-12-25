@@ -29,13 +29,16 @@ This follows the SDK's tools/attribution.py, with one inventory for the binary.
 * A package still without its own terms is an error, so a new gap fails --check.
 * SHA-256 covers the original bytes. The rendered text has LF line ends.
 
+Each embedded module's own closure also gives the THIRD-PARTY-NOTICES.txt of the crate
+that embeds it, so the packaged crate carries them.
+
 Notices found only in source comments are not collected. This inventory does not
-cover the Rust standard library and makes no claim that the texts satisfy any
-license.
+cover the Rust standard library, whose notices are in crates/usage-reader, and makes
+no claim that the texts satisfy any license.
 
 After a dependency or a Cargo.lock changes, run `python3 tools/attribution.py`. It
 lets Cargo fetch what the lock files name, unless CARGO_NET_OFFLINE is set, and
-rewrites both files. --check reads only fetched sources and writes nothing.
+rewrites the files. --check reads only fetched sources and writes nothing.
 """
 import argparse
 import hashlib
@@ -57,6 +60,12 @@ PREAMBLE = (
     'This file retains the license and notice texts found for the dependency closure of ob on its '
     'distribution targets, including build dependencies conservatively. Declared license expressions '
     'are metadata, not a replacement for the reproduced terms.\n'
+)
+MODULE_PREAMBLE = (
+    'Third-party attribution of an embedded WebAssembly module\n\n'
+    'This file retains the license and notice texts found for the dependency closure of the module that '
+    'this crate embeds, including build dependencies conservatively. Declared license expressions are '
+    'metadata, not a replacement for the reproduced terms. The Rust standard library has its own file.\n'
 )
 LICENSE = r'(?:un)?licen[cs]e|copying|copyright'
 LICENSE_DIRECTORY = re.compile(r'\.?licen[cs]es?', re.I)
@@ -157,8 +166,8 @@ def closure(target, offline=True, manifest='Cargo.toml'):
     return {identity: packages[identity] for identity in seen - members}
 
 
-def generate(packages, stored):
-    records, text, gaps = [], PREAMBLE, []
+def generate(packages, stored, preamble=PREAMBLE):
+    records, text, gaps = [], preamble, []
     for package in sorted(packages, key=lambda p: (p['name'], p['version'], p['id'])):
         try:
             notices = notices_of(package, stored)
@@ -190,9 +199,14 @@ def main():
         packages = {}
         for target in sorted(TARGETS):
             packages.update(closure(target, offline=check))
+        stored, embedded = supplements(RETRIEVED), {}
         for manifest in MODULES:
-            packages.update(closure('wasm32-unknown-unknown', offline=check, manifest=manifest))
-        outputs = generate(packages.values(), supplements(RETRIEVED))
+            module = closure('wasm32-unknown-unknown', offline=check, manifest=manifest)
+            packages.update(module)
+            crate = Path(manifest).parent.parent.as_posix()
+            embedded[f'{crate}/THIRD-PARTY-NOTICES.txt'] = generate(
+                module.values(), stored, MODULE_PREAMBLE)['THIRD-PARTY-NOTICES.txt']
+        outputs = generate(packages.values(), stored) | embedded
     except (OSError, ValueError, KeyError) as error:
         sys.exit(f'Attribution error:\n{error}')
     stale = [name for name, data in outputs.items() if not (ROOT / name).is_file() or (ROOT / name).read_bytes() != data]
@@ -200,7 +214,7 @@ def main():
         sys.exit(f"Stale: {', '.join(stale)}. Refresh with `python3 tools/attribution.py`.")
     for name in stale:
         (ROOT / name).write_bytes(outputs[name])
-    print(f'{len(packages)} packages have license terms. ' + (f"Wrote {', '.join(stale)}." if stale else 'Both files are current.'))
+    print(f'{len(packages)} packages have license terms. ' + (f"Wrote {', '.join(stale)}." if stale else 'The files are current.'))
 
 
 if __name__ == '__main__':

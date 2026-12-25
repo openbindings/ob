@@ -4,8 +4,8 @@ name: Distribution check
 # runner and rehearses staging, installation, upgrade and rollback there.
 # Upgrade and rollback switch builds only within the tool's own staging
 # layout, a same-version alias included. They exercise no release channel,
-# no binary in use and no system compatibility. Archives carry the
-# first-party LICENSE and no third-party notices. On the five targets the ob
+# no binary in use and no system compatibility. Archives carry
+# the license, third-party and standard library notices. On the five targets the ob
 # v0.1.0 release covered, each job also fetches that public archive, checks
 # it against its pin and rehearses the move from 0.1.0 to the candidate.
 # Every file stays on the runner.
@@ -24,6 +24,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - LICENSE
+      - THIRD-PARTY-NOTICES.txt
       - src/**
       - crates/**
 

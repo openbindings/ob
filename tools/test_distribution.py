@@ -58,7 +58,9 @@ class Scratch(unittest.TestCase):
         self.dir = Path(temp.name).resolve()
         self.source = self.dir / 'source'
         self.source.mkdir()
-        (self.source / 'LICENSE').write_text('license text\n', encoding='utf-8')
+        (self.source / 'crates/usage-reader/rust-1.0.0').mkdir(parents=True)
+        for name in ('LICENSE', 'THIRD-PARTY-NOTICES.txt', 'crates/usage-reader/rust-1.0.0/COPYRIGHT-library.html'):
+            (self.source / name).write_text(f'text of {name}\n', encoding='utf-8')
         (self.source / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.0"\n', encoding='utf-8')
         self.binary = self.dir / 'build' / 'ob'
         self.binary.parent.mkdir()
@@ -183,7 +185,9 @@ class Staging(Scratch):
         staged = self.staged()
         with tarfile.open(staged / d.archive_name('1.0.0', LINUX)) as archive:
             members = archive.getmembers()
-        self.assertEqual([m.name for m in members], ['ob-1.0.0-' + LINUX, f'ob-1.0.0-{LINUX}/LICENSE', f'ob-1.0.0-{LINUX}/ob'])
+        self.assertEqual([m.name for m in members], ['ob-1.0.0-' + LINUX, f'ob-1.0.0-{LINUX}/LICENSE',
+                                                       f'ob-1.0.0-{LINUX}/THIRD-PARTY-NOTICES.txt',
+                                                       f'ob-1.0.0-{LINUX}/COPYRIGHT-library.html', f'ob-1.0.0-{LINUX}/ob'])
         for member in members:
             self.assertEqual((member.mtime, member.uid, member.gid, member.uname), (d.DEFAULT_EPOCH, 0, 0, ''))
         staged = self.staged(target=WINDOWS, under='zip')
@@ -196,7 +200,16 @@ class Staging(Scratch):
         record = json.loads((staged / 'provenance.json').read_text(encoding='utf-8'))
         self.assertEqual(record['archive']['sha256'], d.sha256(staged / d.archive_name('1.0.0', LINUX)))
         self.assertEqual(record['binary']['sha256'], d.sha256(self.binary))
-        self.assertEqual(record['archive']['files'], ['LICENSE', 'ob'])
+        self.assertEqual(record['archive']['files'], ['LICENSE', 'THIRD-PARTY-NOTICES.txt', 'COPYRIGHT-library.html', 'ob'])
+
+    def test_another_rust_release_needs_its_own_library_notices(self):
+        (self.source / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.0.1"\n', encoding='utf-8')
+        with self.assertRaisesRegex(FileNotFoundError, 'rust-1.0.1'):
+            self.staged()
+
+    def test_this_checkout_has_every_file_an_archive_carries(self):
+        for name, data, _ in d.terms(d.ROOT):
+            self.assertTrue(data, name)
 
     def test_a_label_that_could_name_a_path_is_refused(self):
         for label in ('../1.0.0', 'a/b', '', '-x'):
@@ -380,7 +393,7 @@ class PredecessorProvenance(Scratch):
         'source': {'repository': 'https://example.invalid/ob', 'commit': 'c0ffee1', 'pull_request_head': 'bead123',
                    'cargo_lock_sha256': 'a' * 64},
         'build': {'mode': 'native', 'origin': 'in-tree', 'pinned': '9.9.9', 'rustc': '9.9.9'},
-        'licenses': {'declared': 'Apache-2.0', 'included': ['LICENSE'], 'third_party': 'not assembled'},
+        'licenses': {'declared': 'Apache-2.0', 'included': ['LICENSE']},
     }
 
     def staged_predecessor(self, version, candidate_version):

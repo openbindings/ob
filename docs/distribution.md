@@ -65,8 +65,10 @@ otherwise, and 2 when it cannot start, for example with an unusable `--work`.
 - With `--built-here`, `rustc` is the toolchain `rust-toolchain.toml` pins.
 - Staging the same build twice gives identical archive, provenance and
   checksum bytes. Archives are `.tar.gz` on macOS and Linux and `.zip` on
-  Windows. Each holds `ob` or `ob.exe` and `LICENSE` under one top directory
-  with fixed timestamps and owners.
+  Windows. Each holds `ob` or `ob.exe`, `LICENSE`,
+  `THIRD-PARTY-NOTICES.txt` and the Rust standard library's
+  `COPYRIGHT-library.html` under one top directory with fixed timestamps and
+  owners.
 - A tampered archive and a version that `SHA256SUMS` does not list are
   refused, and the refused installs write nothing.
 - A clean install into a new prefix verifies the checksum, unpacks only the
@@ -100,7 +102,7 @@ builds as expected. The limits below list what they leave untested.
 
 The `Distribution check` workflow runs on pull requests to `release/0.2`
 that change `src/`, `crates/`, the Cargo manifest or lock file, the toolchain pin,
-`LICENSE`, the tool, its tests, the workflow or `ci.yml`, whose action pins
+`LICENSE`, `THIRD-PARTY-NOTICES.txt`, the tool, its tests, the workflow or `ci.yml`, whose action pins
 the tests compare. It reads the repository with read-only permissions, uses
 no secrets, uploads nothing and pins its actions to the commits `ci.yml`
 uses. Each target builds in-tree with `cargo build --locked --release
@@ -167,17 +169,14 @@ inspection, with `report.json` at its top. Delete it when you are done.
 ## Limits
 
 - Nothing is signed, and no signature is verified.
-- The archive carries the first-party `LICENSE` only. It bundles no
-  dependency licenses or third-party notices. `THIRD-PARTY-NOTICES.txt` in the
-  repository holds the license and notice files found for the dependencies, and
-  no archive includes it. It leaves out notices found only in source comments
-  and those of the Rust standard library.
+- `THIRD-PARTY-NOTICES.txt` holds the license and notice files found for the
+  dependencies. It leaves out notices found only in source comments.
 - The 0.1 document, settings and project are synthetic sentinels. The Go 0.1
   release wrote none of them.
 - Without `--predecessor`, the upgrade replaces the build with a copy of
   itself under another label, so it exercises the switch alone.
 - A predecessor's source, lock file, declared license and build are
-  unrecorded, and its archive carries the candidate checkout's `LICENSE`. Its
+  unrecorded, and its archive carries the candidate checkout's license files. Its
   provenance names the version it prints and its SHA-256, which alone tells it
   from a candidate of the same version.
 - Upgrade and rollback exercise only this tool's own staging layout, the
