@@ -1742,7 +1742,7 @@ fn a_call_asks_for_no_sign_in_of_another_document() {
             ),
             (
                 "copy-login.obi.json",
-                Some(4),
+                Some(3),
                 &[],
                 "context for this entry is stored for login.obi.json.",
             ),
