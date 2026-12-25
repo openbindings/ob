@@ -101,7 +101,8 @@ branches cannot come together in one step that needs both of their values.
   begins earlier.
 - **Nothing is started twice.** Not after a failure, a lost answer or a deadline.
 - **Everything is looked at first.** A missing sign-in, a missing program or a
-  graph that leads back to itself ends the call before its first step.
+  graph that leads back to itself ends the call before its first step. A missing
+  sign-in is named last, once nothing else is in the way.
 - **One version for the whole run.** An update of a registered interface reaches
   the next call. After a removal, no further step begins.
 - **Each step uses its own sign-in,** the one that is stored for its source with
@@ -136,6 +137,7 @@ had completed. Look at the list before you repeat it.
 ## Limits
 
 A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs
-inside one another. At most 16 steps of one graph are at work at a time. `ob`
-cannot choose yet who carries out a dependency, so a step that names one is
-refused.
+inside one another. At most 16 steps are at work at a time, those of the graphs
+inside it included. A graph that needs more at once is refused before its first
+step. `ob` cannot choose yet who carries out a dependency, so a step that names
+one is refused.

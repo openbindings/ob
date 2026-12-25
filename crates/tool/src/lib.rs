@@ -39,7 +39,7 @@ use std::{ops::ControlFlow, path::PathBuf};
 mod memory;
 mod process;
 pub use memory::{Code, Entered, Memory, Messages, Output, Stop, Together, enter, has_room};
-pub use process::{DEPTH, Process, Start};
+pub use process::{DEPTH, Process, Start, inside};
 
 /// One run of a tool.
 #[derive(Clone, Debug, PartialEq, Eq)]

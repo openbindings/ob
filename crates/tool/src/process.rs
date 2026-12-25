@@ -72,10 +72,15 @@ thread_local! {
     pub(crate) static INSIDE: Cell<usize> = const { Cell::new(0) };
 }
 
+/// How many runs this thread is inside of, over all processes ([`DEPTH`]).
+pub fn inside() -> usize {
+    let around = env::var(DEPTH).ok().and_then(|depth| depth.parse().ok());
+    around.unwrap_or(0_usize).saturating_add(INSIDE.get())
+}
+
 /// How deep a run of `name` started here would be, unless that is too deep.
 pub(crate) fn depth(name: &str) -> Result<usize, NotStarted> {
-    let around = env::var(DEPTH).ok().and_then(|depth| depth.parse().ok());
-    let depth = around.unwrap_or(0_usize).saturating_add(INSIDE.get());
+    let depth = inside();
     if depth >= DEEPEST {
         return Err(failed(
             name,

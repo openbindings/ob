@@ -45,16 +45,19 @@ use tokio::sync::mpsc;
 
 const SUMMARY: &str = "An operation made of other operations of the same document.";
 const INVOKES: &str = "Calls the operations that the graph names, each at most once. Each of them can do whatever its own binding does.";
-const PACE: Pace = Pace {
-    at_once: 16,
-    patience: Duration::from_secs(30),
-};
-const LIMITS: Limits = Limits {
-    nodes: 1000,
-    levels: 8,
-    calls: PACE.at_once,
-    unsaid_after_a_call: false,
-};
+/// How long the steps at work may take to end after a failure.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// A graph that a step of another one calls has half as many calls, so that those
+/// of all processes together are bounded.
+fn limits() -> Limits {
+    let inside = u32::try_from(ob_tool::inside()).unwrap_or(u32::MAX);
+    Limits {
+        nodes: 1000,
+        levels: 8,
+        calls: 16_usize.checked_shr(inside).unwrap_or(0).max(2),
+        unsaid_after_a_call: false,
+    }
+}
 
 /// What one step's call of ob invoke has of the graph that makes it.
 pub(crate) struct Step {
@@ -168,14 +171,16 @@ impl Failed {
     fn stop(self) -> Stop {
         let stop = match (&*self.code, self.data) {
             ("CONTEXT_REQUIRED", Some(description)) => Stop::needs(description),
+            ("CONTEXT_REQUIRED" | "ERR_REFUSED", data) => Stop::refused(data),
             (
-                "CONTEXT_REQUIRED"
-                | "ERR_REFUSED"
-                | "ERR_OPERATION_NOT_FOUND"
+                "ERR_OPERATION_NOT_FOUND"
                 | "ERR_BINDING_NOT_FOUND"
                 | "ERR_BINDING_SELECTION_REQUIRED",
                 data,
-            ) => Stop::refused(data),
+            ) => Stop {
+                identifier: Some(self.code),
+                ..Stop::refused(data)
+            },
             (_, data) => Stop {
                 outcome: Some(Outcome::Failed),
                 identifier: Some(self.code),
@@ -325,7 +330,7 @@ impl Graphs {
             return Err(refused(Cause::Host, why));
         }
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
-        let looked = look(&session.binding, graph, session, LIMITS).await;
+        let looked = look(&session.binding, graph, session, limits()).await;
         let nest = looked.map_err(|report| {
             let ending = match report.challenge() {
                 Some(_) => Ending::ContextRequired,
@@ -374,7 +379,11 @@ impl Graphs {
             Ok(()) => Continue(()),
             Err(_) => Break(()),
         };
-        let ended = run(&nest, &session, PACE, &ledger, input, out).await;
+        let pace = Pace {
+            at_once: limits().calls,
+            patience: PATIENCE,
+        };
+        let ended = run(&nest, &session, pace, &ledger, input, out).await;
         if ledger.is_clean() {
             session.nothing_done();
         }
@@ -461,11 +470,15 @@ impl Session {
 
     /// The end of the whole call, for its caller and in words.
     fn end(&self, ending: Ending, report: &Report) -> End {
-        let failed = self.failed.borrow();
-        let own = |(outer, _): &&(Option<String>, Said)| outer.is_none() || *outer == report.node;
+        let (failed, message) = (self.failed.borrow(), message(report));
+        let own = |(outer, said): &&(Option<String>, Said)| match outer {
+            Some(_) => *outer == report.node,
+            // A look goes on after it, and can find more.
+            None => message.ends_with(&said.message),
+        };
         let beside = failed.iter().find(own);
         let mut said = beside.map(|(_, said)| said.clone()).unwrap_or_default();
-        said.message = message(report);
+        said.message = message;
         said.details.splice(0..0, lines(&report.calls));
         let (code, data) = match (ending, report.challenge()) {
             (Ending::ContextRequired, Some(challenge)) => ("CONTEXT_REQUIRED", challenge),
@@ -668,20 +681,25 @@ impl Suppliers for Session {
         let nothing = async |_: &[u8]| Continue(());
         let ended = self.invoke(operation, words, io::empty(), &step, nothing);
         let ended = ended.await.map_err(|why| Stop::said(Cause::Host, why))?;
-        if let Some(failed) = ended.failed {
-            self.failed.borrow_mut().push((None, failed.said.clone()));
-            return Err(match &*failed.code {
-                "CONTEXT_REQUIRED" => failed.stop(),
-                "ERR_BINDING_NOT_FOUND" | "ERR_BINDING_SELECTION_REQUIRED" => {
-                    Stop::said(Cause::Supplier, failed.said.message)
-                }
-                _ => Stop::said(Cause::Host, failed.said.message),
-            });
-        }
+        // Why a call would not do, if ob knows that already.
+        let trouble = match ended.failed {
+            None => None,
+            Some(failed) => {
+                self.failed.borrow_mut().push((None, failed.said.clone()));
+                Some(match &*failed.code {
+                    "CONTEXT_REQUIRED" => failed.stop(),
+                    "ERR_BINDING_NOT_FOUND" | "ERR_BINDING_SELECTION_REQUIRED" => {
+                        return Err(Stop::said(Cause::Supplier, failed.said.message));
+                    }
+                    _ => Stop::said(Cause::Host, failed.said.message),
+                })
+            }
+        };
         let seen = step.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        let seen = seen
-            .clone()
-            .expect("a look that ends well has seen the step");
+        let Some(seen) = seen.clone() else {
+            assert!(trouble.is_some(), "a look that ends well has seen the step");
+            return Ok(Found::Binding(Takes::NotSaid, Gives::NotSaid, trouble));
+        };
         self.seen.borrow_mut().insert(names.clone(), seen.clone());
         if seen.graph {
             let binding = self.document.binding(&seen.binding);
@@ -696,7 +714,7 @@ impl Suppliers for Session {
             })?;
             return Ok(Found::Graph(seen.binding, graph));
         }
-        Ok(Found::Binding(seen.takes, seen.gives))
+        Ok(Found::Binding(seen.takes, seen.gives, trouble))
     }
 }
 

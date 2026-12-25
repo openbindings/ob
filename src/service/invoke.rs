@@ -3544,9 +3544,11 @@ impl Call<'_> {
                     continue;
                 }
             }
-            if let Some(step) = run.step().filter(|_| challenge.is_none()) {
+            if let Some(step) = run.step() {
                 step.saw(self.seen(context.as_ref(), control).await?);
-                return Ok(Some(0));
+                if challenge.is_none() {
+                    return Ok(Some(0));
+                }
             }
             if self.opts.preflight {
                 let planned = match &challenge {

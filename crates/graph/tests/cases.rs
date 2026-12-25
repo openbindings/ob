@@ -7,15 +7,22 @@ use ob_graph::{
 use openbindings::JsonValue;
 use serde_json::{Map, Value, json};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     ops::ControlFlow::{self, Break, Continue},
     time::Duration,
 };
 
 /// The cases that this crate alone cannot play, in whole or in part, and why.
-const ELSEWHERE: [(&str, &str); 10] = [
+const ELSEWHERE: [(&str, &str); 14] = [
     ("source-with-data", "ob reads the source"),
+    ("source-with-null", "ob reads the source"),
+    ("reference-to-a-reference", "ob reads the document"),
+    ("reference-that-leads-nowhere", "ob reads the document"),
+    (
+        "context-of-another-form",
+        "no context is taken from a caller",
+    ),
     ("binding-by-reference", "ob reads the document"),
     ("choice-for-each-node", "a choice is for an operation"),
     ("choice-for-an-inner-node", "a choice is for an operation"),
@@ -46,7 +53,7 @@ fn elsewhere(case: &Value, run: &Value) -> bool {
 }
 /// How many runs that leaves: of the cases that rest on no open question, on the
 /// first one, and on others.
-const RUNS: [usize; 3] = [81, 22, 10];
+const RUNS: [usize; 3] = [104, 27, 12];
 const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
     ("each", include_str!("cases/each.json")),
@@ -90,6 +97,16 @@ struct Lab<'a> {
     run: &'a Value,
     calls: RefCell<BTreeMap<String, Vec<Vec<Value>>>>,
     effects: RefCell<BTreeMap<String, usize>>,
+    /// Whose calls were dropped before their end.
+    cancelled: RefCell<Vec<String>>,
+}
+/// A call that is dropped before its end.
+struct Cut<'a>(&'a Lab<'a>, Option<&'a str>);
+impl Drop for Cut<'_> {
+    fn drop(&mut self) {
+        let name = self.1.map(str::to_owned);
+        self.0.cancelled.borrow_mut().extend(name);
+    }
 }
 /// A document and the key of a binding in it.
 fn place(document: &str, binding: &str) -> String {
@@ -118,15 +135,14 @@ impl Lab<'_> {
                 if main["operations"].get(key).is_none() {
                     return Err(Stop::of(Cause::Graph));
                 }
-                if let Some(binding) = choices["operations"][key].as_str() {
-                    return Ok(place("main", binding));
-                }
                 let bindings = main["bindings"].as_object().unwrap();
                 let can = &self.run["host"]["canActOn"];
+                let choice = choices["operations"][key].as_str();
                 let mut of = bindings.iter().filter(|(binding, b)| {
                     let kind = self.kind(&place("main", binding));
                     let can = can.is_null() || kind == KIND || list(can).contains(kind);
-                    can && b["operation"] == **key
+                    let chosen = choice.is_none_or(|choice| choice == **binding);
+                    can && chosen && b["operation"] == **key
                 });
                 match (of.next(), of.next()) {
                     (Some((binding, _)), None) => Ok(place("main", binding)),
@@ -156,12 +172,16 @@ impl Lab<'_> {
         let name = self.binding(place)["data"].as_str().unwrap();
         (name, &self.case["suppliers"][name])
     }
+    fn calls_at_once(&self) -> usize {
+        let calls = self.run["host"]["callsAtOnce"].as_u64();
+        usize::try_from(calls.unwrap_or(16)).unwrap()
+    }
     fn limits(&self) -> Limits {
         let levels = self.run["host"]["levels"].as_u64().unwrap_or(8);
         Limits {
             nodes: 100,
             levels: usize::try_from(levels).unwrap(),
-            calls: 16,
+            calls: self.calls_at_once(),
             unsaid_after_a_call: true,
         }
     }
@@ -179,12 +199,11 @@ impl Suppliers for Lab<'_> {
         }
         let (name, supplier) = self.supplier(&place);
         let host = &self.run["host"];
-        if let Some(needs) = host["knownMissing"].get(name) {
-            return Err(Stop::needs(exact(needs)));
-        }
-        if self::names(&host["willNotCall"]).any(|not| not == name) {
-            return Err(Stop::of(Cause::Host));
-        }
+        let needs = host["knownMissing"].get(name);
+        let trouble = match self::names(&host["willNotCall"]).any(|not| not == name) {
+            true => Some(Stop::of(Cause::Host)),
+            false => needs.map(|needs| Stop::needs(exact(needs))),
+        };
         let fact = |what| {
             let supplied = host["facts"][name][what].as_str();
             supplier[what].as_str().or(supplied)
@@ -201,7 +220,7 @@ impl Suppliers for Lab<'_> {
             Some("many") => Gives::Several,
             _ => Gives::NotSaid,
         };
-        Ok(Found::Binding(takes, gives))
+        Ok(Found::Binding(takes, gives, trouble))
     }
 }
 
@@ -215,6 +234,24 @@ impl Calls for Lab<'_> {
     ) -> Result<(), Stop> {
         let place = self.chosen(&node.names)?;
         let (name, supplier) = self.supplier(&place);
+        if names(&self.run["host"]["consentRefusedOnTheWay"]).any(|not| not == name) {
+            // A person was asked just now, and it does not begin.
+            return Err(Stop::of(Cause::Host));
+        }
+        let mut cut = Cut(self, Some(name));
+        let ended = self.play(name, supplier, input, &mut give).await;
+        cut.1 = None;
+        ended
+    }
+}
+impl Lab<'_> {
+    async fn play(
+        &self,
+        name: &str,
+        supplier: &Value,
+        input: &mut Input,
+        give: &mut impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+    ) -> Result<(), Stop> {
         let call = {
             let mut calls = self.calls.borrow_mut();
             let calls = calls.entry(name.into()).or_default();
@@ -231,7 +268,7 @@ impl Calls for Lab<'_> {
             got.push(loose(&value));
             if act != "close" {
                 let value = got.pop().unwrap();
-                self.act(name, supplier, value, &mut give).await?;
+                self.act(name, supplier, value, give).await?;
                 taken += 1;
                 if act == "first" {
                     break;
@@ -239,7 +276,7 @@ impl Calls for Lab<'_> {
             }
         }
         if act == "close" {
-            self.act(name, supplier, json!(got), &mut give).await?;
+            self.act(name, supplier, json!(got), give).await?;
         }
         if supplier["saysTaken"] == true && act == "first" && taken > 0 {
             // The others are known only once they have come.
@@ -284,7 +321,9 @@ impl Lab<'_> {
         }
         let numbers = answer["giveNumbersTo"].as_u64().unwrap_or(0);
         let numbers = (1..=numbers).map(|number| json!(number));
-        for value in list(&answer["give"]).iter().cloned().chain(numbers) {
+        let same = (answer["giveSame"] == true).then(|| got.clone());
+        let given = list(&answer["give"]).iter().cloned();
+        for value in given.chain(numbers).chain(same) {
             if give(exact(&value)).await.is_break() {
                 return Err(Stop::of(Cause::Host));
             }
@@ -308,6 +347,7 @@ impl Lab<'_> {
             Some("failed") => Err(Stop {
                 outcome: Some(Outcome::Failed),
                 identifier: answer["identifier"].as_str().map(str::to_owned),
+                no_effect: answer["saysNoEffect"] == true,
                 ..ends
             }),
             Some(other) => panic!("an end that this runner does not know: {other}"),
@@ -337,7 +377,7 @@ async fn play(lab: &Lab<'_>) -> Saw {
     };
     let wait = lab.run["host"]["waitAfterStop"].as_u64().unwrap_or(10_000);
     let pace = Pace {
-        at_once: 4,
+        at_once: lab.calls_at_once(),
         patience: Duration::from_millis(wait),
     };
     let after = |what: &str| lab.run[what].as_u64();
@@ -347,7 +387,12 @@ async fn play(lab: &Lab<'_>) -> Saw {
     let mut cancel = Some(cancel);
     let breaks_off = lab.run["inputEnd"] == "breaksOff";
     let mut input = list(&lab.run["input"]).iter();
+    let (asked, got) = (Cell::new(0), Cell::new(0));
     let next = async || {
+        while lab.run["caller"]["waitsForAnswer"] == true && got.get() < asked.get() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        asked.set(asked.get() + 1);
         let next = input.next().map(exact);
         match next.is_none() && breaks_off {
             true => Err(Stop::of(Cause::Input)),
@@ -360,7 +405,11 @@ async fn play(lab: &Lab<'_>) -> Saw {
             tokio::time::sleep(caller("beginsAfterMs")).await;
         }
         tokio::time::sleep(caller("pauseMs")).await;
+        if lab.run["caller"]["neverReads"] == true {
+            std::future::pending::<()>().await;
+        }
         outputs.push(loose(&value));
+        got.set(outputs.len());
         let given = Some(outputs.len() as u64);
         if given == cancels {
             cancel.take().unwrap().send(()).unwrap();
@@ -372,8 +421,15 @@ async fn play(lab: &Lab<'_>) -> Saw {
             Continue(())
         }
     };
+    let time = async {
+        match lab.run["host"]["timeLimit"].as_u64() {
+            Some(time) => tokio::time::sleep(Duration::from_millis(time)).await,
+            None => std::future::pending().await,
+        }
+    };
     let ended = tokio::select! { biased;
         Ok(()) = cancelled => Err((Ending::Cancelled, ledger.cancelled(&nest))),
+        () = time => Err(ledger.stopped(&nest, Stop::of(Cause::Host))),
         ended = run(&nest, lab, pace, &ledger, next, out) => ended,
     };
     let (end, report) = match ended {
@@ -473,6 +529,12 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
     if expect["effects"] != effects {
         return Some(format!("the effects were {effects}"));
     }
+    let cancelled = lab.cancelled.borrow();
+    if let Some(name) =
+        names(&expect["cancelled"]).find(|name| !cancelled.iter().any(|it| it == name))
+    {
+        return Some(format!("{name} was not cancelled"));
+    }
     if let Some(expected) = expect.get("report") {
         let Some(report) = &saw.report else {
             return Some("there was no report".into());
@@ -534,6 +596,7 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
                     run,
                     calls: RefCell::default(),
                     effects: RefCell::default(),
+                    cancelled: RefCell::default(),
                 };
                 let name = format!("{file}: {} {}", case["id"], run["name"]);
                 let saw = tokio::time::timeout(Duration::from_secs(60), play(&lab)).await;
@@ -589,6 +652,7 @@ async fn every_graph_is_valid_or_not_as_its_author_wrote() {
             run: &run,
             calls: RefCell::default(),
             effects: RefCell::default(),
+            cancelled: RefCell::default(),
         };
         let cause = match lab.graph("main/main") {
             Err(stop) => Some(stop.cause),

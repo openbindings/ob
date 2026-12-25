@@ -352,13 +352,28 @@
        "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
       },
       {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "input"}}
-     ]
+     ],
+     "name": "any speed"
+    },
+    {
+     "name": "between two runs",
+     "run": {"document": "main", "binding": "main"},
+     "inputEnd": "breaksOff",
+     "caller": {"waitsForAnswer": true},
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1"],
+      "calls": {"pay": [["r1"]]},
+      "effects": {"pay": 1},
+      "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
+     }
     }
    ]
   },
   {
    "id": "cancel-after-two-payments",
-   "about": "The caller cancels after two of three payments. The report within says that two were made.",
+   "about": "The caller cancels after two of three payments. The report within says that two were made: `calls` tells what was paid. `finishedRuns` does not. It can be 1 here, because the second run may not have ended yet when its receipt arrives.",
    "rules": ["OG-036", "OG-039"],
    "open": [1],
    "documents": {

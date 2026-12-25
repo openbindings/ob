@@ -175,6 +175,36 @@ fn a_graph_that_cannot_run_starts_nothing() {
     assert!(desk.log().is_empty());
 }
 
+/// Cases of the kind's own set that only a reader of whole documents can play.
+#[test]
+fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
+    let mut whole = obi(&[("order", graph(ORDER))]);
+    whole["operations"]["pay"] = json!({"$ref": "#/x-first"});
+    whole["x-first"] = json!({"$ref": "#/x-second"});
+    whole["x-second"] = json!({});
+    let desk = Shop::of(&whole);
+    let end = desk.order(&[]);
+    assert_eq!((end.code, desk.log().len()), (Some(0), 3), "{end:?}");
+
+    let mut nowhere = whole.clone();
+    nowhere["x-first"] = json!({"$ref": "#/x-nowhere"});
+    let mut with_data = whole.clone();
+    with_data["sources"]["graphs"]["data"] = Value::Null;
+    for obi in [nowhere, with_data] {
+        let desk = Shop::of(&obi);
+        let end = desk.order(&["-F", "json"]);
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert_eq!(end.graph()["cause"], "graph", "{end:?}");
+        assert!(desk.log().is_empty());
+    }
+    let desk = Shop::of(&whole);
+    let context = ["-F", "json", "--context", r#"{"pay":{"token":"t"}}"#];
+    let end = desk.order(&context);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert_eq!(end.graph(), json!({"cause": "host"}));
+    assert!(desk.log().is_empty());
+}
+
 #[test]
 fn a_look_shows_the_programs_and_runs_none() {
     let desk = Shop::new(&graph(ORDER));

@@ -1,5 +1,5 @@
 //! What is looked through before the first call (OG-016 to OG-023).
-use crate::{Cause, Graph, Names, Report, Stop};
+use crate::{Cause, Graph, Names, Outcome, Report, Stop};
 use std::{collections::HashMap, pin::Pin, rc::Rc};
 
 /// How many input values a binding takes in one call.
@@ -29,15 +29,17 @@ pub enum Gives {
 /// The binding that the host has for an operation.
 #[derive(Debug)]
 pub enum Found {
-    Binding(Takes, Gives),
+    /// What is known of it, and why a call would not do, if the host knows that
+    /// already.
+    Binding(Takes, Gives, Option<Stop>),
     /// A graph, by the key of its binding.
     Graph(String, Graph),
 }
 /// Who carries out what a node names.
 pub trait Suppliers {
     /// # Errors
-    /// Why the host has none for it, or knows already that a call would not do.
-    /// With [`Cause::Graph`] the document has no such operation or dependency.
+    /// Why the host has none for it. With [`Cause::Graph`] the document has no
+    /// such operation or dependency.
     fn find(&self, names: &Names) -> impl Future<Output = Result<Found, Stop>>;
 }
 
@@ -46,6 +48,15 @@ pub trait Suppliers {
 pub enum Supplier {
     Binding(Takes, Gives),
     Graph(Rc<Nest>),
+}
+impl Supplier {
+    /// Whether its value moves on only once its call has ended well (OG-031).
+    pub(crate) fn gives_one(&self) -> bool {
+        matches!(
+            self,
+            Self::Binding(_, Gives::One) | Self::Binding(Takes::One | Takes::Nothing, Gives::Each)
+        )
+    }
 }
 /// A graph with the suppliers of its nodes.
 #[derive(Debug)]
@@ -57,6 +68,15 @@ pub struct Nest {
     pub nodes: usize,
     /// How many graphs are inside one another, this one included.
     pub levels: usize,
+    /// The nodes that can get a value while whoever gives it is still open, and use
+    /// it then. Every graph within is one: it decides that for itself.
+    pub(crate) live: Vec<bool>,
+    /// How many calls must be open beside any other, here and within.
+    pub(crate) reserved: usize,
+    /// Whether there are other calls, here or within, which can wait.
+    others: bool,
+    /// The nodes whose calls would not do, and why.
+    troubles: Vec<(usize, Stop)>,
 }
 
 /// The host's limits.
@@ -64,7 +84,7 @@ pub struct Nest {
 pub struct Limits {
     pub nodes: usize,
     pub levels: usize,
-    /// How many calls one graph may have open at a time.
+    /// How many calls may be open at a time, in all the graphs together.
     pub calls: usize,
     /// Whether a binding whose kind does not say what it takes can follow a call.
     /// Such a call begins with the first value, and if it takes only one, then it
@@ -89,8 +109,23 @@ pub async fn look<S: Suppliers>(
         seen: HashMap::new(),
     };
     let nest = walk.graph(graph).await?;
-    nest.flow(Flow::default(), &limits)?;
-    Ok(nest)
+    // First what is wrong with the graph, then what the host does not allow. A
+    // missing context comes last, as with it a new run can go on (OG-024).
+    nest.flow(false)?;
+    let calls = nest.reserved + usize::from(nest.others);
+    if calls > limits.calls {
+        let why = format!(
+            "it needs {calls} calls that are open at the same time, and {} are allowed",
+            limits.calls
+        );
+        return Err(Stop::said(Cause::Host, why).at(None));
+    }
+    let needs = |stop: &Stop| stop.outcome == Some(Outcome::ContextRequired);
+    let not_allowed = nest.trouble(false, &limits, &|stop| !needs(stop));
+    match not_allowed.or_else(|| nest.trouble(false, &limits, &needs)) {
+        Some(report) => Err(report),
+        None => Ok(nest),
+    }
 }
 
 struct Walk<'a, S> {
@@ -99,7 +134,7 @@ struct Walk<'a, S> {
     /// The bindings of the graphs that lead to the one that is looked at.
     path: Vec<String>,
     /// Every node that names the same has the same supplier (OG-017).
-    seen: HashMap<Names, Supplier>,
+    seen: HashMap<Names, (Supplier, Option<Stop>)>,
 }
 impl<S: Suppliers> Walk<'_, S> {
     fn graph<'a>(
@@ -111,8 +146,10 @@ impl<S: Suppliers> Walk<'_, S> {
                 return Err(self.too_deep().at(None));
             }
             let (mut suppliers, mut nodes, mut levels) = (Vec::new(), graph.nodes.len(), 1);
-            for node in &graph.nodes {
-                let supplier = self.supplier(node).await?;
+            let mut troubles = Vec::new();
+            for (at, node) in graph.nodes.iter().enumerate() {
+                let (supplier, trouble) = self.supplier(node).await?;
+                troubles.extend(trouble.map(|stop| (at, stop)));
                 if let Supplier::Graph(inner) = &supplier {
                     nodes = nodes.saturating_add(inner.nodes);
                     levels = levels.max(inner.levels + 1);
@@ -127,22 +164,7 @@ impl<S: Suppliers> Walk<'_, S> {
                 }
                 suppliers.push(supplier);
             }
-            // Such a call begins as soon as a value comes, so none can wait for
-            // the end of another.
-            let waits = |supplier: &Supplier| {
-                matches!(supplier, Supplier::Binding(Takes::One | Takes::Nothing, _))
-            };
-            let limit = self.limits.calls;
-            if suppliers.iter().filter(|it| !waits(it)).count() > limit {
-                let why = format!("more than {limit} steps would wait for values at the same time");
-                return Err(Stop::said(Cause::Host, why).at(None));
-            }
-            Ok(Nest {
-                graph,
-                suppliers,
-                nodes,
-                levels,
-            })
+            Ok(Nest::of(graph, suppliers, troubles, nodes, levels))
         })
     }
 
@@ -152,7 +174,10 @@ impl<S: Suppliers> Walk<'_, S> {
         Stop::said(Cause::Host, why)
     }
 
-    async fn supplier(&mut self, node: &crate::Node) -> Result<Supplier, Box<Report>> {
+    async fn supplier(
+        &mut self,
+        node: &crate::Node,
+    ) -> Result<(Supplier, Option<Stop>), Box<Report>> {
         if let Some(supplier) = self.seen.get(&node.names) {
             return Ok(supplier.clone());
         }
@@ -162,7 +187,7 @@ impl<S: Suppliers> Walk<'_, S> {
             let at = stop.cause != Cause::Graph;
             stop.at(at.then_some(&node.name))
         })? {
-            Found::Binding(takes, gives) => Supplier::Binding(takes, gives),
+            Found::Binding(takes, gives, trouble) => (Supplier::Binding(takes, gives), trouble),
             Found::Graph(binding, graph) => {
                 if self.path.contains(&binding) {
                     let why = "it leads back to a graph that it is part of";
@@ -171,7 +196,8 @@ impl<S: Suppliers> Walk<'_, S> {
                 self.path.push(binding);
                 let inner = self.graph(graph).await;
                 self.path.pop();
-                Supplier::Graph(Rc::new(inner.map_err(|report| report.within(&node.name))?))
+                let inner = inner.map_err(|report| report.within(&node.name))?;
+                (Supplier::Graph(Rc::new(inner)), None)
             }
         };
         self.seen.insert(node.names.clone(), supplier.clone());
@@ -179,36 +205,69 @@ impl<S: Suppliers> Walk<'_, S> {
     }
 }
 
-/// What is known of the values that come to a graph.
-#[derive(Clone, Copy, Default)]
-struct Flow {
-    several: bool,
-    /// A call gives them, and not the caller of the outermost graph.
-    from_a_call: bool,
-}
 impl Nest {
-    /// Whether several values can come to its output (OG-023).
-    fn flow(&self, mut input: Flow, limits: &Limits) -> Result<bool, Box<Report>> {
+    fn of(
+        graph: Graph,
+        suppliers: Vec<Supplier>,
+        troubles: Vec<(usize, Stop)>,
+        nodes: usize,
+        levels: usize,
+    ) -> Self {
+        // The caller is open until their input has closed.
+        let mut live = vec![false; suppliers.len()];
+        for first in &graph.first {
+            live[*first] = true;
+        }
+        for (node, supplier) in graph.nodes.iter().zip(&suppliers) {
+            for next in &node.feeds {
+                live[*next] |= !supplier.gives_one();
+            }
+        }
+        let (mut reserved, mut others) = (0, false);
+        for (live, supplier) in live.iter_mut().zip(&suppliers) {
+            match supplier {
+                Supplier::Binding(takes, _) => {
+                    *live &= matches!(takes, Takes::Several | Takes::NotSaid);
+                    reserved += usize::from(*live);
+                    others |= !*live;
+                }
+                Supplier::Graph(inner) => {
+                    *live = true;
+                    // Whoever gives the values for its runs is open meanwhile.
+                    let own = usize::from(inner.graph.each && inner.others);
+                    reserved = reserved.saturating_add(inner.reserved + own);
+                    others |= inner.others;
+                }
+            }
+        }
+        Self {
+            graph,
+            suppliers,
+            nodes,
+            levels,
+            live,
+            reserved,
+            others,
+            troubles,
+        }
+    }
+
+    /// Whether several values can come to its output, if several can come to it
+    /// (OG-023).
+    fn flow(&self, several: bool) -> Result<bool, Box<Report>> {
         let graph = &self.graph;
         // Each run gets one.
-        input.several &= !graph.each;
+        let several = several && !graph.each;
         let mut comes = vec![false; graph.nodes.len()];
         for first in &graph.first {
-            comes[*first] = input.several;
+            comes[*first] = several;
         }
-        let mut answers = graph.passes && input.several;
+        let mut answers = graph.passes && several;
         for at in &graph.order {
             let (node, several) = (&graph.nodes[*at], comes[*at]);
-            let from_a_call = node.fed_by_node || input.from_a_call;
             let gives = match &self.suppliers[*at] {
                 Supplier::Binding(Takes::One, _) if several => {
                     return Err(Stop::several().at(Some(&node.name)));
-                }
-                Supplier::Binding(Takes::NotSaid, _)
-                    if from_a_call && !limits.unsaid_after_a_call =>
-                {
-                    let why = "its kind does not say how many values it takes, so it could act on a value of a step that then fails";
-                    return Err(Stop::said(Cause::Host, why).at(Some(&node.name)));
                 }
                 Supplier::Binding(takes, gives) => match gives {
                     Gives::Several => true,
@@ -216,11 +275,7 @@ impl Nest {
                     Gives::One | Gives::NotSaid => false,
                 },
                 Supplier::Graph(inner) => {
-                    let flow = Flow {
-                        several,
-                        from_a_call,
-                    };
-                    let gives = inner.flow(flow, limits);
+                    let gives = inner.flow(several);
                     let gives = gives.map_err(|report| report.within(&node.name))?;
                     gives || inner.graph.each && several
                 }
@@ -231,5 +286,37 @@ impl Nest {
             }
         }
         Ok(answers)
+    }
+
+    /// The first call, here or within, that would not do for a reason that `counts`.
+    /// `fed` says that a call gives what comes to this graph.
+    fn trouble(
+        &self,
+        fed: bool,
+        limits: &Limits,
+        counts: &impl Fn(&Stop) -> bool,
+    ) -> Option<Box<Report>> {
+        let nodes = self.graph.nodes.iter().zip(&self.suppliers).enumerate();
+        nodes.into_iter().find_map(|(at, (node, supplier))| {
+            let fed = fed || node.fed_by_node;
+            match supplier {
+                Supplier::Graph(inner) => {
+                    let report = inner.trouble(fed, limits, counts)?;
+                    Some(report.within(&node.name))
+                }
+                Supplier::Binding(takes, _) => {
+                    let known = self.troubles.iter().find(|(of, _)| *of == at);
+                    let stop = match known {
+                        Some((_, stop)) => stop.clone(),
+                        None if *takes == Takes::NotSaid && fed && !limits.unsaid_after_a_call => {
+                            let why = "its kind does not say how many values it takes, so it could act on a value of a step that then fails";
+                            Stop::said(Cause::Host, why)
+                        }
+                        None => return None,
+                    };
+                    counts(&stop).then(|| stop.at(Some(&node.name)))
+                }
+            }
+        })
     }
 }

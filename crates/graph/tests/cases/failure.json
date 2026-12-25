@@ -608,6 +608,396 @@
      }
     }
    ]
+  },
+  {
+   "id": "refused-while-another-works",
+   "about": "`check` is refused while another call is open. Nobody knows what that call has done, so the run has failed. If the other had not begun, the run is refused.",
+   "rules": ["OG-034", "OG-035", "OG-046"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "watch": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"watch": "watch", "check": "check"}, "edges": [["$input", "watch"], ["$input", "check"]]}
+      },
+      "watch": {"operation": "watch", "source": "remote", "data": "watch"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "watch": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [], "end": "never"}]},
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "refused", "noEffect": true}]}
+   },
+   "runs": [
+    {
+     "name": "the other has begun",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "late": ["check"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"watch": [["x"]], "check": [["x"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "refused", "calls": {"check": {"noEffect": 1}, "watch": {"mayHaveActed": 1}}}
+     }
+    },
+    {
+     "name": "any speed",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"watch": [["x"]], "check": [["x"]]},
+       "effects": {},
+       "report": {"cause": "call", "node": "check", "outcome": "refused", "calls": {"check": {"noEffect": 1}, "watch": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "refused",
+       "outputs": [],
+       "calls": {"check": [["x"]]},
+       "effects": {},
+       "report": {"cause": "call", "node": "check", "outcome": "refused", "calls": {"check": {"noEffect": 1}}}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sign-in-while-another-works",
+   "about": "The same with a missing sign-in.",
+   "rules": ["OG-034", "OG-035", "OG-046"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "watch": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"watch": "watch", "check": "check"}, "edges": [["$input", "watch"], ["$input", "check"]]}
+      },
+      "watch": {"operation": "watch", "source": "remote", "data": "watch"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "watch": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [], "end": "never"}]},
+    "check": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "give": [],
+       "end": "contextRequired",
+       "description": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       },
+       "noEffect": true
+      }
+     ]
+    }
+   },
+   "runs": [
+    {
+     "name": "the other has begun",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "late": ["check"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"watch": [["x"]], "check": [["x"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "contextRequired",
+       "needs": {
+        "nodes": ["check"],
+        "description": {
+         "message": "Sign in to the shop.",
+         "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+        }
+       },
+       "calls": {"check": {"noEffect": 1}, "watch": {"mayHaveActed": 1}}
+      }
+     }
+    },
+    {
+     "name": "any speed",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"watch": [["x"]], "check": [["x"]]},
+       "effects": {},
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "contextRequired",
+        "needs": {
+         "nodes": ["check"],
+         "description": {
+          "message": "Sign in to the shop.",
+          "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+         }
+        },
+        "calls": {"check": {"noEffect": 1}, "watch": {"mayHaveActed": 1}}
+       }
+      },
+      {
+       "end": "contextRequired",
+       "outputs": [],
+       "calls": {"check": [["x"]]},
+       "effects": {},
+       "needs": {
+        "nodes": ["check"],
+        "description": {
+         "message": "Sign in to the shop.",
+         "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "refused-after-a-value",
+   "about": "The only call is refused, but the caller has already got a value.",
+   "rules": ["OG-031", "OG-034", "OG-035"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "$output"], ["$input", "pay"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "refused", "noEffect": true}]}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["pay"],
+     "input": [1],
+     "expect": {
+      "end": "failed",
+      "outputs": [1],
+      "calls": {"pay": [[1]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "pay", "outcome": "refused", "calls": {"pay": {"noEffect": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "failure-that-did-nothing",
+   "about": "The supplier calls it a failure, and says that nothing was carried out. For the graph, that is a refusal.",
+   "rules": ["OG-034", "OG-035", "OG-036"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"give": [], "end": "failed", "identifier": "example.closed", "data": {"opens": 9}, "noEffect": true, "saysNoEffect": true}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {"pay": [[1]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "pay", "outcome": "refused", "identifier": "example.closed", "data": {"opens": 9}, "calls": {"pay": {"noEffect": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "refusal-with-data-only",
+   "about": "A refusal carries data and no reason. The data is in the report, and `reason` is absent.",
+   "rules": ["OG-036"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "refused", "noEffect": true, "data": {"opens": 9}}]}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {"pay": [[1]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "pay", "outcome": "refused", "data": {"opens": 9}, "calls": {"pay": {"noEffect": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "consent-refused-on-the-way",
+   "about": "The host asks for a consent only when the payment is about to begin, and the answer is no.",
+   "rules": ["OG-036", "OG-037", "OG-044"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "reserve": {}, "pay": {}, "notify": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
+       }
+      },
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "notify": {"operation": "notify", "source": "local", "data": "notify"}
+     }
+    }
+   },
+   "suppliers": {
+    "reserve": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"order": "o1"}], "give": [{"order": "o1", "held": true}]}], "effect": true},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"order": "o1", "held": true}], "give": ["paid"]}], "effect": true},
+    "notify": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["paid"], "give": ["sent"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"consentRefusedOnTheWay": ["pay"]},
+     "input": [{"order": "o1"}],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"reserve": [[{"order": "o1"}]]},
+      "effects": {"reserve": 1},
+      "report": {"cause": "host", "node": "pay", "calls": {"reserve": {"completed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "time-is-up",
+   "about": "The host allows a run only so much time, and the payment does not end. The run fails. It is not a success, and not a cancelling by the caller.",
+   "rules": ["OG-037", "OG-045", "OG-053"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "never"}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"timeLimit": 300, "waitAfterStop": 200},
+     "input": [1],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"pay": [[1]]},
+      "effects": {"pay": 1},
+      "nodeMayBeNamed": true,
+      "report": {"cause": "host", "calls": {"pay": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "sign-in-and-no-supplier",
+   "about": "The first node lacks a sign-in, and the last has no supplier. A sign-in would not help, so the caller is not asked for one.",
+   "rules": ["OG-016", "OG-024"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "archive": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {
+      "knownMissing": {
+       "pay": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     },
+     "input": [1],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "archive"}}
+    }
+   ]
   }
  ]
 }

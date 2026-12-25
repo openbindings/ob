@@ -1,5 +1,5 @@
 //! One run of a graph (OG-025 to OG-035).
-use crate::{Cause, Count, Ending, Gives, Nest, Node, Outcome, Report, Stop, Supplier, Takes};
+use crate::{Cause, Count, Ending, Nest, Node, Outcome, Report, Stop, Supplier, Takes};
 use futures_util::{
     FutureExt, StreamExt,
     future::{AbortHandle, Fuse, abortable},
@@ -8,14 +8,14 @@ use futures_util::{
 use openbindings::JsonValue;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ops::ControlFlow::{self, Break, Continue},
     pin::{Pin, pin},
     rc::Rc,
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, mpsc, watch},
+    sync::{Semaphore, SemaphorePermit, mpsc, watch},
     time::Instant,
 };
 
@@ -41,8 +41,8 @@ pub trait Calls {
 
 /// The input of one call.
 pub struct Input {
-    first: Option<JsonValue>,
-    /// What else can come. None where the node takes one value.
+    first: VecDeque<JsonValue>,
+    /// What else can come. None where all of it had come before the call began.
     more: Option<mpsc::Receiver<JsonValue>>,
     /// How many edges to the node have not ended.
     open: Rc<Cell<usize>>,
@@ -50,7 +50,7 @@ pub struct Input {
 impl Input {
     /// The next value, or none once the input has closed.
     pub async fn next(&mut self) -> Option<JsonValue> {
-        if let Some(first) = self.first.take() {
+        if let Some(first) = self.first.pop_front() {
             return Some(first);
         }
         let next = self.more.as_mut()?.recv().await;
@@ -60,17 +60,18 @@ impl Input {
         }
         next
     }
-    /// Whether it is known now that it has no more than one value.
+    /// Whether it is known now that no other value comes.
     pub fn is_whole(&self) -> bool {
-        self.more.is_none()
+        self.more.is_none() && self.first.is_empty()
     }
 }
 
 /// What a host allows a run.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
-    /// How many calls that take one value can be open at a time. The others wait
-    /// for their turn. A graph within has half as many.
+    /// How many calls can be open at a time, in all the graphs together, as
+    /// [`look`](crate::look) had it. A call whose values can all wait for it waits
+    /// for its turn.
     pub at_once: usize,
     /// How long calls may go on after the run has stopped.
     pub patience: Duration,
@@ -111,7 +112,22 @@ impl Ledger {
     }
     /// What the caller hears of a run of `nest` that was dropped.
     pub fn cancelled(&self, nest: &Nest) -> Box<Report> {
-        self.tell(nest, None, Stop::said(Cause::Cancelled, "it was cancelled"))
+        self.stopped(nest, Stop::said(Cause::Cancelled, "it was cancelled"))
+            .1
+    }
+    /// The same of a run that the host ended for a reason of its own, as its time.
+    pub fn stopped(&self, nest: &Nest, stop: Stop) -> (Ending, Box<Report>) {
+        (self.ending(&stop), self.tell(nest, None, stop))
+    }
+    /// Whatever stopped a run, it has failed if anything was or may have been done
+    /// (OG-035).
+    fn ending(&self, stop: &Stop) -> Ending {
+        match (stop.cause, self.is_clean(), stop.outcome) {
+            (Cause::Cancelled, _, _) => Ending::Cancelled,
+            (_, false, _) => Ending::Failed,
+            (_, true, Some(Outcome::ContextRequired)) => Ending::ContextRequired,
+            (_, true, _) => Ending::Refused,
+        }
     }
     fn tell(&self, nest: &Nest, node: Option<usize>, stop: Stop) -> Box<Report> {
         let nodes = &nest.graph.nodes;
@@ -202,10 +218,16 @@ pub async fn run<C: Calls>(
     input: impl AsyncFnMut() -> Result<Option<JsonValue>, Stop>,
     out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
 ) -> Ended {
+    let others = pace.at_once.saturating_sub(nest.reserved);
+    let all = Semaphore::new(others.max(1));
     let whole = Whole {
         nest,
         calls,
         pace,
+        turns: Turns {
+            all: &all,
+            own: None,
+        },
         ledger,
         outer: None,
         around: None,
@@ -213,11 +235,33 @@ pub async fn run<C: Calls>(
     whole.run(input, out).await
 }
 
+/// The turns of calls that can wait.
+#[derive(Clone, Copy)]
+struct Turns<'a> {
+    all: &'a Semaphore,
+    /// One for the calls of a graph with `each` within another. All others can be
+    /// taken, by those who wait for these calls.
+    own: Option<&'a Semaphore>,
+}
+impl<'a> Turns<'a> {
+    async fn next(&self) -> SemaphorePermit<'a> {
+        let own = async {
+            match self.own {
+                Some(own) => own.acquire().await,
+                None => std::future::pending().await,
+            }
+        };
+        let turn = tokio::select! { biased; turn = self.all.acquire() => turn, turn = own => turn };
+        turn.expect("nobody closes it")
+    }
+}
+
 /// All of what one call of a graph does.
 struct Whole<'a, C> {
     nest: &'a Nest,
     calls: &'a C,
     pace: Pace,
+    turns: Turns<'a>,
     ledger: &'a Ledger,
     /// The node of the outermost graph that this one is in.
     outer: Option<&'a str>,
@@ -237,12 +281,7 @@ impl<C: Calls> Whole<'_, C> {
         let Err(Fault(node, stop)) = ended else {
             return Ok(());
         };
-        let ending = match (stop.cause, self.ledger.is_clean(), stop.outcome) {
-            (Cause::Cancelled, _, _) => Ending::Cancelled,
-            (_, false, _) => Ending::Failed,
-            (_, true, Some(Outcome::ContextRequired)) => Ending::ContextRequired,
-            (_, true, _) => Ending::Refused,
-        };
+        let ending = self.ledger.ending(&stop);
         Err((ending, self.ledger.tell(self.nest, node, stop)))
     }
 
@@ -297,7 +336,6 @@ struct Once<'a, C> {
     whole: &'a Whole<'a, C>,
     nest: &'a Nest,
     ledger: &'a Ledger,
-    turns: Semaphore,
     /// How many edges to each node have not ended.
     open: Vec<Rc<Cell<usize>>>,
     stopped: watch::Sender<bool>,
@@ -346,7 +384,6 @@ impl<'a, C: Calls> Once<'a, C> {
             whole,
             nest: whole.nest,
             ledger: whole.ledger,
-            turns: Semaphore::new(whole.pace.at_once.max(1)),
             open: whole
                 .nest
                 .graph
@@ -489,15 +526,15 @@ impl<'a, C: Calls> Once<'a, C> {
         edges: Edges<'_>,
     ) -> Result<(), Fault> {
         let node = &self.nest.graph.nodes[at];
-        let (takes, gives) = match &self.nest.suppliers[at] {
-            Supplier::Binding(takes, gives) => (*takes, *gives),
+        let supplier = &self.nest.suppliers[at];
+        let takes = match supplier {
+            Supplier::Binding(takes, _) => *takes,
             // Whatever its nodes give (OG-019).
-            Supplier::Graph(_) => (Takes::Several, Gives::Several),
+            Supplier::Graph(_) => Takes::Several,
         };
-        let waits = matches!(takes, Takes::One | Takes::Nothing);
-        let gives_one = gives == Gives::One || gives == Gives::Each && waits;
+        let gives_one = supplier.gives_one();
         let mut input = Input {
-            first: None,
+            first: VecDeque::new(),
             more: Some(values),
             open: self.open[at].clone(),
         };
@@ -506,17 +543,24 @@ impl<'a, C: Calls> Once<'a, C> {
             edges.end();
             return Ok(());
         }
+        let mut held: VecDeque<_> = first.into_iter().collect();
         let mut turn = None;
-        if waits {
-            while input.next().await.is_some() {
+        if !self.nest.live[at] {
+            // Nobody who gives it a value is open then, so it holds up no one, and
+            // it does not begin on the word of a call that then fails.
+            while let Some(value) = input.next().await {
                 if takes == Takes::One {
                     return Err(Fault(Some(at), Stop::several()));
                 }
+                held.push_back(value);
             }
             input.more = None;
-            turn = self.turns.acquire().await.ok();
+            turn = Some(self.whole.turns.next().await);
         }
-        input.first = first.filter(|_| takes != Takes::Nothing);
+        if takes == Takes::Nothing {
+            held.clear();
+        }
+        input.first = held;
         let open = Open::new(self.ledger, at);
         let (mut kept, mut fault) = (Vec::new(), None);
         let give = async |value| {
@@ -533,7 +577,7 @@ impl<'a, C: Calls> Once<'a, C> {
             }
             Continue(())
         };
-        let ended = match &self.nest.suppliers[at] {
+        let ended = match supplier {
             Supplier::Binding(..) => {
                 let outer = self.whole.outer.unwrap_or(&node.name);
                 self.whole.calls.call(node, outer, &mut input, give).await
@@ -544,7 +588,11 @@ impl<'a, C: Calls> Once<'a, C> {
         match (fault, ended) {
             (Some(fault), _) => return Err(fault),
             (None, Ok(())) => open.ended(|count| count.completed += 1),
-            (None, Err(stop)) => {
+            (None, Err(mut stop)) => {
+                if stop.no_effect && stop.outcome == Some(Outcome::Failed) {
+                    // Whatever word its supplier has for it (OG-035).
+                    stop.outcome = Some(Outcome::Refused);
+                }
                 match (stop.cause, stop.no_effect) {
                     (Cause::Host, _) => open.ended(|_| ()),
                     (_, true) => open.ended(|count| count.no_effect += 1),
@@ -578,12 +626,15 @@ impl<'a, C: Calls> Once<'a, C> {
         let within = Within::default();
         let ledger = within.ledger.clone();
         self.ledger.within.borrow_mut().insert(at, within);
+        let one = Semaphore::new(1);
+        let own = nest.graph.each.then_some(&one);
         let whole = Whole {
             nest,
             calls: self.whole.calls,
-            pace: Pace {
-                at_once: self.whole.pace.at_once / 2,
-                ..self.whole.pace
+            pace: self.whole.pace,
+            turns: Turns {
+                own: own.or(self.whole.turns.own),
+                ..self.whole.turns
             },
             ledger: &ledger,
             outer: (self.whole.outer).or(Some(&self.nest.graph.nodes[at].name)),

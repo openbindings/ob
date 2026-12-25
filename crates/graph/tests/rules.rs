@@ -134,13 +134,13 @@ impl Suppliers for Lab {
             return Err(Stop::of(Cause::Supplier));
         };
         if key == "locked" {
-            needs()?;
+            return Ok(Found::Binding(Takes::One, Gives::One, needs().err()));
         }
         if let Some(graph) = self.graphs.get(&**key) {
             return Ok(Found::Graph(key.clone(), graph.clone()));
         }
         let does = self.suppliers.get(&**key).cloned().unwrap_or(does(&["1"]));
-        Ok(Found::Binding(does.takes, does.gives))
+        Ok(Found::Binding(does.takes, does.gives, None))
     }
 }
 struct Open<'a>(&'a Lab, &'a str, bool);
@@ -412,16 +412,36 @@ async fn a_graph_within_itself_or_past_a_limit_is_refused() {
         lab.look(read(&wide).unwrap(), LIMITS).await.unwrap().nodes,
         20
     );
-    for limits in [
-        Limits {
-            nodes: 19,
-            ..LIMITS
-        },
-        Limits { calls: 4, ..LIMITS },
-    ] {
-        let report = lab.look(read(&wide).unwrap(), limits).await.unwrap_err();
-        assert_eq!(report.stop.cause, Cause::Host);
-    }
+    let limits = Limits {
+        nodes: 19,
+        ..LIMITS
+    };
+    let report = lab.look(read(&wide).unwrap(), limits).await.unwrap_err();
+    assert_eq!(report.stop.cause, Cause::Host);
+}
+
+/// With a graph that cannot work a sign-in would not help, and a new run with it
+/// can go on only if nothing else is in the way.
+#[tokio::test]
+async fn a_missing_context_is_the_last_thing_that_is_reported() {
+    let two = Does {
+        gives: Gives::Several,
+        ..does(&["1", "2"])
+    };
+    let lab = Lab::of(&[("two", two), ("s", stream())]);
+    let careful = Limits {
+        unsaid_after_a_call: false,
+        ..LIMITS
+    };
+    let cause = async |edges: Edges<'_>| {
+        let found = lab.look(graph(edges), careful).await;
+        found.unwrap_err().stop.cause
+    };
+    let locked = ("$input", "locked");
+    assert_eq!(cause(&[locked]).await, Cause::Call);
+    let several = [locked, ("locked", "two"), ("two", "a")];
+    assert_eq!(cause(&several).await, Cause::Several);
+    assert_eq!(cause(&[locked, ("locked", "s")]).await, Cause::Host);
 }
 
 #[tokio::test]
@@ -928,6 +948,52 @@ async fn no_more_calls_of_one_value_are_open_than_allowed() {
         lab.most.set(0);
         ran_in(&nest, &[], &lab, allowed).await.end.unwrap();
         assert_eq!((lab.most.get(), lab.said().len()), (most, 5));
+    }
+}
+
+/// A call whose values can all wait for it needs no other one open. One that uses
+/// them as they come does, and then the graph is refused before anything begins.
+#[tokio::test(start_paused = true)]
+async fn a_host_of_few_calls_refuses_what_it_cannot_carry_out_and_never_stands_still() {
+    let several = |gives| Does {
+        takes: Takes::Several,
+        gives,
+        ..does(&["1"])
+    };
+    let pay = each(&[("$input", "p1"), ("$input", "p2"), ("p1", "$output")]);
+    let feed = Does {
+        gives: Gives::Several,
+        after: 5,
+        ..does(&["1", "2", "3"])
+    };
+    let lab = Lab::of(&[("join", several(Gives::One)), ("feed", feed)]).with("payEach", pay);
+    let join = [
+        ("$input", "a"),
+        ("$input", "b"),
+        ("a", "join"),
+        ("b", "join"),
+        ("join", "$output"),
+    ];
+    let live = [("$input", "feed"), ("feed", "join"), ("join", "$output")];
+    let runs = [
+        ("$input", "feed"),
+        ("feed", "payEach"),
+        ("payEach", "$output"),
+    ];
+    for (edges, calls, outputs) in [(&join[..], 1, 1), (&live, 2, 1), (&runs, 2, 3)] {
+        let limits = Limits { calls, ..LIMITS };
+        let nest = lab.look(graph(edges), limits).await.unwrap();
+        lab.most.set(0);
+        let ran = ran_in(&nest, &["1"], &lab, calls);
+        let ran = tokio::time::timeout(Duration::from_secs(5), ran).await;
+        let ran = ran.expect("no call waits for another that waits for it");
+        ran.end.unwrap();
+        assert_eq!((ran.out.len(), lab.most.get()), (outputs, calls));
+        if calls > 1 {
+            let limits = Limits { calls: 1, ..LIMITS };
+            let report = lab.look(graph(edges), limits).await.unwrap_err();
+            assert_eq!((report.stop.cause, report.node), (Cause::Host, None));
+        }
     }
 }
 

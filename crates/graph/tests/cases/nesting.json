@@ -611,6 +611,267 @@
      "expect": {"end": "success", "outputs": [4], "calls": {"work": [[1], [2]], "finish": [[3]]}, "effects": {}}
     }
    ]
+  },
+  {
+   "id": "within-is-not-valid",
+   "about": "A graph within has a misspelled word. The payment before it is not made, also if the mistake is two levels down.",
+   "rules": ["OG-010", "OG-016", "OG-036"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "inner": {}, "deeper": {}, "middle": {}, "pay": {}, "log": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "inner": "inner"}, "edges": [["$input", "pay"], ["pay", "inner"], ["inner", "$output"]]}
+      },
+      "inner": {"operation": "inner", "source": "graphs", "data": {"nodes": {"log": "log"}, "edges": [["$input", "log"], ["log", "$output"]], "eahc": true}},
+      "deeper": {
+       "operation": "deeper",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "middle": "middle"}, "edges": [["$input", "pay"], ["pay", "middle"], ["middle", "$output"]]}
+      },
+      "middle": {"operation": "middle", "source": "graphs", "data": {"nodes": {"inner": "inner"}, "edges": [["$input", "inner"], ["inner", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "log": {"operation": "log", "source": "local", "data": "log"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [1]}], "effect": true},
+    "log": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [1]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "one level down",
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {},
+      "effects": {},
+      "report": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}}
+     }
+    },
+    {
+     "name": "two levels down",
+     "run": {"document": "main", "binding": "deeper"},
+     "input": [1],
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "middle",
+       "outcome": "refused",
+       "data": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}}
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "cancel-reaches-a-graph-within",
+   "about": "A live log in a graph within never ends by itself. Whoever ends the outer run also ends the log.",
+   "rules": ["OG-033", "OG-036", "OG-039", "OG-053"],
+   "open": [7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "watchAll": {}, "watch": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"watchAll": "watchAll", "check": "check"}, "edges": [["$input", "watchAll"], ["$input", "check"], ["watchAll", "$output"]]}
+      },
+      "watchAll": {"operation": "watchAll", "source": "graphs", "data": {"nodes": {"watch": "watch"}, "edges": [["$input", "watch"], ["watch", "$output"]]}},
+      "watch": {"operation": "watch", "source": "remote", "data": "watch"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "watch": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["a", "b"], "end": "never"}]},
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["log"], "give": ["fine"]}, {"to": ["bad"], "give": [], "end": "failed"}]}
+   },
+   "runs": [
+    {
+     "name": "the caller cancels",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "cancelAfterOutputs": 2,
+     "input": ["log"],
+     "expect": {
+      "end": "cancelled",
+      "outputs": ["a", "b"],
+      "calls": {"watch": [["log"]]},
+      "effects": {},
+      "maybeCalls": ["check"],
+      "cancelled": ["watch"],
+      "report": {
+       "cause": "cancelled",
+       "calls": {"watchAll": {"mayHaveActed": 1}},
+       "within": [{"node": "watchAll", "report": {"cause": "cancelled", "calls": {"watch": {"mayHaveActed": 1}}}}]
+      },
+      "varies": ["check"]
+     }
+    },
+    {
+     "name": "another branch fails",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "late": ["check"],
+     "input": ["bad"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["a", "b"],
+      "calls": {"watch": [["bad"]], "check": [["bad"]]},
+      "effects": {},
+      "cancelled": ["watch"],
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "failed",
+       "calls": {"watchAll": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
+       "within": [{"node": "watchAll", "report": {"cause": "cancelled", "calls": {"watch": {"mayHaveActed": 1}}}}]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "each-within-ends-badly-later",
+   "about": "A graph with `each` is within another. Its second run cannot pay, after the first has paid. Nobody may say that nothing was done, and what is missing is still named.",
+   "rules": ["OG-027", "OG-034", "OG-035", "OG-036"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "feed": {}, "reserve": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payEach": "payEach"}, "edges": [["$input", "feed"], ["feed", "payEach"], ["payEach", "$output"]]}
+      },
+      "payEach": {
+       "operation": "payEach",
+       "source": "graphs",
+       "data": {"nodes": {"reserve": "reserve", "pay": "pay"}, "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "$output"]], "each": true}
+      },
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {
+     "takes": "one",
+     "gives": "many",
+     "acts": "close",
+     "answers": [{"to": ["refuse"], "give": ["r1", "r2"]}, {"to": ["sign in"], "give": ["r1", "r3"]}]
+    },
+    "reserve": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["r1"]}, {"to": ["r2"], "give": ["r2"]}, {"to": ["r3"], "give": ["r3"]}],
+     "effect": true
+    },
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": ["r1"], "give": ["paid r1"]},
+      {"to": ["r2"], "give": [], "end": "refused", "noEffect": true},
+      {
+       "to": ["r3"],
+       "give": [],
+       "end": "contextRequired",
+       "description": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       },
+       "noEffect": true
+      }
+     ],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "name": "refused",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["refuse"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1"],
+      "calls": {"feed": [["refuse"]], "reserve": [["r1"], ["r2"]], "pay": [["r1"], ["r2"]]},
+      "effects": {"reserve": 2, "pay": 1},
+      "varies": ["feed"],
+      "report": {
+       "cause": "call",
+       "node": "payEach",
+       "outcome": "failed",
+       "identifier": "openbindings.operation-graph.failed",
+       "data": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "refused",
+        "calls": {"reserve": {"completed": 2}, "pay": {"completed": 1, "noEffect": 1}},
+        "finishedRuns": 1
+       },
+       "calls": {"feed": {"completed": 1}, "payEach": {"mayHaveActed": 1}}
+      }
+     }
+    },
+    {
+     "name": "a sign-in is missing",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["sign in"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid r1"],
+      "calls": {"feed": [["sign in"]], "reserve": [["r1"], ["r3"]], "pay": [["r1"], ["r3"]]},
+      "effects": {"reserve": 2, "pay": 1},
+      "varies": ["feed"],
+      "report": {
+       "cause": "call",
+       "node": "payEach",
+       "outcome": "failed",
+       "identifier": "openbindings.operation-graph.failed",
+       "data": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "contextRequired",
+        "needs": {
+         "nodes": ["pay"],
+         "description": {
+          "message": "Sign in to the shop.",
+          "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+         }
+        },
+        "calls": {"reserve": {"completed": 2}, "pay": {"completed": 1, "noEffect": 1}},
+        "finishedRuns": 1
+       },
+       "calls": {"feed": {"completed": 1}, "payEach": {"mayHaveActed": 1}}
+      }
+     }
+    }
+   ]
   }
  ]
 }

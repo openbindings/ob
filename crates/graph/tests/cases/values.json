@@ -502,6 +502,40 @@
      "expect": {"end": "success", "outputs": ["paid"], "calls": {"pay": [[1]]}, "effects": {"pay": 1}}
     }
    ]
+  },
+  {
+   "id": "caller-waits-for-an-answer",
+   "about": "The caller gives the second question only after the answer to the first. So the call must begin with the first one, and its answer must come at once.",
+   "rules": ["OG-029", "OG-031", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "answer": {}, "polish": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"answer": "answer", "polish": "polish"}, "edges": [["$input", "answer"], ["answer", "polish"], ["polish", "$output"]]}
+      },
+      "answer": {"operation": "answer", "source": "remote", "data": "answer"},
+      "polish": {"operation": "polish", "source": "local", "data": "polish"}
+     }
+    }
+   },
+   "suppliers": {
+    "answer": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": "q1", "give": ["a1"]}, {"to": "q2", "give": ["a2"]}]},
+    "polish": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": "a1", "give": ["A1"]}, {"to": "a2", "give": ["A2"]}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "caller": {"waitsForAnswer": true},
+     "input": ["q1", "q2"],
+     "expect": {"end": "success", "outputs": ["A1", "A2"], "calls": {"answer": [["q1", "q2"]], "polish": [["a1", "a2"]]}, "effects": {}}
+    }
+   ]
   }
  ]
 }
