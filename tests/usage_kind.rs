@@ -630,6 +630,8 @@ fn a_question_for_a_key_says_where_the_application_came_from() {
         assert_eq!(said.matches(&from).count(), 1, "{said}");
         assert!(!said.contains("SECRET"), "{said}");
     }
+    // What is typed there is not shown.
+    assert!(!typed.err.contains("k-1"), "{typed:?}");
     let question = typed.err.find("not echoed):").unwrap();
     assert!(typed.err.find(&from).unwrap() < question, "{typed:?}");
     let report = desk.run(&["-F", "json", "kettle", "warm"]);

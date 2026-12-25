@@ -201,9 +201,10 @@ fn append_member(json: &mut String, member: &str, value: &str, limit: usize) -> 
 /// Said before ob reads `what` from a terminal until its end, so a wait is
 /// not silence (STYLE S4); `how` says how, after the place.
 pub(crate) fn reading(what: &str, how: &str) -> Result<()> {
+    let end = if cfg!(windows) { "Ctrl-Z" } else { "Ctrl-D" };
     writeln!(
         crate::output::stderr(),
-        "reading {what} from the terminal{how}; end with Ctrl-D"
+        "reading {what} from the terminal{how}; end with {end}"
     )?;
     Ok(())
 }
@@ -1672,7 +1673,7 @@ fn terminal_boundaries_name_the_question_or_object_and_its_limit() {
     assert_eq!(object, "{");
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn unavailable_terminal_echo_offers_private_file_input() {
     if std::env::var_os("OB_TEST_CLOSED_ECHO").is_none() {
@@ -1694,10 +1695,13 @@ fn unavailable_terminal_echo_offers_private_file_input() {
         panic!("expected non-terminal input")
     };
     assert!(
-        error.message.contains("cannot disable terminal echo")
-            && error
-                .hints
-                .iter()
-                .any(|hint| hint.contains("supply context with --context @FILE"))
+        error.message.contains(if cfg!(windows) {
+            "cannot disable console echo"
+        } else {
+            "cannot disable terminal echo"
+        }) && error
+            .hints
+            .iter()
+            .any(|hint| hint.contains("with --context @FILE"))
     );
 }
