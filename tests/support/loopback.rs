@@ -1894,7 +1894,9 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
         );
         assert_eq!(text(), full);
     }
-    let choice = desk.context(&json!({"server": {"variables": {"port": "1"}}}));
+    // Longer than the port that is stored as the choice for stock.
+    let port = "1".repeat(20);
+    let choice = desk.context(&json!({"server": {"variables": {"port": port}}}));
     let one = ["context", "set", "app:shop", "api", "--operation", "stock"];
     for rest in [&["--dry-run"][..], &[]] {
         let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
