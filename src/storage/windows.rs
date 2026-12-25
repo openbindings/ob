@@ -497,6 +497,19 @@ pub(super) fn rename_closed(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Open the document at `path` to read it, with nobody else, not even a reader:
+/// it fails while anybody has it open, and until it is closed nobody opens it.
+pub(super) fn alone(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).share_mode(0).open(path)
+}
+
+/// Open the file at `path` for what it is, and not for its text, which also works
+/// while somebody has it [alone].
+pub(super) fn look(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().access_mode(0).open(path)
+}
+
 /// Have the file at `path`, one of ob's own, no longer read-only, as it is once it
 /// has the access rules of such a document. Only some volumes delete it otherwise.
 #[allow(clippy::permissions_set_readonly_false, reason = "Windows has one bit")]
@@ -604,6 +617,30 @@ fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ob has a document to itself only while nobody else has it open. Another ob
+    /// waits for that.
+    #[test]
+    fn a_document_that_ob_has_alone_is_open_to_nobody_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let document = folder.path().join("doc.obi.json");
+        fs::write(&document, "text").unwrap();
+        // This one shares all it can.
+        let reader = fs::File::open(&document).unwrap();
+        assert!(crate::obi::in_use(&alone(&document).unwrap_err()));
+        drop(reader);
+
+        let alone = alone(&document).unwrap();
+        assert!(crate::obi::in_use(&fs::File::open(&document).unwrap_err()));
+        look(&document).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(alone);
+            });
+            super::super::open(&document).unwrap();
+        });
+    }
 
     #[test]
     fn a_link_in_the_place_of_the_turn_goes_and_its_file_stays() {

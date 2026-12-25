@@ -2,8 +2,8 @@
 #![cfg(windows)]
 use std::{
     fs,
-    io::Write,
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    io::{self, Read, Seek, Write},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx},
+    Storage::FileSystem::{
+        FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    },
     System::IO::OVERLAPPED,
 };
 
@@ -397,6 +400,82 @@ fn a_volume_without_the_newer_rename_keeps_a_save_made_between_two_tries() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(said.contains("(ERR_DOCUMENT_CHANGED)"), "{case}");
         desk.is_tidy(&case);
+    }
+}
+
+/// What that rests on, without ob: nobody opens a document alone while somebody has
+/// it open. A rename proves less, as one on a share replaced a save that was made
+/// after ob compared. How long each lasts, and what comes of it, is printed.
+#[test]
+#[ignore = "needs the folders in OB_TEST_VOLUMES"]
+fn a_volume_without_the_newer_rename_opens_no_document_alone_that_somebody_has() {
+    const HELD: Duration = Duration::from_millis(300);
+    fn rename(folder: &Path) -> io::Result<()> {
+        let wide = |name: &str| -> Vec<u16> {
+            let path = folder.join(name);
+            path.as_os_str().encode_wide().chain([0]).collect()
+        };
+        let (from, to) = (wide("new"), wide(DOCUMENT));
+        let how = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        // SAFETY: both names end with a nul and live until it returns.
+        match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), how) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+    fn alone(folder: &Path) -> io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        (options.read(true).share_mode(0).open(folder.join(DOCUMENT))).map(drop)
+    }
+    type Try = fn(&Path) -> io::Result<()>;
+    for volume in &volumes() {
+        for (what, once) in [("rename", rename as Try), ("open alone", alone)] {
+            for closes in [false, true] {
+                let desk = Desk::at(Some(Path::new(volume)));
+                fs::write(desk.work.join("new"), "new").unwrap();
+                let editor = fs::OpenOptions::new()
+                    .write(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .open(desk.document())
+                    .unwrap();
+                let began = Instant::now();
+                let (result, took) = thread::scope(|scope| {
+                    let editor = scope.spawn(move || {
+                        if closes {
+                            thread::sleep(HELD);
+                            drop(editor);
+                            return None;
+                        }
+                        Some(editor)
+                    });
+                    let result = once(&desk.work);
+                    let took = began.elapsed();
+                    drop(editor.join().unwrap());
+                    (result, took)
+                });
+                let until = if closes { "for 300 ms" } else { "all the time" };
+                let case =
+                    format!("{volume}: {what}, open elsewhere {until}: {result:?}, {took:?}");
+                println!("{case}");
+                if what == "open alone" {
+                    // ob tries for 2 seconds, and the last try can take this longer.
+                    assert!(took < Duration::from_secs(3), "{case}");
+                    assert!(result.is_err() || closes && took >= HELD, "{case}");
+                }
+            }
+        }
+
+        // A save shows at once to who read the document before it.
+        let desk = Desk::at(Some(Path::new(volume)));
+        let mut reader = fs::File::open(desk.document()).unwrap();
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        fs::write(desk.document(), "saved").unwrap();
+        text.clear();
+        reader.rewind().unwrap();
+        reader.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "saved", "{volume}: read again");
+        assert_eq!(desk.text(), "saved", "{volume}: opened again");
     }
 }
 

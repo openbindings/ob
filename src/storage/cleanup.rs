@@ -205,9 +205,11 @@ pub(crate) mod on_signal {
         }
         pub(super) fn own(&self) {
             let mut names = names();
-            names.held -= 1;
-            names.own.push(self.0.clone());
-            SETTLED.notify_all();
+            if !names.own.contains(&self.0) {
+                names.held -= 1;
+                names.own.push(self.0.clone());
+                SETTLED.notify_all();
+            }
         }
         pub(super) fn hold(&self) {
             let mut names = names();

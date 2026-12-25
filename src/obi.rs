@@ -460,7 +460,7 @@ pub(crate) use openbindings_cli::text::is_url;
 /// refusal says what the name is, as reading one says elsewhere (STYLE S4).
 pub(crate) fn open(path: impl AsRef<std::path::Path>) -> io::Result<std::fs::File> {
     let path = path.as_ref();
-    let opened = std::fs::File::open(path);
+    let opened = crate::storage::patient(|| std::fs::File::open(path));
     #[cfg(windows)]
     if let Err(error) = &opened
         && error.kind() == io::ErrorKind::PermissionDenied

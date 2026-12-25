@@ -114,7 +114,25 @@ fn regular(meta: &fs::Metadata) -> io::Result<()> {
 /// Open a file that was found to be regular. A FIFO that has taken its place
 /// since is opened too, with no wait for its other end.
 fn open(path: &Path) -> io::Result<fs::File> {
-    opening().read(true).open(path)
+    patient(|| opening().read(true).open(path))
+}
+/// Open a document that another ob on Windows can have to itself for the moment in
+/// which it compares it ([compared_alone]): wait for that, a second at most.
+pub(crate) fn patient(open: impl Fn() -> io::Result<fs::File>) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        let began = std::time::Instant::now();
+        loop {
+            match open() {
+                Err(e) if obi::in_use(&e) && began.elapsed().as_secs() < 1 => {
+                    std::thread::sleep(windows::PAUSE);
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    open()
 }
 fn opening() -> fs::OpenOptions {
     #[allow(unused_mut)]
@@ -251,7 +269,7 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
             .map_err(|e| unreadable(path, &e))?;
         // Opening for writing changes nothing; it asks the system whether
         // this user may write the file, as an editor saving it in place would.
-        match opening().write(true).open(&dest) {
+        match patient(|| opening().write(true).open(&dest)) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 let readonly = fs::metadata(&dest).is_ok_and(|m| m.permissions().readonly());
                 return Err(if readonly {
@@ -340,7 +358,7 @@ impl Temporary {
         return (self.renamed(windows::rename, dest.as_ref())).or_else(|e| match e.error.kind() {
             io::ErrorKind::Unsupported => {
                 let Ok(result) =
-                    (e.file).closed(dest.as_ref(), || Ok::<_, std::convert::Infallible>(()));
+                    (e.file).closed(dest.as_ref(), || Ok::<_, std::convert::Infallible>(Ok(())));
                 result
             }
             _ => Err(e),
@@ -349,19 +367,22 @@ impl Temporary {
         self.named(|file| file.persist(dest))
     }
     /// Take the name `dest` by the rename that an open handle on the file there
-    /// stops, which is tried for 2 seconds. Whoever has the file open can be saving
-    /// it, so `check` comes right before each try. Between two tries a signal can
-    /// end ob.
+    /// stops, which is tried for 2 seconds. `check` comes right before each rename,
+    /// and its inner error, as of a file that is open elsewhere, is a try that
+    /// failed too. Outside the rename a signal can end ob.
     #[cfg(windows)]
     fn closed<E>(
         mut self,
         dest: &Path,
-        mut check: impl FnMut() -> std::result::Result<(), E>,
+        mut check: impl FnMut() -> std::result::Result<io::Result<()>, E>,
     ) -> std::result::Result<std::result::Result<(), Unpersisted>, E> {
         let began = std::time::Instant::now();
         loop {
-            check()?;
-            match self.renamed(windows::rename_closed, dest) {
+            let tried = match check()? {
+                Ok(()) => self.renamed(windows::rename_closed, dest),
+                Err(error) => Err(Unpersisted { error, file: self }),
+            };
+            match tried {
                 Err(e) if windows::denied(&e.error) && began.elapsed().as_secs() < 2 => {
                     self = e.file;
                     self.mark.own();
@@ -670,8 +691,8 @@ impl Staged<'_> {
                     let file = beside(&self.dest).join(".ob-turn");
                     let _turn = windows::turn(&file).map_err(|e| no_turn(self.path, &file, &e))?;
                     e.file.closed(&self.dest, || match old {
-                        Some(old) => compared(self.path, &self.dest, old).map(drop),
-                        None => Ok(()),
+                        Some(old) => compared_alone(self.path, &self.dest, old),
+                        None => Ok(Ok(())),
                     })?
                 }
                 result => result,
@@ -769,6 +790,9 @@ impl Snapshot {
     /// Whether `name` is this file, with no write since its bytes were read:
     /// one look, where reading them again would leave time for a save.
     fn is_still(&self, name: &Path) -> bool {
+        // This look is no use of the file, so nobody who has it alone stops it.
+        #[cfg(windows)]
+        let open = windows::look;
         open(name).and_then(Handle::from_file).is_ok_and(|now| {
             now == self.file
                 && now.as_file().metadata().is_ok_and(|now| {
@@ -806,6 +830,27 @@ fn compared(path: &str, dest: &Path, old: &[u8]) -> Result<Snapshot> {
         return Err(changed(path));
     }
     Ok(snapshot)
+}
+
+/// [compared] where the rename that follows needs a document that nobody has open.
+/// On a share that rename alone does not refuse all that is open, and replaced what
+/// was saved after the comparison. So ob first has the document to itself, which
+/// fails, as the inner error, while anybody has it open.
+#[cfg(windows)]
+fn compared_alone(path: &str, dest: &Path, old: &[u8]) -> Result<io::Result<()>> {
+    let unreadable = |e: io::Error| unreadable(path, &e);
+    let file = match windows::alone(dest) {
+        Ok(file) => file,
+        Err(e) if windows::denied(&e) => return Ok(Err(e)),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let snapshot =
+        Snapshot::of(Handle::from_file(file).map_err(unreadable)?).map_err(unreadable)?;
+    let current = snapshot.read(old.len() as u64 + 1).map_err(unreadable)?;
+    if current != old || !snapshot.is_still(Path::new(path)) {
+        return Err(changed(path));
+    }
+    Ok(Ok(()))
 }
 
 fn changed(path: &str) -> Error {
