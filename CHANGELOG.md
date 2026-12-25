@@ -338,6 +338,13 @@ and is not kept.
   `comparison-work-limit`), leaves those output changes to `--apply=<entry>`,
   and exits 4 unless something else failed. `ob source add --pull` ends with
   the exit status its pull gives. It gave 0.
+- `ob validate` has one fixed limit on the work of checking all the values of
+  a document against their schemas, the same on every machine. The values share
+  it equally. A document made to be slow ends in about a minute at most, and
+  each value the limit stopped gets no verdict. `--examples` and `--operation`
+  with values then exit 4. The plain check warns how many example values have
+  no verdict and leaves `failingExampleValues` out of its report. The document's
+  own conclusion never rested on its examples and stays as it is.
 - Comparing a schema that names another several times, at many levels, takes
   time in step with the schemas and not with the paths through them. A small
   document of 40 such levels gets its verdict, where it reached the limit

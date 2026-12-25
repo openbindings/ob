@@ -470,25 +470,36 @@ impl Problem {
     }
 }
 
+/// Why ob leaves a value without a verdict when its part of the work runs out.
+pub(crate) const VALUE_WORK_REACHED: &str =
+    "checking the values against their schemas takes more work than ob's fixed limit allows";
+
 /// One side of an operation, prepared once for all its values
 /// ([verdict::prepare]). [Side::check] words a full check of one.
 pub(crate) struct Side(verdict::Prepared);
 
 impl Side {
-    fn new(schema: Option<Schema>) -> Self {
-        Self::with_resources(schema, &ExternalSchemas::default())
+    fn new(schema: Option<Schema>, values: usize) -> Self {
+        Self::with_resources(schema, &ExternalSchemas::default(), values)
     }
 
-    pub(crate) fn with_resources(schema: Option<Schema>, resources: &ExternalSchemas) -> Self {
-        Self(verdict::prepare(schema, resources))
+    /// `values` is the number of values the whole check judges, on this side
+    /// and on every other: they share one limit on the work.
+    pub(crate) fn with_resources(
+        schema: Option<Schema>,
+        resources: &ExternalSchemas,
+        values: usize,
+    ) -> Self {
+        let work = crate::document_limits::value_work(values);
+        Self(verdict::prepare(schema, resources, work))
     }
 
-    pub(crate) fn input(operation: &Operation) -> Self {
-        Self::new(operation.input())
+    pub(crate) fn input(operation: &Operation, values: usize) -> Self {
+        Self::new(operation.input(), values)
     }
 
-    pub(crate) fn output(operation: &Operation) -> Self {
-        Self::new(operation.output())
+    pub(crate) fn output(operation: &Operation, values: usize) -> Self {
+        Self::new(operation.output(), values)
     }
 
     pub(crate) fn check(&self, value: &JsonValue, document: &ConformantDocument) -> Outcome {
@@ -1170,6 +1181,9 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
             Some(uri) => {
                 format!("the evaluator could not reach {uri}, which the document does not contain")
             }
+            None if detail.code == "evaluation-work-limit" => {
+                format!("{VALUE_WORK_REACHED}, so ob cannot check the value")
+            }
             None => detail.message.to_string(),
         },
         reference,
@@ -1235,7 +1249,7 @@ mod tests {
             .loaded("doc")
             .expect("a 0.2 document");
         let document = loaded.validation.conformant().expect("conformant");
-        let side = Side::input(&document.operations()[0]);
+        let side = Side::input(&document.operations()[0], 1);
         let value = JsonValue::parse(value).unwrap();
         let words = |outcome| match outcome {
             Outcome::Fails { problems, .. } => problems.into_iter().map(|p| p.message).collect(),
@@ -1263,7 +1277,7 @@ mod tests {
             .loaded("doc")
             .expect("a 0.2 document");
         let document = loaded.validation.conformant().expect("conformant");
-        let side = Side::input(&document.operations()[0]);
+        let side = Side::input(&document.operations()[0], 1);
         let value = JsonValue::parse(&value).unwrap();
         let Some(Ok(prepared)) = &side.0 else {
             panic!("prepared")
@@ -1402,7 +1416,7 @@ mod tests {
                 .loaded("doc")
                 .expect("a 0.2 document");
             let document = loaded.validation.conformant().expect("conformant");
-            let side = Side::input(&document.operations()[0]);
+            let side = Side::input(&document.operations()[0], 1);
             let value = JsonValue::parse(value).unwrap();
             let Outcome::Fails { problems, .. } = side.check(&value, &document) else {
                 panic!("{schema} fails");
@@ -1431,7 +1445,7 @@ mod tests {
                 .loaded("doc")
                 .expect("a 0.2 document");
             let document = loaded.validation.conformant().expect("conformant");
-            let side = Side::input(&document.operations()[0]);
+            let side = Side::input(&document.operations()[0], 1);
             let value = JsonValue::parse(value).unwrap();
             scalar_hint(&side.check(&value, &document), "input", "get")
         };
@@ -1606,7 +1620,7 @@ mod tests {
             .loaded("doc")
             .expect("a 0.2 document");
         let document = loaded.validation.conformant().expect("conformant");
-        let side = Side::output(&document.operations()[0]);
+        let side = Side::output(&document.operations()[0], 1);
         let value = JsonValue::parse(value).unwrap();
         let lines = |outcome| match outcome {
             Outcome::Fails { problems, .. } => problems.iter().map(|p| p.line(None)).collect(),

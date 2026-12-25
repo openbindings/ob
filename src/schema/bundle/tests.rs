@@ -57,7 +57,7 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
         let value =
             JsonValue::parse(r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#).unwrap();
         assert!(matches!(
-            Side::output(&proof.operation("listTasks").unwrap()).check(&value, &proof),
+            Side::output(&proof.operation("listTasks").unwrap(), 1).check(&value, &proof),
             Outcome::Satisfies
         ));
         let refs = Inventory::read(&change.doc).unwrap();
@@ -706,7 +706,7 @@ fn a_redirected_schema_keeps_the_served_base_behind_an_alias() {
         assert_eq!(at("/schemas/x-2/$id"), format!("\"{SERVED}\""));
         assert!(guard::check(&before, &change).unwrap().is_empty());
         let proof = checked(&change.doc);
-        let side = Side::output(&proof.operation("get").unwrap());
+        let side = Side::output(&proof.operation("get").unwrap(), 1);
         for (value, satisfies) in [(r#"{"n":7}"#, true), (r#"{"n":"seven"}"#, false)] {
             let outcome = side.check(&JsonValue::parse(value).unwrap(), &proof);
             assert_eq!(matches!(outcome, Outcome::Satisfies), satisfies, "{value}");

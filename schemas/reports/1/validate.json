@@ -127,7 +127,7 @@
           }
         },
         "failingExampleValues": {
-          "description": "Once the document conforms, without --examples: the number of example values whose outcome is fails. A value with no verdict or an undefined result is not counted.",
+          "description": "Once the document conforms, without --examples: the number of example values whose outcome is fails. A value with no verdict or an undefined result is not counted. Absent when ob's limit on the work left values without a verdict.",
           "type": "integer",
           "minimum": 0
         },

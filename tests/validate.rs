@@ -3396,6 +3396,63 @@ fn json_keeps_the_number_of_failing_example_values_from_the_warning() {
     assert_eq!(entry["examples"].as_array().unwrap().len(), 2);
 }
 
+/// One limit covers the work of all the values a check judges: a hundred
+/// examples, each within the limit of one pattern search, end at once and
+/// without a verdict, never as values that satisfy their schema.
+#[test]
+fn the_values_of_a_document_share_one_limit_on_the_work() {
+    let dir = Dir::new();
+    let value = "ab".repeat(20_000);
+    let pattern = format!("^(?:{})+$", vec!["[ab]"; 250].join("|"));
+    let examples: serde_json::Map<_, _> = (0..100)
+        .map(|i| (format!("e{i}"), serde_json::json!({"input": value})))
+        .collect();
+    let document = serde_json::json!({"openbindings": "0.2.0", "operations":
+        {"op": {"input": {"pattern": pattern}, "examples": examples}}});
+    dir.write("heavy", document.to_string());
+
+    let run = dir.run(&["validate", "heavy", "-F", "json"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stderr.contains(
+            "100 example values have no verdict: checking the values against their schemas takes \
+             more work than ob's fixed limit allows; ob validate heavy --examples lists them"
+        ),
+        "{}",
+        run.stderr
+    );
+    let entry = &run.json()["documents"][0];
+    assert_eq!(entry["conclusion"], "conformant");
+    assert!(entry.get("failingExampleValues").is_none());
+    // Conformance does not rest on examples, so -q, which checks none, ends
+    // with the same status.
+    assert_eq!(dir.run(&["validate", "heavy", "-q"]).code, run.code);
+
+    let run = dir.run(&["validate", "heavy", "--examples", "-F", "json"]);
+    assert_eq!(run.code, 4);
+    let results = run.json()["documents"][0]["examples"].clone();
+    let results = results.as_array().unwrap();
+    assert_eq!(results.len(), 100);
+    for result in results {
+        assert_eq!(result["outcome"], "no-verdict");
+        assert_eq!(result["code"], "evaluation-work-limit");
+    }
+
+    // Values that are given share the limit too. Alone, the same value is
+    // judged.
+    dir.write("value.json", serde_json::json!(value).to_string());
+    let given = |times| {
+        let values = ["--input", "@value.json"].repeat(times);
+        dir.run(&[&["validate", "heavy", "--operation", "op"][..], &values].concat())
+    };
+    let run = given(100);
+    assert_eq!(run.code, 4, "{}", run.stdout);
+    assert!(run.stdout.contains("no verdict"), "{}", run.stdout);
+    assert!(!run.stdout.contains("satisfies"), "{}", run.stdout);
+    let run = given(1);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+}
+
 #[test]
 fn writes_each_json_document_before_reading_the_next() {
     let d = Dir::new();

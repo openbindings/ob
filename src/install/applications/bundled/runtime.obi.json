@@ -718,7 +718,7 @@
         "failingExampleValues": {
           "type": "integer",
           "minimum": 0,
-          "description": "For a conformant document: how many example values fail their schemas."
+          "description": "For a conformant document: how many example values fail their schemas. Absent when the runtime's limit on the work left values without a verdict."
         },
         "externalSchemas": {
           "type": "array",

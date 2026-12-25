@@ -88,7 +88,11 @@ impl Input {
             .map_err(|e| unusable(format!("standard input: {}", obi::reason(&e))))?;
         let value = crate::document_limits::value(read)
             .map_err(|e| unusable(format!("standard input is not one JSON value: {e}")))?;
-        let prepared = ob_validate::verdict::prepare(schema, &ExternalSchemas::default());
+        let prepared = ob_validate::verdict::prepare(
+            schema,
+            &ExternalSchemas::default(),
+            crate::document_limits::value_work(1),
+        );
         let fits = matches!(&prepared, Some(Ok(schema))
             if matches!(schema.evaluate(&value), ValueOutcome::Satisfies));
         if !fits {

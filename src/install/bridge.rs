@@ -203,7 +203,7 @@ fn misfit(op: &str, answer: &JsonValue) -> Vec<crate::values::Problem> {
             .ok()?
             .conformant()?;
         let operation = document.operation_identified_by(op)?;
-        Some(Side::output(&operation).check(answer, &document))
+        Some(Side::output(&operation, 1).check(answer, &document))
     });
     match held {
         Some(Outcome::Fails { problems, .. }) => problems,

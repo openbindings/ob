@@ -139,6 +139,26 @@ fn instances(
         Some(name) => vec![identified(proof, name, path)?],
         None => in_order(proof),
     };
+    // Every value given is read first: they share one limit on the work.
+    let mut given = [("input", Vec::new()), ("output", Vec::new())];
+    if !examples {
+        for (side, values) in &mut given {
+            let args = strings(m, side);
+            for (n, arg) in args.iter().enumerate() {
+                let position = values::position(n, args.len());
+                let items =
+                    values::read(arg, &format!("--{side}"), position, from).map_err(|e| {
+                        Problem::new(Status::Trouble, "ERR_INPUT_UNREADABLE", e.message)
+                    })?;
+                values.extend(items);
+            }
+        }
+    }
+    let count = if examples {
+        ob_validate::verdict::example_values(&ops)
+    } else {
+        given.iter().map(|(_, values)| values.len()).sum()
+    };
     let mut checked = Vec::new();
     for op in ops {
         let values = if examples {
@@ -146,7 +166,8 @@ fn instances(
         } else {
             Vec::new()
         };
-        for side in ["input", "output"] {
+        for (side, given) in &given {
+            let side = *side;
             let schema = if side == "input" {
                 op.input()
             } else {
@@ -155,7 +176,7 @@ fn instances(
             if (examples && values.is_empty()) || (!examples && !m.contains_id(side)) {
                 continue;
             }
-            let prepared = Side::with_resources(schema.clone(), schemas);
+            let prepared = Side::with_resources(schema.clone(), schemas, count);
             let mut check = |value: &openbindings::JsonValue, key: Option<&str>, index: usize| {
                 let mut members = vec![
                     ("operation", Json::string(op.key())),
@@ -202,22 +223,8 @@ fn instances(
                     }
                 }
             } else {
-                let args = strings(m, side);
-                let mut index = 0;
-                for (n, arg) in args.iter().enumerate() {
-                    let items = values::read(
-                        arg,
-                        &format!("--{side}"),
-                        values::position(n, args.len()),
-                        from,
-                    )
-                    .map_err(|e| {
-                        Problem::new(Status::Trouble, "ERR_INPUT_UNREADABLE", e.message)
-                    })?;
-                    for value in items {
-                        check(&value, None, index);
-                        index += 1;
-                    }
+                for (index, value) in given.iter().enumerate() {
+                    check(value, None, index);
                 }
             }
         }

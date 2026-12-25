@@ -122,8 +122,10 @@ fn answer(argument: &str, loaded: &Loaded, run: &Run) -> io::Result<(Status, jso
     };
     let mut members = verdict(loaded, &[]);
     let kind_data = kind_checks::Checks::built_in(argument, &document, loaded, run)?.failed();
-    let examples = ob_validate::verdict::failing_examples(&document, || run.going_on())?;
-    members.push(("failingExampleValues", Json::Number(examples)));
+    let examples = failing_examples(&document, run)?;
+    if examples.out_of_work == 0 {
+        members.push(("failingExampleValues", Json::Number(examples.failing)));
+    }
     members.push(("failingKindData", Json::Number(kind_data)));
     run.going_on()?;
     // A search that did not come to its end would give too short a list.
@@ -616,10 +618,24 @@ pub(crate) fn kind_data_warning(
     Ok(checks.failing(validate))
 }
 
+/// What the cheap check of all the document's example values came to, under
+/// ob's one limit on the work.
+fn failing_examples(
+    document: &ConformantDocument,
+    run: &Run,
+) -> io::Result<ob_validate::verdict::Examples> {
+    let operations: Vec<_> = document.operations().into_iter().collect();
+    let values = ob_validate::verdict::example_values(&operations);
+    let work = crate::document_limits::value_work(values);
+    ob_validate::verdict::failing_examples(document, work, || run.going_on())
+}
+
 /// The number of example values whose outcome is `fails`, after one warning
 /// when there are any. A value with no verdict or an undefined result is not
-/// counted. -q prints neither the warning nor a report, so nothing is
-/// counted then.
+/// counted. Where the limit on the work left values without a verdict, a
+/// warning says how many, and there is no number: it would read as all of
+/// them. -q prints neither the warnings nor a report, so nothing is counted
+/// then.
 fn warn_about_examples(
     argument: &str,
     loaded: &Loaded,
@@ -629,18 +645,30 @@ fn warn_about_examples(
     if output.quiet {
         return Ok(None);
     }
-    let failing = ob_validate::verdict::failing_examples(doc, || output.warnings.run().going_on())?;
-    if failing == 0 {
-        return Ok(Some(0));
-    }
+    let examples = failing_examples(doc, output.warnings.run())?;
+    let failing = examples.failing;
     let command = format!("{} --examples", command(argument, loaded));
+    if examples.out_of_work > 0 {
+        let (values, them) = match examples.out_of_work {
+            1 => ("an example value has".to_owned(), "it"),
+            many => (format!("{many} example values have"), "them"),
+        };
+        output.warnings.warn(format!(
+            "{values} no verdict: {}; {command} lists {them}",
+            values::VALUE_WORK_REACHED
+        ));
+    }
+    let counted = (examples.out_of_work == 0).then_some(failing);
+    if failing == 0 {
+        return Ok(counted);
+    }
     let warning = if failing == 1 {
         format!("an example value fails its schema; {command} lists it")
     } else {
         format!("{failing} example values fail their schemas; {command} lists them")
     };
     output.warnings.warn(warning);
-    Ok(Some(failing))
+    Ok(counted)
 }
 
 /// The last line for a document: its result, with the number of findings
@@ -1141,15 +1169,16 @@ fn check_values(
             return output.problem(entry, &problem);
         }
     };
+    let count = sides.iter().map(|(_, values)| values.len()).sum();
     let mut checked = Vec::new();
     for (side, values) in &sides {
         if values.is_empty() {
             continue;
         }
         let schema = if *side == "input" {
-            Side::input(&operation)
+            Side::input(&operation, count)
         } else {
-            Side::output(&operation)
+            Side::output(&operation, count)
         };
         for (index, value) in values.iter().enumerate() {
             let outcome = schema.check(value, &document);
@@ -1338,6 +1367,7 @@ fn check_examples(
 ) -> Listed {
     let mut groups = Vec::new();
     let mut has_examples = false;
+    let count = ob_validate::verdict::example_values(operations);
     for operation in operations {
         let (mut inputs, mut outputs) = (None, None);
         let mut checked = Vec::new();
@@ -1351,9 +1381,9 @@ fn check_examples(
                 let Some(value) = value else { continue };
                 let schema = prepared.get_or_insert_with(|| {
                     if side == "input" {
-                        Side::input(operation)
+                        Side::input(operation, count)
                     } else {
-                        Side::output(operation)
+                        Side::output(operation, count)
                     }
                 });
                 let key = example.key();
