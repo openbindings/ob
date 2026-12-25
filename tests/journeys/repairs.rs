@@ -149,6 +149,200 @@ fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
     j.finish();
 }
 
+/// How a person reads the login of [name_login_by_uri].
+const LOGIN: &str = "https://docs.example/api.json?key=<masked>#/components/securitySchemes/apiKey";
+
+/// The one login of the description, by a URI with userinfo and a query.
+fn name_login_by_uri(spec: &mut Value) -> String {
+    let own = "https://reader:hidden-word@docs.example/api.json?key=hidden-key";
+    let scheme = format!("{own}#/components/securitySchemes/apiKey");
+    spec["$self"] = json!(own);
+    spec["components"] =
+        json!({"securitySchemes":{"apiKey":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{(&scheme):[]}]);
+    scheme
+}
+
+fn hides_the_uri(report: &Report) {
+    for text in [&report.out, &report.err] {
+        let is_shown = text.contains("reader") || text.contains("hidden-");
+        assert!(!is_shown, "{text}");
+    }
+}
+
+/// What a person types is stored under the exact name, so the next call uses it.
+#[test]
+#[ignore = "requires a loopback socket and a terminal for credential prompts"]
+fn the_question_for_a_login_named_by_a_uri_hides_what_can_be_secret() {
+    let j = Journey::new("answer for a login named by a URI", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let scheme = name_login_by_uri(&mut spec);
+    add(&j, &spec);
+    let key = "typed-fixture-credential";
+    let used = || {
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("x-key", key),
+            Reply::new(204, ""),
+        );
+    };
+    let ask = format!("  {LOGIN} (not echoed):");
+    used();
+    let typed = j.terminal(
+        &["invoke", DOC, "read"],
+        &[(&ask, ""), (&ask, key), ("[Y/n] ", "y")],
+        0,
+    );
+    typed.says(&[
+        &format!("says of {LOGIN}: An API key"),
+        &format!("  {LOGIN} needs a value"),
+    ]);
+    hides_the_uri(&typed);
+    used();
+    call(&j, "read", &[], 0);
+
+    // The choice in force is no login here, and ob holds the one it would change to.
+    spec["security"] = json!([{}, {(&scheme):[]}]);
+    j.file("service.json", spec.to_string());
+    let replace = ["source", "add", DOC, "kiln", "--from", "service.json"];
+    j.run(&[&replace[..], &["--replace"]].concat(), 0);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"security":[],"credentials":{(&host.url):{(&scheme):key}}}).to_string()),
+        0,
+    );
+    host.expect(Wire::new("GET", "/read", "*/*"), Reply::new(401, ""));
+    let question =
+        format!("refused the call without credentials. Send it again with {LOGIN}? [y/N] ");
+    hides_the_uri(&j.terminal(&["invoke", DOC, "read"], &[(&question, "")], 3));
+    j.finish();
+}
+
+/// The sentence is the same in JSON, where it is one to show. A program finds the exact name in
+/// the challenge.
+#[test]
+#[ignore = "requires loopback to refuse the credential"]
+fn a_rejected_login_named_by_a_uri_is_told_without_what_can_be_secret() {
+    let j = Journey::new("reject the credential of a login named by a URI", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let scheme = name_login_by_uri(&mut spec);
+    add(&j, &spec);
+    let key = "rejected-fixture-credential";
+    let give = |origin: &str| {
+        let context = json!({"credentials":{(origin):{(&scheme):key}}});
+        j.file("ctx.json", context.to_string());
+    };
+    let rejected = format!(
+        "the server at {} rejected the credentials for {LOGIN}, answering 401",
+        host.url
+    );
+    let read = |args: &[&str]| call(&j, "read", &[&["--context", "@ctx.json"], args].concat(), 3);
+    give(&host.url);
+    for args in [&[][..], &["-Fjson"]] {
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("x-key", key),
+            Reply::new(401, ""),
+        );
+        let told = read(args);
+        told.says(&[&rejected]);
+        if args.is_empty() {
+            hides_the_uri(&told);
+            continue;
+        }
+        let report = diagnostic(&told);
+        let details = report["details"].to_string();
+        assert!(details.contains(&rejected) && !details.contains("hidden-"));
+        let offered = &report["challenge"]["schema"]["properties"]["security"]["items"]["enum"];
+        assert_eq!(offered, &json!([scheme]));
+    }
+
+    // One that was given for another origin is not sent.
+    give("https://other.example");
+    let elsewhere = read(&[]);
+    elsewhere.says(&[&format!(
+        "credentials for {LOGIN} are given for https://other.example"
+    )]);
+    hides_the_uri(&elsewhere);
+    let report = diagnostic(&read(&["-Fjson"]));
+    let origins = &report["diagnostic"]["credentialOrigins"];
+    assert_eq!(origins[0]["scheme"], scheme);
+    j.finish();
+}
+
+/// Of a stored credential too, a person reads which login it is for and no more.
+#[test]
+fn replacing_a_source_hides_what_can_be_secret_in_the_uri_of_a_login() {
+    let j = Journey::new("replace a source whose login is named by a URI", 0);
+    let base = "https://api.example";
+    let mut spec = api("3.2.0", base, json!({"/read":{"get":empty("read")}}));
+    let scheme = name_login_by_uri(&mut spec);
+    spec["components"]["securitySchemes"]["other"] =
+        spec["components"]["securitySchemes"]["apiKey"].clone();
+    let other = scheme.replace("apiKey", "other");
+    spec["security"] = json!([{(&scheme):[],(&other):[]}]);
+    add(&j, &spec);
+    let set = |names: &[&String]| {
+        let keys: serde_json::Map<_, _> = (names.iter())
+            .map(|name| ((*name).clone(), json!("stored-fixture-credential")))
+            .collect();
+        let context = json!({"credentials":{(base):keys}}).to_string();
+        j.input(&["context", "set", DOC, "kiln", "-"], Some(&context), 0)
+    };
+    set(&[&scheme, &other]);
+    let removed = set(&[&other]);
+    let pointer = LOGIN.replace('/', "~1");
+    removed.says(&[&format!(
+        "removed 1 credential: /credentials/https:~1~1api.example/{pointer}"
+    )]);
+    hides_the_uri(&removed);
+
+    // A key that would be sent in the address stays behind.
+    set(&[&scheme, &other]);
+    spec["components"]["securitySchemes"]["apiKey"]["in"] = json!("query");
+    j.file("next.json", spec.to_string());
+    let replace = ["source", "add", DOC, "kiln", "--from", "next.json"];
+    let replaced = j.run(
+        &[&replace[..], &["--replace", "--keep-context", "-Fjson"]].concat(),
+        0,
+    );
+    let warning =
+        format!("the stored credential \"{LOGIN}\" for {base} of source kiln is not kept");
+    replaced.says(&[&warning]);
+    assert!(!replaced.err.contains("hidden-"), "{}", replaced.err);
+    let warnings = replaced.json()["warnings"].to_string();
+    assert!(warnings.contains(LOGIN) && !warnings.contains("hidden-"));
+    j.finish();
+}
+
+/// The listing shows what is stored and gives none of it back, so its JSON hides the same.
+#[test]
+fn the_list_of_stored_context_masks_the_query_of_a_login_named_by_a_uri() {
+    let j = Journey::new("list the credentials of logins named by a URI", 0);
+    let base = "https://api.example";
+    let spec = api("3.2.0", base, json!({"/read":{"get":empty("read")}}));
+    add(&j, &spec);
+    let name = |version: &str| format!("https://docs.example/a.json?key=hidden-{version}#/key");
+    let context = json!({"credentials":{(base):{(name("one")):"k-1",(name("two")):"k-2"}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+    hides_the_uri(&j.run(&["context", "list", DOC, "kiln"], 0));
+    let list = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0);
+    hides_the_uri(&list);
+    let shown = "https://docs.example/a.json?key=<masked>#/key [query masked";
+    assert_eq!(
+        list.json()["contexts"][0]["context"]["credentials"][base],
+        json!({
+            (format!("{shown}]")): {"masked":true},
+            (format!("{shown} 2]")): {"masked":true},
+        })
+    );
+    j.finish();
+}
+
 /// An OpenAPI 3.2 requirement can name a login by a URI (OA32-022). A person reads it without its
 /// userinfo and query. A program sets the credential at the target in the JSON report, which is
 /// exact.
@@ -158,34 +352,20 @@ fn a_login_named_by_a_uri_is_exact_only_for_a_program() {
     let j = Journey::new("correct the credential of a login named by a URI", 1);
     let host = &j.servers[0];
     let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
-    let own = "https://reader:hidden-word@docs.example/api.json?key=hidden-key";
-    let scheme = format!("{own}#/components/securitySchemes/apiKey");
-    spec["$self"] = json!(own);
-    spec["components"] =
-        json!({"securitySchemes":{"apiKey":{"type":"apiKey","in":"header","name":"X-Key"}}});
-    spec["security"] = json!([{(&scheme):[]}]);
+    let scheme = name_login_by_uri(&mut spec);
     add(&j, &spec);
     let mut context = json!({"credentials":{(&host.url):{(&scheme):5}}});
     let origin = host.url.replace('/', "~1");
     let shown = format!(
         "/credentials/{origin}/https:~1~1docs.example~1api.json?key=<masked>#~1components~1securitySchemes~1apiKey"
     );
-    let is_hidden = |report: &Report| {
-        for text in [&report.out, &report.err] {
-            assert!(
-                !text.contains("reader") && !text.contains("hidden-"),
-                "{text}"
-            );
-        }
-    };
-
     j.file("ctx.json", context.to_string());
     let given = call(&j, "read", &["--context", "@ctx.json"], 3);
     given.says(&[
         &format!("hint: supply context member {shown} with --context @FILE, or store it with ob context set. The login's name is a URI"),
         "remedy.target with -F json",
     ]);
-    is_hidden(&given);
+    hides_the_uri(&given);
 
     j.input(
         &["context", "set", DOC, "kiln", "-"],
@@ -197,7 +377,7 @@ fn a_login_named_by_a_uri_is_exact_only_for_a_program() {
         &format!("hint: correct {shown} in the replacement. ob "),
         "removes the stored object. The login's name is a URI",
     ]);
-    is_hidden(&stored);
+    hides_the_uri(&stored);
 
     let error = diagnostic(&call(&j, "read", &["-Fjson"], 3));
     let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();

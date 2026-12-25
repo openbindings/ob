@@ -607,7 +607,10 @@ fn filling_logins(
 /// How a call carries the security alternative `context` elects.
 fn with(context: &JsonValue) -> String {
     match elected(context) {
-        Some(names) if !names.is_empty() => format!("with {}", super::names(&names)),
+        Some(names) if !names.is_empty() => {
+            let shown = names.iter().map(|name| crate::text::login_name(name));
+            format!("with {}", super::names(&shown.collect()))
+        }
         _ => "without credentials".into(),
     }
 }
@@ -1000,9 +1003,11 @@ fn challenge_reason(
                 .collect();
             if !given.is_empty() {
                 let needed = mask.words(&needed);
+                let shown = mask.words(&crate::text::login_name(&scheme));
+                // A program looks this one up in the context, so it is exact.
                 let scheme = mask.words(&scheme);
                 lines.push(format!(
-                    "credentials for {scheme} are given for {}. This request needs {needed}",
+                    "credentials for {shown} are given for {}. This request needs {needed}",
                     given.iter().cloned().collect::<Vec<_>>().join(", ")
                 ));
                 origins.push(json!({"scheme":scheme, "givenFor":given, "neededFor":needed}));
@@ -1951,9 +1956,8 @@ fn call_remedy(
     })
 }
 
-/// A pointer into the context, for a person to read. The name of a login in it can
-/// be a URI in OpenAPI 3.2 (OA32-022). It is shown without its userinfo and with
-/// the values of its query masked, as the adapter's messages show it.
+/// A pointer into the context, for a person to read: the name of a login in it
+/// as [crate::text::login_name] shows it.
 pub(super) fn context_target(target: &str) -> Cow<'_, str> {
     let parts = target
         .strip_prefix("/credentials/")
@@ -1962,23 +1966,13 @@ pub(super) fn context_target(target: &str) -> Cow<'_, str> {
         return target.into();
     };
     let decoded = name.replace("~1", "/").replace("~0", "~");
-    let (address, fragment) = match decoded.split_once('#') {
-        Some((address, fragment)) => (address, Some(fragment)),
-        None => (&*decoded, None),
-    };
-    let mut shown = crate::text::resource_url(address).into_owned();
-    // An authority that a browser reads and this does not find is left out whole.
-    if let Some(origin) = crate::text::member_without_userinfo(&shown) {
-        shown = origin;
+    match crate::text::login_name(&decoded) {
+        Cow::Borrowed(_) => target.into(),
+        Cow::Owned(shown) => {
+            let shown = format!("/credentials/{origin}/{}", pointer_key(&shown));
+            crate::text::visible(&shown).into_owned().into()
+        }
     }
-    if shown == crate::text::visible(address) {
-        return target.into();
-    }
-    if let Some(fragment) = fragment {
-        shown.push('#');
-        shown.push_str(fragment);
-    }
-    format!("/credentials/{origin}/{}", pointer_key(&shown)).into()
 }
 
 /// What to add to a sentence with [context_target], where that left something out.
@@ -2104,6 +2098,10 @@ mod tests {
             (r#"{"security":[]}"#, "without credentials"),
             (r#"{"security":["one"]}"#, "with one"),
             (r#"{"security":["two","one"]}"#, "with one and two"),
+            (
+                r##"{"security":["https://u:pw@docs.test/a?key=pw#one"]}"##,
+                "with https://docs.test/a?key=<masked>#one",
+            ),
         ] {
             assert_eq!(with(&JsonValue::parse(context).unwrap()), carried);
         }
@@ -2132,25 +2130,14 @@ mod tests {
     }
 
     #[test]
-    fn a_login_named_by_a_uri_is_shown_without_what_can_hold_a_secret() {
+    fn a_pointer_to_a_login_named_by_a_uri_is_shown_without_what_can_hold_a_secret() {
         let at = "/credentials/https:~1~1api.test/";
-        for (name, shown) in [
-            (
-                "https:~1~1u:pw@docs.test~1a.json?key=pw&b=#~1c~1k",
-                "https:~1~1docs.test~1a.json?key=<masked>&b=#~1c~1k",
-            ),
-            ("~1~1u:pw@docs.test~1a.json", "~1~1docs.test~1a.json"),
-            ("a.json?pw#k", "a.json?<masked>#k"),
-            // Browsers read an authority here too.
-            ("https:~1u:pw@docs.test~1a#k", "https:~1~1docs.test#k"),
-        ] {
-            let target = format!("{at}{name}");
-            assert_eq!(context_target(&target), format!("{at}{shown}"));
-            assert!(context_note(&target).contains("exact name"), "{name}");
-        }
+        let target = format!("{at}https:~1~1u:pw@docs.test~1a.json?key=pw#~1c~1k");
+        let shown = format!("{at}https:~1~1docs.test~1a.json?key=<masked>#~1c~1k");
+        assert_eq!(context_target(&target), shown);
+        assert!(context_note(&target).contains("exact name"));
         for target in [
             "/credentials/https:~1~1api.test/Key~1~0",
-            "/credentials/https:~1~1api.test/me@home",
             "/credentials/https:~1~1api.test/https:~1~1docs.test~1a.json#~1c~1k",
             "/server/baseUrl",
             "/security",

@@ -269,7 +269,7 @@ fn change<'a>(verb: &str, noun: &str, names: impl Iterator<Item = &'a str>) -> S
 }
 
 /// A removed member may be named by a JSON Pointer with a URL as one
-/// of its tokens. Strip URL credentials before repeating that token.
+/// of its tokens. That is shown as the name of a login is.
 fn shown_path(name: &str) -> String {
     if let Some(public) = text::member_without_userinfo(name) {
         return text::visible(&public).into_owned();
@@ -281,11 +281,7 @@ fn shown_path(name: &str) -> String {
     for token in name.split('/').skip(1) {
         shown.push('/');
         let decoded = token.replace("~1", "/").replace("~0", "~");
-        if let Some(public) = text::member_without_userinfo(&decoded) {
-            shown.push_str(&super::challenge::token(&public));
-        } else {
-            shown.push_str(token);
-        }
+        shown.push_str(&super::challenge::token(&text::login_name(&decoded)));
     }
     text::visible(&shown).into_owned()
 }
@@ -796,7 +792,9 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields
 }
 /// Reserve original names before labeling redacted ones so a report can
-/// identify every member even when several URL names share one origin.
+/// identify every member even when several URL names share one origin. JSON has
+/// these names too: the listing is there to look at what is stored, and shows
+/// none of it as a program would have to send it.
 fn listed_members(object: JsonRef<'_>) -> impl Iterator<Item = (JsonMember<'_>, Option<String>)> {
     let members: Vec<_> = object.members().into_iter().flatten().collect();
     let mut used: HashSet<Cow<'_, str>> = members.iter().filter_map(|m| m.name.as_str()).collect();
@@ -811,10 +809,18 @@ fn listed_members(object: JsonRef<'_>) -> impl Iterator<Item = (JsonMember<'_>, 
                 .collect();
             Cow::Owned(String::from_utf16_lossy(&units))
         });
-        let shown = text::member_without_userinfo(&decoded).map(|public| {
-            let mut name = format!("{public} [userinfo removed]");
+        let public = match (
+            text::member_without_userinfo(&decoded),
+            text::login_name(&decoded),
+        ) {
+            (Some(public), _) => Some((public, "userinfo removed")),
+            (None, Cow::Owned(public)) => Some((public, "query masked")),
+            (None, Cow::Borrowed(_)) => None,
+        };
+        let shown = public.map(|(public, what)| {
+            let mut name = format!("{public} [{what}]");
             while used.contains(name.as_str()) {
-                name = format!("{public} [userinfo removed {suffix}]");
+                name = format!("{public} [{what} {suffix}]");
                 suffix += 1;
             }
             used.insert(Cow::Owned(name.clone()));

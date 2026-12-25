@@ -70,7 +70,9 @@ pub(in crate::kinds::openapi_r3) fn held(
         let words = match name.as_deref() {
             Some("security") => match logins(value) {
                 Some(logins) => {
-                    let shown: Vec<_> = logins.iter().map(|login| text::excerpt(login)).collect();
+                    let shown: Vec<_> = (logins.iter())
+                        .map(|login| text::excerpt(&text::login_name(login)))
+                        .collect();
                     held.login = Some(logins);
                     let declared = || data.and_then(super::super::declared_schemes);
                     match &shown[..] {

@@ -1345,10 +1345,16 @@ and is not kept.
   lacks a base address or has more than one target still stops the whole call.
   When a source entry changes, no stored credential goes on to a login that is
   malformed or that `ob` does not know.
-- Where an OpenAPI 3.2 description names a login by a URI, a hint about its
-  credential shows neither the URI's userinfo nor the values of its query, and
-  says so. `remedy.target` in the JSON report keeps the exact name, since a
-  program sets the credential there.
+- An OpenAPI 3.2 description can name a login by a URI. The question for its
+  credential, what `ob` says after a 401, hints about it, and what
+  `ob source add --replace`, `ob runtime update` and `ob context set` say of
+  a stored one show neither the URI's userinfo nor the values of its query.
+  `ob context list` masks that query too. An answer is stored under the exact
+  name. In JSON `remedy.target`, the challenge and `credentialOrigins` keep it,
+  since a program looks it up or sets the credential there.
+- A form field that one body declares twice, by `properties` in two `allOf`
+  entries, is read from both declarations. In rare cases its media type is
+  another one now, or a request that was sent is refused.
 - Two OpenAPI 3.2 documents that give the same `$self` no longer make the whole
   source unusable. Only an operation that refers to that address from another
   document is left out. A `$self` can hold userinfo.

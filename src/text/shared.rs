@@ -108,9 +108,17 @@ pub fn public_url(url: &str) -> Cow<'_, str> {
 
 /// A resource URI for display, with query names and separators preserved.
 pub fn resource_url(uri: &str) -> Cow<'_, str> {
-    let resource = uri.split('#').next().unwrap_or(uri);
+    match without_values(uri.split('#').next().unwrap_or(uri)) {
+        Cow::Borrowed(uri) => visible(uri),
+        Cow::Owned(uri) => Cow::Owned(visible(&uri).into_owned()),
+    }
+}
+
+/// A URI without a fragment: its userinfo removed, and the values of its query
+/// masked.
+fn without_values(resource: &str) -> Cow<'_, str> {
     let Some((base, query)) = resource.split_once('?') else {
-        return public_url(resource);
+        return uncredentialed(resource);
     };
     let mut shown = uncredentialed(base).into_owned();
     shown.push('?');
@@ -127,7 +135,60 @@ pub fn resource_url(uri: &str) -> Cow<'_, str> {
         }
         shown.push_str(&part[pair.len()..]);
     }
-    Cow::Owned(visible(&shown).into_owned())
+    Cow::Owned(shown)
+}
+
+/// The name of a login, for a person to read. OpenAPI 3.2 lets it be a URI
+/// (OA32-022). That is shown without its userinfo and with the values of its
+/// query masked. Its path and fragment stay, so that two logins of one host can
+/// be told apart. A program gets the exact name, and never this one. Borrowed
+/// where nothing is left out. Control characters are not escaped.
+pub fn login_name(name: &str) -> Cow<'_, str> {
+    let (address, fragment) = match name.split_once('#') {
+        Some((address, fragment)) => (address, Some(fragment)),
+        None => (name, None),
+    };
+    let mut shown = without_values(address).into_owned();
+    // An authority that a browser reads and this does not find is left out whole.
+    if let Some(origin) = member_without_userinfo(&shown) {
+        shown = origin;
+    }
+    if shown == address && member_without_userinfo(name).is_none() {
+        return name.into();
+    }
+    if let Some(fragment) = fragment {
+        shown.push('#');
+        shown.push_str(fragment);
+    }
+    // Text that is no URI can still have one with userinfo further on.
+    member_without_userinfo(&shown).unwrap_or(shown).into()
+}
+
+#[test]
+fn a_login_named_by_a_uri_is_shown_without_what_can_hold_a_secret() {
+    for (name, shown) in [
+        (
+            "https://u:pw@docs.test/a.json?key=pw&b=#/c/k",
+            "https://docs.test/a.json?key=<masked>&b=#/c/k",
+        ),
+        ("//u:pw@docs.test/a.json", "//docs.test/a.json"),
+        ("a.json?pw#k", "a.json?<masked>#k"),
+        // Browsers read an authority here too.
+        ("https:/u:pw@docs.test/a#k", "https://docs.test#k"),
+        ("see #https://u:pw@docs.test", "<URL>"),
+    ] {
+        assert_eq!(login_name(name), shown);
+    }
+    for name in [
+        "Key/~",
+        "me@home",
+        "https://docs.test/a.json#/c/k",
+        "https://docs.test/a.json#me@home",
+        "why?",
+        "",
+    ] {
+        assert!(matches!(login_name(name), Cow::Borrowed(_)), "{name}");
+    }
 }
 
 #[test]
