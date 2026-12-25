@@ -14,16 +14,16 @@ Two texts are involved:
 
 ## Try it
 
-`docs/examples` has a small notebook program, `notes`, its Usage file and an OBI
-for it. It needs Python 3, and macOS or Linux: `notes` is a script, and on
+The practice files include a small notebook program, `notes`, its Usage file and
+an OBI for it. It needs Python 3, and macOS or Linux: `notes` is a script, and on
 Windows `ob` runs only programs such as an `.exe` file. All else on this page is
-the same there. [Install](getting-started.md#install) puts `ob` on your `PATH`.
-Then, from the checkout:
+the same there. [Install](getting-started.md#install) puts `ob` on your `PATH`
+and sets `EXAMPLES` to the folder with these files. Then:
 
 ```sh
-mkdir ../ob-notes
-cp docs/examples/notes docs/examples/notes.usage.kdl docs/examples/notes.obi.json ../ob-notes/
-cd ../ob-notes
+mkdir -p "$HOME/ob-notes"
+cp "$EXAMPLES/notes" "$EXAMPLES/notes.usage.kdl" "$EXAMPLES/notes.obi.json" "$HOME/ob-notes/"
+cd "$HOME/ob-notes"
 export PATH="$PWD:$PATH"
 ```
 
