@@ -89,12 +89,28 @@ jobs:
       # - native_credential_store_writes_replaces_and_removes_a_disposable_record,
       #   which needs a disposable account with an unlocked native credential
       #   store. Run it by hand.
+      # - a_volume_without_the_newer_rename_*, which need volumes that the steps
+      #   after this one make and remove, on Windows.
       - name: Run every opt-in test on loopback
         run: >-
           cargo test --locked --workspace --no-fail-fast --
           --ignored --test-threads=4 --nocapture
           --skip known_failure_
           --skip native_credential_store_writes_replaces_and_removes_a_disposable_record
+          --skip a_volume_without_the_newer_rename_
+      - name: Make a FAT32 and an exFAT volume and a share
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: tests/support/volumes.ps1 make
+      - name: Change documents there
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        run: >-
+          cargo test --locked --test windows --
+          --ignored --nocapture a_volume_without_the_newer_rename_
+      - name: Remove the volumes and the share
+        if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: tests/support/volumes.ps1 remove
       - run: cargo build --locked --release
       # Rust's output also depends on the host, and the module was built on this one.
       - name: Rebuild the Usage reader's module from its lock file and compare

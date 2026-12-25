@@ -471,7 +471,8 @@ sending POST to http://127.0.0.1:4010, the description's server. No context is s
 
 With the script that `ob completion` prints for your shell, the Tab key
 completes these commands, their options and the values a schema lists. The
-script stays the same when you register or remove an interface.
+script stays the same when you register or remove an interface. On Windows it is
+tested in PowerShell only, not in a bash such as Git Bash.
 
 One operation can also have a command to itself, with or without the group:
 
