@@ -28,14 +28,14 @@ type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 /// the kind cannot tell.
 pub(super) type UsedInput = Rc<dyn Fn(&Binding) -> Option<BTreeSet<String>>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
-pub(super) type InvocationBindingRule =
+pub type InvocationBindingRule =
     Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
 
 pub enum InvocationBindingCheck {
     Checked(BindingCheck),
-    /// A source refusal that rules out this candidate when choosing among
-    /// bindings. A call through this binding alone lets the kind report it.
-    Refused(Uncallable),
+    /// What rules out this candidate when choosing among bindings. A call
+    /// through this binding alone lets the kind report it.
+    Refused(BindingCheck),
     /// The binding fails without a context that remedies this problem. When `relayed`, a
     /// call through this binding alone lets the kind report it.
     NeedsContext {
@@ -883,7 +883,7 @@ impl Provider {
     }
 
     #[must_use]
-    pub(super) fn with_invocation_binding_check(mut self, check: InvocationBindingRule) -> Self {
+    pub fn with_invocation_binding_check(mut self, check: InvocationBindingRule) -> Self {
         self.invocation_binding_check = Some(check);
         self
     }

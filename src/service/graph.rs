@@ -5,7 +5,10 @@
 use super::{Error, Warnings, invoke};
 use crate::{
     json::quoted,
-    kinds::{self, BindingCheck, BindingProblem, CallEnd, Explanation, Provider, Registry},
+    kinds::{
+        self, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
+        Explanation, InvocationBindingCheck, Provider, Registry,
+    },
     output::Warning,
     run::Run,
     text,
@@ -233,15 +236,31 @@ pub(crate) fn register(registry: &mut Registry) {
     let looked = graphs.clone();
     let provider = Provider::new(KIND, "built-in", graphs.clone())
         .with_invoker(graphs, 0)
-        .with_binding_check(Rc::new(|document, key| match check(document, key) {
-            Ok(()) => BindingCheck::Met,
-            Err(message) => BindingCheck::Problem(BindingProblem {
-                code: format!("{KIND}.notValid"),
-                at: "",
-                message,
-                hint: Some("correct the binding's data".into()),
-                explanation: None,
-            }),
+        .with_binding_check(Rc::new(check))
+        // The run itself says what is wrong with a graph, in its report. Only a choice
+        // among several bindings passes over one that cannot run.
+        .with_invocation_binding_check(Rc::new(|document, key, _| {
+            let binding = document.binding(key);
+            let source = binding.and_then(|binding| source_data(&binding));
+            let found = match source {
+                None => check(document, key),
+                Some((at, message)) => problem(
+                    message.clone(),
+                    Some(format!("remove {at} from the OBI")),
+                    Some(BindingExplanation {
+                        at: String::new(),
+                        message,
+                        remedy: BindingRemedy {
+                            kind: "sourceData",
+                            target: String::new(),
+                        },
+                    }),
+                ),
+            };
+            match found {
+                BindingCheck::Met => InvocationBindingCheck::Checked(BindingCheck::Met),
+                found => InvocationBindingCheck::Refused(found),
+            }
         }))
         // What its steps reach is that of their own sources.
         .with_reach(Rc::new(|_, _| kinds::Reach {
@@ -281,12 +300,31 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.register(provider);
 }
 
-/// Whether a binding is a graph that can be looked through, by itself.
-fn check(document: &ConformantDocument, key: &str) -> Result<(), String> {
+fn problem(
+    message: String,
+    hint: Option<String>,
+    explanation: Option<BindingExplanation>,
+) -> BindingCheck {
+    BindingCheck::Problem(BindingProblem {
+        code: format!("{KIND}.notValid"),
+        at: "",
+        message,
+        hint,
+        explanation,
+    })
+}
+/// Whether the data of a binding is a graph that can be looked through, by itself.
+fn check(document: &ConformantDocument, key: &str) -> BindingCheck {
+    match names_exist(document, key) {
+        Ok(()) => BindingCheck::Met,
+        Err(why) => problem(why, Some("correct the binding's data".into()), None),
+    }
+}
+fn names_exist(document: &ConformantDocument, key: &str) -> Result<(), String> {
     let binding = document
         .binding(key)
         .expect("ob asks about its own binding");
-    let graph = read(&binding)?;
+    let graph = Graph::read(binding.value().get("data"))?;
     let mut missing = graph.nodes.iter().filter_map(|node| {
         let names = missing(document, &node.names)?;
         Some(format!("node {} names {names}", quoted(&node.name)))
@@ -294,10 +332,18 @@ fn check(document: &ConformantDocument, key: &str) -> Result<(), String> {
     missing.next().map_or(Ok(()), Err)
 }
 fn read(binding: &Binding) -> Result<Graph, String> {
-    if binding.source().value().get("data").is_some() {
-        return Err("the source of a graph has no data".into());
+    match source_data(binding) {
+        Some((_, why)) => Err(why),
+        None => Graph::read(binding.value().get("data")),
     }
-    Graph::read(binding.value().get("data"))
+}
+/// Where the source of a graph has data, and what is wrong with that.
+fn source_data(binding: &Binding) -> Option<(String, String)> {
+    let source = binding.source();
+    source.value().get("data")?;
+    let at = format!("/sources/{}/data", super::challenge::token(source.key()));
+    let why = format!("a source of graphs has no data, and this OBI has {at}");
+    Some((at, why))
 }
 /// What a node names, if the document does not have it.
 fn missing(document: &ConformantDocument, names: &Names) -> Option<String> {

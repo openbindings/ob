@@ -883,18 +883,23 @@ impl<'a> Supported<'a> {
         };
         let check = provider.check_invocation_binding(binding.document(), binding.key(), None);
         match check {
-            InvocationBindingCheck::Checked(BindingCheck::Problem(problem)) => {
+            InvocationBindingCheck::Checked(BindingCheck::Problem(problem))
+            | InvocationBindingCheck::Refused(BindingCheck::Problem(problem)) => {
                 Err(problem.message().to_owned())
             }
             InvocationBindingCheck::Checked(BindingCheck::Uncallable(why))
-            | InvocationBindingCheck::Refused(why) => Err(match &why.problem {
-                Some(problem) => problem.message().to_owned(),
-                None => why.reason,
-            }),
+            | InvocationBindingCheck::Refused(BindingCheck::Uncallable(why)) => {
+                Err(match &why.problem {
+                    Some(problem) => problem.message().to_owned(),
+                    None => why.reason,
+                })
+            }
             // A Usage file may be unread because of the others: a call reads its
             // own alone, and only then is a program known.
-            InvocationBindingCheck::Checked(BindingCheck::NotChecked(_)) => Ok(()),
+            InvocationBindingCheck::Checked(BindingCheck::NotChecked(_))
+            | InvocationBindingCheck::Refused(BindingCheck::NotChecked(_)) => Ok(()),
             InvocationBindingCheck::Checked(BindingCheck::Met)
+            | InvocationBindingCheck::Refused(BindingCheck::Met)
             | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
         }
     }

@@ -54,6 +54,7 @@ pub(super) fn invocation_rule<T: 'static>(
     check: super::super::provider::BindingRule,
 ) -> super::super::provider::InvocationBindingRule {
     use InvocationBindingCheck::{Checked, NeedsContext};
+    let refused = |why| InvocationBindingCheck::Refused(BindingCheck::Uncallable(why));
     Rc::new(move |document, binding, context| {
         // Use the analysis the invocation will need. The full binding check
         // distinguishes an invalid binding from other preflight refusals.
@@ -78,10 +79,8 @@ pub(super) fn invocation_rule<T: 'static>(
             "server-url-unusable" | "server-scheme-excluded" | "server-profile-unimplemented"
         ) || !super::options().caller_base_url
         {
-            return profile_refusal(&refusal).map_or_else(
-                || Checked(check(document, binding)),
-                InvocationBindingCheck::Refused,
-            );
+            return profile_refusal(&refusal)
+                .map_or_else(|| Checked(check(document, binding)), refused);
         }
         let server_context = context
             .filter(|context| context.value().value().at(super::BASE_URL_AT).is_some())
@@ -103,17 +102,15 @@ pub(super) fn invocation_rule<T: 'static>(
                 Ok(Preflight::Refused(reason)) if binding_media(&reason) => {
                     // No server answers the binding's own media choice. Weigh it
                     // as the check without context weighs it.
-                    return profile_refusal(&reason).map_or_else(
-                        || Checked(bound_refusal(&reason)),
-                        InvocationBindingCheck::Refused,
-                    );
+                    return profile_refusal(&reason)
+                        .map_or_else(|| Checked(bound_refusal(&reason)), refused);
                 }
                 Ok(Preflight::Refused(reason))
                     if !matches!(reason.code(), "base-url-invalid" | "context-server-invalid") =>
                 {
                     return profile_refusal(&reason).map_or_else(
                         || Checked(BindingCheck::Problem(invocation_problem(&reason))),
-                        InvocationBindingCheck::Refused,
+                        refused,
                     );
                 }
                 _ => {}

@@ -1568,9 +1568,7 @@ impl<'a> StartingContext<'a> {
             |context| provider.check_invocation_binding(binding.document(), binding.key(), context);
         let check = match check(None) {
             InvocationBindingCheck::Checked(check) => check,
-            InvocationBindingCheck::Refused(why) if alternatives => {
-                kinds::BindingCheck::Uncallable(why)
-            }
+            InvocationBindingCheck::Refused(check) if alternatives => check,
             InvocationBindingCheck::Refused(_) => return Ok(None),
             InvocationBindingCheck::NeedsContext { problem, relayed } => {
                 let supplied = if let Some(arg) = self.opts.context {
@@ -1593,9 +1591,7 @@ impl<'a> StartingContext<'a> {
                 };
                 match supplied.as_ref().map(|context| check(Some(context))) {
                     Some(InvocationBindingCheck::Checked(check)) => check,
-                    Some(InvocationBindingCheck::Refused(why)) if alternatives => {
-                        kinds::BindingCheck::Uncallable(why)
-                    }
+                    Some(InvocationBindingCheck::Refused(check)) if alternatives => check,
                     Some(InvocationBindingCheck::Refused(_)) => return Ok(None),
                     _ if relayed && !alternatives => return Ok(None),
                     _ => kinds::BindingCheck::Problem(problem),
@@ -2432,15 +2428,17 @@ impl Unavailable {
                 ),
             },
         };
-        let location = problem
-            .and_then(kinds::BindingProblem::source_remedy)
-            .map_or_else(
-                || {
-                    let pointer = format!("/bindings/{}/data{at}", challenge::token(key));
-                    Json::Line(vec![("pointer", Json::string(pointer))])
-                },
-                |remedy| crate::findings::source_location(remedy, source),
-            );
+        let pointer = |to: String| Json::Line(vec![("pointer", Json::string(to))]);
+        let location = match problem.and_then(kinds::BindingProblem::remedy) {
+            Some(remedy) if remedy.kind == "sourceData" => {
+                let source = challenge::token(source);
+                pointer(format!("/sources/{source}/data{}", remedy.target))
+            }
+            _ => match problem.and_then(kinds::BindingProblem::source_remedy) {
+                Some(remedy) => crate::findings::source_location(remedy, source),
+                None => pointer(format!("/bindings/{}/data{at}", challenge::token(key))),
+            },
+        };
         let mut fields = vec![
             ("location", location),
             ("code", Json::string(code)),

@@ -68,7 +68,7 @@
       "source": "sort",
       "data": {
         "input": "{'flags': {'r': true, 'n': true}, 'stdin': $}",
-        "output": "[$split($trim($), '\\n')[[0..9]].{'kilobytes': $number($substringBefore($, '\\t')), 'path': $substringAfter($, '\\t')}]"
+        "output": "[$split($, '\\n')[$ != ''][[0..9]].{'kilobytes': $number($substringBefore($, '\\t')), 'path': $substringAfter($, '\\t')}]"
       }
     }
   }

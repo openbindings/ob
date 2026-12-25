@@ -58,7 +58,7 @@
       "source": "sort",
       "data": {
         "input": "{'stdin': $}",
-        "output": "[$split($trim($), '\\n')]"
+        "output": "[$split($, '\\n')[$ != '']]"
       }
     }
   }

@@ -142,6 +142,12 @@ fn a_graph_is_called_like_any_other_operation() {
 fn a_graph_that_cannot_run_starts_nothing() {
     let twice = graph(&[("$input", "feed"), ("feed", "pay"), ("pay", "$output")]);
     let itself = graph(&[("$input", "pay"), ("pay", "order"), ("order", "$output")]);
+    let back = graph(&[("$input", "pay"), ("pay", "check"), ("check", "pay")]);
+    let around = graph(&[
+        ("$input", "check"),
+        ("check", "inner"),
+        ("inner", "$output"),
+    ]);
     let mut nobody = obi(&[("order", graph(&[("$input", "pay"), ("pay", "gone")]))]);
     nobody["operations"]["gone"] = json!({});
     let mut two = obi(&[("order", graph(ORDER))]);
@@ -156,6 +162,13 @@ fn a_graph_that_cannot_run_starts_nothing() {
             json!({"cause": "loop", "node": "order"}),
         ),
         (nobody, json!({"cause": "supplier", "node": "gone"})),
+        // Also what is wrong with a graph itself, and with one inside it.
+        (obi(&[("order", back.clone())]), json!({"cause": "graph"})),
+        (
+            obi(&[("order", around), ("inner", back)]),
+            json!({"cause": "call", "node": "inner", "outcome": "refused",
+                "data": {"cause": "graph"}}),
+        ),
         (two, json!({"cause": "supplier", "node": "pay"})),
     ] {
         let desk = Shop::of(&obi);
@@ -195,12 +208,29 @@ fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
     let desk = Shop::of(&with_data);
     let end = desk.order(&["-F", "json"]);
     assert_eq!(end.code, Some(3), "{end:?}");
-    assert_eq!(end.graph()["cause"], "graph", "{end:?}");
+    assert_eq!(end.graph(), json!({"cause": "graph"}), "{end:?}");
+    assert!(end.err.contains("/sources/graphs/data"), "{end:?}");
+    assert!(desk.log().is_empty());
+    // Where another binding could do, ob says why it passes over this one, and where.
+    let mut two = with_data.clone();
+    two["bindings"]["order.other"] = two["bindings"]["order.graph"].clone();
+    let desk = Shop::of(&two);
+    let end = desk.order(&["-F", "json"]);
+    assert_eq!(end.json()["code"], "ERR_BINDING_NOT_FOUND", "{end:?}");
+    for problem in end.json()["problems"].as_array().unwrap() {
+        assert_eq!(
+            problem["location"],
+            json!({"pointer": "/sources/graphs/data"})
+        );
+        assert_eq!(problem["step"], "remove /sources/graphs/data from the OBI");
+    }
     assert!(desk.log().is_empty());
     let checked = desk.run(&["validate", "shop.obi.json", "--kinds"]);
     let why = "source entries of this kind carry no data";
     assert!(
-        checked.code == Some(1) && checked.out.contains(why),
+        checked.code == Some(1)
+            && checked.out.contains(why)
+            && checked.out.contains("(at /sources/graphs/data)"),
         "{checked:?}"
     );
     // No call of any kind starts with a document that is not conformant.
