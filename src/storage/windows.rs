@@ -483,20 +483,18 @@ const NO_POSIX_RENAME: [u32; 2] = [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED]
 pub(super) fn rename_closed(from: &Path, to: &Path) -> io::Result<()> {
     let (source, mut target) = (wide(from), verbatim(to)?);
     target.push(0);
-    patiently(Duration::from_secs(2), || {
-        // SAFETY: both names are nul-terminated and live until it returns.
-        let moved = unsafe {
-            MoveFileExW(
-                source.as_ptr(),
-                target.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if moved == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    })
+    // SAFETY: both names are nul-terminated and live until it returns.
+    let moved = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            target.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Have the file at `path`, one of ob's own, no longer read-only, as it is once it
@@ -523,33 +521,33 @@ pub(super) fn turn(file: &Path) -> io::Result<fs::File> {
             return Err(io::Error::other("it is read-only"));
         }
     }
-    patiently(Duration::from_secs(20), || {
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .open(file)
-    })
-}
-
-/// `act`, again and again for a time where a file is open elsewhere, or about to
-/// go, which Windows calls denied.
-fn patiently<T>(time: Duration, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let began = Instant::now();
     loop {
-        match act() {
-            Err(e)
-                if began.elapsed() < time
-                    && (e.kind() == io::ErrorKind::PermissionDenied || crate::obi::in_use(&e)) =>
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+        match take(file) {
+            Err(e) if denied(&e) && began.elapsed().as_secs() < 20 => std::thread::sleep(PAUSE),
             result => return result,
         }
     }
 }
+
+/// A link that came there meanwhile is taken itself, and goes, and not the file
+/// that it leads to.
+fn take(file: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(file)
+}
+
+/// Whether to try again: a file is open elsewhere, or about to go, which Windows
+/// calls denied.
+pub(super) fn denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied || crate::obi::in_use(error)
+}
+pub(super) const PAUSE: Duration = Duration::from_millis(5);
 
 /// Rename the open `file` to `target`, a full name without its nul.
 fn renamed(file: &fs::File, target: &[u16]) -> io::Result<()> {
@@ -601,4 +599,20 @@ fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
         return Ok([prefix(r"\\?\UNC\").as_slice(), share].concat());
     }
     Ok([prefix(r"\\?\").as_slice(), &full].concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_in_the_place_of_the_turn_goes_and_its_file_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let (kept, link) = (folder.path().join("kept"), folder.path().join(".ob-turn"));
+        fs::write(&kept, "theirs").unwrap();
+        std::os::windows::fs::symlink_file(&kept, &link).unwrap();
+        drop(take(&link).unwrap());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "theirs");
+        assert!(fs::symlink_metadata(&link).is_err());
+    }
 }
