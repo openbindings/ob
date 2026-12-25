@@ -87,7 +87,7 @@ the file, and choose names that would still make sense without this program.
 
 ## Write a binding
 
-An operation from `notes.obi.json`, and its binding:
+An operation from `notes.obi.json`, shortened, and its binding:
 
 ```json
 "addNote": {

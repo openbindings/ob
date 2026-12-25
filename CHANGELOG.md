@@ -743,6 +743,8 @@ and is not kept.
 
 ### Fixed
 
+- An option that a command takes, given before the command's name, is no longer
+  called unknown. `ob` says that options follow the command and shows where.
 - `ob invoke` says that nothing was sent only when it knows. A call that gave an
   output value, or whose kind does not tell `ob` what it sends, may have taken
   effect. `ob` then says so, and does not advise to run it again. The OpenAPI and
