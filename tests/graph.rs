@@ -427,6 +427,61 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
     drop(input);
 }
 
+/// A kill leaves nobody who could say what was done, undo it or go on.
+#[test]
+fn after_a_kill_nothing_goes_on_but_the_program_at_work() {
+    let edges = [ORDER, &[("pay", "tell")]].concat();
+    let desk = Shop::new(&graph(&edges));
+    desk.write(
+        "pay.before",
+        "touch \"$here/paying\"; sleep 1; touch \"$here/paid\"",
+    );
+    let mut ob = desk.begins(&["-F", "json"]);
+    ob.stdin.take().unwrap().write_all(b"\"o1\"\n").unwrap();
+    until("the payment starts", || desk.path("paying").exists());
+    ob.kill().unwrap();
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!((end.code, &*end.out), (None, ""), "{end:?}");
+    assert!(!end.err.contains("pay"), "{end:?}");
+    until("the payment ends", || desk.path("paid").exists());
+    thread::sleep(Duration::from_millis(500));
+    let once = ["check o1", "reserve o1", "pay o1"];
+    assert_eq!(desk.log(), once);
+
+    // A new call is a new run, from the beginning.
+    desk.write("pay.before", "");
+    assert_eq!(desk.order(&[]).code, Some(0));
+    assert_eq!(desk.log(), [&once[..], &once, &["tell o1"]].concat());
+}
+
+/// At the limit, and one byte over.
+#[test]
+fn values_that_wait_have_a_limit_of_size() {
+    let mib = 1 << 20;
+    for (steps, bytes, fits) in [(16, 16 * mib, true), (17, 15_790_321, false)] {
+        assert_eq!(steps * bytes, 256 * mib + usize::from(!fits));
+        let (mut nodes, mut edges) = (json!({"check": "check"}), vec![json!(["$input", "check"])]);
+        for step in 1..=steps {
+            nodes[format!("r{step}")] = json!("restart");
+            edges.push(json!(["check", format!("r{step}")]));
+        }
+        let desk = Shop::new(&json!({"nodes": nodes, "edges": edges}));
+        // As JSON it has two quotes more.
+        desk.write("check.out", &"a".repeat(bytes - 2));
+        let end = desk.order(&["-F", "json"]);
+        if fits {
+            assert_eq!((end.code, desk.log().len()), (Some(0), 1 + steps));
+            continue;
+        }
+        assert_eq!(end.code, Some(1), "{}", first(&end.err));
+        assert_eq!(desk.log(), ["check o1"]);
+        assert!(end.json()["message"].as_str().unwrap().contains("256 MiB"));
+        let calls = json!({"check": {"completed": 1}});
+        let over = json!({"cause": "host", "node": "r17", "calls": calls});
+        assert_eq!(end.graph(), over);
+    }
+}
+
 /// As JSON, a text can be longer than what ob reads as JSON from others.
 #[test]
 fn a_step_can_give_a_very_long_text() {
