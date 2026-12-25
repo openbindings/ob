@@ -106,6 +106,13 @@ jobs:
       - name: Replay the refusal catalog against the release binary
         if: runner.os == 'macOS'
         run: python3 -B tests/refusals/check.py target/release/ob
+      # The guides show commands for a macOS or Linux shell. The second run puts a
+      # wrong command in, to show that the check finds one.
+      - name: Compare the guides with what the release binary prints
+        if: runner.os != 'Windows'
+        run: |
+          python3 -B tests/guides/check.py target/release/ob
+          python3 -B tests/guides/check.py target/release/ob --plant
       - name: Exercise the release binary and verify publication remains disabled
         shell: bash
         run: |
