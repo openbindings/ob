@@ -21,6 +21,8 @@ from ctypes import wintypes
 
 RESULT = "OB_SERVICE_CONSOLE_RESULT"
 # A pseudo-terminal of no given size says that it has none, so nothing wraps there.
+# This one has a size, so a row that is full goes on in the next.
+WRAPS = "OB_SERVICE_TTY_COLUMNS" in os.environ
 COLUMNS = int(os.environ.get("OB_SERVICE_TTY_COLUMNS", "1000"))
 # Nothing scrolls away: the screen has more rows than any test fills.
 ROWS = 400
@@ -210,7 +212,7 @@ class Console:
         last = self.info().cursor.y
         if last >= ROWS - 1:
             raise RuntimeError(f"the screen of {ROWS} rows is full")
-        rows = []
+        shown = ""
         for row in range(self.first, last + 1):
             room, read = ctypes.create_unicode_buffer(COLUMNS + 1), wintypes.DWORD()
             call(
@@ -219,8 +221,10 @@ class Console:
             )
             row = room[: read.value].rstrip(EMPTY + "\0")
             # A tab leaves places empty. A person sees no difference to a space.
-            rows.append(row.replace(EMPTY, " "))
-        return "\n".join(rows)
+            shown += row.replace(EMPTY, " ")
+            if WRAPS or len(row) < COLUMNS:
+                shown += "\n"
+        return shown.removesuffix("\n")
 
     def types(self, text):
         records = (InputRecord * (2 * len(text)))()

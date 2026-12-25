@@ -87,10 +87,17 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
             serde_json::json!({"https://api.test": ["basic"]})
         )
     );
+    // A Unix terminal shows what is typed at once. A console on Windows shows it
+    // when a program reads it, and ob has discarded this before that.
+    let early = if cfg!(windows) {
+        ""
+    } else {
+        "typed-before-the-prompt\n"
+    };
     assert_eq!(
         r.err,
         format!(
-            "using binding call\ncall needs more context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\ntyped-before-the-prompt\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic.\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
+            "using binding call\ncall needs more context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\n{early}  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic.\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
         )
     );
     // The context interface's oauth2 annotation, two members down, still
@@ -1226,8 +1233,10 @@ fn a_moved_document_is_offered_the_context_it_left() {
         ("using binding pick\n", &serde_json::json!(["bearer"]))
     );
     let listed = d.run(&["context", "list"], "");
+    // The list has the path as the system writes it.
+    let moved = PathBuf::from_iter(["moved", "api"]);
     assert!(
-        listed.out.contains("moved/api")
+        listed.out.contains(moved.to_str().unwrap())
             && listed.out.contains("; for operation pick: security ")
             && !listed.out.lines().any(|line| line.starts_with("api ")),
         "{}",
@@ -1276,13 +1285,8 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
     let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
     let documents: Vec<_> = (listed["contexts"].as_array().unwrap().iter())
         .map(|record| {
-            record["document"]
-                .as_str()
-                .unwrap()
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .to_owned()
+            let document = Path::new(record["document"].as_str().unwrap());
+            document.file_name().unwrap().to_owned()
         })
         .collect();
     assert_eq!(documents, ["api"]);
