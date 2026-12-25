@@ -218,6 +218,14 @@
 //! those need. The document's name, version and description come along. How the host itself calls an
 //! operation does not: no sources, bindings, dependencies or extensions of the document.
 //!
+//! Whatever stands inside a schema is told, notes and `x-` members included, since any member can
+//! change what a schema means. A private note there reaches the callers.
+//!
+//! A caller also sees what the program writes on standard error when a call fails. Where a message
+//! names the supplier's address, or a binding or an application of the host, the caller learns it
+//! that way. Somebody with the same account on the same machine could find it out anyway. A host
+//! that offers its commands to others in another way passes that text on to them.
+//!
 //! Its one source is a small Usage file with the commands and their option `--input`, under the kind
 //! `local.usage-7.7.r1`. Callers give the program's name to their system, or say which file it is.
 //!

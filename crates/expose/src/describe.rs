@@ -61,8 +61,9 @@ impl Exposure {
     /// `program` is the name that callers start, not a path.
     ///
     /// A command of a group is named by the operation's exact key, and called with [`EXACT`]. So it
-    /// never becomes the spelling of an operation that comes later. What cannot be told is left out and named. The error says why
-    /// callers can be told nothing at all, such as two operations that have one command.
+    /// never becomes the spelling of an operation that comes later. What cannot be told is left
+    /// out and named. The error says why callers can be told nothing at all, such as two operations
+    /// that have one command.
     pub fn describe(&self, program: &str, mounts: &[Mount<'_>]) -> Result<Description, String> {
         if program.is_empty() || program.contains(['/', '\\']) {
             return Err(format!("{program:?} is not the name of a program"));

@@ -415,7 +415,7 @@ const FULL: &str = r##"
         "far":{"input":{"$ref":"#/operations/add/output"}},
         "lent":{"$ref":"#/x-lent"}},
     "x-lent":{"description":"hidden"},
-    "schemas":{"Item":{"type":"object","properties":{"n":{"$ref":"#/schemas/a~1b"},"up":{"$ref":"#/schemas/Item"}}},
+    "schemas":{"Item":{"x-note":"told","type":"object","properties":{"n":{"$ref":"#/schemas/a~1b"},"up":{"$ref":"#/schemas/Item"}}},
         "a/b":{"minimum":1.50},"Unused":{"title":"hidden"}},
     "sources":{"s":{"kind":"x@1","data":{"location":"https://hidden.example"}}},
     "bindings":{"b":{"operation":"add","source":"s","data":{"hidden":1}}},
@@ -433,6 +433,8 @@ fn a_description_tells_the_interface_and_nothing_of_its_supplier() {
         ("/operations/add/output/multipleOf", "0.10"),
         ("/operations/add/examples/one/input/n", "1.50"),
         ("/operations/add/aliases", r#"["plus"]"#),
+        // What stands in a schema can change its meaning, so all of it is told.
+        ("/schemas/Item/x-note", r#""told""#),
         ("/schemas/a~1b", r#"{"minimum":1.50}"#),
     ] {
         assert_eq!(value(at).as_deref(), Some(exact), "{at}");

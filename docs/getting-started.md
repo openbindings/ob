@@ -528,9 +528,15 @@ using binding ob tasks listTasks
 [{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"},{"id":"t_4","title":"Sweep the path"}]
 ```
 
-The caller needs an `ob` that has these commands. The document, its address and
-your sign-in stay with you. `getTask` has two commands by now, so a caller
-chooses one of them with `--binding "ob task"`.
+The caller needs an `ob` that has these commands. The OBI holds neither the
+address of the service nor your sign-in. `getTask` has two commands by now, so a
+caller chooses one of them with `--binding "ob task"`.
+
+Two things still reach a caller. The OBI copies schemas whole, with any note in
+them. And the message of a failed call can name the address of the service, the
+binding and the application. Whoever has your account on this computer could look
+those up. If you offer the commands to others in another way, they get that text
+as well.
 
 Once you take a path away, a saved OBI may still name it. `ob` therefore asks
 before it gives the path away again, where such a call could now reach another
@@ -538,9 +544,10 @@ application or another operation. A script gets a refusal with exit status 3,
 and `--reuse` goes on.
 
 Calls below a path for every operation have `--exact`, so they reach their
-operation or none after any change of the same application. That question is the
-only protection in two cases: the path of a single operation carries no name,
-and another application may have an operation with the same key.
+operation or none after any change of the same application. In two cases only the
+question protects an old call: the path of a single operation carries no name,
+and another application may have an operation with the same key. After a yes, the
+new application or operation answers such a call, and its caller is not told.
 
 ### Store a key for it
 
