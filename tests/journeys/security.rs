@@ -2317,7 +2317,8 @@ fn replacement_keeps_a_credential_only_for_the_use_it_had() {
     // A call that ob cannot read is no reason against the others, and other
     // scopes are only told.
     j.run(&["context", "set", DOC, "kiln", "@ctx.json"], 0);
-    spec["components"]["securitySchemes"]["gone"] = json!({"$ref":"other.json#/gone"});
+    spec["components"]["securitySchemes"]["gone"] =
+        json!({"$ref":"https://files.example/other.json#/gone"});
     spec["paths"]["/broken"] = json!({"get":empty("broken")});
     spec["paths"]["/broken"]["get"]["security"] = json!([{"gone":[]}]);
     spec["security"] = json!([{"staff":["admin"]}]);
