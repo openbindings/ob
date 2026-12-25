@@ -288,22 +288,37 @@ fn no_step_begins_on_the_word_of_one_that_fails() {
     }
 }
 
-/// The exit status 3 says that nothing was done.
+/// The exit status 3 and the code of a refusal say that nothing was done, and that
+/// a new call does no harm. Here the first two steps have acted.
 #[test]
 fn a_refusal_after_an_effect_is_a_failure() {
     let desk = Shop::new(&graph(ORDER));
     // The program of the last step is gone once it is needed.
     desk.write("reserve.after", "mv \"$here/shop\" \"$here/moved\"");
-    let report = desk.fails(1);
-    assert_eq!(
-        (&report["cause"], &report["node"]),
-        (&json!("call"), &json!("pay"))
-    );
+    let end = desk.order(&["-F", "json"]);
+    assert_eq!((end.code, &*end.out), (Some(1), ""), "{end:?}");
+    assert_eq!(desk.log(), ["check o1", "reserve o1"]);
+    let error = end.json();
+    assert_eq!(error["code"], "local.operation-graph.r1.failed", "{error}");
+    assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
+    let report = end.graph();
+    let members = ["cause", "node", "outcome"].map(|name| report[name].as_str().unwrap());
+    assert_eq!(members, ["call", "pay", "contextRequired"]);
     let calls = json!({
         "check": {"completed": 1}, "reserve": {"completed": 1}, "pay": {"noEffect": 1}
     });
     assert_eq!(report["calls"], calls);
-    assert_eq!(desk.log(), ["check o1", "reserve o1"]);
+    // For a person too.
+    fs::rename(desk.path("moved"), desk.path("shop")).unwrap();
+    let end = desk.order(&[]);
+    assert_eq!(end.code, Some(1), "{end:?}");
+    for said in [
+        "step \"check\" completed",
+        "step \"reserve\" completed",
+        "step \"pay\" had no effect",
+    ] {
+        assert!(end.err.contains(said), "{end:?}");
+    }
 }
 
 #[test]
@@ -491,6 +506,41 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
     assert_eq!(log, ["check o1"]);
     let calls = json!({"check": {"completed": 1}, "reserve": {"noEffect": 1}});
     assert_eq!(end.graph()["calls"], calls);
+    let error = end.json();
+    assert_eq!(error["code"], "local.operation-graph.r1.failed", "{error}");
+    assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
+    assert_eq!(error["graph"]["outcome"], "refused", "{error}");
+    let why = "app:store was removed while the graph ran, so nothing more of it starts";
+    let said = error["message"].as_str().unwrap();
+    assert!(said.contains(why), "{said}");
+}
+
+/// A graph of a file goes on with what it read, whatever becomes of the file.
+#[test]
+fn a_change_of_the_file_during_a_run_does_not_reach_it() {
+    let desk = Shop::new(&graph(ORDER));
+    let mut new = obi(&[("order", graph(ORDER))]);
+    new["bindings"]["pay.cli"]["data"]["command"] = json!("tell");
+    desk.write("new.obi.json", &new.to_string());
+    desk.write(
+        "check.after",
+        "cp \"$here/new.obi.json\" \"$here/shop.obi.json\"",
+    );
+    let end = desk.order(&[]);
+    assert_eq!((end.code, &*end.out), (Some(0), "\"o1\"\n"), "{end:?}");
+    assert_eq!(desk.log(), ["check o1", "reserve o1", "pay o1"]);
+    // The next call reads the new one.
+    assert_eq!(desk.order(&[]).code, Some(0));
+    assert_eq!(desk.log()[3..], ["check o1", "reserve o1", "tell o1"]);
+    // A file that is gone or broken changes nothing either.
+    for change in ["rm", "echo no >"] {
+        desk.write("shop.obi.json", &new.to_string());
+        fs::remove_file(desk.path("log")).unwrap();
+        desk.write("check.after", &format!("{change} \"$here/shop.obi.json\""));
+        let end = desk.order(&[]);
+        assert_eq!(end.code, Some(0), "{change}: {end:?}");
+        assert_eq!(desk.log(), ["check o1", "reserve o1", "tell o1"]);
+    }
 }
 
 /// Serve `body` at an address until the test process ends.
