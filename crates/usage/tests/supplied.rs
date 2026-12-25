@@ -1,5 +1,5 @@
 //! What supplies a flag that a call leaves out can stand on the flag or on its
-//! value (rules 4.5, 4.6 and 8.2).
+//! value (US77-024, US77-047 and US77-049).
 use ob_usage::{Binding, read};
 use openbindings::JsonValue;
 
@@ -42,5 +42,75 @@ fn an_output_that_something_else_could_change_is_asked_for() {
         );
         let asked = vec!["--format".into(), "text".into()];
         assert_eq!(words(&file, "{}"), Ok(asked), "{flag}");
+    }
+}
+
+/// Such a program takes the name that it is run under for a command, unless that
+/// is `bin`.
+#[test]
+fn a_multicall_program_runs_only_under_its_own_name() {
+    let root = if cfg!(windows) { "C:/" } else { "/" };
+    let call = |file: &str, name: &str| {
+        let cli = read(file.as_bytes()).unwrap();
+        let binding = Binding::new(&cli, None).unwrap();
+        let context = format!(r#"{{"program": "{root}{name}"}}"#);
+        let context = JsonValue::parse(context.into_bytes()).unwrap();
+        binding
+            .run(None, Some(context.view()))
+            .map(drop)
+            .map_err(|refusal| refusal.message)
+    };
+    let multicall = "bin \"box\"\nmulticall #true\ncmd \"ls\"";
+    for name in ["box", "bin/box", "box.exe"] {
+        assert_eq!(call(multicall, name), Ok(()), "{name}");
+    }
+    for name in ["ls", "box-2"] {
+        let message = format!(
+            "box takes a command from the name it is run under, and program in context is called {name}: give one called box"
+        );
+        assert_eq!(call(multicall, name), Err(message));
+        assert_eq!(call("bin \"box\"\ncmd \"ls\"", name), Ok(()));
+    }
+}
+
+/// Usage finds the called command first, and only its word starts the arguments again.
+#[test]
+fn the_word_that_starts_again_is_no_value_anywhere_in_the_line() {
+    let file = r#"
+bin "t"
+flag "--k <v>"
+cmd "run" restart_token=":::" {
+    flag "--n <v>"
+    arg "[task]"
+    cmd "all" { arg "<task>"; }
+}
+"#;
+    let cli = read(file.as_bytes()).unwrap();
+    let call = |command: &str, input: &str| {
+        let data = JsonValue::parse(format!(r#"{{"command": "{command}"}}"#)).unwrap();
+        let binding = Binding::new(&cli, Some(data.view())).unwrap();
+        let input = JsonValue::parse(input).unwrap();
+        let run = binding.run(Some(&input), None);
+        run.map(|run| run.words.join(" "))
+            .map_err(|refusal| refusal.message)
+    };
+    for input in [
+        r#"{"flags": {"k": ":::"}, "args": {"task": "x"}}"#,
+        r#"{"flags": {"n": ":::"}, "args": {"task": "x"}}"#,
+        r#"{"args": {"task": ":::"}}"#,
+    ] {
+        let message = call("run", input).unwrap_err();
+        let says = "a value is :::, the word that starts the arguments again";
+        assert!(message.contains(says), "{input}: {message}");
+    }
+    for (command, input, words) in [
+        (
+            "run",
+            r#"{"flags": {"k": "x"}, "args": {"task": "y"}}"#,
+            "--k x run y",
+        ),
+        ("run all", r#"{"args": {"task": ":::"}}"#, "run all :::"),
+    ] {
+        assert_eq!(call(command, input), Ok(words.into()));
     }
 }

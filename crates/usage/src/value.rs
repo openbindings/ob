@@ -38,7 +38,7 @@ pub fn is_unicode(value: JsonRef<'_>) -> bool {
     true
 }
 
-/// The value with only the last of the members that share a name (8.5).
+/// The value with only the last of the members that share a name (US77-070).
 pub fn last_names(value: JsonValue) -> JsonValue {
     if !value.has_duplicate_names() {
         return value;

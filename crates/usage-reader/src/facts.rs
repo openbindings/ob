@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct Cli {
     /// The program's name. It holds no path separator and does not say where the program is.
     pub bin: String,
+    /// Whether the program takes a word from the name it is run under, unless that is `bin`.
+    pub multicall: bool,
     /// Whether `config` has a word that Usage 7.7.0 does not have. It may be a setting for any
     /// flag, beside those that [`Flag::config`] names.
     pub unknown_setting: bool,
@@ -27,8 +29,9 @@ pub struct Command {
     /// Whether the tool finds more commands below it by running another program.
     pub(crate) mount: bool,
     /// The flags that can follow its name: its own in the file's order, then the `global` ones
-    /// of the commands above it, nearest command first. A nearer flag replaces a `global` one
-    /// of the same name. Two flags here can still share a name, and can share a spelling.
+    /// of the commands above it, nearest command first. A nearer flag, also one that is not
+    /// here, replaces a `global` one of the same name. Two flags here can still share a name,
+    /// and can share a spelling.
     pub flags: Vec<Flag>,
     /// Its arguments in the file's order.
     pub args: Vec<Arg>,
@@ -42,9 +45,12 @@ pub struct Command {
     pub exit_codes: Vec<ExitCode>,
     /// The properties of Usage with these names.
     pub allow_missing_positional: bool,
-    pub arg_required_else_help: bool,
     pub args_conflicts_with_subcommands: bool,
+    pub external_subcommand: bool,
+    pub restart_token: Option<String>,
     pub subcommand_precedence_over_arg: bool,
+    /// Whether this command or one above it has `dont_delimit_trailing_values`.
+    pub dont_delimit_trailing_values: bool,
 }
 
 /// A flag.
@@ -60,10 +66,10 @@ pub struct Flag {
     pub negate: Option<String>,
     /// Why a call cannot give it.
     pub refusal: Option<Refusal>,
-    /// A word in its declaration that Usage 7.7.0 does not have. The command that declares it
-    /// is refused, and so are the commands below when it is `global`. A call of another
-    /// command below is refused if it gives this flag.
-    pub unknown: Option<String>,
+    /// What in its declaration has no known meaning, such as a word that Usage 7.7.0 does not
+    /// have. The command that declares it is refused, and so are the commands below when it is
+    /// `global`. A call of another command below is refused if it gives this flag.
+    pub unclear: Option<String>,
     /// Whether the commands below accept it after their own names too.
     pub global: bool,
     /// Whether its declaration requires it, without a condition. A call can still leave it out
@@ -124,8 +130,8 @@ pub struct Arg {
 /// How an argument treats `--` and words that start with a hyphen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum DoubleDash {
-    /// From its first word on, every word is a value, as if `--` came before it. The value
-    /// of a flag with `allow_hyphen_values` has this too.
+    /// From its first word on, every word is a value, as if `--` came before it. The value of a
+    /// flag has this for `allow_hyphen_values`, and for nothing else.
     Automatic,
     /// `--` may come before it.
     Optional,
@@ -182,8 +188,7 @@ pub enum Class {
     Unusable,
     /// Something that this version of the kind leaves out.
     Excluded,
-    /// A limit of this reader, a file that Usage's own reader refuses and the rules do not, or
-    /// a file that says one thing twice.
+    /// A limit of this reader, or a file that Usage's own reader refuses.
     NotSupported,
 }
 

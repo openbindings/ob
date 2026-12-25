@@ -1,5 +1,5 @@
-//! From an input value to the words and the standard input of the tool (rules 4
-//! to 7).
+//! From an input value to the words and the standard input of the tool (US77-035
+//! to US77-068).
 use crate::{
     Binding, Class, Framing, Refusal,
     command::{Command, spelling, spellings},
@@ -11,7 +11,7 @@ use openbindings::{JsonRef, JsonValue};
 
 type Words = Vec<String>;
 
-/// The native input (4.1).
+/// The native input (US77-035).
 #[derive(Default)]
 struct Native<'a> {
     flags: Vec<(String, JsonRef<'a>)>,
@@ -37,7 +37,7 @@ impl Binding<'_> {
                     let message = "the input value must be an object, because input is a map";
                     return Err(Refusal::cannot(message));
                 }
-                // Members that the map does not name are the caller's own affair (4.1).
+                // Members that the map does not name are the caller's own affair (US77-038).
                 let mut native = Native::default();
                 for place in places {
                     let value = match &place.slot {
@@ -69,7 +69,7 @@ impl Binding<'_> {
         Ok((words, stdin))
     }
 
-    /// The bytes of standard input (7.1).
+    /// The bytes of standard input (US77-066).
     fn stdin(&self, value: JsonRef<'_>) -> Result<Vec<u8>, Refusal> {
         if !is_unicode(value) {
             return Err(Refusal::cannot("stdin is not valid Unicode text"));
@@ -85,7 +85,7 @@ impl Binding<'_> {
         Ok(text.into_owned().into_bytes())
     }
 
-    /// The words after the program's name, in order (5.1).
+    /// The words after the program's name, in order (US77-058).
     fn line(&self, native: &Native<'_>) -> Result<Words, Refusal> {
         let command = &self.command;
         let (me, last, said) = (command.me(), command.last(), command.said());
@@ -107,10 +107,8 @@ impl Binding<'_> {
         let mut given: Vec<Given<'_>> = Vec::new();
         for (flag, level, value) in placed {
             let at = format!("flags.{}", flag.name);
-            if let Some(word) = &flag.unknown {
-                return cannot(format!(
-                    "Usage 7.7 has no {word}, and it could change what {said} means"
-                ));
+            if let Some(unclear) = &flag.unclear {
+                return cannot(format!("{unclear}, and it could change what {said} means"));
             }
             let words = written(command, flag, &at, value)?;
             let Some(first) = words.first() else {
@@ -124,7 +122,7 @@ impl Binding<'_> {
                     "{at} cannot be given here: {above} does not take it together with a command of its own"
                 ));
             }
-            // The flag that the tool takes this word for (6.1).
+            // The flag that the tool takes this word for (US77-064).
             let meant = above.flags.iter().find(|flag| means(first, flag));
             if let Some(meant) = meant.filter(|meant| !std::ptr::eq(*meant, flag)) {
                 return cannot(format!(
@@ -154,7 +152,7 @@ impl Binding<'_> {
             }
         }
         let is_given = |flag: &Flag| given.iter().any(|given| std::ptr::eq(given.flag, flag));
-        // Such a flag stands alone, so nothing else is needed (4.6).
+        // Such a flag stands alone, so nothing else is needed (US77-049).
         let alone = (given.iter()).any(|given| given.flag.exclusive || given.flag.action);
         // The flags of a command start with its own.
         let inherited = |flag: &&Flag| {
@@ -185,18 +183,18 @@ impl Binding<'_> {
                 }
             }
         }
-        let after_name = given.iter().any(|given| given.level == last);
-        if me.arg_required_else_help && !after_name && args.is_empty() {
+        line.extend(args);
+        // Usage finds the called command first, so its word counts before the command's name too.
+        if let Some(word) = me.restart_token.as_ref().filter(|word| line.contains(word)) {
             return cannot(format!(
-                "{said} prints its help when it is given nothing: give it a flag or an argument"
+                "a value is {word}, the word that starts the arguments again"
             ));
         }
-        line.extend(args);
         Ok(line)
     }
 
-    /// The words of the arguments, with `--` where it belongs (5.3), or why one
-    /// would not land where it was given (6.1).
+    /// The words of the arguments, with `--` where it belongs (US77-060 to
+    /// US77-063), or why one would not land where it was given (US77-064).
     fn args(&self, native: &[(String, JsonRef<'_>)], alone: bool) -> Result<Words, Refusal> {
         let command = &self.command;
         let (me, said) = (command.me(), command.said());
@@ -211,7 +209,14 @@ impl Binding<'_> {
             if let Some(refusal) = &arg.refusal {
                 return Err(refusal.clone().into());
             }
-            let words = texts(&at, *value, arg.var, arg.delimiter)?;
+            if me.external_subcommand {
+                let message = format!(
+                    "{at} could be the name of another program that {said} runs: external_subcommand is not supported with an argument"
+                );
+                return Err(Refusal::new(Class::Excluded, message));
+            }
+            let split = arg.delimiter.filter(|_| !me.dont_delimit_trailing_values);
+            let words = texts(&at, *value, arg.var, split)?;
             if let Some(end) = arg
                 .value_terminator
                 .as_ref()
@@ -305,11 +310,16 @@ impl Binding<'_> {
                 continue;
             }
             for (i, word) in words.iter().enumerate() {
+                // Options are not read after a value of an automatic argument.
+                let quiet = quiet || quiets && i > 0;
                 before.push(Placed {
                     at: at.clone(),
                     word,
-                    // Options are not read after a value of an automatic argument.
-                    quiet: quiet || quiets && i > 0,
+                    quiet,
+                    splits: arg
+                        .delimiter
+                        .is_some_and(|delimiter| word.contains(delimiter))
+                        && !(quiet && quiets),
                 });
             }
         }
@@ -330,10 +340,10 @@ impl Binding<'_> {
         })
     }
 
-    /// Whether the tool would take a word for something else than a value (5.3).
+    /// Whether the tool would take a word for something else than a value (US77-061).
     fn misread(&self, first: bool, placed: &Placed<'_>) -> bool {
         let (me, word) = (self.command.me(), placed.word);
-        if word == "--" {
+        if word == "--" || placed.splits {
             return true;
         }
         if placed.quiet {
@@ -369,6 +379,8 @@ struct Placed<'a> {
     at: String,
     word: &'a String,
     quiet: bool,
+    /// Whether the tool would split it at a delimiter, unless `--` comes before it.
+    splits: bool,
 }
 
 fn native(value: Option<JsonRef<'_>>) -> Result<Native<'_>, Refusal> {
@@ -412,7 +424,7 @@ fn means(word: &str, flag: &Flag) -> bool {
         || letter.is_some_and(|letter| flag.short.contains(&letter))
 }
 
-/// The words of one flag, none if it is not given (4.4, 4.5, 5.2).
+/// The words of one flag, none if it is not given (US77-045, US77-047, US77-059).
 pub fn written(
     command: &Command<'_>,
     flag: &Flag,
@@ -461,7 +473,7 @@ pub fn written(
     Ok(words)
 }
 
-/// The texts of a value that takes one, or several if `many` (4.4, 4.7).
+/// The texts of a value that takes one, or several if `many` (US77-045, US77-051).
 fn texts(
     at: &str,
     value: JsonRef<'_>,

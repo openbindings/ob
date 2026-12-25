@@ -9,14 +9,18 @@ graph can be replaced by another binding of the same operation.
 
 ## Try it
 
-`docs/examples` has two OBIs whose main operation is a graph. They use `sort` and
-`du`, which macOS and Linux have. [Install](getting-started.md#install) puts `ob`
-on your `PATH`. Then, from the checkout:
+The practice files include two OBIs whose main operation is a graph. They use
+`sort` and `du`, which macOS and Linux have. [Install](getting-started.md#install)
+puts `ob` on your `PATH`.
+
+Put the path of the practice files in the first line. They are in `examples/cli`
+of a release candidate folder, or in `docs/examples` of a checkout.
 
 ```sh
-mkdir ../ob-graphs
-cp docs/examples/outline.obi.json docs/examples/folder.obi.json ../ob-graphs/
-cd ../ob-graphs
+export EXAMPLES=/path/to/release-candidate/examples/cli
+mkdir -p "$HOME/ob-graphs"
+cp "$EXAMPLES/outline.obi.json" "$EXAMPLES/folder.obi.json" "$HOME/ob-graphs/"
+cd "$HOME/ob-graphs"
 ```
 
 `outline.obi.json` is a macro for one person. Its operation `outline` asks `ob`
