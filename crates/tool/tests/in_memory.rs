@@ -1,6 +1,5 @@
 //! The delivery that hands a run to code in this process. The code is the
 //! witness's own, so both deliveries have the same tool.
-#![cfg(unix)]
 mod promises;
 #[path = "promises/streamed.rs"]
 mod streamed;

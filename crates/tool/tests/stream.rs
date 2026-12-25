@@ -1,6 +1,5 @@
 //! The delivery that starts a program, for a caller that uses the output while
 //! the tool writes it.
-#![cfg(unix)]
 mod promises;
 #[path = "promises/streamed.rs"]
 mod streamed;

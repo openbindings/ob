@@ -329,7 +329,8 @@ fn ended_by(_: ExitStatus) -> String {
     "ended in a way that is not known".into()
 }
 
-/// A sandbox forbids a start with another error than a missing permission.
+/// A sandbox forbids a start with another error than a missing permission. Unix
+/// only: Windows has no permission to execute that a file could lack.
 #[cfg(all(test, unix))]
 #[test]
 fn a_start_that_the_system_forbids_is_not_put_on_the_file() {
