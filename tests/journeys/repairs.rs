@@ -211,10 +211,20 @@ fn the_question_for_a_login_named_by_a_uri_hides_what_can_be_secret() {
         Some(&json!({"security":[],"credentials":{(&host.url):{(&scheme):key}}}).to_string()),
         0,
     );
-    host.expect(Wire::new("GET", "/read", "*/*"), Reply::new(401, ""));
+    let anonymous = Wire::new("GET", "/read", "*/*");
+    host.expect(anonymous, Reply::new(401, ""));
+    used();
     let question =
         format!("refused the call without credentials. Send it again with {LOGIN}? [y/N] ");
-    hides_the_uri(&j.terminal(&["invoke", DOC, "read"], &[(&question, "")], 3));
+    let changed = j.terminal(
+        &["invoke", DOC, "read"],
+        &[(&question, "y"), ("> ", "3")],
+        0,
+    );
+    changed.says(&[&format!(
+        "ob sent the request again with {LOGIN} after HTTP 401"
+    )]);
+    hides_the_uri(&changed);
     j.finish();
 }
 
@@ -255,6 +265,7 @@ fn a_rejected_login_named_by_a_uri_is_told_without_what_can_be_secret() {
         assert!(details.contains(&rejected) && !details.contains("hidden-"));
         let offered = &report["challenge"]["schema"]["properties"]["security"]["items"]["enum"];
         assert_eq!(offered, &json!([scheme]));
+        assert_eq!(report["diagnostic"]["schemes"], json!([scheme]));
     }
 
     // One that was given for another origin is not sent.
@@ -267,6 +278,47 @@ fn a_rejected_login_named_by_a_uri_is_told_without_what_can_be_secret() {
     let report = diagnostic(&read(&["-Fjson"]));
     let origins = &report["diagnostic"]["credentialOrigins"];
     assert_eq!(origins[0]["scheme"], scheme);
+
+    // The same credential stored: a new object would have to carry it forward.
+    let stored = json!({"credentials":{"https://other.example":{(&scheme):key}}});
+    let set = ["context", "set", DOC, "kiln", "-"];
+    j.input(&set, Some(&stored.to_string()), 0);
+    let carried = call(&j, "read", &[], 3);
+    carried.says(&[&format!(
+        "has stored credentials to carry forward: \"{LOGIN}\" for \"https://other.example\""
+    )]);
+    hides_the_uri(&carried);
+    j.finish();
+}
+
+/// Two logins could fill two required parameters, and a call uses only one login.
+#[test]
+fn several_logins_named_by_a_uri_are_offered_without_what_can_be_secret() {
+    let j = Journey::new(
+        "leave out a value that a login named by a URI could fill",
+        0,
+    );
+    let mut read = empty("read");
+    let field =
+        |name: &str| json!({"name":name,"in":"query","required":true,"schema":{"type":"string"}});
+    read["parameters"] = json!([field("key"), field("token")]);
+    let mut spec = api(
+        "3.2.0",
+        "https://api.example",
+        json!({"/read":{"get":read}}),
+    );
+    let scheme = name_login_by_uri(&mut spec);
+    let other = scheme.replace("apiKey", "other");
+    let login = |name: &str| json!({"type":"apiKey","in":"query","name":name});
+    spec["components"]["securitySchemes"] = json!({"apiKey":login("key"),"other":login("token")});
+    spec["security"] = json!([{(&scheme):[]},{(&other):[]}]);
+    hides_the_uri(&add(&j, &spec));
+    let stopped = call(&j, "read", &[], 3);
+    let second = LOGIN.replace("apiKey", "other");
+    stopped.says(&[&format!(
+        "offers several logins, and a call uses only one of them: {LOGIN}, or {second}"
+    )]);
+    hides_the_uri(&stopped);
     j.finish();
 }
 
@@ -324,11 +376,10 @@ fn the_list_of_stored_context_masks_the_query_of_a_login_named_by_a_uri() {
     add(&j, &spec);
     let name = |version: &str| format!("https://docs.example/a.json?key=hidden-{version}#/key");
     let context = json!({"credentials":{(base):{(name("one")):"k-1",(name("two")):"k-2"}}});
-    j.input(
-        &["context", "set", DOC, "kiln", "-"],
-        Some(&context.to_string()),
-        0,
-    );
+    let set = ["context", "set", DOC, "kiln", "-"];
+    let warned = j.input(&set, Some(&context.to_string()), 0);
+    warned.says(&["declares credential scheme \"https://docs.example/a.json?key=<masked>#/key\""]);
+    hides_the_uri(&warned);
     hides_the_uri(&j.run(&["context", "list", DOC, "kiln"], 0));
     let list = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0);
     hides_the_uri(&list);

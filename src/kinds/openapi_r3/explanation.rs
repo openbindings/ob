@@ -106,7 +106,7 @@ pub(super) fn explain<T: Transport>(
                 let schemes: Vec<_> = hop
                     .credentials
                     .iter()
-                    .map(|c| super::public_scheme(&c.scheme, &mask))
+                    .map(|c| super::said_scheme(&c.scheme, &mask))
                     .collect();
                 let with = if schemes.is_empty() {
                     "without credentials".into()
@@ -584,7 +584,7 @@ fn filling_logins(
     logins.retain(|login| awaited.iter().flatten().any(|name| login.contains(name)));
     let said = |login: &BTreeSet<String>| {
         let names: Vec<_> = (login.iter())
-            .map(|name| super::public_scheme(name, mask))
+            .map(|name| super::said_scheme(name, mask))
             .collect();
         match &names[..] {
             [first, more @ ..] if !more.is_empty() => {
@@ -739,7 +739,7 @@ pub(super) fn stored_entries(
                     .is_some()
             }) {
                 let origin = mask.words(&crate::text::public_url(&key));
-                let name = crate::text::quoted(&super::public_scheme(&name, &mask));
+                let name = crate::text::quoted(&super::said_scheme(&name, &mask));
                 entries.push(format!("{name} for {}", crate::text::quoted(&origin)));
             }
         }
@@ -1003,7 +1003,7 @@ fn challenge_reason(
                 .collect();
             if !given.is_empty() {
                 let needed = mask.words(&needed);
-                let shown = mask.words(&crate::text::login_name(&scheme));
+                let shown = super::said_scheme(&scheme, mask);
                 // A program looks this one up in the context, so it is exact.
                 let scheme = mask.words(&scheme);
                 lines.push(format!(
