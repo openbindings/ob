@@ -97,7 +97,16 @@ impl Dir {
         self.dir.path().join(name)
     }
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        self.command_by(Command::new(std::env::current_exe().unwrap()), args)
+    }
+    /// ob, for a test that presses Ctrl-C.
+    fn command_with_ctrl_c(&self, args: &[&str]) -> Command {
+        let _ = fs::remove_file(self.path("ctrl-c"));
+        let ob = std::env::current_exe().unwrap();
+        let ob = programs::with_ctrl_c(self.dir.path(), ob.to_str().unwrap());
+        self.command_by(ob, args)
+    }
+    fn command_by(&self, mut cmd: Command, args: &[&str]) -> Command {
         cmd.args([
             "--exact",
             "service_cases::service_driver",
@@ -1554,25 +1563,29 @@ fn interruption_wins_before_publication_in_the_same_poll() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
     use std::io::Read;
     let d = Dir::new();
     d.echo("wait-after-output", "fixture.echo", "");
-    for (signal, status) in [
-        (rustix::process::Signal::TERM, 143),
-        (rustix::process::Signal::INT, 130),
-    ] {
+    const SIGNALS: &[(&str, i32)] = &[
+        #[cfg(unix)]
+        ("SIGTERM", 143),
+        ("SIGINT", 130),
+    ];
+    for &(signal, status) in SIGNALS {
         let mut child = d
-            .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+            .command_with_ctrl_c(&["invoke", "echo", "echo", "--input", "-", "--frames"])
             .spawn()
             .unwrap();
         // The first value, which ob reads before it opens the call (choice 75).
         child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
         let mut reader = next_output(&mut child);
-        let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
-        rustix::process::kill_process(pid, signal).unwrap();
+        match signal {
+            #[cfg(unix)]
+            "SIGTERM" => assert!(programs::send("TERM", &child.id().to_string())),
+            _ => programs::press_ctrl_c(d.dir.path(), child.id()),
+        }
         let mut rest = String::new();
         reader.read_to_string(&mut rest).unwrap();
         assert_eq!(
@@ -1583,7 +1596,7 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
         assert_eq!(out.status.code(), Some(status));
         assert_eq!(
             out.stderr,
-            format!("using binding b\nerror: cancelled by {}; the call may have taken effect (ERR_CANCELLED)\n", if status == 143 { "SIGTERM" } else { "SIGINT" }).as_bytes()
+            format!("using binding b\nerror: cancelled by {signal}; the call may have taken effect (ERR_CANCELLED)\n").as_bytes()
         );
     }
 }
@@ -3728,12 +3741,12 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     call("answered").exact(
         1,
         "",
-        "using binding b\nerror: https://api.test answered with status 404, so the call did not succeed (fixture.status)\n",
+        "using binding b\nerror: https://api.test answered with status 404, so the call did not succeed; the call may have taken effect (fixture.status)\n",
     );
     // The diagnostics of the response the call ended on (OA31-134): its
     // Retry-After after the status, as given, and its content on one line
     // below, controls escaped; never in a frame.
-    let diagnosed = "using binding b\nerror: https://api.test answered with status 429, Retry-After: 7, so the call did not succeed (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
+    let diagnosed = "using binding b\nerror: https://api.test answered with status 429, Retry-After: 7, so the call did not succeed; the call may have taken effect (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
     call("diagnosed").exact(1, "", diagnosed);
     d.run(&["invoke", "echo", "echo", "--frames"], "").exact(
         1,

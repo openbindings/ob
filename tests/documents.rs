@@ -587,7 +587,6 @@ fn fmt_help_says_a_glob_holding_other_json_exits_3() {
 /// `expected a regular file` in fmt and edits. Every command that reads a
 /// document gives STYLE S4's other-read-failure sentence, and a cause the
 /// system words reads in plain words, without its "(os error N)".
-#[cfg(unix)]
 #[test]
 fn every_document_read_failure_reads_one_way() {
     let d = Dir::new();
@@ -606,7 +605,10 @@ fn every_document_read_failure_reads_one_way() {
         r.code(2);
         assert_eq!(r.err().lines().next(), directory.lines().next(), "{args:?}");
     }
+    // Windows has sentences of its own for a link in a circle.
+    #[cfg(unix)]
     std::os::unix::fs::symlink("loop.obi.json", d.0.path().join("loop.obi.json")).unwrap();
+    #[cfg(unix)]
     for args in [
         &["validate", "loop.obi.json"][..],
         &["fmt", "loop.obi.json"],

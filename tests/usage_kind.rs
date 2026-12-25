@@ -560,7 +560,7 @@ fn a_list_of_commands_offers_what_ob_can_call() {
     let page = desk.run(&["mine", "find", "--help"]);
     assert!(
         page.out
-            .contains("\nob cannot call it: no program file is known for elsewhere\n"),
+            .contains("\nob cannot call it: no program file is known for elsewhere: ob looked for it on PATH\n"),
         "{page:?}"
     );
     let exposed = desk.run(&["runtime", "expose", "mine", "find", "--at", "find"]);
@@ -1026,7 +1026,7 @@ fn preflight_shows_the_program_and_never_asks_or_runs() {
     end.is(
         3,
         "",
-        "error: addNote.notes would refuse the call: notes add needs args.title (ERR_REFUSED)\n",
+        "error: addNote.notes would refuse the call: notes add needs args.title, which the binding takes from the input's member title (ERR_REFUSED)\n",
     );
     let wait = desk.run(&["invoke", "notes.obi.json", "wait", "--preflight"]);
     assert!(wait.out.contains(r#""stdin":null"#), "{}", wait.out);
@@ -1038,10 +1038,13 @@ fn a_value_that_cannot_be_sent_runs_nothing() {
     let desk = Desk::new();
     let start = "using binding addNote.notes\nerror: addNote.notes refused the call: ";
     for (inputs, why) in [
-        (&["{}"][..], "notes add needs args.title"),
+        (
+            &["{}"][..],
+            "notes add needs args.title, which the binding takes from the input's member title",
+        ),
         (
             &[r#"{"title":1}"#],
-            "args.title must be text, and it is a number",
+            "args.title must be text, and it is a number: with an expression for input, the binding can give $string(title)",
         ),
         (
             &[NOTE, NOTE],
@@ -1347,6 +1350,25 @@ fn a_failure_after_the_start_says_what_the_tool_said() {
     );
 }
 
+/// The tool ran, so its output cannot be shown again. The message says what the
+/// expression got without the value itself.
+#[test]
+fn a_failed_expression_is_shown_with_what_it_got() {
+    let desk = Desk::new();
+    let mut document = obi();
+    let call = ["invoke", "notes.obi.json", "addNote", "--input", NOTE];
+    document["bindings"]["addNote.notes"]["data"]["output"] = json!("$number($)");
+    desk.write("notes.obi.json", &document.to_string());
+    let end = desk.run(&call);
+    end.is(1, "", "using binding addNote.notes\nerror: addNote.notes did not complete; the call may have taken effect: output failed: the expression failed: $number($), given text (openbindings.usage.output)\n");
+    let data = &mut document["bindings"]["addNote.notes"]["data"];
+    data["input"] = json!("{'args': {'title': $number(title)}}");
+    desk.write("notes.obi.json", &document.to_string());
+    let end = desk.run(&call);
+    end.is(3, "", "using binding addNote.notes\nerror: addNote.notes refused the call: input failed: the expression failed: {'args': {'title': $number(title)}}, given an object (ERR_REFUSED)\n");
+    assert_eq!(desk.starts(), 1);
+}
+
 #[test]
 fn a_tool_that_is_not_there_is_asked_for() {
     let desk = Desk::new();
@@ -1355,7 +1377,8 @@ fn a_tool_that_is_not_there_is_asked_for() {
     let end = desk.run(&call);
     assert_eq!((end.code, &*end.out), (Some(3), ""));
     assert!(
-        end.err.contains("no program file is known for notes"),
+        end.err
+            .contains("no program file is known for notes: ob looked for it on PATH"),
         "{}",
         end.err
     );
@@ -1650,6 +1673,96 @@ fn validate_and_kind_know_the_kind() {
     assert_eq!(desk.starts(), 0);
 }
 
+/// `--from` takes a Usage file as it is. The colon in the comment is no YAML.
+#[test]
+fn a_usage_file_becomes_the_content_of_a_source() {
+    const KIND: &str = "local.usage-7.7.r1";
+    let desk = Desk::new();
+    let file = format!("// counts: one for each note\r\n{USAGE}");
+    desk.write("notes.kdl", &format!("\u{feff}{file}"));
+    let made = |desk: &Desk| -> Value { serde_json::from_str(&desk.read("mine.json")).unwrap() };
+    let add = |from: &str, more: &[&str]| {
+        desk.run(&[&["source", "add", "mine.json", "cli", "--from", from], more].concat())
+    };
+    let url = serve(file.clone());
+    for (from, more) in [
+        ("notes.kdl", &[][..]),
+        ("notes.kdl", &["--kind", KIND]),
+        (&*url, &[]),
+        (&url, &["--kind", KIND]),
+    ] {
+        desk.write("mine.json", EMPTY);
+        let end = add(from, more);
+        assert_eq!(end.code, Some(0), "{from} {more:?}: {end:?}");
+        assert_eq!(
+            made(&desk)["sources"]["cli"],
+            json!({"kind": KIND, "data": {"document": file}}),
+            "{from} {more:?}"
+        );
+    }
+    // A command that reads an OBI says what to do with such a file.
+    let end = desk.run(&["show", "notes.kdl"]);
+    let hint = "it is a Usage file, which a source of an OBI can hold:\n    ob source add '<obi>' '<key>' --from notes.kdl";
+    assert!(end.err.contains(hint), "{end:?}");
+
+    // Nothing else is a Usage file, and --kind says why.
+    let refused = |from: &str, more: &[&str], code: i32, says: &[&str]| {
+        let before = desk.read("mine.json");
+        let end = add(from, more);
+        assert_eq!(end.code, Some(code), "{end:?}");
+        for says in says {
+            assert!(end.err.contains(says), "{says}: {end:?}");
+        }
+        assert_eq!(desk.read("mine.json"), before);
+    };
+    desk.write("other.kdl", "package \"notes\"");
+    let unknown = "no built-in kind recognises other.kdl as a source description";
+    let hint = "give it with --kind to learn why it does not take this description";
+    refused("other.kdl", &["--replace"], 2, &[unknown, hint]);
+    desk.write("none.kdl", "name \"Notes\"");
+    let why = "local.usage-7.7.r1 cannot take none.kdl: this file does not name its program: bin is missing; nothing was written";
+    refused("none.kdl", &["--replace", "--kind", KIND], 2, &[why]);
+    // Such a text is YAML to another reader, whose reason says nothing of Usage.
+    desk.write(
+        "colon.kdl",
+        "bin \"notes\"\nabout \"Notes: add and list\"\ncmd \"add",
+    );
+    refused(
+        "colon.kdl",
+        &["--replace"],
+        2,
+        &["cannot read colon.kdl: ", hint],
+    );
+    let why = "local.usage-7.7.r1 cannot take colon.kdl: ";
+    refused("colon.kdl", &["--replace", "--kind", KIND], 2, &[why]);
+    let api = "local.openapi-3.1.r3";
+    let why = "other.kdl is not a description that local.openapi-3.1.r3 reads; nothing was written";
+    refused("other.kdl", &["--replace", "--kind", api], 2, &[why]);
+    let place = ["--replace", "--location", "https://notes.example/notes.kdl"];
+    refused("notes.kdl", &place, 2, &["omit --location"]);
+
+    // Only --kind makes another source into one of this kind.
+    desk.write(
+        "api.json",
+        r#"{"openapi":"3.1.0","info":{"title":"Notes","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],"paths":{}}"#,
+    );
+    let end = add("api.json", &["--replace"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    refused(
+        "notes.kdl",
+        &["--replace"],
+        3,
+        &[
+            "which local.openapi-3.1.r3 does not read, and source cli keeps its kind",
+            "then give --kind local.usage-7.7.r1 to change its kind deliberately",
+        ],
+    );
+    let end = add("notes.kdl", &["--replace", "--kind", KIND]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(made(&desk)["sources"]["cli"]["kind"], KIND);
+    assert_eq!(desk.starts(), 0);
+}
+
 /// docs/command-line-programs.md and the example it uses say the same thing,
 /// and the example works.
 #[test]
@@ -1667,7 +1780,7 @@ fn the_documented_notebook_works() {
     let document: Value = serde_json::from_str(&example("notes.obi.json")).unwrap();
     let usage = example("notes.usage.kdl");
     assert_eq!(document["sources"]["cli"]["data"]["document"], usage);
-    assert_eq!(blocks("kdl"), [usage]);
+    assert_eq!(blocks("kdl"), [usage.as_str()]);
     let shown: Vec<Value> = (blocks("json").iter())
         .map(|block| serde_json::from_str(&format!("{{{block}}}")).unwrap())
         .collect();
@@ -1681,6 +1794,19 @@ fn the_documented_notebook_works() {
     }
 
     let desk = Desk::new();
+    // The commands that put the file in an OBI, as the page has them.
+    desk.write("notes.usage.kdl", &usage);
+    let commands = blocks("sh")
+        .into_iter()
+        .find(|block| block.contains("ob source add"));
+    for command in commands.unwrap().lines() {
+        let words: Vec<_> = command.split(' ').skip(1).collect();
+        let end = desk.run(&words);
+        assert_eq!(end.code, Some(0), "{command}: {end:?}");
+    }
+    let mine: Value = serde_json::from_str(&desk.read("mine.obi.json")).unwrap();
+    assert_eq!(mine["sources"], document["sources"]);
+
     desk.write("notes.obi.json", &example("notes.obi.json"));
     desk.write("notes", &example("notes"));
     let checked = desk.run(&["validate", "notes.obi.json", "--kinds"]);

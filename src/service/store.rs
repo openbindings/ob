@@ -336,7 +336,7 @@ impl Unreadable {
             (false, false) => "rm",
             (true, false) => "rm -r",
             (false, true) => "del",
-            (true, true) => "rmdir /s",
+            (true, true) => "Remove-Item -Recurse",
         };
         format!(
             "{command} {} removes it",
@@ -1299,7 +1299,7 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NONBLOCK);
         }
-        let Ok(file) = options.open(&before.document) else {
+        let Ok(file) = crate::storage::patient(|| options.open(&before.document)) else {
             return Ok(None);
         };
         if !file.metadata()?.is_file() {

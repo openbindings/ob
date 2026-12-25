@@ -252,7 +252,8 @@ impl From<Error> for Failed {
             },
             data: error.frame.data.or(error.report.challenge),
             said: Said {
-                message: error.message,
+                // The end of the graph says it once, and its details name the steps.
+                message: error.message.replacen(invoke::TAKEN_EFFECT, "", 1),
                 details,
                 hints: error.hints,
             },
