@@ -338,11 +338,38 @@ impl Temporary {
     pub(crate) fn persist(self, dest: impl AsRef<Path>) -> std::result::Result<(), Unpersisted> {
         #[cfg(windows)]
         return (self.renamed(windows::rename, dest.as_ref())).or_else(|e| match e.error.kind() {
-            io::ErrorKind::Unsupported => e.file.renamed(windows::rename_closed, dest.as_ref()),
+            io::ErrorKind::Unsupported => {
+                let Ok(result) =
+                    (e.file).closed(dest.as_ref(), || Ok::<_, std::convert::Infallible>(()));
+                result
+            }
             _ => Err(e),
         });
         #[cfg(not(windows))]
         self.named(|file| file.persist(dest))
+    }
+    /// Take the name `dest` by the rename that an open handle on the file there
+    /// stops, which is tried for 2 seconds. Whoever has the file open can be saving
+    /// it, so `check` comes right before each try. Between two tries a signal can
+    /// end ob.
+    #[cfg(windows)]
+    fn closed<E>(
+        mut self,
+        dest: &Path,
+        mut check: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<std::result::Result<(), Unpersisted>, E> {
+        let began = std::time::Instant::now();
+        loop {
+            check()?;
+            match self.renamed(windows::rename_closed, dest) {
+                Err(e) if windows::denied(&e.error) && began.elapsed().as_secs() < 2 => {
+                    self = e.file;
+                    self.mark.own();
+                    std::thread::sleep(windows::PAUSE);
+                }
+                result => return Ok(result),
+            }
+        }
     }
     #[cfg(windows)]
     fn renamed(
@@ -626,9 +653,11 @@ impl Staged<'_> {
             #[cfg(windows)]
             Over::Any | Over::Document => match self.temp.renamed(windows::rename, &self.dest) {
                 // This volume replaces no open file, so the lock on the document
-                // goes. Every ob here takes a turn in its place, and compares again.
+                // goes. Every ob that finds the volume so takes a turn in its place.
                 Err(e) if e.error.kind() == io::ErrorKind::Unsupported => {
                     drop(lock);
+                    // What it wrote is still ob's own, also while it waits.
+                    e.file.mark.own();
                     // Only --force comes this far with one, and the other rename
                     // does not replace it.
                     if fs::metadata(&self.dest).is_ok_and(|meta| meta.permissions().readonly()) {
@@ -640,10 +669,10 @@ impl Staged<'_> {
                     }
                     let file = beside(&self.dest).join(".ob-turn");
                     let _turn = windows::turn(&file).map_err(|e| no_turn(self.path, &file, &e))?;
-                    if let Some(old) = old {
-                        compared(self.path, &self.dest, old)?;
-                    }
-                    e.file.renamed(windows::rename_closed, &self.dest)
+                    e.file.closed(&self.dest, || match old {
+                        Some(old) => compared(self.path, &self.dest, old).map(drop),
+                        None => Ok(()),
+                    })?
                 }
                 result => result,
             },

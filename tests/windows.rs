@@ -151,6 +151,33 @@ fn ctrl_c_during_a_change_removes_its_own_temporary_file_alone() {
     }
 }
 
+/// So does the end of the console, as when somebody closes its window.
+#[test]
+fn the_end_of_a_console_removes_the_temporary_file_too() {
+    let desk = Desk::new();
+    let other = lock(&desk.document());
+    let close = desk.desk.join("close");
+    let mut command = programs::at_a_terminal();
+    command.arg(env!("CARGO_BIN_EXE_ob"));
+    let mut console = desk
+        .placed(command, &["fmt", DOCUMENT])
+        .env("OB_SERVICE_TTY_CLOSE", &close)
+        .spawn()
+        .unwrap();
+    wait("no temporary file", || {
+        assert!(console.try_wait().unwrap().is_none(), "ob ended");
+        let beside = desk.beside();
+        (beside.first()).is_some_and(|new| fs::metadata(new).is_ok_and(|new| new.len() > 0))
+    });
+    thread::sleep(Duration::from_millis(300));
+    fs::write(&close, "").unwrap();
+    let out = console.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    desk.is_tidy(&format!("{out:?}"));
+    assert_eq!(desk.text(), PACKED);
+    drop(other);
+}
+
 /// Whatever ob is doing: here it reads.
 #[test]
 fn ctrl_c_ends_with_130_and_no_document() {
@@ -340,6 +367,65 @@ fn a_volume_without_the_newer_rename_is_blocked_only_by_who_is_there() {
             scope.spawn(move || on(&volume));
         }
     });
+}
+
+/// Whoever has the document open can be saving it. ob waits for that a moment, and
+/// then keeps what was saved.
+#[test]
+#[ignore = "needs the folders in OB_TEST_VOLUMES"]
+fn a_volume_without_the_newer_rename_keeps_a_save_made_between_two_tries() {
+    const SAVED: &str = r#"{"openbindings":"0.2.0","operations":{"acme.saved":{}}}"#;
+    for volume in &volumes() {
+        let desk = Desk::at(Some(Path::new(volume)));
+        let mut editor = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(desk.document())
+            .unwrap();
+        let ob = Command::new(env!("CARGO_BIN_EXE_ob"));
+        let ob = desk.placed(ob, &["fmt", DOCUMENT]).spawn().unwrap();
+        // From here on ob has its turn, and tries for 2 seconds.
+        let turn = desk.work.join(".ob-turn");
+        wait("no turn", || desk.beside().contains(&turn));
+        thread::sleep(Duration::from_millis(300));
+        editor.write_all(SAVED.as_bytes()).unwrap();
+        drop(editor);
+        let out = ob.wait_with_output().unwrap();
+        let case = format!("{volume}: {out:?}");
+        assert_eq!(desk.text(), SAVED, "{case}");
+        assert_eq!(out.status.code(), Some(3), "{case}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("(ERR_DOCUMENT_CHANGED)"), "{case}");
+        desk.is_tidy(&case);
+    }
+}
+
+/// Ctrl-C ends the wait for a turn at once, and takes ob's own temporary file along.
+#[test]
+#[ignore = "needs the folders in OB_TEST_VOLUMES"]
+fn a_volume_without_the_newer_rename_ends_its_wait_at_ctrl_c() {
+    for volume in &volumes() {
+        let desk = Desk::at(Some(Path::new(volume)));
+        let turn = desk.work.join(".ob-turn");
+        let mut other = fs::OpenOptions::new();
+        let other = (other.write(true).create_new(true).share_mode(0))
+            .open(&turn)
+            .unwrap();
+        let mut ob = desk.with_ctrl_c(&["fmt", DOCUMENT]).spawn().unwrap();
+        wait("no temporary file", || {
+            assert!(ob.try_wait().unwrap().is_none(), "ob ended");
+            desk.beside().len() == 2
+        });
+        thread::sleep(Duration::from_millis(500));
+        let pressed = Instant::now();
+        let out = desk.ctrl_c(ob);
+        let case = format!("{volume}, after {:?}: {out:?}", pressed.elapsed());
+        assert_eq!(out.status.code(), Some(130), "{case}");
+        assert!(pressed.elapsed() < Duration::from_secs(5), "{case}");
+        assert_eq!(desk.beside(), std::slice::from_ref(&turn), "{case}");
+        assert_eq!(desk.text(), PACKED, "{case}");
+        drop(other);
+    }
 }
 
 #[test]

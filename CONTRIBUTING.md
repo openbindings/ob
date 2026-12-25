@@ -90,10 +90,10 @@ except those its "Run every opt-in test on loopback" step names with the reason
 they stay out. A new one that needs only loopback joins by itself. Add one that
 needs a real account, credential store or network to that step's skip list, with
 its reason in the comment above the step. One test writes to the real credential
-store, so skip it here too:
+store, and some need volumes that CI makes on Windows, so skip them here too:
 
 ```sh
-cargo test --locked --workspace -- --ignored --skip native_credential_store_ --test-threads=4
+cargo test --locked --workspace -- --ignored --skip native_credential_store_ --skip a_volume_without_the_newer_rename_ --test-threads=4
 ```
 
 ## Architecture and releases

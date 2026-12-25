@@ -26,6 +26,8 @@ WRAPS = "OB_SERVICE_TTY_COLUMNS" in os.environ
 COLUMNS = int(os.environ.get("OB_SERVICE_TTY_COLUMNS", "1000"))
 # The screen shows the CLI's standard output too.
 SHOWS_OUTPUT = "OB_SERVICE_TTY_STDOUT" in os.environ
+# The console is closed as soon as this file exists.
+CLOSE = os.environ.get("OB_SERVICE_TTY_CLOSE")
 # Nothing scrolls away: the screen has more rows than any test fills.
 ROWS = 400
 # What the screen holds where nothing was written, so that a space at the end of
@@ -107,6 +109,8 @@ def pipe():
 
 
 def outside():
+    if CLOSE:
+        return in_a_console(sys.argv[1:])
     with tempfile.TemporaryDirectory() as folder:
         result = os.path.join(folder, "result.json")
         os.environ[RESULT] = result
@@ -163,12 +167,19 @@ def in_a_console(command):
         "CreateProcessW", None, line, None, None, wintypes.BOOL(False),
         wintypes.DWORD(0x00080000), None, None, ctypes.byref(start), ctypes.byref(info),
     )
-    kernel.WaitForSingleObject(info.process, wintypes.DWORD((SECONDS + 10) * 1000))
+    kernel.ClosePseudoConsole.restype = None
+    last = time.monotonic() + SECONDS + 10
+    while kernel.WaitForSingleObject(info.process, wintypes.DWORD(10)) and time.monotonic() < last:
+        if CLOSE and os.path.exists(CLOSE):
+            kernel.ClosePseudoConsole(console)
+            console = None
+            kernel.WaitForSingleObject(info.process, wintypes.DWORD(SECONDS * 1000))
+            break
     ended = wintypes.DWORD()
     call("GetExitCodeProcess", info.process, ctypes.byref(ended))
     # This ends whatever is still in the console.
-    kernel.ClosePseudoConsole.restype = None
-    kernel.ClosePseudoConsole(console)
+    if console:
+        kernel.ClosePseudoConsole(console)
     return ended.value
 
 
