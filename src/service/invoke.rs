@@ -809,7 +809,7 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
         .timeout
         .map(|timeout| format!("{} ", text::visible(timeout)))
         .unwrap_or_default();
-    if deadline.waiting_for_lock.get() {
+    if deadline.waiting.get().is_some() {
         return context_locked(deadline, &given);
     }
     let (status, effect) = if opts.preflight {
@@ -837,15 +837,27 @@ fn deadline_error(opts: &Options<'_>, deadline: &Deadline) -> Error {
 }
 fn context_locked(deadline: &Deadline, given: &str) -> Error {
     let (status, effect) = deadline.effect();
-    let hint = if !deadline.dispatches.any() {
-        "the context store is busy. Run again when it is free, or give --timeout a longer deadline"
-    } else {
-        "the context store is busy. A longer --timeout gives ob more time to get the lock"
+    let what = deadline.waiting.get().unwrap_or(LOCK);
+    let hint = match (what == LOCK, deadline.dispatches.any()) {
+        (true, false) => {
+            "the context store is busy. Run again when it is free, or give --timeout a longer deadline".to_owned()
+        }
+        (true, true) => {
+            "the context store is busy. A longer --timeout gives ob more time to get the lock".into()
+        }
+        (false, false) => format!(
+            "{what}{}. Run again and answer it, or give --context @FILE for this call",
+            credentials::ASKING
+        ),
+        (false, true) => format!(
+            "{what}{}. A longer --timeout gives more time to answer it",
+            credentials::ASKING
+        ),
     };
     let mut error = Error::new(
         status,
         "ERR_CONTEXT_LOCKED",
-        format!("the {given}deadline passed while waiting for the context store lock{effect}"),
+        format!("the {given}deadline passed while waiting for {what}{effect}"),
     )
     .hint(hint);
     deadline.describe_timeout(&mut error, "context-lock");
@@ -969,12 +981,57 @@ pub(super) fn lock_time_left() -> Result<Option<Duration>> {
             let left = deadline.remaining();
             if left == Some(Duration::ZERO) {
                 // Preserve the phase when the supervisor checks this synchronous error.
-                deadline.waiting_for_lock.set(true);
+                if deadline.waiting.get().is_none() {
+                    deadline.waiting.set(Some(LOCK));
+                }
                 return Err(context_locked(deadline, ""));
             }
             Ok(left)
         })
         .unwrap_or(Ok(None))
+}
+
+/// Whether a call that waits for a person outside ob goes on, asked between two
+/// looks. The outer select hears of the same stop, and says how the call ended.
+pub(super) fn going_on() -> Result<()> {
+    let stops = |deadline: &Rc<Deadline>| {
+        if deadline.is_signalled() {
+            return Err(Error::new(130, "ERR_CANCELLED", "cancelled"));
+        }
+        // The clock stands while ob itself asks.
+        match deadline.holds.get() {
+            0 => lock_time_left().map(drop),
+            _ => Ok(()),
+        }
+    };
+    INVOKE_DEADLINE.try_with(stops).unwrap_or(Ok(()))
+}
+
+/// What a call waits for besides its own work, in words: the lock of the context
+/// store, or the system's store. The threads that read for the call share it.
+#[derive(Clone, Default)]
+pub(super) struct Waiting(std::sync::Arc<std::sync::Mutex<Option<&'static str>>>);
+pub(super) const LOCK: &str = "the context store lock";
+thread_local! {
+    static WAITING: RefCell<Waiting> = RefCell::default();
+}
+impl Waiting {
+    pub fn get(&self) -> Option<&'static str> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn set(&self, what: Option<&'static str>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = what;
+    }
+    /// What this thread waits for from now on is what the call waits for.
+    pub fn tell_here(self) {
+        WAITING.set(self);
+    }
+}
+/// Where the call that this thread works for is told what it waits for.
+pub(super) fn waiting() -> Waiting {
+    INVOKE_DEADLINE
+        .try_with(|deadline| deadline.waiting.clone())
+        .unwrap_or_else(|_| WAITING.with_borrow(Waiting::clone))
 }
 
 #[cfg(test)]
@@ -1053,6 +1110,9 @@ struct Deadline {
     signal_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(windows)]
     ctrl_c: RefCell<Option<tokio::signal::windows::CtrlC>>,
+    /// The listener tells of a signal once.
+    #[cfg(windows)]
+    signalled: Cell<bool>,
     duration: Option<Duration>,
     end: Cell<Option<Instant>>,
     holds: Cell<usize>,
@@ -1062,7 +1122,7 @@ struct Deadline {
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
     read_status: Cell<Option<u16>>,
-    waiting_for_lock: Cell<bool>,
+    waiting: Waiting,
     /// The request whose complete response was in hand as the deadline passed.
     answered: RefCell<Option<kinds::InFlight>>,
     kind: RefCell<Option<String>>,
@@ -1231,6 +1291,8 @@ impl Deadline {
             signal_pending: Default::default(),
             #[cfg(windows)]
             ctrl_c: Default::default(),
+            #[cfg(windows)]
+            signalled: Default::default(),
             duration,
             end: Cell::new(duration.map(|d| Instant::now() + d)),
             holds: Cell::new(0),
@@ -1238,7 +1300,7 @@ impl Deadline {
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
             read_status: Cell::new(None),
-            waiting_for_lock: Cell::new(false),
+            waiting: Waiting::default(),
             answered: RefCell::default(),
             kind: RefCell::default(),
             runs: Cell::default(),
@@ -1259,24 +1321,31 @@ impl Deadline {
             .get()
             .map(|end| end.saturating_duration_since(Instant::now()))
     }
-    /// A single poll can include a whole transform and its result. If a
-    /// signal or deadline intervened, let the outer select cancel and drop
-    /// this future, retaining its dispatch evidence and the signal's status.
-    async fn checkpoint(&self) {
+    fn is_signalled(&self) -> bool {
         #[cfg(unix)]
         let signalled = self
             .signal_pending
             .load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
-        let signalled = self.ctrl_c.borrow_mut().as_mut().is_some_and(|signal| {
-            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            signal.poll_recv(&mut cx).is_ready()
-        });
+        let signalled = {
+            let is_new = self.ctrl_c.borrow_mut().as_mut().is_some_and(|signal| {
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                signal.poll_recv(&mut cx).is_ready()
+            });
+            self.signalled.set(is_new || self.signalled.get());
+            self.signalled.get()
+        };
         #[cfg(not(any(unix, windows)))]
         let signalled = false;
+        signalled || Run::here().is_stopped()
+    }
+    /// A single poll can include a whole transform and its result. If a
+    /// signal or deadline intervened, let the outer select cancel and drop
+    /// this future, retaining its dispatch evidence and the signal's status.
+    async fn checkpoint(&self) {
         // The outer select hears of this stop too. A write that fails is no stop by itself.
-        let signalled = signalled || Run::here().is_stopped();
-        if signalled || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO) {
+        if self.is_signalled() || self.holds.get() == 0 && self.remaining() == Some(Duration::ZERO)
+        {
             std::future::pending::<()>().await;
         }
     }
@@ -1383,7 +1452,7 @@ impl<'a> StartingContext<'a> {
         let unsure = |taken: &applications::Taken| {
             taken.stored(&source).is_none() && taken.since() != applications::Since::Same
         };
-        if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting_for_lock)
+        if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting)
             .await
             .map_err(|error| error.hint(HINT))?
             || run.taken().is_some_and(unsure)
@@ -1415,7 +1484,7 @@ impl<'a> StartingContext<'a> {
                 entry.into_mut()
             }
             Entry::Vacant(entry) => {
-                let waiting = &self.deadline.waiting_for_lock;
+                let waiting = &self.deadline.waiting;
                 let operation = operation.to_owned();
                 match store::Store::lookup_for_call(key.clone(), operation, waiting).await? {
                     store::CallLookup::Current(lookup) => entry.insert(lookup),
@@ -5071,7 +5140,7 @@ mod tests {
                 let sent = kinds::dispatch_started("fixture", &request, false, None, || true);
                 sent(true);
                 let error = lock_time_left().unwrap_err();
-                assert!(deadline.waiting_for_lock.get());
+                assert_eq!(deadline.waiting.get(), Some(LOCK));
                 assert_eq!(error.code, "ERR_CONTEXT_LOCKED");
                 assert_eq!(error.status, 1);
                 assert!(error.message.ends_with(TAKEN_EFFECT));

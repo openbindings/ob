@@ -78,7 +78,8 @@ A kind may ask for approvals --yes does not give. Its help says which.
 The clock pauses for a person answering a challenge, confirming execution
 or typing --context - at a terminal. A deadline reading the document
 means ob could not read it (exit 2). ob reports a wait for the context
-store lock. A deadline waiting for that lock gives ERR_CONTEXT_LOCKED.
+store lock, and for a system store that may be asking a person. A deadline
+in either wait gives ERR_CONTEXT_LOCKED.
 A call that ends before anything was sent exits 2 and says so. ob says it
 only when it knows. After that a deadline gives ERR_CANCELLED and exits 1.
 A deadline awaiting a preflight answer exits 4.

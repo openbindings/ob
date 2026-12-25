@@ -752,7 +752,7 @@ fn unicode_document_path(path: PathBuf) -> Result<String> {
             .hint("move the document to a UTF-8 path and retry")
     })
 }
-const LOCK_NOTICE: std::time::Duration = std::time::Duration::from_millis(250);
+pub(super) const LOCK_NOTICE: std::time::Duration = std::time::Duration::from_millis(250);
 const READ: &str = "read";
 const WRITE: &str = "write";
 /// A failure to read or write the store at `path`, in STYLE S4's form, with
@@ -1117,7 +1117,7 @@ impl Store {
 
     /// Both invocation lookups wait for writers with the same deadline and
     /// progress notice. No store directory means no records.
-    async fn lock_for_call(waiting: &std::cell::Cell<bool>) -> Result<Option<(Self, File)>> {
+    async fn lock_for_call(waiting: &invoke::Waiting) -> Result<Option<(Self, File)>> {
         let (store, file) = read_on_worker(|| {
             let store = Self::configured()?;
             let file = store.lock_file(false)?;
@@ -1131,7 +1131,7 @@ impl Store {
             Ok(()) => file,
             Err(fs::TryLockError::Error(e)) => return Err(failed(&store.dir, READ)(e)),
             Err(fs::TryLockError::WouldBlock) => {
-                waiting.set(true);
+                waiting.set(Some(invoke::LOCK));
                 let dir = store.dir.clone();
                 let lock = read_on_worker(move || {
                     file.lock().map_err(failed(&dir, READ))?;
@@ -1145,7 +1145,7 @@ impl Store {
                         lock.await
                     }
                 };
-                waiting.set(false);
+                waiting.set(None);
                 result?
             }
         };
@@ -1162,7 +1162,7 @@ impl Store {
     pub(super) async fn has_marker_for_call(
         path: &str,
         source: &str,
-        waiting: &std::cell::Cell<bool>,
+        waiting: &invoke::Waiting,
     ) -> Result<bool> {
         let (document, source) = (document_name(path)?, source.to_owned());
         let Some((store, lock)) = Self::lock_for_call(waiting).await? else {
@@ -1186,7 +1186,7 @@ impl Store {
     pub(super) async fn lookup_for_call(
         key: Key,
         operation: String,
-        waiting: &std::cell::Cell<bool>,
+        waiting: &invoke::Waiting,
     ) -> Result<CallLookup> {
         let Some((store, lock)) = Self::lock_for_call(waiting).await? else {
             return Ok(CallLookup::Current(Lookup::Absent));
@@ -2080,21 +2080,35 @@ impl Store {
     /// was moved or copied (Decision panel 2026-12-02, item 55). What is
     /// stored for a registered interface is that registration's alone, also
     /// once it is gone, and a registration gets nothing stored elsewhere.
+    /// Nobody is asked to open what is another document's, so a record that ob
+    /// cannot read without a question is not among them.
     pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
         let registered = |key: &Key| applications::is_application(&key.document);
         if registered(key) {
             return Ok(vec![]);
         }
-        let (found, _) = self.scan(None, |record, _, _, _, _| Ok(record))?;
-        Ok((found.into_iter())
-            .filter(|record| {
-                record.document != key.document
-                    && !registered(record)
-                    && record.source == key.source
-                    && key.entry.is_some()
-                    && record.entry == key.entry
-            })
-            .collect())
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(vec![]);
+        };
+        let mut found = vec![];
+        for id in self.ids()? {
+            let read = self.read_with(&id, Backend::read_without_prompt);
+            let Ok(Some((record, at))) = read else {
+                continue;
+            };
+            let sound = record.found(&at).is_ok();
+            let of = record.key();
+            if sound
+                && of.document != key.document
+                && !registered(&of)
+                && of.source == key.source
+                && key.entry.is_some()
+                && of.entry == key.entry
+            {
+                found.push(of);
+            }
+        }
+        Ok(found)
     }
     /// Move the record stored for `from` to `to`, the same source and entry
     /// under another document, with the choices stored for its operations.

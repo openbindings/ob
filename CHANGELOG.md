@@ -1230,7 +1230,8 @@ and is not kept.
 - On Unix, SIGTERM ends an invocation with a final cancellation frame and
   exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
 
-- Context store readers and writers report a contended lock after 250 ms.
+- Context store readers and writers report a contended lock after 250 ms, and
+  a system store that takes as long, since it may be asking a person.
   Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).
 
 - A security re-election names schemes declared by an embedded YAML

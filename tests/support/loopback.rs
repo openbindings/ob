@@ -1432,18 +1432,24 @@ impl Shop {
         names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
         names
     }
-    /// Moves what is stored to a store that asks a person, and says where.
+    /// Moves what is stored to a store that asks a person, and says where the
+    /// last of it is.
     fn asks(&self) -> PathBuf {
-        let stored = self.stored();
-        let [id] = &stored[..] else {
-            panic!("{stored:?}")
-        };
-        let file = self.desk.at("config/contexts").join(id);
-        let record = self.desk.at("config/asks").join(id);
         fs::create_dir(self.desk.at("config/asks")).unwrap();
-        fs::copy(&file, &record).unwrap();
-        fs::write(&file, "ob:asks:1\n").unwrap();
-        record
+        let mut last = None;
+        for id in self.stored() {
+            let file = self.desk.at("config/contexts").join(&id);
+            let record = self.desk.at("config/asks").join(&id);
+            fs::copy(&file, &record).unwrap();
+            fs::write(&file, "ob:asks:1\n").unwrap();
+            last = Some(record);
+        }
+        last.unwrap()
+    }
+    /// How often that store was asked.
+    fn asked(&self) -> usize {
+        let asked = fs::read_to_string(self.desk.at("config/asks/asked"));
+        asked.unwrap_or_default().lines().count()
     }
     /// Runs ob, killed before a write, and says how it ended.
     fn killed(&self, at: usize, words: &[&str]) -> Left {
@@ -1684,6 +1690,98 @@ fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
         );
         assert!(!desk.at("config/contexts/next").exists());
     }
+}
+
+/// What is stored for another document may be of use to a call that has nothing
+/// of its own. ob says so where it knows, and asks nobody to find it out.
+#[test]
+fn a_call_asks_for_no_sign_in_of_another_document() {
+    for asks in [false, true] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        let at = format!("http://127.0.0.1:{}", shop.ports[0]);
+        let keys = json!({"credentials": {at: {"key": "k-1"}}});
+        let post = |obi: &mut Value| {
+            let paths = &mut obi["sources"]["api"]["data"]["document"]["paths"];
+            paths["/orders"]["post"] = paths["/orders"]["get"].clone();
+            obi["bindings"]["orders"]["data"]["method"] = json!("post");
+        };
+        for login in [false, true] {
+            let file = if login {
+                "login.obi.json"
+            } else {
+                "open.obi.json"
+            };
+            shop.version(file, login, post);
+            fs::copy(desk.at(file), desk.at(&format!("copy-{file}"))).unwrap();
+            let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
+            let value = desk.context(if login { &keys } else { &port });
+            let set = ["context", "set", file, "api"];
+            let one = ["--operation", "orders"];
+            desk.does(&[&set[..], if login { &[] } else { &one }, &[&value]].concat());
+        }
+        if asks {
+            shop.asks();
+        }
+        for (file, code, sent, says) in [
+            (
+                "copy-open.obi.json",
+                Some(0),
+                &["default /orders"][..],
+                "Context for this entry is stored for open.obi.json.",
+            ),
+            (
+                "copy-login.obi.json",
+                Some(4),
+                &[],
+                "context for this entry is stored for login.obi.json.",
+            ),
+        ] {
+            let call = ["invoke", file, "orders", "--no-input"];
+            let left = desk.left(desk.ob(By::Itself, &call).spawn().unwrap());
+            let got = shop.got();
+            let got: Vec<_> = got.iter().map(String::as_str).collect();
+            assert_eq!((left.code, &got[..]), (code, sent), "{left:?}");
+            assert_eq!(left.err.contains(says), !asks, "{left:?}");
+            assert_eq!(shop.asked(), 0, "{left:?}");
+        }
+    }
+}
+
+/// A store that asks a person can take as long as they do. A call says that it
+/// waits, and its deadline or a signal ends the wait.
+#[test]
+fn a_call_says_that_it_waits_for_a_store_that_asks() {
+    const SAYS: &str = "waiting: the store that asks may be asking in a window\n";
+    let begun = |timeout: &[&str]| {
+        let shop = Shop::new(true);
+        shop.asks();
+        shop.desk.write("config/asks/open", "");
+        let words = [&ORDERS[..4], timeout].concat();
+        let call = shop.desk.ob(By::Itself, &words).spawn().unwrap();
+        wait(|| shop.asked() == 1);
+        (shop, call)
+    };
+    let (shop, call) = begun(&[]);
+    thread::sleep(Duration::from_millis(600));
+    fs::remove_file(shop.desk.at("config/asks/open")).unwrap();
+    let left = shop.desk.left(call);
+    let sent = vec!["chosen /orders k-1".to_owned()];
+    assert_eq!((left.code, shop.got()), (Some(0), sent), "{left:?}");
+    assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
+
+    let (shop, call) = begun(&["--timeout", "3s"]);
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
+    assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
+    let says = "the 3s deadline passed while waiting for the store that asks; nothing was sent (ERR_CONTEXT_LOCKED)";
+    assert!(left.err.contains(says), "{left:?}");
+
+    let (shop, call) = begun(&[]);
+    interrupt(&call);
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(130), 0), "{left:?}");
+    assert!(left.err.contains("cancelled by SIGINT"), "{left:?}");
 }
 
 /// What a person stores next is added to what a killed update left waiting,

@@ -2,6 +2,7 @@
 //! name. The native record holds the document and source key, the digest of
 //! the exact source entry, its context and any renewal tokens from sign-in.
 use super::*;
+use std::sync::mpsc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Backend {
@@ -93,7 +94,27 @@ impl Backend {
             _ => None,
         }
     }
+    /// What a person calls it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Files => "the context store",
+            #[cfg(target_os = "macos")]
+            Self::Keychain => "the macOS Keychain",
+            #[cfg(target_os = "linux")]
+            Self::SecretService => "the Secret Service",
+            #[cfg(windows)]
+            Self::Windows => "Windows Credential Manager",
+            #[cfg(test)]
+            Self::Asks => "the store that asks",
+        }
+    }
+    /// The system can ask a person first, for as long as they take. ob says that
+    /// it waits, and a deadline or a signal ends the wait, not the question.
     pub fn read(self, id: &str) -> Result<Option<Vec<u8>>> {
+        let id = id.to_owned();
+        waited(self.name(), move || self.read_now(&id))
+    }
+    fn read_now(self, id: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Files => unreachable!("plain record already read"),
             #[cfg(target_os = "macos")]
@@ -136,9 +157,13 @@ impl Backend {
                 None
             }
         };
-        self.read(id)
+        self.read_now(id)
     }
+    /// What is begun is finished, whatever a person takes to allow it.
     pub fn write(self, id: &str, bytes: &[u8]) -> Result<()> {
+        said(self.name(), || self.write_now(id, bytes))
+    }
+    fn write_now(self, id: &str, bytes: &[u8]) -> Result<()> {
         match self {
             Self::Files => unreachable!("plain records use atomic replacement"),
             #[cfg(target_os = "macos")]
@@ -157,6 +182,9 @@ impl Backend {
         }
     }
     pub fn remove(self, id: &str) -> Result<()> {
+        said(self.name(), || self.remove_now(id))
+    }
+    fn remove_now(self, id: &str) -> Result<()> {
         match self {
             Self::Files => Ok(()),
             #[cfg(target_os = "macos")]
@@ -178,7 +206,61 @@ impl Backend {
     }
 }
 
-/// Files in `asks` beside the context store, and each use in `asks/asked`.
+/// What such a store can be doing in the meantime. Windows asks nobody.
+pub(super) const ASKING: &str = match cfg!(windows) {
+    true => " did not answer yet",
+    false => " may be asking in a window",
+};
+/// Does `work` in the system's store `name`, and says so where it takes long.
+fn said<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    let (done, waits) = mpsc::channel::<()>();
+    let run = Run::here();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if waits.recv_timeout(store::LOCK_NOTICE) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let mut to = run.stderr();
+                let _ = writeln!(to, "waiting: {name}{ASKING}");
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
+}
+/// The same for `work` that a deadline or a signal leaves alone with its question.
+pub(super) fn waited<T: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (reply, answer) = mpsc::channel();
+    let run = Run::here();
+    std::thread::Builder::new()
+        .name("ob store".into())
+        .spawn(move || drop(reply.send(run.within(work))))?;
+    let waiting = invoke::waiting();
+    waiting.set(Some(name));
+    said(name, || {
+        loop {
+            match answer.recv_timeout(std::time::Duration::from_millis(10)) {
+                Ok(result) => {
+                    waiting.set(None);
+                    return result;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    invoke::going_on()?;
+                    Run::here().going_on()?;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Error::usage(format!("{name} gave no answer"))
+                        .hint("give --context @FILE for this call"));
+                }
+            }
+        }
+    })
+}
+
+/// Files in `asks` beside the context store, and each use in `asks/asked`. A
+/// read there waits for as long as `asks/open` does, as for a person.
 #[cfg(test)]
 mod asks {
     use super::*;
@@ -197,7 +279,11 @@ mod asks {
         Ok(dir.join(id))
     }
     pub fn read(id: &str) -> Result<Option<Vec<u8>>> {
-        Ok(fs::read(used("read", id)?).ok())
+        let file = used("read", id)?;
+        while file.with_file_name("open").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(fs::read(file).ok())
     }
     pub fn write(id: &str, bytes: &[u8]) -> Result<()> {
         let path = used("write", id)?;
