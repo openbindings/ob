@@ -3741,12 +3741,12 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     call("answered").exact(
         1,
         "",
-        "using binding b\nerror: https://api.test answered with status 404, so the call did not succeed (fixture.status)\n",
+        "using binding b\nerror: https://api.test answered with status 404, so the call did not succeed; the call may have taken effect (fixture.status)\n",
     );
     // The diagnostics of the response the call ended on (OA31-134): its
     // Retry-After after the status, as given, and its content on one line
     // below, controls escaped; never in a frame.
-    let diagnosed = "using binding b\nerror: https://api.test answered with status 429, Retry-After: 7, so the call did not succeed (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
+    let diagnosed = "using binding b\nerror: https://api.test answered with status 429, Retry-After: 7, so the call did not succeed; the call may have taken effect (fixture.status)\n  content: {\"title\":\"Slow down\", \"token\":\"<masked>\",\"bell\":\"\\u0007\"}\n";
     call("diagnosed").exact(1, "", diagnosed);
     d.run(&["invoke", "echo", "echo", "--frames"], "").exact(
         1,
@@ -4904,6 +4904,95 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
         );
         assert!(!message.contains("24 hours"), "{message}");
     }
+}
+
+/// Steps that take several values from someone who is still giving are all open at the
+/// same time. ob has 16 places, and refuses a graph that needs one more (OG-032).
+#[test]
+fn a_graph_that_needs_more_open_steps_than_ob_has_begins_none() {
+    let d = Dir::new();
+    for steps in [16, 17] {
+        let (mut nodes, mut edges) = (serde_json::json!({}), Vec::new());
+        for step in 1..=steps {
+            let name = format!("s{step}");
+            nodes[&name] = "join".into();
+            edges.extend([["$input".into(), name.clone()], [name, "$output".into()]]);
+        }
+        let document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"all": {}, "join": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {
+                "join.echo": {"operation": "join", "source": "echo", "data": "gather"},
+                "all.graph": {"operation": "all", "source": "graph", "data": {
+                    "nodes": nodes, "edges": edges
+                }}
+            }
+        });
+        fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+        let words = ["invoke", "graph.obi.json", "all", "--input", "-"];
+        let run = d.run(&words, "7\n8\n");
+        let gathered = fs::remove_file(d.path("gathered")).is_ok();
+        if steps == 16 {
+            assert_eq!((run.code, gathered), (0, true), "{}", run.err);
+            assert_eq!(run.out, "[7,8]\n".repeat(16));
+            continue;
+        }
+        assert_eq!((run.code, &*run.out, gathered), (3, "", false));
+        let says = "it needs 17 calls that are open at the same time, and 16 are allowed";
+        assert!(run.err.contains(says), "{}", run.err);
+    }
+}
+
+/// The clock is paused before ob looks through the graph.
+#[test]
+fn a_look_at_a_graph_has_a_limit_of_time() {
+    let d = Dir::new();
+    let document = serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"all": {}, "step": {}},
+        "sources": {
+            "echo": {"kind": "fixture.echo"},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {
+            "step.echo": {"operation": "step", "source": "echo", "data": "gather"},
+            "all.graph": {"operation": "all", "source": "graph", "data": {
+                "nodes": {"step": "step"},
+                "edges": [["$input", "step"], ["step", "$output"]]
+            }}
+        }
+    });
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let call = |more: &[&str]| {
+        let words = ["invoke", "graph.obi.json", "all", "-F", "json"];
+        let mut command = d.command(&[&words[..], more].concat());
+        command.env("OB_SERVICE_FIXTURE_PAUSED", "look");
+        let run = Run::from_output(command.output().unwrap());
+        let end = run.err.lines().last().map(serde_json::from_str);
+        let end: Option<serde_json::Value> = end.and_then(Result::ok);
+        let end = end.unwrap_or_else(|| panic!("{}{}", run.out, run.err));
+        assert!(!d.path("gathered").exists(), "no step begins");
+        (run.code, end)
+    };
+    for how in [&["--input", "7"][..], &["--preflight"]] {
+        let (status, end) = call(how);
+        assert_eq!((status, &end["code"]), (3, &"ERR_REFUSED".into()), "{end}");
+        let said = end.to_string();
+        assert!(
+            said.contains("2 minutes") && said.contains("--timeout 10m"),
+            "{said}"
+        );
+    }
+    // The caller's own limit is the only one then. Status 2: nothing was sent.
+    let (status, end) = call(&["--input", "7", "--timeout", "2h"]);
+    assert_eq!(status, 2, "{end}");
+    assert_eq!(end["code"], "ERR_CANCELLED", "{end}");
+    let message = end["message"].as_str().unwrap();
+    assert!(message.contains("the 2h deadline"), "{message}");
 }
 
 /// A yes is for what was named. A kind that says only at the call of a step that it

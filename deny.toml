@@ -23,7 +23,7 @@ allow = [
 private = { ignore = true }
 
 # Code comes from crates.io or, by an exact commit, from these repositories.
-# The last one is only in the embedded module's own lock file.
+# The last one is for the embedded module and for the test that describes ob's own commands.
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

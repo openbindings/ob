@@ -1,6 +1,8 @@
 //! The kind `local.usage-7.7.r1`: a command-line tool described by a Usage file.
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
+mod description;
+
 use super::{
     BindingCheck, BindingProblem, CallData, CallEnd, Destination, Explanation, Held, Provider,
     Recalled, Registry, Uncallable, Unchecked,
@@ -80,6 +82,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let (framing, outline) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
+        .with_description_reader(Rc::new(description::Reader))
         .with_invoker(usage, 0)
         .with_binding_check(Rc::new(move |document, key| {
             match check.with_binding(document, key, |_| Ok(())) {
@@ -484,17 +487,20 @@ fn not_started(run: &Run, why: NotStarted) -> InvocationProblem {
     match why {
         NotStarted::Refused(message) => (InvocationError::refused(), said(message)),
         NotStarted::NoTool => {
-            let challenge = no_tool(&run.tool.name);
-            let message = format!("no program file is known for {}", run.tool.name);
+            let message = format!(
+                "no program file is known for {}: ob looked for it on PATH",
+                run.tool.name
+            );
+            let challenge = no_tool(&run.tool.name, &message);
             (InvocationError::challenge(challenge), said(message))
         }
     }
 }
 
 /// Asks for the program file, which is context for this source.
-fn no_tool(name: &str) -> ContextChallenge {
+fn no_tool(name: &str, message: &str) -> ContextChallenge {
     let challenge = json!({
-        "message": format!("no program file is known for {name}"),
+        "message": message,
         "schema": {
             "type": "object",
             "properties": {"program": {

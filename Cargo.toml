@@ -88,6 +88,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 # Paused time lets deadline tests run without waiting on the clock.
 tokio = { version = "1.54.1", features = ["test-util"] }
+# Usage's own converter, which writes docs/examples/ob.usage.kdl. At the revision of
+# the parser in crates/usage-reader/guest.
+clap_usage = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032d266a1d4fcc861e9b818" }
 
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
