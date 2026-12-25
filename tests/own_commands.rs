@@ -202,10 +202,11 @@ impl Desk {
         input: &Value,
         more: &[&str],
     ) -> (Option<i32>, String, String) {
-        let input = input.to_string();
+        // From a file, since a document can be too long for a command line of Windows.
+        self.write("input.json", input);
         let call = ["invoke", "ob.obi", operation, "--no-input"];
-        let given = ["--input", &input];
-        let given = if input == "null" { &[][..] } else { &given };
+        let given = ["--input", "@input.json"];
+        let given = if input.is_null() { &[][..] } else { &given };
         let ended = self.ob(&[&call, given, more].concat());
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (ended.status.code(), text(ended.stdout), text(ended.stderr))
