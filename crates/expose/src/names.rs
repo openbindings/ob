@@ -6,7 +6,7 @@ const HOST: [&str; 2] = ["help", "input"];
 
 /// `listTasks` as `list-tasks`: a hyphen where a capital follows a small letter, and no
 /// capitals. Only the letters A to Z count, so every host gives the same spelling.
-fn spelled(exact: &str) -> String {
+pub(crate) fn spelled(exact: &str) -> String {
     let mut name = String::with_capacity(exact.len() + 4);
     let mut before = ' ';
     for c in exact.chars() {

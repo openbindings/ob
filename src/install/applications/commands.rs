@@ -1,8 +1,9 @@
-//! `ob runtime register`, `list`, `show`, `remove`, `expose`, `unexpose` and
-//! `restore`.
+//! `ob runtime register`, `list`, `show`, `describe`, `remove`, `expose`,
+//! `unexpose` and `restore`.
 use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, bundled,
     exposure::{Address, Conflict, Exposure, conflicts},
+    former::{self, Former, New},
     names, origin,
     paths::Path,
     registration::{Claims, fingerprint},
@@ -24,7 +25,10 @@ use crate::{
 };
 use clap::ArgMatches;
 use openbindings::ConformantDocument;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    cell::RefCell,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 /// Why ob made no change.
 pub(super) enum Stopped {
@@ -115,7 +119,9 @@ pub(in crate::install) fn register(
     let kind_data = crate::validate::kind_data_warning(given, &document, &loaded, &validate)
         .map_err(|e| trouble(crate::obi::reason(&e)))?;
     let origin = origin(given, &loaded)?;
-    let (facts, mut warnings) = keep(name, &document, origin, exposures)?;
+    let (facts, mut warnings) = asking(args, |agreed| {
+        keep(name, &document, origin.clone(), exposures.clone(), agreed)
+    })?;
     warnings.extend(kind_data.map(Warning::new));
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     let registration = &facts.registration;
@@ -142,6 +148,7 @@ pub(super) fn keep(
     document: &ConformantDocument,
     origin: Origin,
     exposures: Vec<Exposure<Path>>,
+    agreed: Agreed<'_>,
 ) -> Change<(Facts, Vec<Warning>)> {
     let now = utc(SystemTime::now());
     let registration = Registration::new(random_id()?, name.to_owned(), document, origin, now);
@@ -152,8 +159,134 @@ pub(super) fn keep(
     let store = Store::write()?;
     free(&store, name)?;
     let warnings = accepted(&store, &facts.exposures, None)?;
+    let registration = &facts.registration;
+    let new = New {
+        registration,
+        document,
+    };
+    let former = settled(&store, &new, &facts.exposures, agreed)?;
     store.save(&facts, &document.as_bytes())?;
+    forget(&store, former);
     Ok((facts, warnings))
+}
+
+/// Whether a person agreed to this reason to ask.
+pub(super) type Agreed<'a> = &'a dyn Fn(&str) -> bool;
+/// Does `act` with the answer of `--reuse` or of a person, who is asked where
+/// ob may ask. No lock is held while they read, so a yes is for what they were
+/// shown.
+fn asking<T>(args: &ArgMatches, act: impl Fn(Agreed<'_>) -> Change<T>) -> Change<T> {
+    let reuse = args.get_flag("reuse");
+    let shown = RefCell::new(None);
+    let first = act(&|why| {
+        shown.replace((!reuse).then(|| why.to_owned()));
+        reuse
+    });
+    let may_ask = || !args.get_flag("no-input") && crate::service::prompt::interactive();
+    match shown.take().filter(|_| may_ask()) {
+        Some(why) if crate::service::ask(&format!("{why}. Go on? [y/N] "))? => {
+            act(&|now| now == why)
+        }
+        _ => first,
+    }
+}
+/// Refuses paths where a call that was saved for another application could
+/// reach this one, unless a person agreed. Gives the records of old paths that
+/// are left once the new ones are saved, if they are others than before.
+fn settled(
+    store: &Store,
+    new: &New<'_>,
+    paths: &[Exposure<Path>],
+    agreed: Agreed<'_>,
+) -> Change<Option<Vec<Former>>> {
+    let Some(first) = paths.first() else {
+        return Ok(None);
+    };
+    let (why, left, repair) = match store.former() {
+        Ok(all) => {
+            let (why, left) = former::concerned(&all, new, paths);
+            (why, (left != all).then_some(left), None)
+        }
+        Err(unread) => {
+            let application = argument(&new.registration.name);
+            let why = format!(
+                "ob cannot tell whether a saved call could now reach {application}: {}",
+                unusable_paths(store, &unread)
+            );
+            (Some(why), None, forgetting(store, &unread))
+        }
+    };
+    let Some(why) = why.filter(|why| !agreed(why)) else {
+        return Ok(left);
+    };
+    let mut problem = Problem::new(
+        Status::Refused,
+        CODE,
+        format!("{why}, and nothing was changed"),
+    )
+    .hint("the same command with --reuse goes on. Another path avoids this".into());
+    problem.hints.extend(repair);
+    Err(Stopped::Refused(vec![Reason {
+        address: Some(first.address.to_string()),
+        ..Reason::of("address-used-before", problem)
+    }]))
+}
+/// The registration is saved by now, and an old path that stays on record only
+/// makes ob ask once more, so a failure here is none of the command.
+fn forget(store: &super::store::Writing, left: Option<Vec<Former>>) {
+    _ = left.map(|left| store.save_former(left));
+}
+/// Why ob does not know which paths applications gave up.
+fn unusable_paths(store: &Store, unread: &Unreadable) -> String {
+    let path = store.former_paths();
+    match unread {
+        Unreadable::Invalid => format!("{} is damaged", folder::shown(&path)),
+        unread => unread.reason(&path),
+    }
+}
+fn forgetting(store: &Store, unread: &Unreadable) -> Option<String> {
+    let path = store.former_paths();
+    matches!(unread, Unreadable::Invalid).then(|| {
+        let path = text::shell(&path.to_string_lossy()).into_owned();
+        format!("rm {path} makes ob forget every path that was given up")
+    })
+}
+/// Notes the paths that an application is about to give up. What stands in
+/// the way of that is for a person to know, and keeps no path in place.
+fn give_up(
+    store: &super::store::Writing,
+    facts: &Facts,
+    paths: &[Exposure<Path>],
+    document: &[u8],
+) -> Option<Warning> {
+    if paths.is_empty() {
+        return None;
+    }
+    let document = (facts.registration.is_of(document))
+        .then(|| run::conformant(document))
+        .flatten();
+    let now = utc(SystemTime::now());
+    let given = commands(paths);
+    let (why, hint) = match store.former() {
+        Ok(all) => {
+            let (new, many) = former::given_up(facts, paths, document.as_ref(), &now);
+            match store.save_former(former::with(all, new)) {
+                Err(problem) => (problem.message, None),
+                Ok(()) => {
+                    return many.then(|| {
+                        Warning::new(format!(
+                            "ob did not note which operations {given} led to, since their names are too many. It will ask before another document gets the path"
+                        ))
+                    });
+                }
+            }
+        }
+        Err(unread) => (unusable_paths(store, &unread), forgetting(store, &unread)),
+    };
+    let warning = Warning::new(format!(
+        "ob will not ask before another application gets the path {given}, where a saved call could reach it: {why}"
+    ));
+    Some(warning.hints(hint.into_iter().collect()))
 }
 pub(super) fn free(store: &Store, name: &str) -> Change<()> {
     if !store.holds(name)? {
@@ -294,6 +427,9 @@ fn changing(
 }
 
 pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer> {
+    Ok(asking(args, |agreed| exposed(args, json, agreed))?)
+}
+fn exposed(args: &ArgMatches, json: bool, agreed: Agreed<'_>) -> Change<Answer> {
     let name = arg(args, "name")?;
     let path = path(args, "runtime expose")?;
     let (store, mut facts, bytes) = changing(name, Store::document)?;
@@ -329,8 +465,16 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
         let proposed = std::slice::from_ref(&exposure);
         warnings.extend(accepted(&store, proposed, None)?);
         warnings.extend(mistaken(&facts.registration, proposed));
+        let document =
+            run::conformant(&bytes).ok_or_else(|| unreadable(&store, name, Unreadable::Invalid))?;
+        let new = New {
+            registration: &facts.registration,
+            document: &document,
+        };
+        let former = settled(&store, &new, proposed, agreed)?;
         facts.exposures.push(exposure.clone());
         store.save(&facts, &bytes)?;
+        forget(&store, former);
     }
     let command = format!("ob {}", exposure.address);
     let leads = leads(exposure.operation.as_deref(), name);
@@ -351,15 +495,19 @@ pub(in crate::install) fn unexpose(args: &ArgMatches) -> Result<Answer> {
     let path = path(args, "runtime unexpose")?;
     // A damaged document keeps no path from another application.
     let (store, mut facts, bytes) = changing(name, Store::whatever_follows)?;
-    let before = facts.exposures.len();
-    facts.exposures.retain(|exposure| exposure.address != path);
-    let summary = if facts.exposures.len() == before {
+    let (gone, stay): (Vec<_>, _) =
+        (facts.exposures.drain(..)).partition(|exposure| exposure.address == path);
+    facts.exposures = stay;
+    let warning = give_up(&store, &facts, &gone, &bytes);
+    let summary = if gone.is_empty() {
         format!("already absent: ob {path} of {}", argument(name))
     } else {
         store.save(&facts, &bytes)?;
         format!("removed ob {path}; {} stays registered", argument(name))
     };
-    Ok(Answer::text(String::new()).summary(summary))
+    Ok(Answer::text(String::new())
+        .summary(summary)
+        .warnings(warning.into_iter().collect()))
 }
 
 /// Brings back an application that comes with ob, and the commands it starts
@@ -382,7 +530,10 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         None => bundled.exposures(),
     };
     let yes = args.get_flag("yes");
-    let (digest, mut differences) = match restored(bundled, &initial, |_| yes)? {
+    let restored = |replace: &dyn Fn(&str) -> bool| {
+        asking(args, |agreed| restored(bundled, &initial, replace, agreed))
+    };
+    let (digest, mut differences) = match restored(&|_| yes)? {
         Restored::Done(back) => return Ok(back.answer(json)),
         Restored::Differs(digest, differences) => (digest, differences),
     };
@@ -395,7 +546,7 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         // They are said once.
         differences.clear();
         if crate::service::ask("Put it in place of the saved one? [y/N] ")?
-            && let Restored::Done(back) = restored(bundled, &initial, |now| now == digest)?
+            && let Restored::Done(back) = restored(&|now| now == digest)?
         {
             return Ok(back.answer(json));
         }
@@ -453,11 +604,13 @@ impl Back {
     }
 }
 /// Restores under one lock and with one rename. `agreed` says whether a whole
-/// document with a digest may give way to another version.
+/// document with a digest may give way to another version, and `reuse` whether
+/// a saved call of another application may reach a command.
 pub(super) fn restored(
     bundled: &bundled::Bundled,
     initial: &[Exposure<Path>],
     agreed: impl Fn(&str) -> bool,
+    reuse: Agreed<'_>,
 ) -> Change<Restored> {
     let name = bundled.name;
     let document = bundled.document();
@@ -570,6 +723,14 @@ pub(super) fn restored(
             failed => failed,
         })?;
     warnings.extend(accepted);
+    let (origin, (registered, updated)) = (bundled.origin(), times);
+    let mut registration = Registration::new(id, name.to_owned(), &document, origin, registered);
+    registration.updated = updated;
+    let new = New {
+        registration: &registration,
+        document: &document,
+    };
+    let former = settled(&store, &new, &exposures, reuse)?;
     if damaged {
         let aside = store.set_aside(name)?;
         let mut said = format!("kept the damaged file as {}", folder::shown(&aside));
@@ -582,14 +743,12 @@ pub(super) fn restored(
         warnings.push(Warning::new(said));
     }
     exposures.extend(kept);
-    let (origin, (registered, updated)) = (bundled.origin(), times);
-    let mut registration = Registration::new(id, name.to_owned(), &document, origin, registered);
-    registration.updated = updated;
     let facts = Facts {
         registration,
         exposures,
     };
     store.save(&facts, &document.as_bytes())?;
+    forget(&store, former);
     // The ID said whose a stored sign-in is. Without it nobody can tell, so
     // none is used, also where the file was deleted. An ID read from a damaged
     // line may be another one, and then a sign-in is left behind too.
@@ -734,13 +893,50 @@ pub(in crate::install) fn list(json: bool) -> Result<Answer> {
     Ok(answer.warnings(warnings))
 }
 
-pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> {
-    let name = arg(args, "name")?;
+/// One application as it is saved, for a command that changes nothing.
+fn saved(name: &str) -> Result<(Facts, Vec<u8>)> {
     let store = Store::read()?.ok_or_else(|| absent(&argument(name)))?;
     if !names::shaped(name) {
         return Err(absent(&argument(name)));
     }
-    let (facts, _) = (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
+    (store.document(name)).map_err(|unread| unreadable(&store, name, unread))
+}
+
+/// Prints the OBI of an application's commands, for callers that have no more
+/// than this.
+pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
+    let name = arg(args, "name")?;
+    let (facts, bytes) = saved(name)?;
+    let application = argument(name);
+    if facts.exposures.is_empty() {
+        return Err(
+            uncoded(format!("{application} has no command to describe")).hint(format!(
+                "ob runtime expose {name} --at {name} gives it one for each operation"
+            )),
+        );
+    }
+    let (document, left_out) = run::described(&facts.registration, &facts.exposures, &bytes)
+        .map_err(|why| {
+            let why = text::visible(&why);
+            trouble(format!(
+                "cannot describe the commands of {application}: {why}"
+            ))
+        })?;
+    let left_out = left_out.iter().map(|what| {
+        let what = text::visible(what);
+        Warning::new(format!("left out {what}"))
+    });
+    if document.operations().is_empty() {
+        left_out.for_each(|warning| warnings.warn(warning));
+        let message = format!("{application} has no command that can be described");
+        return Err(trouble(message).hint(format!("ob runtime show {name} lists its commands")));
+    }
+    let text = crate::json::member_text(&Json::Laid(document.value().to_owned()), 0);
+    Ok(Answer::text(text + "\n").warnings(left_out.collect()))
+}
+
+pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> {
+    let (facts, _) = saved(arg(args, "name")?)?;
     if json {
         return Ok(Answer::report("application", report(&facts)));
     }
@@ -829,11 +1025,12 @@ pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
     let key = id.filter(|_| twin.is_none()).map(|id| super::key_of(&id));
     // A record in the context store that ob cannot read may not say its
     // source, and the document does.
-    let sources = match store.document(name) {
-        Ok((_, document)) => source_keys(&document),
+    let (sources, facts, document) = match store.document(name) {
+        Ok((facts, document)) => (source_keys(&document), Some(facts), document),
         Err(unread @ Unreadable::Io(_)) => return Err(Stopped::unusable(&store, name, unread)),
-        Err(_) => vec![],
+        Err(_) => (vec![], store.facts(name).ok(), vec![]),
     };
+    let unnoted = facts.and_then(|facts| give_up(&store, &facts, &facts.exposures, &document));
     // The registration goes before what is stored for it, without which a call
     // could go where nobody chose. From then on nothing uses or stores any.
     let remove = || store.remove(name).map(drop);
@@ -841,7 +1038,7 @@ pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
         Some(key) => crate::service::forget(key, sources, remove)?,
         None => remove().map(|()| (0, None))?,
     };
-    let mut warnings = Vec::new();
+    let mut warnings = Vec::from_iter(unnoted);
     warnings.extend(left.map(|problem| {
         Warning::new(format!(
             "context stored for {name} was not removed: {}",

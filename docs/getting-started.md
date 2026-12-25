@@ -454,7 +454,7 @@ $ ob tasks --help
 The registered application tasks, which calls itself "Tasks"
 app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
 
-Usage: ob [ob's options] tasks <command> [options]
+Usage: ob [ob's options] tasks [--exact] <command> [options]
 
 Commands:
   create-task
@@ -462,6 +462,11 @@ Commands:
   get-task
   list-tasks
   who-am-i
+
+Before the command:
+  --exact   Take the name only as an operation's exact key or alias. Use it in
+            scripts: a changed application may give a spelled name to another
+            operation.
 
 ob's options go first, and 'ob invoke --help' describes them:
   --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout
@@ -492,6 +497,11 @@ With the script that `ob completion` prints for your shell, the Tab key
 completes these commands, their options and the values a schema lists. The
 script stays the same when you register or remove an interface.
 
+In a script, put `--exact` before the name, as in `ob tasks --exact listTasks`.
+It takes the name only as an operation's exact key or alias. Without it, a new
+version of the application may give `list-tasks` to another operation, and the
+script would call that one.
+
 One operation can also have a command to itself, with or without the group:
 
 ```console
@@ -504,6 +514,40 @@ using binding getTask.api
 ```
 
 A path that `ob` or another application already uses is refused.
+
+### Give the commands to a program
+
+A program or an agent may call these commands without knowing your registration.
+`describe` prints an OBI for it. That OBI holds what the operations take and
+give, and how to call each command:
+
+```console
+$ ob runtime describe tasks > tasks-commands.obi.json
+$ ob invoke tasks-commands.obi.json listTasks
+using binding ob tasks listTasks
+[{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"},{"id":"t_4","title":"Sweep the path"}]
+```
+
+The caller needs an `ob` that has these commands. The OBI holds neither the
+address of the service nor your sign-in. `getTask` has two commands by now, so a
+caller chooses one of them with `--binding "ob task"`.
+
+Two things still reach a caller. The OBI copies schemas whole, with any note in
+them. And the message of a failed call can name the address of the service, the
+binding and the application. Whoever has your account on this computer could look
+those up. If you offer the commands to others in another way, they get that text
+as well.
+
+Once you take a path away, a saved OBI may still name it. `ob` therefore asks
+before it gives the path away again, where such a call could now reach another
+application or another operation. A script gets a refusal with exit status 3,
+and `--reuse` goes on.
+
+Calls below a path for every operation have `--exact`, so they reach their
+operation or none after any change of the same application. In two cases only the
+question protects an old call: the path of a single operation carries no name,
+and another application may have an operation with the same key. After a yes, the
+new application or operation answers such a call, and its caller is not told.
 
 ### Store a key for it
 
@@ -589,10 +633,15 @@ $ ob docs --help
 The registered application documents, which calls itself "documents" "1"
 app:documents was registered from this ob, as documents
 
-Usage: ob [ob's options] docs <command> [options]
+Usage: ob [ob's options] docs [--exact] <command> [options]
 
 Commands:
   validate   Check the text of one document, and report what is wrong with it.
+
+Before the command:
+  --exact   Take the name only as an operation's exact key or alias. Use it in
+            scripts: a changed application may give a spelled name to another
+            operation.
 
 ob's options go first, and 'ob invoke --help' describes them:
   --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout

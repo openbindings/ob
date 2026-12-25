@@ -21,6 +21,7 @@ pub(crate) enum CommandId {
     RuntimeRegister,
     RuntimeList,
     RuntimeShow,
+    RuntimeDescribe,
     RuntimeRemove,
     RuntimeExpose,
     RuntimeUnexpose,
@@ -30,7 +31,7 @@ pub(crate) enum CommandId {
     RuntimeValidateDocument,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 27] = [
+const COMMANDS: [(&str, CommandId); 28] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
@@ -51,6 +52,7 @@ const COMMANDS: [(&str, CommandId); 27] = [
     ("ob runtime register", CommandId::RuntimeRegister),
     ("ob runtime list", CommandId::RuntimeList),
     ("ob runtime show", CommandId::RuntimeShow),
+    ("ob runtime describe", CommandId::RuntimeDescribe),
     ("ob runtime remove", CommandId::RuntimeRemove),
     ("ob runtime expose", CommandId::RuntimeExpose),
     ("ob runtime unexpose", CommandId::RuntimeUnexpose),

@@ -1296,7 +1296,7 @@ fn an_open_call_keeps_its_program() {
     assert_eq!(next.out, "{\"other\":\"k-1\"}\n", "{next:?}");
 
     desk.does(&["runtime", "remove", "documents"]);
-    desk.does(&["runtime", "restore", "documents"]);
+    desk.does(&["runtime", "restore", "documents", "--reuse"]);
     let remove = || drop(desk.beside(&["runtime", "remove", "documents"], 0));
     by_this(desk.held(&given, remove));
 }

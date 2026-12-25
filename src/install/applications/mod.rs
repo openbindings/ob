@@ -4,6 +4,7 @@ mod bundled;
 pub(super) mod commands;
 mod differences;
 mod exposure;
+mod former;
 mod names;
 pub(crate) mod paths;
 mod registration;

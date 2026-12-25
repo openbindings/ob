@@ -1392,7 +1392,7 @@ fn the_help_of_an_application_calls_nothing() {
         work.path("tasks.obi").display()
     );
     assert!(
-        list.starts_with(&format!("The registered application tasks, which calls itself \"Tasks\"\n{from}\nUsage: ob [ob's options] my tasks <command> [options]\n")),
+        list.starts_with(&format!("The registered application tasks, which calls itself \"Tasks\"\n{from}\nUsage: ob [ob's options] my tasks [--exact] <command> [options]\n")),
         "{list}"
     );
     assert!(
@@ -1495,12 +1495,12 @@ fn a_command_ob_cannot_read_is_refused() {
         ),
         (
             &["tasks", "--timeout", "5s", "list-tasks"],
-            "ob tasks takes no option before the command",
+            "ob tasks takes only --exact before the command",
             "ob's own options go first: ob --timeout ... tasks",
         ),
         (
             &["tasks", "--status", "open", "list-tasks"],
-            "ob tasks takes no option before the command",
+            "ob tasks takes only --exact before the command",
             "a command's own options follow it: ob tasks <command> ...",
         ),
         (
@@ -1635,7 +1635,7 @@ fn every_listed_name_is_a_command() {
     let run = work.run(&["clash", "-x"], 2);
     assert_eq!(
         run.err,
-        "error: ob clash takes no option before the command\nhint: -x is also a command: ob clash -- -x\n"
+        "error: ob clash takes only --exact before the command\nhint: -x is also a command: ob clash -- -x\n"
     );
 }
 
@@ -3092,8 +3092,15 @@ fn each_registration_has_its_own_sign_in() {
     assert_eq!(fs::read(work.record("other")).unwrap(), other);
 
     work.run(&["runtime", "remove", "acme"], 0);
+    // It comes from the first file, and an update had put another in its place,
+    // so nothing says that it is the same.
     let again = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
-    work.run(&again, 0);
+    let asked = work.run(&again, 3).err;
+    assert!(
+        asked.contains("could now reach the new app:acme,"),
+        "{asked}"
+    );
+    work.run(&[&again[..], &["--reuse"]].concat(), 0);
     assert_ne!(id(&work, "acme"), was);
     let of_other = format!("app:id:{}", id(&work, "other"));
     assert_eq!(work.stored(), [(of_other, json!(false))]);
@@ -4823,7 +4830,13 @@ fn no_call_is_of_two_versions() {
     work.file("new.obi", second);
     accept(&work, "acme", "new.obi");
     work.run(&["runtime", "unexpose", "acme", "--at", "tell"], 0);
-    work.run(&["runtime", "expose", "acme", "two", "--at", "tell"], 0);
+    let other = ["runtime", "expose", "acme", "two", "--at", "tell"];
+    let asked = work.run(&other, 3).err;
+    assert!(
+        asked.contains("could now reach \"two\" of app:acme,"),
+        "{asked}"
+    );
+    work.run(&[&other[..], &["--reuse"]].concat(), 0);
     let second = fs::read(work.record("acme")).unwrap();
     while_changing(&work, "acme", [&first, &second], || {
         let mut seen = [0; 2];
@@ -4907,4 +4920,869 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
         }
         assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
     });
+}
+
+/// `ob` with this ob first in PATH, for a caller that has only an OBI.
+#[cfg(unix)]
+fn caller(work: &Work, args: &[&str], code: i32) -> Run {
+    let ob = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
+    let mut call = work.ob(args);
+    call.env("PATH", ob.parent().unwrap());
+    Run::of(args, call.output().unwrap(), code)
+}
+
+/// What ob runtime describe prints is all that a caller needs. It still leads
+/// to the same operations after others came, and to nothing after a move.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn the_obi_of_the_commands_is_enough_to_call_them() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    work.file("tasks.obi", commands(&origin));
+    work.run(
+        &["runtime", "register", "acme", "tasks.obi", "--at", "shop"],
+        0,
+    );
+    let one = ["runtime", "expose", "acme", "listTasks", "--at", "open now"];
+    work.run(&one, 0);
+    let before = kept(&work);
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    assert_eq!(kept(&work), before);
+    assert_eq!(arrived(&seen).len(), 0);
+    assert!(!told.out.contains(&origin), "{told:?}");
+    let left_out = "warning: left out elsewhere: cannot be called: ";
+    assert!(told.err.contains(left_out), "{told:?}");
+    assert!(!told.err.contains('\u{1b}'), "{told:?}");
+    work.file("told.obi", &told.out);
+    work.run(&["validate", "told.obi", "--kinds"], 0);
+
+    let open = r#"{"status":"open"}"#;
+    let call = |binding: &str, input: &[&str], code| {
+        let args = ["invoke", "told.obi", "listTasks", "--no-input", "--binding"];
+        caller(&work, &[&args[..], &[binding], input].concat(), code)
+    };
+    let given = ["--input", open];
+    for binding in ["ob shop listTasks", "ob open now"] {
+        assert_eq!(call(binding, &given, 0).out, "[1]\n");
+        assert_eq!(arrived(&seen).len(), 1);
+        // The command would refuse it, so it is not started.
+        let none = call(binding, &[], 3);
+        assert!(
+            none.err.contains("refused the call: input failed"),
+            "{none:?}"
+        );
+        assert_eq!(arrived(&seen).len(), 0);
+    }
+
+    // Another operation has the spelled name now, and the exact key still leads.
+    let more = commands(&origin).replace(
+        "\"secret\":{}",
+        "\"secret\":{},\"list-tasks\":{\"input\":{\"type\":\"object\"}}",
+    );
+    assert_ne!(more, commands(&origin));
+    work.file("more.obi", more);
+    accept(&work, "acme", "more.obi");
+    assert_eq!(call("ob shop listTasks", &given, 0).out, "[1]\n");
+    assert_eq!(arrived(&seen).len(), 1);
+    work.run(&["runtime", "unexpose", "acme", "--at", "shop"], 0);
+    work.run(&["runtime", "expose", "acme", "--at", "store"], 0);
+    call("ob shop listTasks", &given, 1);
+    assert_eq!(arrived(&seen).len(), 0);
+}
+
+/// A binding can pass on the whole input, and then {} and no input are two
+/// calls: to a service with it as the body, and to a program that reads it.
+/// The command, ob invoke and the OBI of the commands agree on which it is.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn no_input_is_not_an_empty_object() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let input = json!({"type": "object", "properties": {"n": {"type": "integer"}}});
+    let api = json!({
+        "openapi": "3.1.0", "info": {"title": "Tasks", "version": "1"},
+        "servers": [{"url": origin}],
+        "paths": {"/open": {"post": {
+            "requestBody": {"content": {"application/json": {"schema": input}}},
+            "responses": {"200": {"description": "Done", "content": {"application/json": {"schema": {}}}}}
+        }}}
+    });
+    let tool = "bin \"sh\"\nflag \"-c <c>\"\n";
+    let whole = r#"{"flags":{"c":"echo \"got <$(cat)>\""},"stdin":$$}"#;
+    let both = json!({
+        "openbindings": "0.2.0",
+        "operations": {"send": {"input": input}, "keep": {"input": input}},
+        "sources": {
+            "api": {"kind": KIND_31, "data": {"document": api}},
+            "cli": {"kind": "local.usage-7.7.r1", "data": {"document": tool}}
+        },
+        "bindings": {
+            "send.api": {"operation": "send", "source": "api", "data": {
+                "path": "/open", "method": "post", "input": {"body": "*"}
+            }},
+            "keep.cli": {"operation": "keep", "source": "cli", "data": {
+                "stdinFraming": "json", "input": whole
+            }}
+        }
+    });
+    work.file("both.obi", both.to_string());
+    let register = ["runtime", "register", "acme", "both.obi", "--at", "shop"];
+    work.run(&register, 0);
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    work.file("told.obi", &told.out);
+
+    let ob = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
+    let path = format!("{}:/usr/bin:/bin", ob.parent().unwrap().display());
+    let run = |args: &[&str]| {
+        let call = work.ob(args).env("PATH", &path).output().unwrap();
+        Run::of(args, call, 0)
+    };
+    let ways: [&[&str]; 3] = [
+        &["shop"],
+        &["invoke", "app:acme"],
+        &["invoke", "told.obi", "--no-input"],
+    ];
+    let empty: &[&str] = &["--input", "{}"];
+    for way in ways {
+        for (given, body, media, read) in [
+            (&[][..], "", None, "got <>"),
+            (empty, "{}", Some("application/json"), "got <{}>"),
+        ] {
+            assert_eq!(run(&[way, &["send"], given].concat()).out, "[1]\n");
+            let request = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(String::from_utf8_lossy(&request.body), body, "{way:?}");
+            assert_eq!(request.field("content-type"), media, "{way:?}");
+            let said = run(&[way, &["keep"], given].concat()).out;
+            assert!(said.contains(read), "{way:?} {given:?}: {said}");
+        }
+    }
+    assert!(seen.try_recv().is_err());
+
+    // The same for one operation at a path of its own.
+    let one = ["runtime", "expose", "acme", "send", "--at", "post now"];
+    work.run(&one, 0);
+    assert_eq!(run(&["post", "now"]).out, "[1]\n");
+    let request = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(request.field("content-type"), None);
+
+    let says = "\nWithout options the call has no input. --input '{}' gives an empty object.\n";
+    let page = work.run(&["shop", "send", "--help"], 0).out;
+    assert!(page.contains(says), "{page}");
+    // Not where an option is required, and not where there is no input.
+    work.file("tasks.obi", commands(&origin));
+    let register = ["runtime", "register", "tasks", "tasks.obi", "--at", "tasks"];
+    work.run(&register, 0);
+    for command in ["list-tasks", "broken"] {
+        let page = work.run(&["tasks", command, "--help"], 0).out;
+        assert!(!page.contains("Without options"), "{page}");
+    }
+}
+
+/// Of an application that comes with ob too, whose call needs no network.
+#[cfg(unix)]
+#[test]
+fn the_obi_of_a_bundled_applications_commands_calls_them() {
+    let work = Work::new();
+    let nothing = work.run(&["runtime", "describe", "documents"], 2);
+    assert!(
+        nothing
+            .err
+            .contains("no application is registered as app:documents"),
+        "{nothing:?}"
+    );
+    work.run(&RESTORE, 0);
+    let told = work.run(&["runtime", "describe", "documents"], 0);
+    work.file("told.obi", &told.out);
+    let input = json!({"document": "{}"}).to_string();
+    let args = ["invoke", "told.obi", "validate", "--no-input", "--input"];
+    let said = caller(&work, &[&args[..], &[&input]].concat(), 0);
+    let answer: Value = serde_json::from_str(&said.out).unwrap();
+    assert_eq!(answer["conclusion"], "non-conformant");
+
+    work.run(&["runtime", "unexpose", "documents", "--at", "docs"], 0);
+    assert_eq!(
+        work.run(&["runtime", "describe", "documents"], 2),
+        Run {
+            out: String::new(),
+            err: "error: app:documents has no command to describe\nhint: ob runtime expose documents --at documents gives it one for each operation\n".into(),
+        }
+    );
+}
+
+/// Two applications that have nothing in common but the names of operations.
+fn two(origin: &str) -> Work {
+    let work = Work::new();
+    work.file("one.obi", commands(origin));
+    let other = commands(origin).replace("\"name\":\"Tasks\"", "\"name\":\"Other\"");
+    assert_ne!(other, commands(origin));
+    work.file("two.obi", other);
+    work.run(&["runtime", "register", "one", "one.obi"], 0);
+    work.run(&["runtime", "register", "two", "two.obi"], 0);
+    work
+}
+/// Gives an application a path, or its operation listTasks alone.
+fn put(work: &Work, name: &str, (path, one): (&str, bool), more: &[&str], code: i32) -> Run {
+    let operation = one.then_some("listTasks");
+    let args = [&["runtime", "expose", name][..], operation.as_slice()].concat();
+    work.run(&[&args[..], &["--at", path], more].concat(), code)
+}
+const USED: &str = ", and nothing was changed (ERR_APPLICATION)\nhint: the same command with --reuse goes on. Another path avoids this\n";
+
+/// A saved call may still name a path that an application gave up. In each of
+/// these cases it would reach another one, which the last call shows.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_old_path_leads_to_another_application_only_after_a_yes() {
+    let (origin, seen) = service();
+    for (was, is, call) in [
+        (("shop", false), ("shop", false), "shop list-tasks"),
+        (("shop", true), ("shop", true), "shop"),
+        (
+            ("shop", false),
+            ("shop list-tasks", true),
+            "shop list-tasks",
+        ),
+        (
+            ("shop list-tasks", true),
+            ("shop", false),
+            "shop list-tasks",
+        ),
+    ] {
+        let work = two(&origin);
+        let words: Vec<_> = call.split(' ').chain(["--status", "open"]).collect();
+        put(&work, "one", was, &[], 0);
+        assert_eq!(work.run(&words, 0).out, "[1]\n");
+        for removed in [false, true] {
+            if removed {
+                work.run(&["runtime", "remove", "one"], 0);
+            } else {
+                work.run(&["runtime", "unexpose", "one", "--at", was.0], 0);
+            }
+            let before = kept(&work);
+            for more in [&[][..], &["--no-input"]] {
+                let refused = put(&work, "two", is, more, 3);
+                let led = match was.1 {
+                    true => format!("error: ob {} led to \"listTasks\" of app:one until ", was.0),
+                    false => format!(
+                        "error: ob {} led to every operation of app:one until ",
+                        was.0
+                    ),
+                };
+                assert!(refused.err.starts_with(&led), "{was:?} {is:?}: {refused:?}");
+                let now = match is.1 {
+                    true => ", and a saved call could now reach \"listTasks\" of app:two",
+                    false => ", and a saved call could now reach app:two",
+                };
+                assert!(
+                    refused.err.ends_with(&format!("{now}{USED}")),
+                    "{refused:?}"
+                );
+            }
+            assert_eq!(kept(&work), before);
+        }
+        assert_eq!(arrived(&seen).len(), 1);
+        work.run(&words, 2);
+        put(&work, "two", is, &["--reuse"], 0);
+        assert_eq!(work.run(&words, 0).out, "[1]\n");
+        assert_eq!(arrived(&seen).len(), 1);
+    }
+}
+
+/// Names that ob cannot keep, or that would take much more room than their
+/// document, stop no removal and take no other application's protection.
+#[test]
+fn many_long_names_leave_the_old_paths_of_others_on_record() {
+    let work = two("http://127.0.0.1:9");
+    let aliases: Vec<_> = (0..700).map(|at| format!("a{at}")).collect();
+    let mut long = json!({"openbindings": "0.2.0", "operations": {}});
+    long["operations"]["k".repeat(100_000)] = json!({"aliases": aliases});
+    work.file("long.obi", long.to_string());
+    put(&work, "one", ("mine", false), &[], 0);
+    work.run(&["runtime", "unexpose", "one", "--at", "mine"], 0);
+    let asked = |path: &str, of: &str| {
+        let refused = put(&work, "two", (path, false), &[], 3);
+        let led = format!("error: ob {path} led to every operation of app:{of} until ");
+        assert!(refused.err.starts_with(&led), "{refused:?}");
+    };
+
+    work.run(
+        &["runtime", "register", "long", "long.obi", "--at", "shop"],
+        0,
+    );
+    let gone = work.run(&["runtime", "unexpose", "long", "--at", "shop"], 0);
+    assert!(!gone.err.contains("warning"), "{gone:?}");
+    let record = work.path("config/applications/former-paths.json");
+    assert!(fs::metadata(&record).unwrap().len() < 500_000);
+    asked("shop", "long");
+    asked("mine", "one");
+
+    for path in ["p1", "p2", "p3", "p4", "p5", "p6"] {
+        work.run(&["runtime", "expose", "long", "--at", path], 0);
+    }
+    let gone = work.run(&["runtime", "remove", "long"], 0);
+    let many =
+        "led to, since their names are too many. It will ask before another document gets the path";
+    assert!(gone.err.contains(many), "{gone:?}");
+    asked("p1", "long");
+    asked("shop", "long");
+    asked("mine", "one");
+    put(&work, "two", ("fresh", false), &[], 0);
+}
+
+/// Operations without input: the key and the aliases of each, and the path
+/// that its call goes to.
+#[cfg(unix)]
+fn operations(origin: &str, all: &[(&str, &[&str], &str)]) -> String {
+    let mut document = json!({
+        "openbindings": "0.2.0", "operations": {}, "bindings": {},
+        "sources": {"api": {"kind": KIND_31, "data": {"document": {
+            "openapi": "3.1.0", "info": {"title": "Orders", "version": "1"},
+            "servers": [{"url": origin}], "paths": {}
+        }}}}
+    });
+    for (key, aliases, path) in all {
+        document["operations"][key] = json!({"aliases": aliases});
+        document["bindings"][key] = json!({
+            "operation": key, "source": "api", "data": {"path": path, "method": "get"}
+        });
+        document["sources"]["api"]["data"]["document"]["paths"][path] = json!({"get": {
+            "responses": {"200": {"description": "Done", "content": {"application/json": {"schema": {}}}}}
+        }});
+    }
+    document.to_string()
+}
+
+/// The same application can have another operation under an old name. The OBI
+/// that a caller saved shows in each case what the question is for.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_old_name_leads_to_another_operation_only_after_a_yes() {
+    let (origin, seen) = service();
+    let before = operations(
+        &origin,
+        &[("list-orders", &[], "/one"), ("stays", &[], "/s")],
+    );
+    let other = operations(
+        &origin,
+        &[("listOrders", &[], "/two"), ("stays", &[], "/s")],
+    );
+    let (whole, one) = ("shop", "shop list-orders");
+    for (was, is) in [(whole, whole), (whole, one), (one, whole), (one, one)] {
+        let expose = |work: &Work, path: &str, operation, more: &[&str], code| {
+            let operation = (path == one).then_some(operation);
+            let args = [&["runtime", "expose", "acme"][..], operation.as_slice()].concat();
+            work.run(&[&args[..], &["--at", path], more].concat(), code)
+        };
+        // By a new registration, and by an update while there was no path.
+        for removed in [true, false] {
+            let work = Work::new();
+            work.file("acme.obi", &before);
+            work.run(&["runtime", "register", "acme", "acme.obi"], 0);
+            expose(&work, was, "list-orders", &[], 0);
+            work.file(
+                "told.obi",
+                work.run(&["runtime", "describe", "acme"], 0).out,
+            );
+            let call = |code| {
+                caller(
+                    &work,
+                    &["invoke", "told.obi", "list-orders", "--no-input"],
+                    code,
+                );
+                let arrived = arrived(&seen).into_iter();
+                let lines = arrived.map(|(sent, _)| sent.split(' ').nth(1).unwrap().to_owned());
+                lines.collect::<Vec<_>>()
+            };
+            assert_eq!(call(0), ["/one"]);
+
+            work.file("acme.obi", &other);
+            if removed {
+                work.run(&["runtime", "remove", "acme"], 0);
+                work.run(&["runtime", "register", "acme", "acme.obi"], 0);
+            } else {
+                work.run(&["runtime", "unexpose", "acme", "--at", was], 0);
+                accept(&work, "acme", "acme.obi");
+            }
+            let kept_before = kept(&work);
+            let refused = expose(&work, is, "listOrders", &["--no-input"], 3).err;
+            assert!(
+                refused.starts_with(
+                    "error: ob shop list-orders led to \"list-orders\" of app:acme until "
+                ),
+                "{refused}"
+            );
+            let reaches = match removed {
+                true => "could now reach \"listOrders\" of the new app:acme",
+                false => "could now reach \"listOrders\" of app:acme",
+            };
+            assert!(refused.ends_with(&format!("{reaches}{USED}")), "{refused}");
+            assert_eq!(kept(&work), kept_before);
+            assert_eq!(call(1), [""; 0]);
+            expose(&work, is, "listOrders", &["--reuse"], 0);
+            // The OBI of a group asks for the exact key. The path of one operation says
+            // no name, and neither does a line that somebody typed.
+            match was == whole {
+                true => assert_eq!(call(1), [""; 0], "{was} {is}"),
+                false => assert_eq!(call(0), ["/two"], "{was} {is}"),
+            }
+            work.run(&["shop", "list-orders"], 0);
+            let typed = arrived(&seen);
+            assert!(typed.len() == 1 && typed[0].0.contains("/two"), "{typed:?}");
+        }
+    }
+}
+
+/// A saved OBI asks for the exact key, so no change of the application gives
+/// its call to another operation, also where ob had nothing to ask.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_saved_obi_never_reaches_a_look_alike() {
+    let (origin, seen) = service();
+    let exact: (&str, &[&str], &str) = ("list-orders", &[], "/one");
+    let other: (&str, &[&str], &str) = ("listOrders", &[], "/two");
+    let stays: (&str, &[&str], &str) = ("stays", &[], "/s");
+    let same: (&str, &[&str], &str) = ("listOrders", &["list-orders"], "/same");
+    for (versions, reached) in [
+        (&[&[other, stays][..]][..], None),
+        // One update takes it away, and the next brings the other.
+        (&[&[stays][..], &[other, stays]], None),
+        // The other comes while the exact one is there, which then goes.
+        (&[&[exact, other], &[other]], None),
+        (&[&[exact, other]], Some("/one")),
+        (&[&[same]], Some("/same")),
+    ] {
+        let work = Work::new();
+        work.file("acme.obi", operations(&origin, &[exact, stays]));
+        work.run(
+            &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+            0,
+        );
+        work.file(
+            "told.obi",
+            work.run(&["runtime", "describe", "acme"], 0).out,
+        );
+        for version in versions {
+            work.file("acme.obi", operations(&origin, version));
+            accept(&work, "acme", "acme.obi");
+        }
+        let args = ["invoke", "told.obi", "list-orders", "--no-input"];
+        let script = ["shop", "--exact", "list-orders"];
+        let (code, status) = if reached.is_some() { (0, 0) } else { (1, 2) };
+        let called = caller(&work, &args, code);
+        let typed = work.run(&script, status);
+        let paths: Vec<_> = (arrived(&seen).into_iter())
+            .map(|(sent, _)| sent.split(' ').nth(1).unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            paths,
+            Vec::from_iter(reached.map(|path| [path; 2]).into_iter().flatten())
+        );
+        if reached.is_none() {
+            let said = "ob shop: no operation has the exact key or alias \"list-orders\", so nothing was called. There is listOrders\n";
+            assert_eq!(
+                typed.err,
+                format!("error: {said}hint: ob shop --help lists the commands\n")
+            );
+            assert!(
+                called.err.contains("no operation has the exact key"),
+                "{called:?}"
+            );
+        }
+    }
+}
+
+/// What stands before the name is no option of the command, and what stands
+/// after it is, also for a member of that name.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn the_exact_name_is_asked_for_before_it() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let mut document: Value = serde_json::from_str(&operations(
+        &origin,
+        &[
+            ("sortTasks", &["sorted"], "/sort"),
+            ("--exact", &[], "/odd"),
+            ("-x", &[], "/x"),
+        ],
+    ))
+    .unwrap();
+    document["operations"]["sortTasks"]["input"] =
+        json!({"type": "object", "properties": {"exact": {"type": "boolean"}}});
+    document["bindings"]["sortTasks"]["data"]["input"] = json!({"query": {"exact": "exact"}});
+    let place = "/sources/api/data/document/paths/~1sort/get";
+    document.pointer_mut(place).unwrap()["parameters"] =
+        json!([{"name": "exact", "in": "query", "schema": {"type": "boolean"}}]);
+    work.file("acme.obi", document.to_string());
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    for (words, path) in [
+        (&["sort-tasks", "--exact"][..], "/sort?exact=true"),
+        (&["--exact", "sortTasks"], "/sort"),
+        (&["--exact", "sorted", "--exact"], "/sort?exact=true"),
+        (
+            &["--exact", "sortTasks", "--input", r#"{"exact":false}"#],
+            "/sort?exact=false",
+        ),
+        (&["--", "--exact"], "/odd"),
+        (&["--exact", "--exact"], "/odd"),
+        (&["--exact", "--", "--exact"], "/odd"),
+        (&["--exact", "-x"], "/x"),
+        (&["--", "-x"], "/x"),
+    ] {
+        work.run(&[&["shop"], words].concat(), 0);
+        let sent = arrived(&seen);
+        assert!(
+            sent.len() == 1 && sent[0].0.starts_with(&format!("GET {path} ")),
+            "{words:?} {sent:?}"
+        );
+    }
+    let refused = |words: &[&str]| work.run(&[&["shop"], words].concat(), 2).err;
+    assert!(refused(&["--exact"]).starts_with("error: ob shop needs a command\n"));
+    assert!(refused(&["--exact", "sort-tasks"]).contains("There is sortTasks\n"));
+    assert!(refused(&["--exact", "nothing"]).contains("\"nothing\", so nothing was called\n"));
+    assert!(refused(&["--exact", "--help"]).contains("no operation has the exact key"));
+
+    // The words that a caller's own ob builds from the Usage file.
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    assert_eq!(
+        told.err
+            .matches("a binding could not name this command")
+            .count(),
+        2
+    );
+    work.file("told.obi", &told.out);
+    let args = [
+        "invoke",
+        "told.obi",
+        "sortTasks",
+        "--preflight",
+        "--no-input",
+    ];
+    for (input, words) in [
+        (&[][..], json!(["shop", "--exact", "sortTasks"])),
+        (
+            &["--input", r#"{"exact":true}"#],
+            json!(["shop", "--exact", "sortTasks", "--input", "-"]),
+        ),
+    ] {
+        let line = caller(&work, &[&args[..], input].concat(), 0).out;
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["run"]["words"], words);
+    }
+    assert!(seen.try_recv().is_err());
+}
+
+/// An update can take away the operation of a path. That path is named, and
+/// the others are described.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_path_whose_operation_went_is_left_out_of_the_description() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let stays: (&str, &[&str], &str) = ("stays", &[], "/s");
+    let goes: (&str, &[&str], &str) = ("goes", &[], "/g");
+    work.file("acme.obi", operations(&origin, &[stays, goes]));
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    work.run(&["runtime", "expose", "acme", "goes", "--at", "one"], 0);
+    work.file("acme.obi", operations(&origin, &[stays]));
+    accept(&work, "acme", "acme.obi");
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    let left_out = "warning: left out ob one: there is no operation \"goes\"\n";
+    assert_eq!(told.err, left_out);
+    work.file("told.obi", &told.out);
+    caller(&work, &["invoke", "told.obi", "stays", "--no-input"], 0);
+    let sent = arrived(&seen);
+    assert!(
+        sent.len() == 1 && sent[0].0.starts_with("GET /s "),
+        "{sent:?}"
+    );
+
+    // With nothing left there is no OBI, which a script could save.
+    work.run(&["runtime", "unexpose", "acme", "--at", "shop"], 0);
+    let none = "error: app:acme has no command that can be described (ERR_APPLICATION)\nhint: ob runtime show acme lists its commands\n";
+    assert_eq!(
+        work.run(&["runtime", "describe", "acme"], 2),
+        Run {
+            out: String::new(),
+            err: format!("{left_out}{none}"),
+        }
+    );
+}
+
+/// A key with a space is one name, for a person who quotes it and for a
+/// caller's binding. The key that is its first word stays another operation.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_key_with_a_space_is_one_name() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let all: [(&str, &[&str], &str); 3] = [
+        ("list", &[], "/list"),
+        ("list tasks", &["all of them"], "/both"),
+        ("listTasks", &[], "/spelled"),
+    ];
+    work.file("acme.obi", operations(&origin, &all));
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    assert!(!told.err.contains("left out"), "{told:?}");
+    work.file("told.obi", &told.out);
+    let reached = |path: &str| {
+        let sent = arrived(&seen);
+        let start = format!("GET {path} ");
+        assert!(
+            sent.len() == 1 && sent[0].0.starts_with(&start),
+            "{path} {sent:?}"
+        );
+    };
+    for (key, _, path) in all {
+        work.run(&["shop", key], 0);
+        reached(path);
+        work.run(&["shop", "--exact", key], 0);
+        reached(path);
+        caller(&work, &["invoke", "told.obi", key, "--no-input"], 0);
+        reached(path);
+    }
+    work.run(&["shop", "--exact", "all of them"], 0);
+    reached("/both");
+    for words in [&["list", "tasks"][..], &["--exact", "list", "tasks"]] {
+        work.run(&[&["shop"], words].concat(), 2);
+    }
+    assert_eq!(arrived(&seen).len(), 0);
+}
+
+/// Registering one's own file again is everyday work, and so is an update.
+/// Neither is asked about while each old name means what it did or nothing.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_old_name_that_means_the_same_or_nothing_is_no_question() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let file = |all: &[(&str, &[&str], &str)]| work.file("acme.obi", operations(&origin, all));
+    let again = |code| {
+        work.run(&["runtime", "remove", "acme"], 0);
+        let register = ["runtime", "register", "acme", "acme.obi", "--at", "shop"];
+        work.run(&[&register[..], &["--no-input"]].concat(), code)
+            .err
+    };
+    let call = |code| {
+        caller(
+            &work,
+            &["invoke", "told.obi", "list-orders", "--no-input"],
+            code,
+        );
+        let mut arrived = arrived(&seen);
+        arrived
+            .pop()
+            .map(|(sent, _)| sent.split(' ').nth(1).unwrap().to_owned())
+    };
+    file(&[("list-orders", &[], "/one"), ("stays", &[], "/s")]);
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    work.file(
+        "told.obi",
+        work.run(&["runtime", "describe", "acme"], 0).out,
+    );
+    again(0);
+    // The same key with another address. ob runtime update would show that.
+    file(&[("list-orders", &[], "/changed"), ("more", &[], "/m")]);
+    again(0);
+    assert_eq!(call(0).as_deref(), Some("/changed"));
+    // It has another key, and the old one as an alias.
+    file(&[("listOrders", &["list-orders"], "/renamed")]);
+    again(0);
+    assert_eq!(call(0).as_deref(), Some("/renamed"));
+    // From here on the name leads to listOrders, and then to nothing.
+    file(&[("more", &[], "/m")]);
+    again(0);
+    assert_eq!(call(1), None);
+    // It is still known what it led to when it leads somewhere again.
+    file(&[("list-orders", &[], "/other")]);
+    let asked = again(3);
+    let led = "error: ob shop list-orders led to \"listOrders\" of app:acme until ";
+    assert!(asked.starts_with(led), "{asked}");
+    assert_eq!(call(1), None);
+    file(&[("listOrders", &[], "/one")]);
+    work.run(
+        &["runtime", "register", "acme", "acme.obi", "--at", "shop"],
+        0,
+    );
+    // An update shows such a change itself. What was agreed there is not asked
+    // about again, whatever an earlier record said.
+    file(&[("list-orders", &[], "/two")]);
+    let args = ["runtime", "update", "acme", "acme.obi", "--no-input"];
+    let shown = work.run(&args, 3).err;
+    assert!(shown.contains("ob shop list-orders"), "{shown}");
+    accept(&work, "acme", "acme.obi");
+    again(0);
+    assert_eq!(call(0).as_deref(), Some("/two"));
+    // Below a path that takes one operation each, a yes is for that alone.
+    file(&[("list-orders", &[], "/two"), ("stays", &[], "/s")]);
+    again(0);
+    work.run(&["runtime", "unexpose", "acme", "--at", "shop"], 0);
+    let expose = |name: &str, more: &[&str], code| {
+        let args = ["runtime", "expose", "acme", "stays", "--at", name];
+        work.run(&[&args[..], more].concat(), code)
+    };
+    expose("shop stays", &[], 0);
+    expose("shop list-orders", &[], 3);
+    expose("shop list-orders", &["--reuse"], 0);
+}
+
+/// No question where no saved call could arrive, and none for an application
+/// that comes back.
+#[test]
+fn an_old_path_is_free_for_what_no_saved_call_would_mistake() {
+    let work = two(NOWHERE);
+    put(&work, "one", ("shop", false), &[], 0);
+    work.run(&["runtime", "unexpose", "one", "--at", "shop"], 0);
+    for free in [
+        ("shop", true),
+        ("shop fresh", true),
+        ("shop list-tasks now", true),
+    ] {
+        put(&work, "two", free, &[], 0);
+        work.run(&["runtime", "unexpose", "two", "--at", free.0], 0);
+    }
+    // The other's own calls came after that, and are as old now.
+    put(&work, "one", ("shop", false), &["--reuse"], 0);
+    // It is what it was, whatever its document says now and whatever its name is.
+    work.run(&["runtime", "remove", "one"], 0);
+    work.file(
+        "one.obi",
+        commands(NOWHERE).replace("\"info\"", "\"x-new\":1,\"info\""),
+    );
+    let again = ["runtime", "register", "renamed", "one.obi", "--at", "shop"];
+    work.run(&again, 0);
+    work.run(&["runtime", "remove", "renamed"], 0);
+    fs::rename(work.path("one.obi"), work.path("moved.obi")).unwrap();
+    work.run(
+        &["runtime", "register", "one", "moved.obi", "--at", "shop"],
+        0,
+    );
+    // One that comes with ob is known by that.
+    work.run(&RESTORE, 0);
+    work.run(&["runtime", "remove", "documents"], 0);
+    work.run(&RESTORE, 0);
+}
+
+/// Registering, restoring and the runtime's own operation ask as well.
+#[test]
+fn each_way_to_give_a_path_looks_for_old_ones() {
+    let work = two(NOWHERE);
+    put(&work, "one", ("docs", false), &["--reuse"], 0);
+    work.run(&["runtime", "remove", "one"], 0);
+    work.run(&["runtime", "remove", "two"], 0);
+    let register = ["runtime", "register", "two", "two.obi", "--at", "docs"];
+    let refused = work.run(&register, 3);
+    assert!(refused.err.ends_with(USED), "{refused:?}");
+    work.run(&["runtime", "show", "two"], 2);
+    let refused = work.run(&RESTORE, 3);
+    let reach = "and a saved call could now reach app:documents, and nothing was changed";
+    assert!(refused.err.contains(reach), "{refused:?}");
+    let refused = answer(
+        &work,
+        "restoreBundledApplication",
+        json!({"name": "documents"}),
+    );
+    assert_eq!(
+        problems(&refused),
+        [("address-used-before", None, Some("docs"))]
+    );
+    work.run(&[&RESTORE[..], &["--reuse"]].concat(), 0);
+    // The yes was for the old path, so it is asked about no more.
+    let removed = answer(&work, "removeApplication", json!({"name": "documents"}));
+    assert_eq!(removed["outcome"], "removed");
+    let refused = work.run(&register, 3);
+    assert!(
+        refused.err.contains(" of app:documents until "),
+        "{refused:?}"
+    );
+    assert!(!refused.err.contains("app:one"), "{refused:?}");
+    work.run(&[&register[..], &["--reuse"]].concat(), 0);
+}
+
+/// The record of old paths is no part of a registration. Without it nothing
+/// is known, and a damaged one makes ob ask only where it gives a path.
+#[test]
+fn a_damaged_record_of_old_paths_stops_only_a_new_path() {
+    let work = two(NOWHERE);
+    let record = work.path("config/applications/former-paths.json");
+    put(&work, "one", ("shop", false), &[], 0);
+    assert!(!record.exists());
+    work.run(&["runtime", "unexpose", "one", "--at", "shop"], 0);
+    let whole = fs::read_to_string(&record).unwrap();
+    for damaged in ["", "{}", &whole.replace("shop", "ship")] {
+        fs::write(&record, damaged).unwrap();
+        for args in [&["runtime", "list"][..], &["runtime", "show", "one"]] {
+            assert_eq!(work.run(args, 0).err, "");
+        }
+        let refused = put(&work, "two", ("fresh", false), &[], 3);
+        let cannot = "error: ob cannot tell whether a saved call could now reach app:two: ";
+        assert!(refused.err.starts_with(cannot), "{refused:?}");
+        assert!(
+            refused.err.contains(" is damaged, and nothing was changed"),
+            "{refused:?}"
+        );
+        assert!(refused.err.contains("hint: rm "), "{refused:?}");
+        put(&work, "two", ("fresh", false), &["--reuse"], 0);
+        let gone = work.run(&["runtime", "unexpose", "two", "--at", "fresh"], 0);
+        let unasked = "warning: ob will not ask before another application gets the path fresh, ";
+        assert!(gone.err.contains(unasked), "{gone:?}");
+        assert_eq!(fs::read_to_string(&record).unwrap(), damaged);
+    }
+    fs::remove_file(&record).unwrap();
+    put(&work, "two", ("shop", false), &[], 0);
+}
+
+/// At a terminal ob asks in one line, and a no changes nothing.
+#[cfg(unix)]
+#[test]
+fn an_old_path_is_asked_about_at_a_terminal() {
+    let work = two(NOWHERE);
+    put(&work, "one", ("shop", false), &[], 0);
+    work.run(&["runtime", "remove", "one"], 0);
+    let driver = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/service_terminal.py"
+    );
+    let put = |answer: &str| {
+        let question = "and a saved call could now reach app:two. Go on? [y/N] ";
+        Command::new("python3")
+            .args([driver, env!("CARGO_BIN_EXE_ob")])
+            .args(["runtime", "expose", "two", "--at", "shop"])
+            .current_dir(work.path(""))
+            .env("OB_CONFIG_DIR", work.path("config"))
+            .env(
+                "OB_SERVICE_TTY_STEPS",
+                json!([[question, answer]]).to_string(),
+            )
+            .output()
+            .unwrap()
+    };
+    let before = kept(&work);
+    let no = put("n");
+    assert_eq!(no.status.code(), Some(3), "{no:?}");
+    assert_eq!(kept(&work), before);
+    let yes = put("y");
+    assert_eq!(yes.status.code(), Some(0), "{yes:?}");
+    work.run(&["shop", "--help"], 0);
 }
