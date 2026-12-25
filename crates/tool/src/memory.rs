@@ -86,18 +86,34 @@ where
             let outlived = self.program.outlived;
             return settled.start(&run, limits, outlived, start).await;
         };
-        let outlived = self.program.outlived;
-        let mut running = Running::start(run, settled.folder, code, *limits, Mode::Kept, outlived)?;
-        let status = tokio::select! {
-            ended = &mut running.ended => ended.ok(),
-            // There was too much.
-            () = running.shared.changed.notified() => {
-                running.stop();
-                None
-            }
-        };
-        Ok(running.outcome(status))
+        enter_whole(run, settled.folder, code, limits, self.program.outlived).await
     }
+}
+
+/// Does `run` in `folder` by `code`, for a host that made the run for its own
+/// code, and keeps the output whole, where [`enter`] hands it on. No program file
+/// is looked for, so none can take its place, and nothing is asked. `outlived` is
+/// as for [`Process::outlived`].
+///
+/// # Errors
+/// It did not start, as the system has no thread for it.
+pub async fn enter_whole(
+    run: Run,
+    folder: PathBuf,
+    code: Code,
+    limits: &Limits,
+    outlived: fn(),
+) -> Result<Outcome, NotStarted> {
+    let mut running = Running::start(run, folder, code, *limits, Mode::Kept, outlived)?;
+    let status = tokio::select! {
+        ended = &mut running.ended => ended.ok(),
+        // There was too much.
+        () = running.shared.changed.notified() => {
+            running.stop();
+            None
+        }
+    };
+    Ok(running.outcome(status))
 }
 
 impl<A, L> Stream for Memory<A, L>

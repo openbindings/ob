@@ -26,6 +26,13 @@
                 },
                 "message": {
                   "type": "string"
+                },
+                "hints": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What a person can do about it, in this runtime's own words. Absent when there is nothing to say."
                 }
               },
               "required": [
@@ -34,6 +41,13 @@
               ]
             },
             "description": "Registered, but the runtime cannot read the record. Restoring or removing it may still work."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Warning"
+            },
+            "description": "What a person should know of the whole list, such as a file among the records that the runtime did not write."
           }
         },
         "required": [
@@ -56,6 +70,59 @@
             ],
             "unreadable": []
           }
+        }
+      }
+    },
+    "getApplication": {
+      "description": "Give what the runtime keeps of one registered interface beside its document, or null when none has that name. A damaged record, or another that cannot be read, ends the call as a failure and does not give null. Calls no application.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the application is registered under here."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "application": {
+            "$ref": "#/schemas/Application"
+          }
+        },
+        "required": [
+          "application"
+        ]
+      },
+      "examples": {
+        "one": {
+          "input": {
+            "name": "acme"
+          },
+          "output": {
+            "application": {
+              "name": "acme",
+              "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
+              "title": "Tasks",
+              "digest": "sha256:b7cb19366b813dde6144f02efa99341c614cc400916cb39d9b1885b306fcdb0b",
+              "registered": "2026-12-23T18:00:00Z",
+              "exposures": []
+            }
+          }
+        },
+        "none": {
+          "input": {
+            "name": "nothing"
+          },
+          "output": null
         }
       }
     },
@@ -144,7 +211,7 @@
       }
     },
     "removeApplication": {
-      "description": "Remove an application, every address that leads to it and every sign-in stored for it. Other applications keep theirs. Works for a damaged record, and warns if a sign-in may be left. Removing one that is not there succeeds and says absent. Refused with record-not-usable for a record that the runtime cannot open, or that others could have written.",
+      "description": "Remove an application, every address that leads to it and every sign-in stored for it. Other applications keep theirs. Works for a damaged record, and warns if a sign-in may be left. Removing one that is not there succeeds and says absent. It then finishes an earlier removal that was stopped. Refused with record-not-usable for a record that the runtime cannot open, or that others could have written.",
       "input": {
         "type": "object",
         "properties": {
@@ -169,12 +236,16 @@
             ],
             "description": "refused means that nothing changed."
           },
+          "contextRemoved": {
+            "type": "boolean",
+            "description": "Whether something was stored for the application, such as a sign-in, and is removed too. When outcome is absent, whether something was that a stopped removal had left. Absent when outcome is refused."
+          },
           "warnings": {
             "type": "array",
             "items": {
               "$ref": "#/schemas/Warning"
             },
-            "description": "What a person should know, such as a sign-in that may be left. Present exactly when outcome is removed."
+            "description": "What a person should know, such as a sign-in that may be left. Absent when outcome is refused."
           },
           "problems": {
             "type": "array",
@@ -192,6 +263,154 @@
         "removed": {
           "input": {
             "name": "acme"
+          },
+          "output": {
+            "outcome": "removed",
+            "contextRemoved": true,
+            "warnings": []
+          }
+        }
+      }
+    },
+    "exposeApplication": {
+      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-application, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another application or operation could now reach this one.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the application is registered under here."
+          },
+          "exposure": {
+            "$ref": "#/schemas/Exposure",
+            "description": "The address, and the key or an alias of the one operation at it."
+          }
+        },
+        "required": [
+          "name",
+          "exposure"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "enum": [
+              "exposed",
+              "refused"
+            ],
+            "description": "refused means that nothing changed. The members beside problems are present exactly when this is exposed."
+          },
+          "already": {
+            "type": "boolean",
+            "description": "Whether it had this address for this target before."
+          },
+          "application": {
+            "$ref": "#/schemas/Application"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Warning"
+            },
+            "description": "What a person should know, such as an operation that cannot be called here."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Problem"
+            },
+            "description": "Every reason found. Present exactly when outcome is refused."
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "examples": {
+        "exposed": {
+          "input": {
+            "name": "acme",
+            "exposure": {
+              "address": "acme"
+            }
+          },
+          "output": {
+            "outcome": "exposed",
+            "already": false,
+            "application": {
+              "name": "acme",
+              "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
+              "title": "Tasks",
+              "digest": "sha256:b7cb19366b813dde6144f02efa99341c614cc400916cb39d9b1885b306fcdb0b",
+              "registered": "2026-12-23T18:00:00Z",
+              "exposures": [
+                {
+                  "address": "acme"
+                }
+              ]
+            },
+            "warnings": []
+          }
+        }
+      }
+    },
+    "removeExposure": {
+      "description": "Take one address away from a registered interface. Its registration, its other addresses and its sign-ins stay. Removing one that it does not have succeeds and says absent. Refused with unknown-application, address-not-valid or record-not-usable.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the application is registered under here."
+          },
+          "address": {
+            "type": "string",
+            "description": "The address, as listApplications gives it."
+          }
+        },
+        "required": [
+          "name",
+          "address"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "enum": [
+              "removed",
+              "absent",
+              "refused"
+            ],
+            "description": "refused means that nothing changed."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Warning"
+            },
+            "description": "What a person should know, such as that the runtime could not note the address as used before. Absent when outcome is refused."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/schemas/Problem"
+            },
+            "description": "Every reason found. Present exactly when outcome is refused."
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "examples": {
+        "removed": {
+          "input": {
+            "name": "acme",
+            "address": "acme"
           },
           "output": {
             "outcome": "removed",
@@ -492,6 +711,13 @@
         "address": {
           "type": "string",
           "description": "The address involved."
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What a person can do about it, in this runtime's own words. Absent when there is nothing to say."
         }
       },
       "required": [
@@ -543,6 +769,11 @@
           "format": "date-time",
           "description": "When it was registered. An update keeps it."
         },
+        "updated": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When an accepted update last replaced its document. Absent when none did."
+        },
         "origin": {
           "type": "object",
           "description": "Where the runtime read the document. Absent when it was given the text, since the runtime then knows nothing of it.",
@@ -554,6 +785,14 @@
             "fetched": {
               "type": "boolean",
               "description": "Whether the runtime fetched the document from this address."
+            },
+            "servedBy": {
+              "type": "string",
+              "description": "The address that answered, where a redirect led to another one."
+            },
+            "shortened": {
+              "type": "boolean",
+              "description": "Whether location leaves out a query, so that it alone may lead to another document."
             }
           },
           "required": [
@@ -561,9 +800,20 @@
             "fetched"
           ]
         },
+        "suppliedBy": {
+          "enum": [
+            "person",
+            "call"
+          ],
+          "description": "Who gave the text, when there is no origin and it is not bundled. Nobody vouches for one that came in a call, so the runtime asks before it starts a program that such a document names."
+        },
         "bundled": {
           "type": "string",
           "description": "The bundled application its document came from. Absent for any other. It may be registered under another name."
+        },
+        "distribution": {
+          "type": "string",
+          "description": "The build of a runtime that it came inside. Present with bundled."
         },
         "exposures": {
           "type": "array",
@@ -764,6 +1014,13 @@
       "properties": {
         "message": {
           "type": "string"
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What a person can do about it, in this runtime's own words. Absent when there is nothing to say."
         }
       },
       "required": [
@@ -794,6 +1051,15 @@
         }
       }
     },
+    "getApplication.ob": {
+      "operation": "getApplication",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"getApplication\"}, \"stdin\": $}"
+      }
+    },
     "registerApplication.ob": {
       "operation": "registerApplication",
       "source": "ob",
@@ -810,6 +1076,24 @@
         "command": "runtime call",
         "stdinFraming": "json",
         "input": "{\"args\": {\"operation\": \"removeApplication\"}, \"stdin\": $}"
+      }
+    },
+    "exposeApplication.ob": {
+      "operation": "exposeApplication",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"exposeApplication\"}, \"stdin\": $}"
+      }
+    },
+    "removeExposure.ob": {
+      "operation": "removeExposure",
+      "source": "ob",
+      "data": {
+        "command": "runtime call",
+        "stdinFraming": "json",
+        "input": "{\"args\": {\"operation\": \"removeExposure\"}, \"stdin\": $}"
       }
     },
     "listBundledApplications.ob": {

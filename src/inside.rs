@@ -105,6 +105,34 @@ pub(crate) fn code(start: &Start<'_>) -> Result<Code, String> {
     })
 }
 
+/// The code for a call of `ob runtime call` that ob makes itself, to manage what
+/// is registered. It says what it has to say where this run says it.
+pub(crate) fn own(words: &[String]) -> Option<Code> {
+    let asked = Asked::by(words).filter(|asked| asked.id == CommandId::RuntimeCall)?;
+    let (says, around) = (Says(Run::here()), Run::here());
+    let enter = move |entered: Entered| {
+        let input = io::Cursor::new(entered.input.unwrap_or_default());
+        let run = Run::given(entered.folder, input, entered.output, says);
+        asked
+            .enter(run.stopped_by(entered.stop).inside(around))
+            .into()
+    };
+    Some(Code {
+        enter: Box::new(enter),
+        only_reads: false,
+    })
+}
+/// Standard error of a run, for code that it enters.
+struct Says(Run);
+impl io::Write for Says {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.stderr().write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.stderr().flush()
+    }
+}
+
 /// Adds how a run is delivered to the file that the measurement names.
 #[cfg(feature = "measure")]
 pub(crate) fn record(inside: Result<(), &str>) {
