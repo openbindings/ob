@@ -4961,12 +4961,16 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
     });
 }
 
-/// `ob` with this ob first in PATH, for a caller that has only an OBI.
+/// `ob` with this ob alone in PATH, for a caller that has only an OBI. The
+/// described command is of the same file, so ob runs it in memory.
 fn caller(work: &Work, args: &[&str], code: i32) -> Run {
-    let ob = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
-    let mut call = work.ob(args);
-    call.env("PATH", ob.parent().unwrap());
-    Run::of(args, call.output().unwrap(), code)
+    let ob = Path::new(env!("CARGO_BIN_EXE_ob"));
+    finds(work, ob.parent().unwrap(), args, code)
+}
+/// `ob` with one folder in PATH.
+fn finds(work: &Work, folder: &Path, args: &[&str], code: i32) -> Run {
+    let call = work.ob(args).env("PATH", folder).output().unwrap();
+    Run::of(args, call, code)
 }
 
 /// What ob runtime describe prints is all that a caller needs. It still leads
@@ -5647,8 +5651,8 @@ fn a_key_with_a_space_is_one_name() {
 }
 
 /// The key goes to the described command as one of its words, and the input as
-/// what it reads. No system changes the text of either, and a value stands
-/// whatever comes after it.
+/// what it reads. Neither changes on the way to a process of its own or in
+/// memory, and a value stands whatever comes after it.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_saved_obi_passes_on_any_text_and_a_failure_after_a_value() {
@@ -5686,7 +5690,7 @@ fn a_saved_obi_passes_on_any_text_and_a_failure_after_a_value() {
     });
     let given = input.to_string();
     let answer = thread::spawn(move || {
-        [true, false].map(|whole| {
+        [true, false, true, false].map(|whole| {
             let (mut stream, _) = service.accept().unwrap();
             let body = Request::read(&stream).body;
             let line = [&body[..], b"\n"].concat();
@@ -5699,14 +5703,30 @@ fn a_saved_obi_passes_on_any_text_and_a_failure_after_a_value() {
             serde_json::from_slice::<Value>(&body).unwrap()
         })
     });
+    // A copy is another program than the ob that calls it, so it gets a process,
+    // with the key among its words and the input in a pipe.
+    fs::create_dir(work.path("bin")).unwrap();
+    let ob = Path::new(env!("CARGO_BIN_EXE_ob"));
+    fs::copy(ob, program(&work, "bin", "ob")).unwrap();
     let call = ["invoke", "told.obi", key, "--no-input", "--input", &given];
-    for code in [0, 1] {
-        let said = caller(&work, &call, code);
-        assert_eq!(said.out.lines().count(), 1, "{said:?}");
-        assert_eq!(serde_json::from_str::<Value>(&said.out).unwrap(), input);
-        assert_eq!(said.err.contains("error: "), code == 1, "{said:?}");
-    }
-    assert_eq!(answer.join().unwrap(), [input.clone(), input]);
+    let ways = [
+        (ob.parent().unwrap(), "memory"),
+        (&work.path("bin"), "process"),
+    ];
+    let [memory, process] = ways.map(|(folder, delivery)| {
+        let plan = finds(&work, folder, &[&call[..], &["--preflight"]].concat(), 0);
+        let plan: Value = serde_json::from_str(&plan.out).unwrap();
+        assert_eq!(plan["run"]["delivery"], delivery, "{plan}");
+        [0, 1].map(|code| {
+            let said = finds(&work, folder, &call, code);
+            assert_eq!(said.out.lines().count(), 1, "{said:?}");
+            assert_eq!(serde_json::from_str::<Value>(&said.out).unwrap(), input);
+            assert_eq!(said.err.contains("error: "), code == 1, "{said:?}");
+            (said.out, said.err)
+        })
+    });
+    assert_eq!(memory, process);
+    assert_eq!(answer.join().unwrap(), [(); 4].map(|()| input.clone()));
 }
 
 /// Registering one's own file again is everyday work, and so is an update.
