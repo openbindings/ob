@@ -1,0 +1,766 @@
+{
+ "cases": [
+  {
+   "id": "approval-given",
+   "about": "The refund of TEXT.md, section 4. Filters and the combining operation are local, the approver and the payment are remote. Speed does not matter.",
+   "rules": ["OG-025", "OG-026", "OG-028", "OG-029"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "combine": {}, "keepApproved": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["large", "both"],
+         ["ask", "both"],
+         ["both", "approved"],
+         ["approved", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "keepApproved": {"operation": "keepApproved", "source": "local", "data": "keepApproved"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [{"to": {"id": "r50", "amount": 50}, "give": [{"id": "r50", "amount": 50}]}, {"give": []}]
+    },
+    "keepLarge": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [
+      {"to": {"id": "r50", "amount": 50}, "give": []},
+      {"to": {"id": "r500", "amount": 500}, "give": [{"id": "r500", "amount": 500}]},
+      {"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}
+     ]
+    },
+    "askApprover": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"id": "r500", "amount": 500}], "give": [{"approved": true, "by": "Ana"}]}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {"to": [{"id": "r500", "amount": 500}], "give": [{"refund": {"id": "r500", "amount": 500}}]}
+     ]
+    },
+    "keepApproved": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r500", "amount": 500}]},
+      {"to": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r100", "amount": 100}]},
+      {"give": []}
+     ]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "small",
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r50", "amount": 50}],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {"keepSmall": [[{"id": "r50", "amount": 50}]], "keepLarge": [[{"id": "r50", "amount": 50}]], "pay": [[{"id": "r50", "amount": 50}]]},
+      "effects": {"pay": 1}
+     }
+    },
+    {
+     "name": "large",
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {
+       "keepSmall": [[{"id": "r500", "amount": 500}]],
+       "keepLarge": [[{"id": "r500", "amount": 500}]],
+       "askApprover": [[{"id": "r500", "amount": 500}]],
+       "combine": [{"anyOrder": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}]}],
+       "keepApproved": [[{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}]],
+       "pay": [[{"id": "r500", "amount": 500}]]
+      },
+      "effects": {"pay": 1}
+     }
+    },
+    {
+     "name": "large, slow approver",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["askApprover"],
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {
+       "keepSmall": [[{"id": "r500", "amount": 500}]],
+       "keepLarge": [[{"id": "r500", "amount": 500}]],
+       "askApprover": [[{"id": "r500", "amount": 500}]],
+       "combine": [{"anyOrder": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}]}],
+       "keepApproved": [[{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}]],
+       "pay": [[{"id": "r500", "amount": 500}]]
+      },
+      "effects": {"pay": 1}
+     }
+    },
+    {
+     "name": "large, slow filter",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["keepSmall"],
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {
+       "keepSmall": [[{"id": "r500", "amount": 500}]],
+       "keepLarge": [[{"id": "r500", "amount": 500}]],
+       "askApprover": [[{"id": "r500", "amount": 500}]],
+       "combine": [{"anyOrder": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}]}],
+       "keepApproved": [[{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}]],
+       "pay": [[{"id": "r500", "amount": 500}]]
+      },
+      "effects": {"pay": 1}
+     }
+    }
+   ]
+  },
+  {
+   "id": "approval-denied",
+   "about": "A no is an ordinary value. Nothing is paid, and that is no failure.",
+   "rules": ["OG-026", "OG-034"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "combine": {}, "keepApproved": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["large", "both"],
+         ["ask", "both"],
+         ["both", "approved"],
+         ["approved", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "keepApproved": {"operation": "keepApproved", "source": "local", "data": "keepApproved"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [{"to": {"id": "r50", "amount": 50}, "give": [{"id": "r50", "amount": 50}]}, {"give": []}]
+    },
+    "keepLarge": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [
+      {"to": {"id": "r50", "amount": 50}, "give": []},
+      {"to": {"id": "r500", "amount": 500}, "give": [{"id": "r500", "amount": 500}]},
+      {"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}
+     ]
+    },
+    "askApprover": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"id": "r500", "amount": 500}], "give": [{"approved": false, "by": "Ana"}]}]
+    },
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {"to": [{"id": "r500", "amount": 500}], "give": [{"refund": {"id": "r500", "amount": 500}}]}
+     ]
+    },
+    "keepApproved": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r500", "amount": 500}]},
+      {"to": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r100", "amount": 100}]},
+      {"give": []}
+     ]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "keepSmall": [[{"id": "r500", "amount": 500}]],
+       "keepLarge": [[{"id": "r500", "amount": 500}]],
+       "askApprover": [[{"id": "r500", "amount": 500}]],
+       "combine": [{"anyOrder": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}]}],
+       "keepApproved": [[{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}]]
+      },
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "approval-not-answered",
+   "about": "The approver ends well without an answer. The guard needs a clear yes.",
+   "rules": ["OG-026", "OG-028"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "combine": {}, "keepApproved": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["large", "both"],
+         ["ask", "both"],
+         ["both", "approved"],
+         ["approved", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "keepApproved": {"operation": "keepApproved", "source": "local", "data": "keepApproved"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [{"to": {"id": "r50", "amount": 50}, "give": [{"id": "r50", "amount": 50}]}, {"give": []}]
+    },
+    "keepLarge": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [
+      {"to": {"id": "r50", "amount": 50}, "give": []},
+      {"to": {"id": "r500", "amount": 500}, "give": [{"id": "r500", "amount": 500}]},
+      {"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}
+     ]
+    },
+    "askApprover": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"id": "r500", "amount": 500}], "give": []}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {"to": [{"id": "r500", "amount": 500}], "give": [{"refund": {"id": "r500", "amount": 500}}]}
+     ]
+    },
+    "keepApproved": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r500", "amount": 500}]},
+      {"to": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r100", "amount": 100}]},
+      {"give": []}
+     ]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "keepSmall": [[{"id": "r500", "amount": 500}]],
+       "keepLarge": [[{"id": "r500", "amount": 500}]],
+       "askApprover": [[{"id": "r500", "amount": 500}]],
+       "combine": [[{"id": "r500", "amount": 500}]],
+       "keepApproved": [[{"refund": {"id": "r500", "amount": 500}}]]
+      },
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "approval-then-failure",
+   "about": "The approver answers yes, and then its call fails. Its value never moves on, so nothing is paid.",
+   "rules": ["OG-029", "OG-031", "OG-033"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "combine": {}, "keepApproved": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["large", "both"],
+         ["ask", "both"],
+         ["both", "approved"],
+         ["approved", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "keepApproved": {"operation": "keepApproved", "source": "local", "data": "keepApproved"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [{"to": {"id": "r50", "amount": 50}, "give": [{"id": "r50", "amount": 50}]}, {"give": []}]
+    },
+    "keepLarge": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [
+      {"to": {"id": "r50", "amount": 50}, "give": []},
+      {"to": {"id": "r500", "amount": 500}, "give": [{"id": "r500", "amount": 500}]},
+      {"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}
+     ]
+    },
+    "askApprover": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"id": "r500", "amount": 500}], "give": [{"approved": true, "by": "Ana"}], "end": "failed", "identifier": "example.lost"}]
+    },
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {"to": [{"id": "r500", "amount": 500}], "give": [{"refund": {"id": "r500", "amount": 500}}]}
+     ]
+    },
+    "keepApproved": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r500", "amount": 500}]},
+      {"to": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r100", "amount": 100}]},
+      {"give": []}
+     ]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "plain",
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"keepLarge": [[{"id": "r500", "amount": 500}]], "askApprover": [[{"id": "r500", "amount": 500}]]},
+      "effects": {},
+      "maybeCalls": ["keepSmall", "combine"],
+      "report": {
+       "cause": "call",
+       "node": "ask",
+       "outcome": "failed",
+       "identifier": "example.lost",
+       "calls": {"large": {"completed": 1}, "ask": {"mayHaveActed": 1}}
+      },
+      "varies": ["small", "both"]
+     }
+    },
+    {
+     "name": "slow failure",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["askApprover"],
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"keepLarge": [[{"id": "r500", "amount": 500}]], "askApprover": [[{"id": "r500", "amount": 500}]]},
+      "effects": {},
+      "maybeCalls": ["keepSmall", "combine"],
+      "report": {
+       "cause": "call",
+       "node": "ask",
+       "outcome": "failed",
+       "identifier": "example.lost",
+       "calls": {"large": {"completed": 1}, "ask": {"mayHaveActed": 1}}
+      },
+      "varies": ["small", "both"]
+     }
+    }
+   ]
+  },
+  {
+   "id": "approval-payment-unknown",
+   "about": "The connection breaks while the payment works. It is not repeated, and the caller hears that it may have happened.",
+   "rules": ["OG-033", "OG-035", "OG-036"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "combine": {}, "keepApproved": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["large", "both"],
+         ["ask", "both"],
+         ["both", "approved"],
+         ["approved", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "keepApproved": {"operation": "keepApproved", "source": "local", "data": "keepApproved"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [{"to": {"id": "r50", "amount": 50}, "give": [{"id": "r50", "amount": 50}]}, {"give": []}]
+    },
+    "keepLarge": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [
+      {"to": {"id": "r50", "amount": 50}, "give": []},
+      {"to": {"id": "r500", "amount": 500}, "give": [{"id": "r500", "amount": 500}]},
+      {"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}
+     ]
+    },
+    "askApprover": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"id": "r500", "amount": 500}], "give": [{"approved": true, "by": "Ana"}]}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {"to": [{"id": "r500", "amount": 500}], "give": [{"refund": {"id": "r500", "amount": 500}}]}
+     ]
+    },
+    "keepApproved": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r500", "amount": 500}]},
+      {"to": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r100", "amount": 100}]},
+      {"give": []}
+     ]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed", "identifier": "example.connection"}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r500", "amount": 500}],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {
+       "keepSmall": [[{"id": "r500", "amount": 500}]],
+       "keepLarge": [[{"id": "r500", "amount": 500}]],
+       "askApprover": [[{"id": "r500", "amount": 500}]],
+       "combine": [{"anyOrder": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}]}],
+       "keepApproved": [[{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}]],
+       "pay": [[{"id": "r500", "amount": 500}]]
+      },
+      "effects": {"pay": 1},
+      "report": {
+       "cause": "call",
+       "node": "pay",
+       "outcome": "failed",
+       "identifier": "example.connection",
+       "calls": {
+        "small": {"completed": 1},
+        "large": {"completed": 1},
+        "ask": {"completed": 1},
+        "both": {"completed": 1},
+        "approved": {"completed": 1},
+        "pay": {"mayHaveActed": 1}
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "approval-two-ways-to-pay",
+   "about": "Two filters both let a refund of exactly 100 through. Two values meet at a payment that takes one. It is not called.",
+   "rules": ["OG-023", "OG-030"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "combine": {}, "keepApproved": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["large", "both"],
+         ["ask", "both"],
+         ["both", "approved"],
+         ["approved", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "combine": {"operation": "combine", "source": "local", "data": "combine"},
+      "keepApproved": {"operation": "keepApproved", "source": "local", "data": "keepApproved"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}]},
+    "keepLarge": {
+     "takes": "many",
+     "gives": "each",
+     "acts": "each",
+     "answers": [
+      {"to": {"id": "r50", "amount": 50}, "give": []},
+      {"to": {"id": "r500", "amount": 500}, "give": [{"id": "r500", "amount": 500}]},
+      {"to": {"id": "r100", "amount": 100}, "give": [{"id": "r100", "amount": 100}]}
+     ]
+    },
+    "askApprover": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"id": "r100", "amount": 100}], "give": [{"approved": true, "by": "Ana"}]}]},
+    "combine": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r500", "amount": 500}, {"approved": false, "by": "Ana"}],
+       "give": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": false, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {
+       "to": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}],
+       "give": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}],
+       "anyOrder": true
+      },
+      {"to": [{"id": "r500", "amount": 500}], "give": [{"refund": {"id": "r500", "amount": 500}}]}
+     ]
+    },
+    "keepApproved": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": [{"refund": {"id": "r500", "amount": 500}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r500", "amount": 500}]},
+      {"to": [{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}], "give": [{"id": "r100", "amount": 100}]},
+      {"give": []}
+     ]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r100", "amount": 100}],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {
+       "keepSmall": [[{"id": "r100", "amount": 100}]],
+       "keepLarge": [[{"id": "r100", "amount": 100}]],
+       "askApprover": [[{"id": "r100", "amount": 100}]],
+       "combine": [{"anyOrder": [{"id": "r100", "amount": 100}, {"approved": true, "by": "Ana"}]}],
+       "keepApproved": [[{"refund": {"id": "r100", "amount": 100}, "answer": {"approved": true, "by": "Ana"}}]]
+      },
+      "effects": {},
+      "varies": ["small"],
+      "report": {
+       "cause": "several",
+       "node": "pay",
+       "calls": {"large": {"completed": 1}, "ask": {"completed": 1}, "both": {"completed": 1}, "approved": {"completed": 1}}
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

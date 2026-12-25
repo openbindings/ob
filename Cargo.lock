@@ -1160,6 +1160,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-graph"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "openbindings",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ob-runner"
 version = "0.0.0"
 dependencies = [
@@ -1248,6 +1258,7 @@ dependencies = [
  "libc",
  "ob-compat",
  "ob-expose",
+ "ob-graph",
  "ob-tool",
  "ob-usage",
  "ob-validate",

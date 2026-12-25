@@ -1,0 +1,107 @@
+{
+ "cases": [
+  {
+   "id": "value-left-and-said",
+   "about": "`payFirst` takes several values, pays the first and ends well. Its kind says how many it took. The other two refunds must not vanish.",
+   "rules": ["OG-033"],
+   "open": [3],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "feed": {}, "payFirst": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payFirst": "payFirst"}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
+      },
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "payFirst": {"operation": "payFirst", "source": "remote", "data": "payFirst"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2", "r3"]}]},
+    "payFirst": {"takes": "many", "gives": "one", "acts": "first", "answers": [{"to": "r1", "give": ["paid r1"]}], "effect": true, "saysTaken": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["x"]], "payFirst": [{"begin": ["r1"]}]},
+       "effects": {"payFirst": 1},
+       "varies": ["feed"],
+       "report": {"cause": "notTaken", "node": "payFirst", "calls": {"payFirst": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"feed": [["x"]], "payFirst": [{"begin": ["r1"]}]},
+       "effects": {"payFirst": 1},
+       "varies": ["feed"],
+       "report": {"cause": "notTaken", "node": "payFirst", "calls": {"payFirst": {"completed": 1}}}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "value-left-and-not-said",
+   "about": "The same, but nobody says how many values were taken. If one comes after the call has ended, the runner knows. Otherwise it cannot.",
+   "rules": ["OG-033", "OG-046", "OG-047"],
+   "open": [3],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "feed": {}, "payFirst": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payFirst": "payFirst"}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
+      },
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "payFirst": {"operation": "payFirst", "source": "remote", "data": "payFirst"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2", "r3"]}]},
+    "payFirst": {"takes": "many", "gives": "one", "acts": "first", "answers": [{"to": "r1", "give": ["paid r1"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["x"]], "payFirst": [{"begin": ["r1"]}]},
+       "effects": {"payFirst": 1},
+       "varies": ["feed"],
+       "report": {"cause": "notTaken", "node": "payFirst", "calls": {"payFirst": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"feed": [["x"]], "payFirst": [{"begin": ["r1"]}]},
+       "effects": {"payFirst": 1},
+       "varies": ["feed"],
+       "report": {"cause": "notTaken", "node": "payFirst", "calls": {"payFirst": {"completed": 1}}}
+      },
+      {"end": "success", "outputs": ["paid r1"], "calls": {"feed": [["x"]], "payFirst": [{"begin": ["r1"]}]}, "effects": {"payFirst": 1}}
+     ]
+    }
+   ]
+  }
+ ]
+}
