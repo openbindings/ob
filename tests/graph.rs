@@ -864,8 +864,12 @@ fn a_script_in_a_graph_from_an_address_is_shown() {
     let call = ["invoke", &url, "order", "--input", "\"o1\""];
     let end = desk.run(&call);
     assert_eq!(end.code, Some(3), "{end:?}");
+    // The first one in PATH, which is not in the same folder on every system.
+    let sh = (["/usr/bin/sh", "/bin/sh"].into_iter())
+        .find(|sh| fs::exists(sh).unwrap())
+        .unwrap();
     let shown = format!(
-        "\n  /bin/sh -c 'echo gone >> log' x <name>\n    for \"pay\", in {}, with all of ob's environment variables, with 5 bytes of input\n",
+        "\n  {sh} -c 'echo gone >> log' x <name>\n    for \"pay\", in {}, with all of ob's environment variables, with 5 bytes of input\n",
         folder(&desk)
     );
     assert!(end.err.contains(&shown), "{end:?}");
@@ -878,7 +882,7 @@ fn a_script_in_a_graph_from_an_address_is_shown() {
     );
     assert_eq!(
         (&program["file"], &program["stdin"]),
-        (&json!("/bin/sh"), &json!("fixed"))
+        (&json!(sh), &json!("fixed"))
     );
     assert!(desk.log().is_empty());
 }
