@@ -1,5 +1,6 @@
 //! The commands as a Usage 7.7.0 file, for programs that read one.
 use crate::command::LISTING;
+use crate::names::spelled;
 use crate::{Command, Exposure, Members, Opt, Takes};
 use std::fmt::Write;
 
@@ -16,6 +17,9 @@ impl Exposure {
     /// Describe every command that can be called. `bin` is the host's program and `group` the
     /// words that come before a command's name. Options are described down to `levels` members
     /// deep, since a schema that contains itself has options without end.
+    ///
+    /// A command has the operation's exact key as its name, and its spelling as an alias. A name
+    /// that two operations would have is an alias of neither, and is named.
     pub fn usage(&self, bin: &str, group: &[&str], levels: usize) -> Usage {
         let mut file = File {
             text: format!(
@@ -31,10 +35,10 @@ impl Exposure {
             ));
         }
         for entry in self.entries() {
-            let name = &entry.name;
+            let name = &entry.key;
             if let Some(reason) = &entry.unavailable {
                 file.leave(name, &format!("cannot be called: {reason}"));
-            } else if !nameable(name) {
+            } else if untakeable(name) {
                 file.leave(name, "a binding could not name this command");
             } else if let Some(command) = self.command(name) {
                 file.command(&command, levels);
@@ -64,7 +68,7 @@ impl File {
     }
     fn command(&mut self, command: &Command, levels: usize) {
         let entry = &command.entry;
-        let mut line = format!("cmd {}", quoted(&entry.name));
+        let mut line = format!("cmd {}", quoted(&entry.key));
         if let Some(text) = &entry.description {
             _ = write!(line, " help={}", quoted(first(text)));
         }
@@ -72,11 +76,16 @@ impl File {
             line.push_str(" deprecated=\"The author recommends another operation.\"");
         }
         self.line(&format!("{line} {{"));
-        let key = Some(&entry.key).filter(|key| **key != entry.name);
-        for alias in key.into_iter().chain(&entry.aliases) {
-            match nameable(alias) {
-                true => self.line(&format!("alias {}", quoted(alias))),
-                false => self.leave(&entry.name, &format!("the alias {alias:?}")),
+        let spelled = spelled(&entry.key);
+        if spelled != entry.key && entry.name == entry.key {
+            let what = format!("the alias {spelled:?}, which another operation has too");
+            self.leave(&entry.key, &what);
+        }
+        let name = Some(&entry.name).filter(|name| **name != entry.key);
+        for alias in name.into_iter().chain(&entry.aliases) {
+            match untakeable(alias) {
+                true => self.leave(&entry.key, &format!("the alias {alias:?}")),
+                false => self.line(&format!("alias {}", quoted(alias))),
             }
         }
         if let Some(text) = entry
@@ -104,7 +113,7 @@ impl File {
         above: &[&str],
         left: &mut usize,
     ) {
-        let name = &command.entry.name;
+        let name = &command.entry.key;
         if members.cut {
             self.leave(name, "more options, since the schema is very large");
         }
@@ -215,9 +224,9 @@ impl File {
     }
 }
 
-/// Whether a binding of the Usage kind could name this command.
-fn nameable(name: &str) -> bool {
-    !name.starts_with('-') && !name.contains(|c: char| c.is_whitespace() || c.is_control())
+/// Whether a binding of the Usage kind could not name this command.
+pub(crate) fn untakeable(name: &str) -> bool {
+    name.is_empty() || name.starts_with('-') || name.contains(char::is_control)
 }
 
 /// The first line of a description that has any text.
@@ -229,7 +238,7 @@ fn first(text: &str) -> &str {
 }
 
 /// A KDL 2 quoted string.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

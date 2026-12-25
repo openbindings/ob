@@ -8,6 +8,9 @@ pub enum Refusal {
     /// No word, or one that names no operation, and the commands that differ from it only in
     /// capitals, `-`, `_` or `.`.
     Command(Option<String>, Vec<String>),
+    /// After `--exact`, a word that is no operation's exact key or alias, and the keys that differ
+    /// from it only so.
+    Exact(String, Vec<String>),
     /// The operation cannot be called here.
     Unavailable(String),
     /// The input schema could not be read, so only `--input` can give an input.
@@ -81,6 +84,13 @@ impl fmt::Display for Refusal {
             Self::Command(Some(name), names) => {
                 write!(f, "there is no command {name:?}")?;
                 near(f, "", names)
+            }
+            Self::Exact(name, keys) => {
+                write!(
+                    f,
+                    "no operation has the exact key or alias {name:?}, so nothing was called"
+                )?;
+                near(f, "", keys)
             }
             Self::Unavailable(reason) => write!(f, "this command cannot be called here: {reason}"),
             Self::Unread(reason) => write!(

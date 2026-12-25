@@ -20,8 +20,10 @@ and is not kept.
   copy of an OBI under a name, and `app:<name>` stands for it wherever a
   command reads one. It has no command until `ob runtime expose` puts its
   operations below a path, or one operation at the path itself, with an option
-  for each member of its input. What is stored for an application belongs to that
-  registration and goes with it. `ob runtime update` reads the document again,
+  for each member of its input. Without options such a command calls with no
+  input, as `ob invoke` does, and `--input '{}'` gives an empty object. What is
+  stored for an application belongs to that registration and goes with it.
+  `ob runtime update` reads the document again,
   says what the new version changes and saves it after a yes to exactly that.
   The name and the commands stay. Each stored key and chosen login goes on by
   itself, and only for the use it had: never to another server or for another
@@ -41,6 +43,15 @@ and is not kept.
   is now written `./app:<name>`. The scripts of `ob completion` complete these
   commands, their options and fixed choices, and need not be saved again when
   a registered interface changes.
+- `ob runtime describe` (a preview) prints an OBI of the commands that an
+  application has in `ob`, for callers that have no more than that. It names
+  each command by the operation's exact key, says what it leaves out, and calls
+  and saves nothing.
+- A path that an application gave up is not given to another one unasked where a
+  saved call could now reach it. `ob runtime register`, `expose` and `restore`
+  ask at a terminal, and elsewhere refuse with status 3 unless `--reuse` is
+  given. An application that comes back, from the same place or with the same
+  document, is not asked about.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
