@@ -90,8 +90,8 @@ jobs:
       # with the build the step above made. A new one in any target or crate
       # joins by itself. Only these are left out, by name:
       # - known_failure_*, the prefix for a test expected to fail. None today.
-      # - native_credential_store_*, which use the system's real store. The next
-      #   step runs them.
+      # - native_credential_store_*, which use the system's real store. Steps
+      #   of their own run them.
       # - a_volume_without_the_newer_rename_*, which need volumes that later
       #   steps make and remove, on Windows.
       - name: Run every opt-in test on loopback
@@ -104,9 +104,8 @@ jobs:
       # With random names and dummy values, on this machine alone. On macOS the
       # step has a keychain of its own, unlocked, so that no window asks, and
       # puts the machine's and its search list back. It runs on GitHub's machines
-      # alone, since any other could hold a person's own logins. Linux has no
-      # Secret Service here: it would need a session bus, secret-tool, and a
-      # keyring service with an open collection.
+      # alone, since any other could hold a person's own logins. Linux has its
+      # own step at the end.
       # A filter that matches no test passes, so the two are counted.
       - name: Store a login in the system's credential store
         if: runner.os != 'Linux' && runner.environment == 'github-hosted'
@@ -185,6 +184,33 @@ jobs:
               subprocess.run([binary, 'init', doc], check=True)
               subprocess.run([binary, 'validate', doc], check=True)
           PY
+      # The same in a Secret Service: a session bus and a keyring made for this
+      # step, with a password made here and used once. Then a test locks the
+      # keyring, where a stored login must not count as absent. It comes last,
+      # so that no other step finds these packages.
+      - name: Store a login in a Secret Service
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            dbus gnome-keyring libglib2.0-bin libsecret-tools
+          export XDG_DATA_HOME="$RUNNER_TEMP/keyring-data"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/keyring-run"
+          mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+          dbus-run-session -- bash -euo pipefail -c '
+            openssl rand -hex 16 | tr -d "\n" |
+              gnome-keyring-daemon --unlock --components=secrets > "$RUNNER_TEMP/keyring.txt" 2>&1
+            gdbus wait --session --timeout 30 org.freedesktop.secrets
+            run() {
+              cargo test --locked --workspace -- --ignored --test-threads=1 --nocapture "$@" |
+                tee "$RUNNER_TEMP/native-store.txt"
+            }
+            run native_credential_store_ --skip a_locked_
+            grep -q "test result: ok. 2 passed; 0 failed" "$RUNNER_TEMP/native-store.txt"
+            run a_locked_native_credential_store_
+            grep -q "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/native-store.txt"
+          '
 
   # The inventory covers every distribution target, so one host is enough.
   # Fetching brings the other targets' sources, which the tool reads offline.

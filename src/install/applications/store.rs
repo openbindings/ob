@@ -4,7 +4,8 @@
 //! reads no document. Writers take the folder's lock. Readers take none: a
 //! call that stores a sign-in reads the application while it holds the
 //! context store's lock, and removing an application takes the two locks the
-//! other way around.
+//! other way around. So a reader on Windows makes sure of a record that it does
+//! not find ([REPLACED]).
 use super::{
     exposure::Exposure,
     former::Former,
@@ -20,9 +21,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Problem>;
@@ -34,6 +37,13 @@ static APPLICATIONS: Records = Records {
     made_when: "registers an application",
     code: super::CODE,
 };
+/// How long a reader looks again for a record that it does not find. Windows
+/// takes the old name out of the folder before it puts the new one there
+/// ([MS-FSA], FileRenameInformation), so while a record is replaced an open can
+/// find none. Microsoft does not say for how long. Elsewhere there is one at
+/// every moment.
+const REPLACED: Duration = Duration::from_millis(if cfg!(windows) { 100 } else { 0 });
+const PAUSE: Duration = Duration::from_millis(5);
 /// More than the facts ob writes can take.
 const FACTS: u64 = 1 << 20;
 
@@ -110,7 +120,9 @@ fn newer(line: &[u8]) -> bool {
     crate::storage::newer(line) && its_own().is_none()
 }
 
-pub(super) struct Store(Folder);
+/// Its folder, and how long it looks again for a record it does not find: not
+/// at all for a writer, since no other ob replaces one then.
+pub(super) struct Store(Folder, Duration);
 /// The store, held against every other writer.
 pub(super) struct Writing {
     store: Store,
@@ -125,21 +137,33 @@ impl Store {
             return Ok(None);
         }
         folder.check()?;
-        Ok(Some(Self(folder)))
+        Ok(Some(Self(folder, REPLACED)))
     }
     pub fn write() -> Result<Writing> {
         let folder = Folder::of(&APPLICATIONS)?;
         folder.make()?;
         let lock = folder.lock(true)?;
         Ok(Writing {
-            store: Self(folder),
+            store: Self(folder, Duration::ZERO),
             _lock: lock,
         })
     }
     pub fn path(&self, name: &str) -> PathBuf {
         self.0.dir.join(format!("{name}.obi"))
     }
-    /// The paths that applications gave up.
+    /// Opens a record. None is there only if no look finds one.
+    fn open(&self, name: &str) -> Result<io::Result<File>> {
+        let (path, began) = (self.path(name), Instant::now());
+        loop {
+            match self.0.open(&path)? {
+                Err(e) if e.kind() == io::ErrorKind::NotFound && began.elapsed() < self.1 => {
+                    std::thread::sleep(PAUSE);
+                }
+                file => return Ok(file),
+            }
+        }
+    }
+    /// The paths that applications gave up, for a writer.
     pub fn former(&self) -> Record<Vec<Former>> {
         let file = (self.0.open(&self.former_paths())).map_err(Unreadable::Exposed)?;
         let file = match file {
@@ -160,6 +184,7 @@ impl Store {
     pub fn former_paths(&self) -> PathBuf {
         self.0.dir.join(FORMER)
     }
+    /// Whether the name is taken. Only a writer can be sure that it is not.
     pub fn holds(&self, name: &str) -> Result<bool> {
         let path = self.path(name);
         match std::fs::symlink_metadata(&path) {
@@ -266,7 +291,7 @@ impl Store {
     /// open counts as a person's.
     pub fn is_a_persons(&self, name: &str) -> Option<bool> {
         let mut start = Vec::new();
-        let read = (self.0.open(&self.path(name)).ok())
+        let read = (self.open(name).ok())
             .and_then(|file| file.ok()?.take(FACTS).read_to_end(&mut start).ok());
         if read.is_none() {
             return Some(true);
@@ -288,7 +313,7 @@ impl Store {
     /// The first line, without its end, and what follows it.
     fn line(&self, name: &str) -> Record<(Vec<u8>, BufReader<File>)> {
         let exposed = |problem| Unreadable::Exposed(self.misplaced(name).unwrap_or(problem));
-        let file = (self.0.open(&self.path(name)).map_err(exposed)?).map_err(|e| {
+        let file = (self.open(name).map_err(exposed)?).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 Unreadable::Missing
             } else {
@@ -335,24 +360,41 @@ impl Store {
         Ok(all)
     }
     /// The registrations' names, in order. `other` gets each file there that
-    /// is no registration ob made.
-    fn names(&self, mut other: impl FnMut(PathBuf)) -> Result<Vec<String>> {
-        let failed = || self.0.failed(&self.0.dir, READ);
-        let mut found = Vec::new();
-        for item in self.0.dir.read_dir().map_err(failed())? {
-            let path = item.map_err(failed())?.path();
+    /// is no registration ob made. A reader that looks again for a record lists
+    /// the folder twice, since one listing could be of the moment without it.
+    fn names(&self, other: impl FnMut(PathBuf)) -> Result<Vec<String>> {
+        let looks = if self.1.is_zero() { 1 } else { 2 };
+        named((0..looks).map(|_| self.listed()), other)
+    }
+    fn listed(&self) -> Result<Vec<PathBuf>> {
+        let files = (self.0.dir.read_dir()).and_then(|items| {
+            items
+                .map(|item| Ok(item?.path()))
+                .collect::<io::Result<_>>()
+        });
+        files.map_err(self.0.failed(&self.0.dir, READ))
+    }
+}
+/// The names that any of the listings has. `other` gets the files of the first.
+fn named(
+    listings: impl Iterator<Item = Result<Vec<PathBuf>>>,
+    mut other: impl FnMut(PathBuf),
+) -> Result<Vec<String>> {
+    let mut found = BTreeSet::new();
+    for (look, files) in listings.enumerate() {
+        for path in files? {
             if path.extension().is_none_or(|extension| extension != "obi") {
                 continue;
             }
             let name = path.file_stem().and_then(|name| name.to_str());
             match name.filter(|name| names::shaped(name)).map(str::to_owned) {
-                Some(name) => found.push(name),
-                None => other(path),
+                Some(name) => _ = found.insert(name),
+                None if look == 0 => other(path),
+                None => {}
             }
         }
-        found.sort();
-        Ok(found)
     }
+    Ok(found.into_iter().collect())
 }
 impl std::ops::Deref for Writing {
     type Target = Store;
@@ -417,5 +459,104 @@ mod tests {
     fn no_line_is_written_that_a_reader_would_cut() {
         assert_eq!(bounded(vec![b'x'; 7], 8).unwrap().len(), 7);
         assert!(bounded(vec![b'x'; 8], 8).is_err());
+    }
+
+    /// A store in a new folder, whose readers look again for this long.
+    fn store(folder: &tempfile::TempDir, again: Duration) -> Store {
+        let folder = Folder::at(folder.path().join("applications"), &APPLICATIONS);
+        folder.make().ok().unwrap();
+        Store(folder, again)
+    }
+
+    /// A record that is not there at the first look, as while Windows replaces
+    /// it, is not missing.
+    #[test]
+    fn a_record_that_comes_back_at_once_is_not_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder, Duration::from_secs(20));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                (store
+                    .0
+                    .replace(&store.path("acme"), |file| file.write_all(b"text\n")))
+                .unwrap();
+            });
+            assert!(store.line("acme").is_ok_and(|(line, _)| line == b"text"));
+        });
+        let writer = Store(store.0, Duration::ZERO);
+        assert!(matches!(writer.line("other"), Err(Unreadable::Missing)));
+
+        let file = |name: &str| writer.0.dir.join(name);
+        let looks = [
+            vec![file("b.obi"), file("X.obi")],
+            vec![file("a.obi"), file("X.obi")],
+        ];
+        let mut others = vec![];
+        let names = named(looks.into_iter().map(Ok), |path| others.push(path));
+        assert_eq!(names.ok().unwrap(), ["a", "b"]);
+        assert_eq!(others, [file("X.obi")]);
+    }
+
+    /// A reader finds a record at every moment while it is replaced. What one
+    /// look alone gives is written to the log of the run.
+    #[test]
+    fn a_record_that_is_replaced_all_the_time_is_never_missing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder, REPLACED);
+        let path = store.path("acme");
+        (store.0.replace(&path, |file| file.write_all(b"text\n"))).unwrap();
+        // As fast as it can, so not by `replace`, which waits for the disk.
+        let next = path.with_extension("next");
+        let replace = || std::fs::copy(&path, &next).and_then(|_| std::fs::rename(&next, &path));
+        let (done, began) = (AtomicBool::new(false), Instant::now());
+        let mut replaced = 0;
+        let (mut looks, mut unopened, mut unlisted) = (0, 0, 0);
+        let (mut missing, mut left_out, mut refused) = (0, 0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    // Who looks at the file can be in the way on Windows.
+                    replaced += usize::from(replace().is_ok());
+                }
+            });
+            while began.elapsed() < Duration::from_secs(5) {
+                looks += 1;
+                let opened = File::open(&path);
+                unopened += usize::from(opened.is_err_and(|e| e.kind() == io::ErrorKind::NotFound));
+                let listed = store.listed().is_ok_and(|files| files.contains(&path));
+                unlisted += usize::from(!listed);
+                match store.line("acme") {
+                    Err(Unreadable::Missing) => missing += 1,
+                    Err(_) => refused += 1,
+                    Ok(_) => {}
+                }
+                let names = store.names(|_| ());
+                left_out += usize::from(!names.is_ok_and(|names| names == ["acme"]));
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        // Not by a macro, whose words a test that passes keeps to itself.
+        let _ = writeln!(
+            io::stderr(),
+            "a record replaced {replaced} times, {looks} looks of each kind: one open found none {unopened} times, one listing {unlisted}; ob's open {missing}, ob's listing {left_out}; refused otherwise {refused}"
+        );
+        assert_eq!((missing, refused), (0, 0));
+        assert!(!cfg!(windows) || left_out == 0, "{left_out}");
+    }
+
+    /// Who mistypes a name does not wait long for the answer.
+    #[test]
+    fn a_name_that_is_not_there_is_soon_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder, REPLACED);
+        let began = Instant::now();
+        assert!(matches!(store.line("acme"), Err(Unreadable::Missing)));
+        let took = began.elapsed();
+        assert!(
+            took >= REPLACED && took < Duration::from_secs(5),
+            "{took:?}"
+        );
     }
 }

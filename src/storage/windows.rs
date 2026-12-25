@@ -236,7 +236,14 @@ pub(crate) enum Exposed {
 /// access list.
 pub(crate) fn exposed(part: Part<'_>, dir: bool) -> Option<Exposed> {
     let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-    let (Ok(user), Ok(descriptor)) = (User::current(), Descriptor::of(part, what)) else {
+    let named = matches!(part, Part::Named(_));
+    let descriptor = match Descriptor::of(part, what) {
+        // A file that is just being replaced can be missing for a moment. Nobody
+        // reads one that is not there, and the one that ob opens is judged again.
+        Err(e) if named && !dir && e.kind() == io::ErrorKind::NotFound => return None,
+        descriptor => descriptor,
+    };
+    let (Ok(user), Ok(descriptor)) = (User::current(), descriptor) else {
         return Some(Exposed::Open(None));
     };
     if descriptor.owner.is_null() || !user.trusts(descriptor.owner) {
@@ -641,6 +648,16 @@ mod tests {
             });
             super::super::open(&document).unwrap();
         });
+    }
+
+    /// Others can use no file that is not there, as while it is being replaced. Of
+    /// a folder, which nobody judges again, ob takes nothing for granted.
+    #[test]
+    fn a_file_that_is_not_there_is_open_to_nobody() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("none");
+        assert!(exposed(Part::Named(&path), false).is_none());
+        assert!(exposed(Part::Named(&path), true).is_some());
     }
 
     #[test]

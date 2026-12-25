@@ -137,8 +137,9 @@ pub(crate) struct Credential {
     pub not: Option<Why>,
 }
 impl Credential {
-    pub fn shown(&self) -> String {
+    fn shown(&self, alike: &text::Alike<&str>) -> String {
         let name = text::excerpt(&text::login_name(&self.name));
+        let name = name + alike.mark(&self.name);
         match &self.origin {
             Some(origin) => format!("{name} for {}", text::visible(origin)),
             None => name,
@@ -156,7 +157,7 @@ pub(crate) struct Scopes {
 impl Scopes {
     /// In words. Each scope is named, since any of them can be the one that
     /// matters.
-    pub fn said(&self, source: &str) -> String {
+    pub fn said(&self, source: &str, alike: &text::Alike<&str>) -> String {
         let of = |names: &[String]| {
             let shown: Vec<_> = names.iter().map(|name| text::excerpt(name)).collect();
             let one = if names.len() == 1 { "scope" } else { "scopes" };
@@ -168,6 +169,7 @@ impl Scopes {
             (more, fewer) => format!("need {} now, and no longer {}", of(more), of(fewer)),
         };
         let credential = text::excerpt(&text::login_name(&self.credential));
+        let credential = credential + alike.mark(&self.credential);
         let source = text::excerpt(source);
         format!("calls with {credential} of the source {source} {what}")
     }
@@ -452,8 +454,9 @@ pub(crate) fn left(
     {
         return [(None, why.said())].into_iter().chain(unread).collect();
     }
+    let alike = text::Alike::logins(credentials.iter().map(|one| one.name.as_str()));
     (credentials.iter())
-        .filter_map(|one| Some((Some(one.shown()), one.not.as_ref()?.said())))
+        .filter_map(|one| Some((Some(one.shown(&alike)), one.not.as_ref()?.said())))
         .chain(unread)
         .collect()
 }

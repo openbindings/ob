@@ -1179,6 +1179,7 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
         code: detail.code.to_string(),
         message: match &reference {
             Some(uri) => {
+                let uri = crate::text::without_userinfo(uri);
                 format!("the evaluator could not reach {uri}, which the document does not contain")
             }
             None if detail.code == "evaluation-work-limit" => {

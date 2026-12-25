@@ -70,7 +70,7 @@ pub(super) fn registry() -> Registry {
                 }))
                 .with_choices(&["security", "server"])
                 .with_login_choice("security")
-                .with_choice_display(|_, value, _| Some(value.to_owned()));
+                .with_choice_display(|_| Box::new(|_, value| Some(value.to_owned())));
         }
         if kind == REPORTING_KIND {
             provider = provider.marked_reporting();

@@ -953,3 +953,21 @@ fn ordinary_contradictions_explain_the_verdict_at_physical_coordinates() {
             .contains("joint contradiction")
     );
 }
+
+/// A chain is told without the password that an address in it can hold, and
+/// reported with the exact address.
+#[test]
+fn a_chain_is_told_without_the_password_in_its_address() {
+    const AT: &str = "https://me:pass-1@example.test/ops";
+    let case = Case::new(&ROOT.replace(URI, AT));
+    let given = ["validate", "root", "--native", "--native-file", AT, "a=b"];
+    let shown = "https://example.test [userinfo removed]";
+    for (code, args) in [(4, &["validate", "root", "--native"][..]), (0, &given)] {
+        let out = case.run(code, args);
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(said.contains(shown), "{said}");
+        assert!(!said.contains("pass-1"), "{said}");
+    }
+    let report = case.validate(4, &[]);
+    assert!(report.to_string().contains(AT), "{report}");
+}

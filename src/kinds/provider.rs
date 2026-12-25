@@ -113,7 +113,9 @@ type BindingNote = fn(&Binding) -> Option<String>;
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
-type PublicChoice = fn(&str, JsonRef<'_>, Option<JsonRef<'_>>) -> Option<JsonValue>;
+/// What a kind shows of its choices, for the source that they are stored for.
+type PublicChoices = for<'a> fn(Option<JsonRef<'a>>) -> ShownChoice<'a>;
+pub type ShownChoice<'a> = Box<dyn Fn(&str, JsonRef<'_>) -> Option<JsonValue> + 'a>;
 type UnacceptedChoice = fn(&ContextChallenge, &JsonValue) -> Option<&'static str>;
 type StoredChallenge = Rc<
     dyn Fn(
@@ -211,7 +213,7 @@ pub struct ProtectedChoice {
     /// A challenge that asks only for replacements within this choice, when available.
     pub reask: Option<ContextChallenge>,
     /// How a call carries the choice a context makes, such as `with key`.
-    pub with: fn(&JsonValue) -> String,
+    pub with: Box<dyn Fn(&JsonValue) -> String>,
 }
 
 /// How a call ended, in two parts: ob says between them whether the call may
@@ -457,7 +459,7 @@ pub struct Provider {
     choices: &'static [&'static str],
     login_choice: Option<&'static str>,
     unaccepted_choice: Option<UnacceptedChoice>,
-    show_choice: Option<PublicChoice>,
+    show_choices: Option<PublicChoices>,
     stored_challenge: Option<StoredChallenge>,
     protect_choice: Option<ProtectChoice>,
     stored_entries: Option<StoredEntries>,
@@ -608,7 +610,7 @@ impl Provider {
             destination: None,
             choices: &[],
             unaccepted_choice: None,
-            show_choice: None,
+            show_choices: None,
             stored_challenge: None,
             protect_choice: None,
             login_choice: None,
@@ -1169,25 +1171,21 @@ impl Provider {
 
     /// Attach the kind's safe display form for its declared choices.
     #[must_use]
-    pub fn with_choice_display(mut self, show: PublicChoice) -> Self {
-        self.show_choice = Some(show);
+    pub fn with_choice_display(mut self, show: PublicChoices) -> Self {
+        self.show_choices = Some(show);
         self
     }
 
-    /// The value this kind shows in a listing. All other values stay masked. A
+    /// The values this kind shows in a listing. All other values stay masked. A
     /// person's own value comes with the source it is stored for, and one that the
-    /// kind offers comes without.
-    pub fn public_choice(
-        &self,
-        name: &str,
-        value: JsonRef<'_>,
-        stored_for: Option<JsonRef<'_>>,
-    ) -> Option<JsonValue> {
-        if self.choices().contains(&name) {
-            self.show_choice?(name, value, stored_for)
-        } else {
-            None
-        }
+    /// kind offers comes without. One of these serves all that is stored for a
+    /// source, so that its description is read once.
+    pub fn public_choices<'a>(&'a self, stored_for: Option<JsonRef<'a>>) -> ShownChoice<'a> {
+        let show = self.show_choices.map(|show| show(stored_for));
+        Box::new(move |name, value| {
+            let is_choice = self.choices().contains(&name);
+            show.as_ref().filter(|_| is_choice)?(name, value)
+        })
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

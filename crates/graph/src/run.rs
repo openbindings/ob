@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::Instant,
 };
 
@@ -66,9 +66,9 @@ impl Tells {
 
 /// The input of one call.
 pub struct Input {
-    first: VecDeque<JsonValue>,
+    first: VecDeque<(JsonValue, Size)>,
     /// What else can come. None where all of it had come before the call began.
-    more: Option<mpsc::Receiver<JsonValue>>,
+    more: Option<mpsc::Receiver<Waiting>>,
     /// How many edges to the node have not ended.
     open: Rc<Cell<usize>>,
     tells: Arc<Tells>,
@@ -76,6 +76,10 @@ pub struct Input {
 impl Input {
     /// The next value, or none once the input has closed.
     pub async fn next(&mut self) -> Option<JsonValue> {
+        Some(self.take().await?.0)
+    }
+    /// The next value, which still counts as one that waits.
+    async fn take(&mut self) -> Option<(JsonValue, Size)> {
         if let Some(first) = self.first.pop_front() {
             return Some(first);
         }
@@ -84,7 +88,7 @@ impl Input {
             // Something went wrong. That does not close the input (OG-033).
             std::future::pending::<()>().await;
         }
-        next
+        next.map(|waiting| (waiting.value, waiting.size))
     }
     /// Whether it is known now that no other value comes.
     pub fn is_whole(&self) -> bool {
@@ -109,10 +113,77 @@ pub struct Pace {
     pub time: Option<(Duration, &'static str)>,
     /// How long calls may go on after the run has stopped.
     pub patience: Duration,
+    /// How many bytes the values can have that wait for a node or for the caller, in
+    /// all the graphs together, and what is said when another one would be too much.
+    pub size: (usize, &'static str),
 }
 /// How many values wait on the way to a node, and to the caller. A reader that is
 /// slower holds back whoever gives them, and only then.
 const HELD: usize = 64;
+/// How many bytes they have there. A value that has more waits alone.
+const HELD_BYTES: usize = 1 << 20;
+
+/// The way to a node, or to the caller.
+#[derive(Clone)]
+struct Way {
+    values: mpsc::Sender<Waiting>,
+    room: Arc<Semaphore>,
+}
+impl Way {
+    fn new() -> (Self, mpsc::Receiver<Waiting>) {
+        let (values, comes) = mpsc::channel(HELD);
+        let room = Arc::new(Semaphore::new(HELD_BYTES));
+        (Self { values, room }, comes)
+    }
+    /// Waits for room, and says whether somebody is there who takes the value.
+    async fn send(&self, value: &JsonValue, size: usize, waits: &Waits<'_>) -> Result<bool, Stop> {
+        // In this order: whoever has the bytes then waits for nothing else.
+        let Ok(place) = self.values.reserve().await else {
+            return Ok(false);
+        };
+        let bytes = u32::try_from(size.min(HELD_BYTES)).expect("a way has less");
+        let room = self.room.clone().acquire_many_owned(bytes).await;
+        let room = room.expect("nobody closes it");
+        if self.values.is_closed() {
+            return Ok(false);
+        }
+        place.send(Waiting {
+            value: value.clone(),
+            size: waits.add(size)?,
+            _room: room,
+        });
+        Ok(true)
+    }
+}
+/// A value on its way.
+struct Waiting {
+    value: JsonValue,
+    size: Size,
+    _room: OwnedSemaphorePermit,
+}
+/// How many bytes wait.
+struct Waits<'a> {
+    now: &'a Rc<Cell<usize>>,
+    most: (usize, &'static str),
+}
+impl Waits<'_> {
+    fn add(&self, size: usize) -> Result<Size, Stop> {
+        let (most, why) = self.most;
+        let now = self.now.get().saturating_add(size);
+        if now > most {
+            return Err(Stop::said(Cause::Host, why));
+        }
+        self.now.set(now);
+        Ok(Size(size, self.now.clone()))
+    }
+}
+/// The bytes of a value that waits, until it is dropped.
+struct Size(usize, Rc<Cell<usize>>);
+impl Drop for Size {
+    fn drop(&mut self) {
+        self.1.update(|now| now - self.0);
+    }
+}
 
 /// What became of the calls of a run. It outlives a run that is cut off.
 #[derive(Debug, Default)]
@@ -255,6 +326,7 @@ pub async fn run<C: Calls>(
 ) -> Ended {
     let needs = nest.needs(Comes::CALLER);
     let (places, one) = (Places::new(needs.not_kept(pace.at_once)), Cell::default());
+    let waiting = Rc::default();
     let whole = Whole {
         nest,
         needs,
@@ -262,6 +334,7 @@ pub async fn run<C: Calls>(
         pace,
         until: pace.time.map(|(time, _)| Instant::now() + time),
         places: &places,
+        waiting: &waiting,
         own: nest.keeps_one(Comes::CALLER).then_some(&one),
         repeats: nest.graph.each,
         ledger,
@@ -280,6 +353,8 @@ struct Whole<'a, C> {
     /// When the time of the outermost run is up.
     until: Option<Instant>,
     places: &'a Places,
+    /// How many bytes the values have that wait in all the graphs.
+    waiting: &'a Rc<Cell<usize>>,
     /// The place that is kept for a run at work, and whether it is taken.
     own: Option<&'a Cell<bool>>,
     /// Another run may need the places that are kept for this one.
@@ -383,8 +458,9 @@ struct Once<'a, C> {
 /// Where the values of an output go. If this is gone without its [end](Self::end),
 /// something went wrong.
 struct Edges<'a> {
-    nodes: Vec<(usize, mpsc::Sender<JsonValue>)>,
-    answers: Option<mpsc::Sender<JsonValue>>,
+    nodes: Vec<(usize, Way)>,
+    answers: Option<Way>,
+    waits: Waits<'a>,
     open: &'a [Rc<Cell<usize>>],
     stopped: &'a watch::Sender<bool>,
 }
@@ -398,22 +474,27 @@ impl Edges<'_> {
         }
     }
     async fn carry(&self, value: JsonValue) -> Result<(), Fault> {
+        let size = value.text().len();
         // The caller first: what a slow node holds up is given already.
         if let Some(answers) = &self.answers {
             // Without a caller the run stops anyway. After a stop, one who does not
             // read keeps no call from its end.
             let mut stopped = self.stopped.subscribe();
             tokio::select! { biased;
-                _ = answers.send(value.clone()) => {}
+                sent = answers.send(&value, size, &self.waits) => {
+                    sent.map_err(|stop| Fault(None, stop))?;
+                }
                 _ = stopped.wait_for(|stopped| *stopped) => {}
             }
         }
-        for (node, sender) in &self.nodes {
+        for (node, way) in &self.nodes {
             let mut stopped = self.stopped.subscribe();
             // What a call still gives after a stop begins nothing (OG-053).
             let taken = tokio::select! { biased;
                 _ = stopped.wait_for(|stopped| *stopped) => return Ok(()),
-                sent = sender.send(value.clone()) => sent.is_ok(),
+                sent = way.send(&value, size, &self.waits) => {
+                    sent.map_err(|stop| Fault(Some(*node), stop))?
+                }
             };
             if !taken {
                 return Err(Fault(Some(*node), Stop::not_taken()));
@@ -446,16 +527,19 @@ impl<'a, C: Calls> Once<'a, C> {
         mut out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Fault> {
         let graph = &self.nest.graph;
-        let (answers, mut answered) = mpsc::channel(HELD);
-        let (senders, receivers): (Vec<_>, Vec<_>) =
-            graph.nodes.iter().map(|_| mpsc::channel(HELD)).unzip();
+        let (answers, mut answered) = Way::new();
+        let (ways, receivers): (Vec<_>, Vec<_>) = graph.nodes.iter().map(|_| Way::new()).unzip();
         let edges = |nodes: &[usize], answer: bool| {
             for to in nodes {
                 self.open[*to].update(|open| open + 1);
             }
             Edges {
-                nodes: nodes.iter().map(|to| (*to, senders[*to].clone())).collect(),
+                nodes: nodes.iter().map(|to| (*to, ways[*to].clone())).collect(),
                 answers: answer.then(|| answers.clone()),
+                waits: Waits {
+                    now: self.whole.waiting,
+                    most: self.whole.pace.size,
+                },
                 open: &self.open,
                 stopped: &self.stopped,
             }
@@ -471,7 +555,8 @@ impl<'a, C: Calls> Once<'a, C> {
         // By itself, so that a slow caller holds back nothing but its own values.
         let ledger = self.ledger;
         let caller_gets = async move {
-            while let Some(value) = answered.recv().await {
+            // What the caller has in hand no longer waits.
+            while let Some(value) = answered.recv().await.map(|waiting| waiting.value) {
                 ledger.given.set(true);
                 out(value).await?;
             }
@@ -485,7 +570,7 @@ impl<'a, C: Calls> Once<'a, C> {
         });
         let (mut nodes, mut cuts): (FuturesUnordered<_>, Vec<_>) = nodes.unzip();
         // From here only what goes on holds the edges open.
-        drop((senders, answers));
+        drop((ways, answers));
         let mut around = pin!(self.whole.around_stops().fuse());
         let mut time = pin!(self.whole.time_is_up().fuse());
         let (mut caller, mut caller_gets) = (pin!(caller.fuse()), pin!(caller_gets));
@@ -573,7 +658,7 @@ impl<'a, C: Calls> Once<'a, C> {
     async fn node(
         &self,
         at: usize,
-        values: mpsc::Receiver<JsonValue>,
+        values: mpsc::Receiver<Waiting>,
         edges: Edges<'_>,
     ) -> Result<(), Fault> {
         let node = &self.nest.graph.nodes[at];
@@ -591,7 +676,7 @@ impl<'a, C: Calls> Once<'a, C> {
             tells: Arc::default(),
         };
         let (whole, kept) = (self.whole, self.whole.needs.kept[at]);
-        let first = input.next().await;
+        let first = input.take().await;
         if first.is_none() && node.fed_by_node {
             whole.give_back(kept);
             edges.end();
@@ -605,10 +690,12 @@ impl<'a, C: Calls> Once<'a, C> {
             let several = matches!(takes, Takes::Several | Takes::NotSaid);
             while turn.is_none() && input.more.is_some() {
                 tokio::select! { biased;
-                    value = input.next() => match value {
+                    value = input.take() => match value {
                         Some(_) if takes == Takes::One => {
                             return Err(Fault(Some(at), Stop::several()));
                         }
+                        // Nobody uses it, so it waits for nothing.
+                        Some(_) if takes == Takes::Nothing => {}
                         Some(value) => held.push_back(value),
                         None => input.more = None,
                     },
@@ -702,6 +789,7 @@ impl<'a, C: Calls> Once<'a, C> {
             pace: self.whole.pace,
             until: None,
             places: self.whole.places,
+            waiting: self.whole.waiting,
             own: own.or(self.whole.own),
             repeats: self.whole.repeats || nest.graph.each,
             ledger: &ledger,

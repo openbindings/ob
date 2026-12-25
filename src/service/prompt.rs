@@ -422,6 +422,38 @@ fn offers(schema: JsonRef<'_>, name: &str) -> Vec<String> {
     }
     found
 }
+/// The names of the logins that `schema` offers in its member `login`.
+fn offered_logins<'a>(schema: JsonRef<'a>, login: &str) -> Vec<Cow<'a, str>> {
+    let lists = offers(schema, login).into_iter();
+    lists.flat_map(|at| names_in(schema.at(&at))).collect()
+}
+/// The names that the schema of a choice of logins allows.
+fn names_in<'a>(choice: Option<JsonRef<'a>>) -> impl Iterator<Item = Cow<'a, str>> {
+    let names = choice.and_then(|it| it.at("/items/enum")?.elements());
+    names.into_iter().flatten().filter_map(JsonRef::as_str)
+}
+/// The title of the alternative `branch`, with its mark in `alike` after each login
+/// that a person would read as another one.
+fn marked_title(
+    title: &str,
+    branch: JsonRef<'_>,
+    login: &str,
+    alike: &text::Alike<&str>,
+) -> String {
+    let (mut marked, mut rest) = (String::new(), title);
+    let own = branch.at(&format!("/properties/{}", challenge::token(login)));
+    for name in names_in(own) {
+        let shown = text::login_name(&name);
+        // A title that has the names in no such way stays as it is.
+        let Some(end) = rest.find(&*shown).map(|at| at + shown.len()) else {
+            continue;
+        };
+        marked.push_str(&rest[..end]);
+        marked.push_str(alike.mark(&name));
+        rest = &rest[end..];
+    }
+    marked + rest
+}
 /// The alternatives a schema offers that some value can meet, as JSON
 /// Pointers into it.
 fn branches(schema: JsonRef<'_>) -> Vec<String> {
@@ -583,8 +615,13 @@ pub(crate) async fn acquire(
         && let Some(mut answer) = complete(challenge, held, document, choices.members)
         && unchosen(&answer, held, Some(login)).is_some_and(|rest| choices.asks_for_login(&rest))
     {
-        let shown = match schema.value().get("title").and_then(JsonRef::as_str) {
-            Some(title) => title.into_owned(),
+        let root = schema.value().view();
+        let shown = match root.get("title").and_then(JsonRef::as_str) {
+            Some(title) => {
+                let offered = offered_logins(root, login);
+                let alike = text::Alike::logins(offered.iter().map(|name| &**name));
+                marked_title(&title, root, login, &alike)
+            }
             None => (answer.value.value().value().get(login))
                 .map(|value| value.text().into_owned())
                 .unwrap_or_default(),
@@ -602,6 +639,7 @@ pub(crate) async fn acquire(
     let open = open_choices(schema.value().view(), choices.members);
     let walk = Walk::new(&schema, held, document, from)
         .asking(&open)
+        .choosing_login(choices.login)
         .with_aliases(aliases)
         .replacing(withheld);
     let asked = walk.root().await?;
@@ -685,6 +723,8 @@ struct Walk<'a> {
     selecting: &'a [&'a str],
     /// The choices only a person makes in this walk ([open_choices]).
     asking: &'a [&'a str],
+    /// The member through which a person chooses a login ([Choices::login]).
+    login: Option<&'a str>,
     /// Whether members [challenge::aliases] groups name one value.
     aliases: bool,
     /// The places in the context the call set aside of what it held.
@@ -713,6 +753,7 @@ impl<'a> Walk<'a> {
             from,
             selecting: &[],
             asking: &[],
+            login: None,
             aliases: false,
             withheld: &[],
         }
@@ -725,6 +766,11 @@ impl<'a> Walk<'a> {
     /// The walk, which asks a person to make the choices in `members`.
     fn asking(mut self, members: &'a [&'a str]) -> Self {
         self.asking = members;
+        self
+    }
+    /// The walk, which tells apart the logins in the member `login`.
+    fn choosing_login(mut self, login: Option<&'a str>) -> Self {
+        self.login = login;
         self
     }
     /// The walk, with members [challenge::aliases] groups naming one value
@@ -953,6 +999,12 @@ impl<'a> Walk<'a> {
         Box::pin(async move {
             let mut acquired = false;
             let mut acquired_renewals = store::AcquiredRenewals::new();
+            // All of them, so that one has one number in the menu and in the
+            // question about the alternative that a person chose.
+            let offered = match self.login {
+                Some(login) => offered_logins(self.root, login),
+                None => vec![],
+            };
             while let Some((place, branches)) = level.choice.take() {
                 let viable: Vec<usize> = (0..branches.len())
                     .filter(|i| branches[*i].as_bool() != Some(false))
@@ -961,12 +1013,22 @@ impl<'a> Walk<'a> {
                     [] => return Ok(None),
                     [one] => one,
                     _ => {
-                        let titles: Option<Vec<String>> = (viable.iter())
-                            .map(|i| Some(branches[*i].get("title")?.as_str()?.into_owned()))
-                            .collect();
+                        let alike = text::Alike::logins(offered.iter().map(|name| &**name));
+                        let titled = |i: &usize| {
+                            let title = branches[*i].get("title")?.as_str()?;
+                            Some(match self.login {
+                                Some(login) => marked_title(&title, branches[*i], login, &alike),
+                                None => title.into_owned(),
+                            })
+                        };
+                        let titles: Option<Vec<String>> = viable.iter().map(titled).collect();
                         let Some(titles) = titles else {
                             return Ok(None);
                         };
+                        let alike = text::Alike::of(titles.iter().cloned().enumerate());
+                        let titles: Vec<_> = (titles.iter().enumerate())
+                            .map(|(i, title)| format!("{title}{}", alike.mark(i)))
+                            .collect();
                         acquired = true;
                         viable[choose(name, &titles).await?]
                     }
@@ -986,6 +1048,10 @@ impl<'a> Walk<'a> {
             let mut json = String::from("{");
             let mut open = Vec::new();
             let aliases = self.alias_groups(&level, at);
+            let asked_for = level.members.iter().map(|(member, _)| *member);
+            let asked_for =
+                asked_for.filter(|member| alias_member(&aliases, member, held, true).is_some());
+            let alike = text::Alike::logins(offered.iter().map(|name| &**name).chain(asked_for));
             for (member, places) in &level.members {
                 let required = level.required.contains(&Cow::Borrowed(*member));
                 let Some(required) = alias_member(&aliases, member, held, required) else {
@@ -1011,7 +1077,9 @@ impl<'a> Walk<'a> {
                 let asked = match settled {
                     Some(settled) => settled,
                     None => {
-                        let entry = (*member, places.as_slice(), within.as_str());
+                        // The answer is stored under the exact name.
+                        let shown = text::login_name(member) + alike.mark(member);
+                        let entry = (&*shown, places.as_slice(), within.as_str());
                         let asked = self.member(entry, value, required, secret, sole);
                         let Some(asked) = asked.await? else {
                             continue;
@@ -1056,13 +1124,14 @@ impl<'a> Walk<'a> {
             }
         })
     }
-    /// One member's value: its name, each place in the schema that declares
-    /// it, and where it is in the context, with what ob holds there.
+    /// One member's value: its name as a person reads it, each place in the
+    /// schema that declares it, and where it is in the context, with what ob
+    /// holds there.
     /// `sole`: the title that names it when it is its object's only member.
     /// None when it is optional and left out.
     async fn member(
         &self,
-        (name, places, at): (&'a str, &[(String, JsonRef<'a>)], &str),
+        (name, places, at): (&str, &[(String, JsonRef<'a>)], &str),
         held: Option<JsonRef<'a>>,
         required: bool,
         secret: bool,
@@ -1080,8 +1149,7 @@ impl<'a> Walk<'a> {
                 Shape::Object(level) => {
                     self.describe(name, *spec)?;
                     let marked = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
-                    let public = text::login_name(name);
-                    let shown = title.unwrap_or(&public);
+                    let shown = title.unwrap_or(name);
                     let held = held.filter(|v| v.members().is_some());
                     let walked = self.object(level, held, Some(shown), at, secret || marked);
                     if let Some(asked) = walked.await? {
@@ -1112,7 +1180,7 @@ impl<'a> Walk<'a> {
                         .map_or_else(|| v.text().into_owned(), Cow::into_owned)
                 })
                 .collect();
-            let n = choose(Some(title.unwrap_or(&text::login_name(name))), &labels).await?;
+            let n = choose(Some(title.unwrap_or(name)), &labels).await?;
             return Ok(Some(Asked::typed(values[n].text().into_owned())));
         }
         self.leaf((name, title, at), places, required, secret, true)
@@ -1130,7 +1198,7 @@ impl<'a> Walk<'a> {
                 crate::output::stderr(),
                 "  {} says of {}: {}",
                 text::visible(self.from),
-                text::visible(&text::login_name(name)),
+                text::visible(name),
                 description
                     .split('\n')
                     .map(text::visible)
@@ -1502,9 +1570,7 @@ async fn property(
         required,
         secret,
     } = entry;
-    // The answer is stored under the exact name.
-    let public = text::login_name(name);
-    let shown = text::visible(title.unwrap_or(&public));
+    let shown = text::visible(title.unwrap_or(name));
     if let Some(ann) = spec
         .get("oauth2")
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
@@ -1554,7 +1620,7 @@ async fn property(
     // A secret (context, Security) is typed without echo. Any other value
     // is shown as it is typed, so a typo can be seen.
     let notes: Vec<_> = [
-        title.map(|_| text::visible(&public)),
+        title.map(|_| text::visible(name)),
         secret.then_some("not echoed".into()),
     ]
     .into_iter()

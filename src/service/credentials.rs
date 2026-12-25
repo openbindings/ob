@@ -34,8 +34,10 @@ impl Backend {
             Self::Windows => Some(windows::RECORD_LIMIT as u64),
             #[cfg(test)]
             Self::Asks => Some(asks::LIMIT as u64),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            _ => None,
+            #[cfg(target_os = "linux")]
+            Self::SecretService => Some(SECRET_TOOL_LIMIT),
+            #[cfg(target_os = "macos")]
+            Self::Keychain => None,
         }
     }
     pub fn default_for_user() -> Self {
@@ -159,7 +161,9 @@ impl Backend {
         };
         self.read_now(id)
     }
-    /// What is begun is finished, whatever a person takes to allow it.
+    /// Returns when the store is done, however long a person takes to allow it,
+    /// also after a deadline or Ctrl-C. On Windows, closing the console or
+    /// Ctrl-Break ends the process at once, also in here.
     pub fn write(self, id: &str, bytes: &[u8]) -> Result<()> {
         said(self.name(), || self.write_now(id, bytes))
     }
@@ -347,6 +351,11 @@ fn secret_service_available() -> bool {
 
 #[cfg(target_os = "linux")]
 const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+/// secret-tool stores the first 8192 bytes of its input, in libsecret 0.21.7 as
+/// in 0.18.6. Of a longer one it says "password is too long" on standard error,
+/// and still ends with 0, so ob must not give it more.
+#[cfg(target_os = "linux")]
+const SECRET_TOOL_LIMIT: u64 = 8192;
 #[cfg(any(target_os = "linux", all(unix, test)))]
 fn secret_tool(
     program: &str,
@@ -424,6 +433,46 @@ mod tests {
         }
         done(backend.remove(&id));
         assert!(done(backend.read(&id)).is_none());
+    }
+
+    /// With a real service, whose collection it locks and leaves so: run it
+    /// alone, in a session made for it. No window can open there, so a request
+    /// to unlock ends as where a person closes it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "locks the default collection of the session's Secret Service"]
+    fn a_locked_native_credential_store_is_not_taken_for_an_empty_one() {
+        let backend = Backend::default_for_user();
+        assert!(backend == Backend::SecretService, "no Secret Service");
+        let id = format!("ob-credential-test-{:016x}", getrandom::u64().unwrap());
+        let failure = |done: Result<()>| done.err().map(|error| error.message);
+        assert_eq!(failure(backend.write(&id, b"kept")), None);
+        let service = |method: &str, argument: &str| {
+            let called = std::process::Command::new("/usr/bin/gdbus")
+                .args(["call", "--session", "--dest", "org.freedesktop.secrets"])
+                .args(["--object-path", "/org/freedesktop/secrets", "--method"])
+                .arg(format!("org.freedesktop.Secret.Service.{method}"))
+                .arg(argument)
+                .output()
+                .unwrap();
+            assert!(called.status.success(), "{called:?}");
+            String::from_utf8(called.stdout).unwrap()
+        };
+        let alias = service("ReadAlias", "default");
+        let collection = alias.split('\'').nth(1).unwrap();
+        let locked = service("Lock", &format!("['{collection}']"));
+        assert!(locked.contains(collection), "{collection}: {locked}");
+        // The second read shows that the removal, which failed, removed nothing.
+        let read = || failure(backend.read(&id).map(drop));
+        for (action, says) in [
+            ("read", read()),
+            ("remove", failure(backend.remove(&id))),
+            ("replace", failure(backend.write(&id, b"new"))),
+            ("read again", read()),
+        ] {
+            let says = says.unwrap_or_else(|| panic!("{action} did not fail"));
+            assert!(says.contains("Secret Service"), "{action}: {says}");
+        }
     }
 }
 

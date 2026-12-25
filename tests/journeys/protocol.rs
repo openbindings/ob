@@ -525,10 +525,7 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         serde_json::from_str(machine.err.lines().last().unwrap()).unwrap();
     assert_eq!(
         report["diagnostic"]["credentialSchemes"]["undeclared"],
-        json!([
-            "<masked>-copy",
-            "https://kiln.example.test [userinfo removed]"
-        ])
+        json!(["https://kiln.example.test/path", "<masked>-copy"])
     );
 
     // An unused name at a different origin is irrelevant to this challenge.
