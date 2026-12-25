@@ -242,11 +242,13 @@ fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
     assert!(desk.log().is_empty());
 
     let desk = Shop::of(&whole);
-    let context = ["-F", "json", "--context", r#"{"pay":{"token":"t"}}"#];
-    let end = desk.order(&context);
-    assert_eq!(end.code, Some(3), "{end:?}");
-    assert_eq!(end.graph(), json!({"cause": "host"}));
-    assert!(desk.log().is_empty());
+    for context in [r#"{"pay":{"token":"t"}}"#, "{}"] {
+        desk.write("context.json", context);
+        let end = desk.order(&["-F", "json", "--context", "@context.json"]);
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert_eq!(end.graph(), json!({"cause": "host"}));
+        assert!(desk.log().is_empty());
+    }
 }
 
 #[test]
