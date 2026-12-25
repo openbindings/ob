@@ -904,7 +904,7 @@ fn saved(name: &str) -> Result<(Facts, Vec<u8>)> {
 
 /// Prints the OBI of an application's commands, for callers that have no more
 /// than this.
-pub(in crate::install) fn describe(args: &ArgMatches) -> Result<Answer> {
+pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     let name = arg(args, "name")?;
     let (facts, bytes) = saved(name)?;
     let application = argument(name);
@@ -922,11 +922,16 @@ pub(in crate::install) fn describe(args: &ArgMatches) -> Result<Answer> {
                 "cannot describe the commands of {application}: {why}"
             ))
         })?;
-    let text = crate::json::member_text(&Json::Laid(document.value().to_owned()), 0);
     let left_out = left_out.iter().map(|what| {
         let what = text::visible(what);
         Warning::new(format!("left out {what}"))
     });
+    if document.operations().is_empty() {
+        left_out.for_each(|warning| warnings.warn(warning));
+        let message = format!("{application} has no command that can be described");
+        return Err(trouble(message).hint(format!("ob runtime show {name} lists its commands")));
+    }
+    let text = crate::json::member_text(&Json::Laid(document.value().to_owned()), 0);
     Ok(Answer::text(text + "\n").warnings(left_out.collect()))
 }
 

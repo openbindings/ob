@@ -19,9 +19,9 @@ use std::collections::BTreeMap;
 pub(super) type Names = BTreeMap<String, Vec<String>>;
 /// The words of each call that a path receives, and the operation's key.
 type Calls<'a> = BTreeMap<Vec<&'a str>, &'a str>;
-/// How much text the names of one application may take on record, in bytes. An
-/// interface with ten thousand operations takes less. It leaves room for the
-/// paths of others.
+/// How much text the names of one application may take on record, in bytes, at
+/// all the paths that it gives up together. It leaves room for the paths of
+/// others.
 const MOST_NAMES: usize = 1 << 20;
 
 /// One path that an application gave up.

@@ -5508,6 +5508,17 @@ fn a_path_whose_operation_went_is_left_out_of_the_description() {
         sent.len() == 1 && sent[0].0.starts_with("GET /s "),
         "{sent:?}"
     );
+
+    // With nothing left there is no OBI, which a script could save.
+    work.run(&["runtime", "unexpose", "acme", "--at", "shop"], 0);
+    let none = "error: app:acme has no command that can be described (ERR_APPLICATION)\nhint: ob runtime show acme lists its commands\n";
+    assert_eq!(
+        work.run(&["runtime", "describe", "acme"], 2),
+        Run {
+            out: String::new(),
+            err: format!("{left_out}{none}"),
+        }
+    );
 }
 
 /// A key with a space is one name, for a person who quotes it and for a

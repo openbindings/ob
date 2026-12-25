@@ -476,6 +476,9 @@ async fn an_operation_with_a_place_of_its_own_needs_no_name() {
 #[test]
 fn a_place_without_its_operation_leaves_the_others() {
     let own = r#""operations":{"op":{"aliases":["was"]},"two":{}}"#;
+    let told = Program::new(own, "=gone\n").described();
+    assert_eq!(told.left_out, [r#"tool: there is no operation "gone""#]);
+    assert!(told.commands.is_empty());
     let told = Program::new(own, "all\none now=gone\nold=was\n").described();
     let gone = r#"tool one now: there is no operation "gone""#;
     assert_eq!(told.left_out, [gone]);

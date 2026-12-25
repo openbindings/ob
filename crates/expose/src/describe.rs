@@ -90,8 +90,10 @@ impl Exposure {
                     let is = |entry: &Entry| now.as_ref().is_some_and(|now| now.key() == entry.key);
                     let Some(at) = self.entries.iter().position(is) else {
                         // A later document can lack it. The other places still work.
-                        let place = mount.words.join(" ");
-                        left_out.push(format!("{program} {place}: there is no operation {key:?}"));
+                        let words = mount.words.iter().map(String::as_str);
+                        let place: Vec<_> = std::iter::once(program).chain(words).collect();
+                        let place = place.join(" ");
+                        left_out.push(format!("{place}: there is no operation {key:?}"));
                         continue;
                     };
                     &self.entries[at..=at]
