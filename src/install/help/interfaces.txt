@@ -49,8 +49,8 @@ ERR_CONTEXT_LOCKED for a deadline waiting to read stored context;
 ERR_DOCUMENT_CHANGED for a file that changed after ob read it;
 ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI;
 ERR_DELEGATE for delegate registrations ob could not use;
-ERR_APPLICATION for registered applications. JSON command errors use
-ERR_USAGE for uncoded trouble (exit 2). Invoke also uses
+ERR_APPLICATION for registered interfaces (ob runtime). JSON command
+errors use ERR_USAGE for uncoded trouble (exit 2). Invoke also uses
 ERR_INPUT_UNREADABLE for input ob could not read and ERR_INVOKE_FAILED
 for other uncoded failures. Source commands use ERR_OUTPUT when the
 result could not be written and ERR_SOURCE_FAILED for other uncoded

@@ -424,9 +424,9 @@ description uses as before.
 
 ## Give a document its own commands
 
-`ob` can keep a document under a name, as an application, and give it commands
-of its own. This is a preview. It is still the document that you wrote: nothing
-is installed, and every call goes the same way as with `ob invoke`.
+`ob` can keep a document under a name, as a registered interface, and give it
+commands of its own. This is a preview. It is still the document that you wrote:
+nothing is installed, and every call goes the same way as with `ob invoke`.
 
 ### Register it
 
@@ -445,7 +445,7 @@ reach it.
 
 ### Expose it
 
-A registered application has no command until you give it one. `expose` puts all
+A registered interface has no command until you give it one. `expose` puts all
 its operations below a path that you choose:
 
 ```console
@@ -453,7 +453,7 @@ $ ob runtime expose tasks --at tasks
 ob tasks
 ob tasks now leads to every operation of app:tasks
 $ ob tasks --help
-The registered application tasks, which calls itself "Tasks"
+The registered interface tasks, which calls itself "Tasks"
 app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
 
 Usage: ob [ob's options] tasks [--exact] <command> [options]
@@ -467,7 +467,7 @@ Commands:
 
 Before the command:
   --exact   Take the name only as an operation's exact key or alias. Use it in
-            scripts: a changed application may give a spelled name to another
+            scripts: a changed interface may give a spelled name to another
             operation.
 
 ob's options go first, and 'ob invoke --help' describes them:
@@ -507,7 +507,7 @@ tested in PowerShell only, not in a bash such as Git Bash.
 
 In a script, put `--exact` before the name, as in `ob tasks --exact listTasks`.
 It takes the name only as an operation's exact key or alias. Without it, a new
-version of the application may give `list-tasks` to another operation, and the
+version of the interface may give `list-tasks` to another operation, and the
 script would call that one.
 
 One operation can also have a command to itself, with or without the group:
@@ -521,7 +521,7 @@ using binding getTask.api
 {"id":"t_2","title":"Water the beds"}
 ```
 
-A path that `ob` or another application already uses is refused.
+A path that `ob` or another interface already uses is refused.
 
 ### Give the commands to a program
 
@@ -542,26 +542,26 @@ caller chooses one of them with `--binding "ob task"`.
 
 Two things still reach a caller. The OBI copies schemas whole, with any note in
 them. And the message of a failed call can name the address of the service, the
-binding and the application. Whoever has your account on this computer could look
-those up. If you offer the commands to others in another way, they get that text
-as well.
+binding and the registered interface. Whoever has your account on this computer
+could look those up. If you offer the commands to others in another way, they
+get that text as well.
 
 Once you take a path away, a saved OBI may still name it. `ob` therefore asks
 before it gives the path away again, where such a call could now reach another
-application or another operation. A script gets a refusal with exit status 3,
-and `--reuse` goes on.
+interface or another operation. A script gets a refusal with exit status 3, and
+`--reuse` goes on.
 
 Calls below a path for every operation have `--exact`, so they reach their
-operation or none after any change of the same application. In two cases only the
+operation or none after any change of the same interface. In two cases only the
 question protects an old call: the path of a single operation carries no name,
-and another application may have an operation with the same key. After a yes, the
-new application or operation answers such a call, and its caller is not told.
+and another interface may have an operation with the same key. After a yes, the
+new interface or operation answers such a call, and its caller is not told.
 
 ### Store a key for it
 
-What you store for an application belongs to that registration alone, also when
-the same document is registered twice. `ob` says where the application came
-from before you give it a key:
+What you store for a registered interface belongs to that registration alone,
+also when the same document is registered twice. `ob` says where the interface
+came from before you give it a key:
 
 ```console
 $ ob --no-input tasks who-am-i
@@ -620,25 +620,24 @@ command        ob task ("getTask")
 $ ob runtime unexpose tasks --at task
 removed ob task; app:tasks stays registered
 $ ob runtime remove tasks
-removed application tasks and the context stored for it
+removed interface tasks and the context stored for it
 ```
 
 `unexpose` takes one path away and leaves the rest. `remove` takes the
-application, its commands and what is stored for it, and leaves your file and the
+interface, its commands and what is stored for it, and leaves your file and the
 service as they are.
 
-### Bring back an application that comes with ob
+### Bring back an interface that comes with ob
 
-`ob` has one application inside it, as an example. `documents` checks a
-document. `restore` registers it with its commands, or repairs it, and needs no
-network:
+`ob` has one interface inside it, as an example. `documents` checks a document.
+`restore` registers it with its commands, or repairs it, and needs no network:
 
 ```console
 $ ob runtime restore documents
 app:documents
 restored documents as it comes with this ob; its commands: docs
 $ ob docs --help
-The registered application documents, which calls itself "documents" "1"
+The registered interface documents, which calls itself "documents" "1"
 app:documents was registered from this ob, as documents
 
 Usage: ob [ob's options] docs [--exact] <command> [options]
@@ -648,7 +647,7 @@ Commands:
 
 Before the command:
   --exact   Take the name only as an operation's exact key or alias. Use it in
-            scripts: a changed application may give a spelled name to another
+            scripts: a changed interface may give a spelled name to another
             operation.
 
 ob's options go first, and 'ob invoke --help' describes them:
@@ -656,14 +655,15 @@ ob's options go first, and 'ob invoke --help' describes them:
 
 Run 'ob docs <command> --help' for the options of a command.
 $ ob runtime remove documents
-removed application documents
+removed interface documents
 ```
 
-Other applications, their commands and their keys stay as they are. If something
-else uses its name or one of its commands, `ob` says so and changes nothing.
+Other registered interfaces, their commands and their keys stay as they are. If
+something else uses its name or one of its commands, `ob` says so and changes
+nothing.
 
 `ob help runtime` has the rest, and `ob show app:runtime` lists the operations
-that a program can call to manage applications.
+that a program can call to manage registered interfaces.
 
 ## Use your own description
 

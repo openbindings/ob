@@ -35,7 +35,7 @@ use store::{Facts, Store};
 
 type Result<T> = std::result::Result<T, Problem>;
 
-/// The code of a failure of the registered applications.
+/// The code of a failure of the registered interfaces.
 const CODE: &str = "ERR_APPLICATION";
 const PREFIX: &str = "app:";
 /// What follows [PREFIX] where an ID does, which no name can start with. The
@@ -45,7 +45,7 @@ const ID: &str = "id:";
 /// The runtime's own OBI. No registration can have the name.
 const RUNTIME: &str = "app:runtime";
 
-/// Whether an argument names a registered application rather than a file.
+/// Whether an argument names a registered interface rather than a file.
 pub(crate) fn is_application(argument: &str) -> bool {
     argument.starts_with(PREFIX)
 }
@@ -398,7 +398,7 @@ fn absent(argument: &str) -> Problem {
     let problem = obi::unread(
         obi::Unread::NotFound,
         None,
-        format!("no application is registered as {}", text::name(argument)),
+        format!("no interface is registered as {}", text::name(argument)),
     );
     if std::fs::symlink_metadata(argument).is_ok() {
         return problem.hint(format!(
@@ -406,7 +406,7 @@ fn absent(argument: &str) -> Problem {
             text::shell(&format!("./{argument}"))
         ));
     }
-    problem.hint("ob runtime list shows the registered applications".into())
+    problem.hint("ob runtime list shows the registered interfaces".into())
 }
 
 /// The one that a call began with is gone, and its name leads to another.

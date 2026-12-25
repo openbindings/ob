@@ -175,9 +175,9 @@
 //!   environment and the folder that the program gets. A description says nothing of either. The
 //!   kind's text has both, in US77-031 and US77-084.
 //! - **An old description never reaches something else in silence.** Callers keep theirs. After a
-//!   mount moves, an operation goes, or another application takes its place, the same words can lead
+//!   mount moves, an operation goes, or another interface takes its place, the same words can lead
 //!   elsewhere. With `--exact`, a call below a group reaches its operation or none, as long as the
-//!   same application is there. It does not help where another application with the same key has
+//!   same interface is there. It does not help where another interface with the same key has
 //!   the place, nor at the path of a single operation, whose words hold no key. [`reused`] finds
 //!   all of them, and the host decides: refuse the change, ask, or tell its callers.
 //!
@@ -221,7 +221,7 @@
 //! change what a schema means. A private note there reaches the callers.
 //!
 //! A caller also sees what the program writes on standard error when a call fails. Where a message
-//! names the supplier's address, or a binding or an application of the host, the caller learns it
+//! names the supplier's address, or a binding or an interface of the host, the caller learns it
 //! that way. Somebody with the same account on the same machine could find it out anyway. A host
 //! that offers its commands to others in another way passes that text on to them.
 //!
@@ -507,7 +507,7 @@ impl Exposure {
 pub const EXACT: &str = "--exact";
 /// What a help page can say of [`EXACT`].
 pub const EXACT_HELP: &str = "Take the name only as an operation's exact key or alias. Use it in \
-                              scripts: a changed application may give a spelled name to another \
+                              scripts: a changed interface may give a spelled name to another \
                               operation";
 
 /// Whether [`EXACT`] is given, and the words from the name on.

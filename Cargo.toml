@@ -65,7 +65,7 @@ openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev 
 ob-validate = { path = "crates/validate" }
 # What ob compat --dependency and merge's report decide, apart from their words.
 ob-compat = { path = "crates/compat" }
-# What the commands of a registered application are, and what their words mean.
+# What the commands of a registered interface are, and what their words mean.
 ob-expose = { path = "crates/expose" }
 # One run of a local tool, and the kind that describes one with a Usage file.
 ob-tool = { path = "crates/tool" }

@@ -29,7 +29,7 @@ pub(crate) struct Loaded {
     /// ([`Loaded::place`]).
     pub(crate) within: Option<crate::findings::Within>,
     /// Where the document came from, for one read from a URL and for a
-    /// registered application's ([applications::origin]).
+    /// registered interface's ([applications::origin]).
     pub(crate) origin: Option<Origin>,
 }
 
@@ -257,7 +257,7 @@ impl Versioned {
 }
 
 /// A document argument that is no URL, read without fetching, for the run of
-/// this thread: a path, `-`, or a registered application.
+/// this thread: a path, `-`, or a registered interface.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
     local_for(argument, &Run::here())
 }

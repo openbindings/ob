@@ -1594,7 +1594,7 @@ fn an_open_call_goes_where_a_person_chose() {
             .desk
             .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
         assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
-        let gone = "no application is registered as app:shop";
+        let gone = "no interface is registered as app:shop";
         assert!(left.err.contains(gone), "{left:?}");
     }
     // All of it, or the choice alone. A new choice in its place is used.
@@ -1669,12 +1669,12 @@ fn nothing_that_a_killed_ob_left_stays() {
     assert!(!shop.stored().is_empty());
     let again = shop.desk.beside(&remove, 0);
     let says =
-        "already absent: application shop. The context that a stopped removal had left is removed";
+        "already absent: interface shop. The context that a stopped removal had left is removed";
     assert_eq!(again.trim_end(), says);
     assert_eq!(shop.stored(), [""; 0]);
     assert_eq!(
         shop.desk.beside(&remove, 0).trim_end(),
-        "already absent: application shop"
+        "already absent: interface shop"
     );
 
     // Of a file that was deleted by hand ob knows less. What it names works.

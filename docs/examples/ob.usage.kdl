@@ -526,8 +526,8 @@ cmd delegate display_order=11 args_override_self=#false help="Let other tools do
         complete id type=none
     }
 }
-cmd runtime display_order=12 args_override_self=#false help="Register applications by name (preview)" unknown_flags=error {
-    cmd register display_order=0 args_override_self=#false help="Register an application" unknown_flags=error {
+cmd runtime display_order=12 args_override_self=#false help="Register interfaces by name (preview)" unknown_flags=error {
+    cmd register display_order=0 args_override_self=#false help="Register an interface" unknown_flags=error {
         flag --at help="Also give it commands below this path, as ob runtime expose does" {
             arg <path>
         }
@@ -538,21 +538,21 @@ cmd runtime display_order=12 args_override_self=#false help="Register applicatio
                 choices text json
             }
         }
-        arg <name> help="The name to call the application by"
-        arg <obi> help="Its OBI: a path, - for standard input, a URL, or another registered application (ob help documents)"
+        arg <name> help="The name to register it under"
+        arg <obi> help="Its OBI: a path, - for standard input, a URL, or another registered interface (ob help documents)"
         output text default=#true
         output json framing=json
         select "--format"
         exit_code 0 registered
         exit_code 1 "no OBI is published at the URL given"
         exit_code 2 "bad arguments, a file that does not exist, or a document ob cannot read"
-        exit_code 3 "refused, nothing registered: the name or the path is taken, or a call saved for another application could now reach this one (ERR_APPLICATION), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
+        exit_code 3 "refused, nothing registered: the name or the path is taken, or a call saved for another interface could now reach this one (ERR_APPLICATION), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
         complete name type=none
         complete obi type=path
         complete path type=none
         complete format type=none
     }
-    cmd list display_order=1 args_override_self=#false help="List the registered applications" unknown_flags=error {
+    cmd list display_order=1 args_override_self=#false help="List the registered interfaces" unknown_flags=error {
         flag "-F --format" help="Output format: text or json [default: text]" default=text {
             arg <format> {
                 choices text json
@@ -562,37 +562,37 @@ cmd runtime display_order=12 args_override_self=#false help="Register applicatio
         output json framing=json
         select "--format"
         exit_code 0 "listed, including when nothing is registered"
-        exit_code 2 "bad arguments, or ob cannot read its directory of applications"
+        exit_code 2 "bad arguments, or ob cannot read its directory of registered interfaces"
         complete format type=none
     }
-    cmd show display_order=2 args_override_self=#false help="Show what ob knows of an application" unknown_flags=error {
+    cmd show display_order=2 args_override_self=#false help="Show what ob knows of a registered interface" unknown_flags=error {
         flag "-F --format" help="Output format: text or json [default: text]" default=text {
             arg <format> {
                 choices text json
             }
         }
-        arg <name> help="The application's name, as ob runtime list shows it"
+        arg <name> help="The registered interface's name, as ob runtime list shows it"
         output text default=#true
         output json framing=json
         select "--format"
         exit_code 0 shown
-        exit_code 2 "bad arguments, no such application, or a registration ob cannot read"
+        exit_code 2 "bad arguments, no such interface, or a registration ob cannot read"
         complete name type=none
         complete format type=none
     }
-    cmd describe display_order=3 args_override_self=#false help="Print an OBI of an application's commands" unknown_flags=error {
-        arg <name> help="The application's name, as ob runtime list shows it"
+    cmd describe display_order=3 args_override_self=#false help="Print an OBI of a registered interface's commands" unknown_flags=error {
+        arg <name> help="The registered interface's name, as ob runtime list shows it"
         exit_code 0 printed
-        exit_code 2 "bad arguments, no such application, one without a command, or one whose commands ob cannot describe"
+        exit_code 2 "bad arguments, no such interface, one without a command, or one whose commands ob cannot describe"
         complete name type=none
     }
-    cmd remove display_order=4 args_override_self=#false help="Remove an application and what is stored for it" unknown_flags=error {
-        arg <name> help="The application's name, as ob runtime list shows it"
+    cmd remove display_order=4 args_override_self=#false help="Remove a registered interface and what is stored for it" unknown_flags=error {
+        arg <name> help="The registered interface's name, as ob runtime list shows it"
         exit_code 0 "removed, or already absent"
         exit_code 2 "bad arguments, or something could not be read or removed"
         complete name type=none
     }
-    cmd expose display_order=5 args_override_self=#false help="Give an application a command" unknown_flags=error {
+    cmd expose display_order=5 args_override_self=#false help="Give a registered interface a command" unknown_flags=error {
         flag --at help="The words after ob, such as tasks or \"notes check\"" required=#true {
             arg <path>
         }
@@ -603,30 +603,30 @@ cmd runtime display_order=12 args_override_self=#false help="Register applicatio
                 choices text json
             }
         }
-        arg <name> help="The application's name, as ob runtime list shows it"
+        arg <name> help="The registered interface's name, as ob runtime list shows it"
         arg "[operation]" help="The one operation to put at the path, by its key or an alias. Without it, all of them go below the path" required=#false
         output text default=#true
         output json framing=json
         select "--format"
         exit_code 0 "the command is there, also when it was before"
-        exit_code 2 "bad arguments, no such application or operation, or a registration ob cannot read"
+        exit_code 2 "bad arguments, no such interface or operation, or a registration ob cannot read"
         exit_code 3 "refused, nothing changed: the path is ob's own or overlaps another, or a saved call could now reach something else (ERR_APPLICATION)"
         complete name type=none
         complete operation type=none
         complete path type=none
         complete format type=none
     }
-    cmd unexpose display_order=6 args_override_self=#false help="Take a command of an application away" unknown_flags=error {
+    cmd unexpose display_order=6 args_override_self=#false help="Take a command away from a registered interface" unknown_flags=error {
         flag --at help="The path, as ob runtime show gives it" required=#true {
             arg <path>
         }
-        arg <name> help="The application's name, as ob runtime list shows it"
+        arg <name> help="The registered interface's name, as ob runtime list shows it"
         exit_code 0 "removed, or already absent"
-        exit_code 2 "bad arguments, no such application, or a registration ob cannot read"
+        exit_code 2 "bad arguments, no such interface, or a registration ob cannot read"
         complete name type=none
         complete path type=none
     }
-    cmd restore display_order=7 args_override_self=#false help="Bring back an application that comes with ob" unknown_flags=error {
+    cmd restore display_order=7 args_override_self=#false help="Bring back an interface that comes with ob" unknown_flags=error {
         flag --at help="Give it commands below this path, and not the ones it starts with" {
             arg <path>
         }
@@ -638,13 +638,13 @@ cmd runtime display_order=12 args_override_self=#false help="Register applicatio
                 choices text json
             }
         }
-        arg <name> help="The name of an application that comes with ob"
+        arg <name> help="The name of an interface that comes with ob"
         output text default=#true
         output json framing=json
         select "--format"
         exit_code 0 restored
-        exit_code 2 "bad arguments, no such application comes with ob, or ob cannot open or read a file it needs, and then nothing is changed"
-        exit_code 3 "refused, nothing changed: its name or a command it starts with belongs to another application, a call saved for another could now reach this one, or the saved document is whole and another version (ERR_APPLICATION)"
+        exit_code 2 "bad arguments, no such interface comes with ob, or ob cannot open or read a file it needs, and then nothing is changed"
+        exit_code 3 "refused, nothing changed: its name or a command it starts with belongs to another interface, a call saved for another could now reach this one, or the saved document is whole and another version (ERR_APPLICATION)"
         complete name type=none
         complete path type=none
         complete format type=none

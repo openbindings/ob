@@ -256,7 +256,7 @@ impl Exposure {
 /// is not among them, since its callers are told that there is none.
 ///
 /// A target must tell apart whatever callers must not mix up: the operation's exact key, and
-/// which application has it. What to do about a command found here is for the host to decide.
+/// which interface has it. What to do about a command found here is for the host to decide.
 pub fn reused<T: PartialEq>(
     before: &BTreeMap<Vec<String>, T>,
     now: impl Fn(&[String]) -> Option<T>,

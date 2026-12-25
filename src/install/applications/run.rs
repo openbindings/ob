@@ -1,4 +1,4 @@
-//! The commands of registered applications. The words a person gives are
+//! The commands of registered interfaces. The words a person gives are
 //! looked up once, here, among the accepted paths. A call then becomes the
 //! words of the compiled `ob invoke` it stands for, which knows no paths, so
 //! there is one way to call, and each of ob's own options, messages and exit
@@ -134,11 +134,12 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                     if !paths::kept(first) && !crate::REMOVED.iter().any(advised) =>
                 {
                     let message = if known(first) {
-                        format!("ob {first} may be the command of an application: {why}")
+                        format!("ob {first} may be the command of a registered interface: {why}")
                     } else {
                         format!("ob has no {first} command that it can read: {why}")
                     };
-                    let hint = "ob runtime list shows each application and what is wrong".into();
+                    let hint =
+                        "ob runtime list shows each registered interface and what is wrong".into();
                     let usage = refused(message, hint);
                     Words::Refused { usage, invoke }
                 }
@@ -378,7 +379,7 @@ fn root_page(root: &Command, short: bool, all: &[Facts], unread: Option<String>)
     let mut end = String::new();
     if every(all).next().is_some() {
         let paths = paths_of(every(all));
-        end = format!("\nCommands of registered applications:\n{paths}");
+        end = format!("\nCommands of registered interfaces:\n{paths}");
     }
     if let Some(why) = unread {
         let why = text::visible(&why);
@@ -436,7 +437,7 @@ fn below(all: &[Facts], above: &[String]) -> String {
     let path = above.join(" ");
     let found = every(all).filter(|(_, exposed)| exposed.address.words().starts_with(above));
     format!(
-        "Commands of registered applications\n\nUsage: ob [ob's options] {path} <command> [options]\n\nCommands:\n{}\nRun 'ob {path} <command> --help' for the options of a command.\n",
+        "Commands of registered interfaces\n\nUsage: ob [ob's options] {path} <command> [options]\n\nCommands:\n{}\nRun 'ob {path} <command> --help' for the options of a command.\n",
         paths_of(found)
     )
 }
@@ -1064,7 +1065,7 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
         format!(", which calls itself {title}")
     });
     let mut page = format!(
-        "The registered application {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} [{EXACT}] <command> [options]\n",
+        "The registered interface {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} [{EXACT}] <command> [options]\n",
         registered(&facts.registration)
     );
     let (can, cannot): (Vec<_>, Vec<_>) =
@@ -1098,7 +1099,7 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
     page.push_str(
         "\nBefore the command:
   --exact   Take the name only as an operation's exact key or alias. Use it in
-            scripts: a changed application may give a spelled name to another
+            scripts: a changed interface may give a spelled name to another
             operation.\n",
     );
     page.push_str(&format!(
@@ -1383,7 +1384,7 @@ mod tests {
         };
         assert_eq!(
             usage.message,
-            "ob trace may be the command of an application: mine.obi is damaged"
+            "ob trace may be the command of a registered interface: mine.obi is damaged"
         );
         // No application can have these.
         for words in [&["login"][..], &["validate", "it"]] {

@@ -596,7 +596,7 @@ pub(super) struct Replacement {
     pub found: Found,
 }
 
-/// The document's key: its URL in one spelling, a registered application's
+/// The document's key: its URL in one spelling, a registered interface's
 /// ID ([applications::key]), or its absolute path with `.` and `..` resolved
 /// by name, so each spelling of one document finds the same record.
 pub(super) fn document_name(name: &str) -> Result<String> {

@@ -15,7 +15,7 @@ pub(super) fn shaped(name: &str) -> bool {
 pub(super) fn refusal(name: &str) -> Option<String> {
     if !shaped(name) {
         return Some(format!(
-            "an application's name is up to {LONGEST} lowercase letters, digits and hyphens, and starts with a letter, not {}",
+            "a registered interface's name is up to {LONGEST} lowercase letters, digits and hyphens, and starts with a letter, not {}",
             crate::json::quoted(name)
         ));
     }

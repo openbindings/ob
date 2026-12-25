@@ -19,7 +19,7 @@ asks. It says when it does not show all of them. --yes grants that approval,
 also with --no-input, and then ob shows only the size of the input. Without
 either, ob runs nothing and exits 3.
 
-An application registered from such an OBI is asked about too, and so is a copy
+An interface registered from such an OBI is asked about too, and so is a copy
 of it under another name. A file is yours, wherever its content came from: ob
 does not ask about an OBI that you saved with ob show or curl, nor about what
 ob merge or ob source add brought into your own. Those two warn when they bring

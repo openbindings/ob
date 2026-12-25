@@ -1,5 +1,5 @@
-//! Where ob keeps registered applications: a file for each, named as the
-//! application is. Its first line holds the facts of the registration, and
+//! Where ob keeps registered interfaces: a file for each, named as the
+//! interface is. Its first line holds the facts of the registration, and
 //! the document's exact bytes follow, so one rename saves both and a list
 //! reads no document. Writers take the folder's lock. Readers take none: a
 //! call that stores a sign-in reads the application while it holds the
@@ -33,8 +33,8 @@ pub(super) type Record<T> = std::result::Result<T, Unreadable>;
 
 static APPLICATIONS: Records = Records {
     folder: "applications",
-    named: "registered applications",
-    made_when: "registers an application",
+    named: "registered interfaces",
+    made_when: "registers an interface",
     code: super::CODE,
 };
 /// How long a reader looks again for a record that it does not find. Windows

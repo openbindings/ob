@@ -11,7 +11,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         .collect();
     // A URL is a bad argument, not a document fmt failed on: refuse it
     // before any document is formatted, as every usage error is refused. So
-    // is a registered application.
+    // is a registered interface.
     if let Some(path) = paths.iter().find(|path| obi::read_only(path)) {
         return Err(read_only_refusal(path, m.get_flag("canonical")));
     }
@@ -157,7 +157,7 @@ fn read_only_refusal(path: &str, canonical: bool) -> Error {
         let what = if obi::is_url(path) {
             "a URL"
         } else {
-            "a registered application"
+            "a registered interface"
         };
         return Error::usage(format!(
             "ob fmt --canonical reads a path or -, not {what}\nhint: ob show {shown} -F json | ob fmt --canonical -"

@@ -432,7 +432,7 @@ fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
 /// pull binds an operation a source offers to the document's operation
 /// whose key or alias identifies it with equal schemas (the pull's
 /// "reused"), so it comes first; then the editor. A pull changes the
-/// document, which a URL cannot be (R1) nor a registered application, so
+/// document, which a URL cannot be (R1) nor a registered interface, so
 /// either is given the editor alone.
 pub(crate) fn bind(obi: &str, unbound: &[&str]) -> Vec<String> {
     let (pull, editor) = match unbound {

@@ -494,13 +494,13 @@ fn a_sign_in_belongs_to_one_registration() {
     let removed = work.run(&["runtime", "remove", "tasks"], 0);
     assert_eq!(
         removed.err,
-        "removed application tasks and the context stored for it\n"
+        "removed interface tasks and the context stored for it\n"
     );
     let left = work.stored();
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].0.ends_with("tasks.obi"));
     let again = work.run(&["runtime", "remove", "tasks"], 0);
-    assert_eq!(again.err, "already absent: application tasks\n");
+    assert_eq!(again.err, "already absent: interface tasks\n");
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
     assert!(!ready("app:tasks"));
 }
@@ -561,7 +561,8 @@ fn a_record_that_was_changed_uses_no_sign_in() {
         }
         let removed = work.run(&["runtime", "remove", "copy"], 0);
         assert!(
-            (removed.err).contains("application tasks has the same ID, so any context"),
+            (removed.err)
+                .contains("the registered interface tasks has the same ID, so any context"),
             "{removed:?}"
         );
         call("app:tasks", 0);
@@ -592,7 +593,7 @@ fn a_command_of_one_named_id_uses_its_sign_in() {
     let removed = work.run(&["runtime", "remove", "id"], 0);
     assert_eq!(
         removed.err,
-        "removed application id and the context stored for it\n"
+        "removed interface id and the context stored for it\n"
     );
     assert!(work.stored().is_empty());
 }
@@ -630,7 +631,7 @@ fn a_damaged_document_holds_no_path_and_no_sign_in() {
     let removed = work.run(&["runtime", "remove", "tasks"], 0);
     assert_eq!(
         removed.err,
-        "removed application tasks and the context stored for it\n"
+        "removed interface tasks and the context stored for it\n"
     );
     assert!(work.stored().is_empty());
 }
@@ -821,7 +822,8 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         let report: Value = serde_json::from_str(&list.out).unwrap();
         assert_eq!(report["applications"].as_array().unwrap().len(), 1);
         assert_eq!(report["applications"][0]["name"], "good");
-        let says = format!("warning: skipped application odd: {shown} {why}\nhint: {hint}");
+        let says =
+            format!("warning: skipped the registered interface odd: {shown} {why}\nhint: {hint}");
         assert!(list.err.starts_with(&says), "{list:?}");
         let called = work.run(&["show", "app:odd"], 2);
         let says = format!(
@@ -916,7 +918,7 @@ fn a_name_is_checked_before_the_document_is_read() {
     let run = work.run(&["invoke", "app:acme", "open"], 2);
     assert_eq!(
         run.err,
-        "error: no application is registered as app:acme (ERR_DOCUMENT_UNREADABLE)\nhint: ob runtime list shows the registered applications\n"
+        "error: no interface is registered as app:acme (ERR_DOCUMENT_UNREADABLE)\nhint: ob runtime list shows the registered interfaces\n"
     );
     assert!(!work.path("config/applications").exists());
 
@@ -1276,28 +1278,28 @@ fn no_command_hides_another() {
     for (path, message) in [
         (
             "validate",
-            "validate cannot lead to an application: ob keeps the word validate for itself",
+            "validate cannot lead to a registered interface: ob keeps the word validate for itself",
         ),
         (
             "context mine",
-            "context mine cannot lead to an application: ob keeps the word context for itself",
+            "context mine cannot lead to a registered interface: ob keeps the word context for itself",
         ),
         (
             "runtime",
-            "runtime cannot lead to an application: ob keeps the word runtime for itself",
+            "runtime cannot lead to a registered interface: ob keeps the word runtime for itself",
         ),
         (
             "help",
-            "help cannot lead to an application: ob keeps the word help for itself",
+            "help cannot lead to a registered interface: ob keeps the word help for itself",
         ),
         // Free today, and what people would take for ob's own.
         (
             "login",
-            "login cannot lead to an application: ob keeps the word login for itself",
+            "login cannot lead to a registered interface: ob keeps the word login for itself",
         ),
         (
             "ob-tasks all",
-            "ob-tasks all cannot lead to an application: ob keeps the word ob-tasks for itself",
+            "ob-tasks all cannot lead to a registered interface: ob keeps the word ob-tasks for itself",
         ),
         (
             "papers",
@@ -1430,7 +1432,7 @@ fn the_help_of_an_application_calls_nothing() {
     for args in [&["--help"][..], &["-h"], &["help"], &[]] {
         let page = work.run(args, 0).out;
         assert!(
-            page.ends_with("\n\nCommands of registered applications:\n  list-tasks   \"listTasks\" of app:tasks\n  my tasks     every operation of app:tasks\n"),
+            page.ends_with("\n\nCommands of registered interfaces:\n  list-tasks   \"listTasks\" of app:tasks\n  my tasks     every operation of app:tasks\n"),
             "{page}"
         );
     }
@@ -1442,7 +1444,7 @@ fn the_help_of_an_application_calls_nothing() {
         work.path("tasks.obi").display()
     );
     assert!(
-        list.starts_with(&format!("The registered application tasks, which calls itself \"Tasks\"\n{from}\nUsage: ob [ob's options] my tasks [--exact] <command> [options]\n")),
+        list.starts_with(&format!("The registered interface tasks, which calls itself \"Tasks\"\n{from}\nUsage: ob [ob's options] my tasks [--exact] <command> [options]\n")),
         "{list}"
     );
     assert!(
@@ -1729,7 +1731,7 @@ fn a_damaged_record_takes_no_other_command() {
     );
     assert!(
         run.err
-            .contains("cannot tell whether application bad has the same command"),
+            .contains("cannot tell whether the registered interface bad has the same command"),
         "{run:?}"
     );
     // One edited by hand is damaged.
@@ -2127,7 +2129,7 @@ fn a_restore_takes_nothing_from_another_application() {
     assert!(
         refused
             .err
-            .contains("app:documents is another application, from ")
+            .contains("app:documents is another interface, from ")
             && refused.err.contains("tasks.obi"),
         "{refused:?}"
     );
@@ -2161,11 +2163,11 @@ fn anyone_may_use_a_name_or_command_of_what_comes_with_ob() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     let named = work.run(&["runtime", "register", "documents", "tasks.obi"], 0);
-    let warning = "warning: app:documents is not the application documents that comes with ob, which uses the name documents too\n";
+    let warning = "warning: app:documents is not the interface documents that comes with ob, which uses the name documents too\n";
     assert!(named.err.contains(warning), "{named:?}");
     work.run(&["runtime", "register", "mine", "tasks.obi"], 0);
     let exposed = work.run(&["runtime", "expose", "mine", "--at", "docs open"], 0);
-    let warning = "warning: app:mine is not the application documents that comes with ob, which uses ob docs open too\n";
+    let warning = "warning: app:mine is not the interface documents that comes with ob, which uses ob docs open too\n";
     assert!(exposed.err.contains(warning), "{exposed:?}");
     let list = work.run(&["runtime", "list"], 0).out;
     assert!(!list.contains("this ob"), "{list}");
@@ -2180,7 +2182,7 @@ fn anyone_may_use_a_name_or_command_of_what_comes_with_ob() {
     let list = work.run(&["runtime", "list"], 0).out;
     assert!(list.contains("another, as documents"), "{list}");
     let refused = work.run(&RESTORE, 3);
-    assert!(refused.err.contains("another application"), "{refused:?}");
+    assert!(refused.err.contains("another interface"), "{refused:?}");
 }
 
 /// A whole document gives way to another version only after a yes.
@@ -2228,7 +2230,7 @@ fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
     assert!(
         restored
             .err
-            .contains("Other commands it gave the application are not restored"),
+            .contains("Other commands it gave the interface are not restored"),
         "{restored:?}"
     );
     assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
@@ -2457,7 +2459,7 @@ fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
     assert!(
         restored
             .err
-            .contains("cannot tell whether application mine has the same command"),
+            .contains("cannot tell whether the registered interface mine has the same command"),
         "{restored:?}"
     );
     assert!(!work.path("config/applications/.pending").exists());
@@ -3058,7 +3060,7 @@ fn an_update_reads_the_same_place_again() {
     assert!(
         absent
             .err
-            .contains("no application is registered as app:acme"),
+            .contains("no interface is registered as app:acme"),
         "{absent:?}"
     );
     work.file("tasks.obi", document(NOWHERE));
@@ -5341,7 +5343,7 @@ fn the_obi_of_a_bundled_applications_commands_calls_them() {
     assert!(
         nothing
             .err
-            .contains("no application is registered as app:documents"),
+            .contains("no interface is registered as app:documents"),
         "{nothing:?}"
     );
     work.run(&RESTORE, 0);
@@ -6077,7 +6079,7 @@ fn a_damaged_record_of_old_paths_stops_only_a_new_path() {
         assert!(refused.err.contains("hint: rm "), "{refused:?}");
         put(&work, "two", ("fresh", false), &["--reuse"], 0);
         let gone = work.run(&["runtime", "unexpose", "two", "--at", "fresh"], 0);
-        let unasked = "warning: ob will not ask before another application gets the path fresh, ";
+        let unasked = "warning: ob will not ask before another interface gets the path fresh, ";
         assert!(gone.err.contains(unasked), "{gone:?}");
         assert_eq!(fs::read_to_string(&record).unwrap(), damaged);
     }
