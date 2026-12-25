@@ -53,7 +53,7 @@ cargo build --locked --release
 ./target/release/ob --help
 ```
 
-`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds on Linux, macOS and Windows, and its tests run on all three. Some of them run on Linux and macOS only. So questions at a terminal are not fully tested on Windows yet.
+`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds on Linux, macOS and Windows, and its tests run on all three. Some of them are about what only Unix has, such as modes and signals, and run on Linux and macOS only.
 
 ## Explore a source with pull
 
