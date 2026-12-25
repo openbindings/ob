@@ -377,7 +377,13 @@
      "run": {"document": "main", "binding": "main"},
      "host": {"levels": 2},
      "input": [1],
-     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}}
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {},
+      "effects": {},
+      "report": {"cause": "call", "node": "a", "outcome": "refused", "data": {"cause": "host", "node": "b"}}
+     }
     }
    ]
   },
@@ -425,6 +431,184 @@
       "effects": {},
       "report": {"cause": "call", "node": "order", "outcome": "refused", "data": {"cause": "host", "node": "pay"}}
      }
+    }
+   ]
+  },
+  {
+   "id": "one-value-from-a-graph-within",
+   "about": "The graph within gives one value, and then its side branch fails. A graph counts as something that can give several, so the value has moved on.",
+   "rules": ["OG-019", "OG-031"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "inner": {}, "answer": {}, "audit": {}, "use": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"inner": "inner", "use": "use"}, "edges": [["$input", "inner"], ["inner", "use"], ["use", "$output"]]}
+      },
+      "inner": {
+       "operation": "inner",
+       "source": "graphs",
+       "data": {"nodes": {"answer": "answer", "audit": "audit"}, "edges": [["$input", "answer"], ["$input", "audit"], ["answer", "$output"]]}
+      },
+      "answer": {"operation": "answer", "source": "local", "data": "answer"},
+      "audit": {"operation": "audit", "source": "local", "data": "audit"},
+      "use": {"operation": "use", "source": "remote", "data": "use"}
+     }
+    }
+   },
+   "suppliers": {
+    "answer": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["yes"]}]},
+    "audit": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "use": {"takes": "many", "gives": "one", "acts": "first", "answers": [{"give": ["used"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["audit"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["used"],
+      "calls": {"answer": [["x"]], "audit": [["x"]], "use": [["yes"]]},
+      "effects": {"use": 1},
+      "report": {
+       "cause": "call",
+       "node": "inner",
+       "outcome": "failed",
+       "identifier": "openbindings.operation-graph.failed",
+       "data": {"cause": "call", "node": "audit", "outcome": "failed", "calls": {"answer": {"completed": 1}, "audit": {"mayHaveActed": 1}}},
+       "calls": {"inner": {"mayHaveActed": 1}, "use": {"completed": 1}}
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "sign-in-missing-within-later",
+   "about": "The inner graph needs a sign-in after the outer one has completed a call. The names of both nodes are in the report.",
+   "rules": ["OG-034", "OG-036", "OG-043"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "placeOrder": {}, "check": {}, "reserve": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"check": "check", "order": "placeOrder"}, "edges": [["$input", "check"], ["check", "order"], ["order", "$output"]]}
+      },
+      "placeOrder": {
+       "operation": "placeOrder",
+       "source": "graphs",
+       "data": {"nodes": {"reserve": "reserve", "pay": "pay"}, "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"order": "o1"}], "give": [{"order": "o1"}]}]},
+    "reserve": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [{"order": "o1"}], "give": [{"order": "o1", "held": true}]}],
+     "needsContext": {
+      "message": "Sign in to the shop.",
+      "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+     },
+     "effect": true
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"order": "o1", "held": true}], "give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"order": "o1"}],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [[{"order": "o1"}]], "reserve": [[{"order": "o1"}]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "order",
+       "outcome": "contextRequired",
+       "needs": {
+        "nodes": ["order", "reserve"],
+        "description": {
+         "message": "Sign in to the shop.",
+         "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+        }
+       },
+       "calls": {"check": {"completed": 1}, "order": {"noEffect": 1}}
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "an-equal-copy-is-no-circle",
+   "about": "The host holds the same document twice, with a different supplier for the dependency of each. The first leads to the second, and that is no circle.",
+   "rules": ["OG-017", "OG-020"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "work": {}, "step": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"work": "work", "next": {"dependency": "next"}}, "edges": [["$input", "work"], ["work", "next"], ["next", "$output"]]}
+      },
+      "work": {"operation": "work", "source": "local", "data": "work"}
+     },
+     "dependencies": {"next": {"operation": "step"}}
+    },
+    "copy": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "work": {}, "step": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"work": "work", "next": {"dependency": "next"}}, "edges": [["$input", "work"], ["work", "next"], ["next", "$output"]]}
+      },
+      "work": {"operation": "work", "source": "local", "data": "work"}
+     },
+     "dependencies": {"next": {"operation": "step"}}
+    },
+    "last": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"step": {}},
+     "sources": {"local": {"kind": "example.local@1"}},
+     "bindings": {"finish": {"operation": "step", "source": "local", "data": "finish"}}
+    }
+   },
+   "suppliers": {
+    "work": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [1], "give": [2]}, {"to": [2], "give": [3]}]},
+    "finish": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [3], "give": [4]}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"dependencies": {"next": {"document": "copy", "binding": "main"}, "copy/next": {"document": "last", "binding": "finish"}}},
+     "input": [1],
+     "expect": {"end": "success", "outputs": [4], "calls": {"work": [[1], [2]], "finish": [[3]]}, "effects": {}}
     }
    ]
   }

@@ -1,6 +1,6 @@
 //! A graph as a binding's data holds it (OG-010 to OG-015).
 use crate::{INPUT, OUTPUT};
-use openbindings::{JsonKind, JsonRef};
+use openbindings::{JsonKind, JsonMember, JsonRef};
 use std::collections::{HashMap, HashSet};
 
 /// What a node calls.
@@ -55,6 +55,7 @@ impl Graph {
                 Some("each") => {
                     each = (member.value.as_bool()).ok_or("each is not true or false")?;
                 }
+                _ if is_extension(&member) => {}
                 _ => {
                     let name = member.name.text();
                     return Err(format!("a graph has nodes, edges and each, and no {name}"));
@@ -151,6 +152,11 @@ impl Graph {
     }
 }
 
+/// A member that others can add, and that means nothing here.
+fn is_extension(member: &JsonMember<'_>) -> bool {
+    (member.name.as_str()).is_some_and(|name| name.starts_with("x-"))
+}
+
 fn read_nodes(nodes: JsonRef<'_>) -> Result<Vec<Node>> {
     let members = nodes.members().ok_or("nodes is not an object")?;
     let mut names = HashSet::new();
@@ -165,7 +171,8 @@ fn read_nodes(nodes: JsonRef<'_>) -> Result<Vec<Node>> {
         }
         let value = member.value;
         let dependency = || {
-            let only = value.members().is_some() && value.len() == Some(1);
+            let known = value.members()?.filter(|member| !is_extension(member));
+            let only = known.count() == 1;
             value.get("dependency").filter(|_| only)?.as_str()
         };
         let names = match (value.as_str(), dependency()) {

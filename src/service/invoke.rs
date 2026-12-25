@@ -5,6 +5,7 @@ use crate::{
     output::{Warning, display},
     validate,
 };
+use ob_graph::{Gives, Takes};
 use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
@@ -22,6 +23,7 @@ use std::{
 };
 
 struct Options<'a> {
+    words: &'a ArgMatches,
     draft: Option<&'a ArgMatches>,
     native_hops: Cell<bool>,
     /// The document as messages name it.
@@ -75,6 +77,7 @@ impl<'a> Options<'a> {
                 .collect()
         };
         Self {
+            words: m,
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
             doc: applications::called(arg(m, "obi")),
@@ -317,6 +320,7 @@ pub(super) fn run(
             } }
         })
         .map_err(|mut error| {
+            relay(&deadline, warnings);
             opts.report_changes(&mut error.report.diagnostic);
             if let Some(how) = &*deadline.delivery.borrow() {
                 let inside = how.as_ref().map_err(String::as_str);
@@ -407,6 +411,29 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     tokio::signal::ctrl_c().await.map(|()| 130)
 }
 
+/// Lets no step of a graph begin after a person removed what it is of. A new
+/// version of it changes nothing: the graph goes on with its copy.
+fn still_registered(run: &Run, opts: &Options<'_>) -> Result<()> {
+    let removed = |taken: &applications::Taken| taken.since() == applications::Since::Removed;
+    match run.taken().is_some_and(removed) {
+        false => Ok(()),
+        true => Err(Error::new(
+            3,
+            "ERR_REFUSED",
+            format!(
+                "{} was removed while the graph ran, so nothing more of it starts",
+                text::visible(opts.doc)
+            ),
+        )),
+    }
+}
+/// The refusal of a step whose document has changed where it is kept.
+fn replaced(opts: &Options<'_>) -> Error {
+    let doc = text::visible(opts.doc);
+    let message = format!("{doc} changed while the graph ran, so nothing more of it starts");
+    Error::new(3, "ERR_REFUSED", message)
+}
+
 async fn call(
     opts: &Options<'_>,
     deadline: &Deadline,
@@ -416,7 +443,13 @@ async fn call(
 ) -> Result<u8> {
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
-    let read = if let Some(args) = opts.draft {
+    let run = Run::here();
+    let step = run.step();
+    let read = if let Some(step) = step {
+        // Everything of a graph is of the one document that its call has read.
+        still_registered(&run, opts)?;
+        Ok((step.document().clone(), None))
+    } else if let Some(args) = opts.draft {
         let (args, document) = (args.clone(), opts.exact.to_string());
         read_on_worker(move || Ok(crate::native::proof(&args, &document, false)?)).await
     } else {
@@ -435,8 +468,11 @@ async fn call(
         }
         other => other?,
     };
-    let asked = applications::asked_about(opts.doc, origin.as_ref());
-    opts.asked_about.replace(asked);
+    // A graph has asked for its steps before the first one.
+    if step.is_none() {
+        let asked = applications::asked_about(opts.doc, origin.as_ref());
+        opts.asked_about.replace(asked);
+    }
     deadline.checkpoint().await;
     deadline.reading.set(false);
     opts.native_hops.set(proof.uses_native_references());
@@ -465,11 +501,17 @@ async fn call(
             match select(&op, bindings, &registry, &invoker, &mut context, warnings).await {
                 Ok(call) => call,
                 Err(SelectionError::Failed(error)) => return Err(error),
+                Err(SelectionError::Replaced(_)) if step.is_some() => return Err(replaced(opts)),
                 Err(SelectionError::Replaced(new)) => {
                     proof = context.replaced(*new);
                     continue;
                 }
             };
+        if let Some(step) = step.filter(|_| opts.preflight && call.provider.makes_calls()) {
+            // Whoever looks through the graph around it looks through this one too.
+            step.saw(graph::Seen::graph(&call.binding));
+            return Ok(0);
+        }
         let read = std::mem::take(&mut context.inputs);
         let prepared = input::prepare(&opts.inputs, read).await.map_err(|mut e| {
             if e.code.is_empty() {
@@ -535,6 +577,7 @@ async fn call(
                     .remove(&key.source)
                     .expect("context was looked up"),
                 Err(SelectionError::Failed(error)) => return Err(error),
+                Err(SelectionError::Replaced(_)) if step.is_some() => return Err(replaced(opts)),
                 Err(SelectionError::Replaced(new)) => {
                     proof = context.replaced(*new);
                     opts.selected_binding.take();
@@ -902,7 +945,48 @@ impl Approval {
 /// Whether the program of a call may start: asked when everything about it is
 /// settled, so what the person sees is what runs. An error says why not.
 pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Result<(), String> {
-    let refused = || format!("{} was not allowed to run", text::visible(start.name));
+    let shows = |about: &str, asks: bool| crate::programs::shown(about, start, asks);
+    allow(&text::visible(start.name), shows).await?;
+    match Run::here().step() {
+        Some(step) if !step.may_start(start.file) => {
+            let message = format!(
+                "{} is not one of the programs that were allowed before the graph's first step; nothing was run",
+                text::visible(&start.file.display().to_string())
+            );
+            let _ = INVOKE_DEADLINE.try_with(|deadline| {
+                let denied = Error::new(3, "ERR_REFUSED", &*message);
+                deadline.denied.set(Some(denied));
+            });
+            Err(message)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the programs that the steps of a graph would start may run: asked
+/// once, before the first step. They are in [`Deadline::programs`], and the
+/// answer says whether anyone was asked.
+pub(super) async fn allow_steps() -> std::result::Result<bool, String> {
+    let named = INVOKE_DEADLINE.with(|deadline| deadline.programs.borrow().join("\n  "));
+    if named.is_empty() {
+        return Ok(false);
+    }
+    let asked = Cell::new(false);
+    let shows = |about: &str, _: bool| {
+        asked.set(true);
+        format!(
+            "{about} runs programs on this computer:\n  {named}\nTheir words and input depend on earlier steps, so ob cannot show them yet."
+        )
+    };
+    allow("a program of the graph", shows).await?;
+    Ok(asked.get())
+}
+
+async fn allow(
+    name: &str,
+    shows: impl FnOnce(&str, bool) -> String,
+) -> std::result::Result<(), String> {
+    let refused = || format!("{name} was not allowed to run");
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
     let approval = deadline.approval.take().ok_or_else(refused)?;
     let hint = match approval.from_url {
@@ -911,10 +995,7 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
         }
         false => "--yes allows it, and --preflight shows what would run",
     };
-    let given = approval
-        .given(|about, asks| crate::programs::shown(about, start, asks))
-        .await;
-    let error = match given {
+    let error = match approval.given(shows).await {
         Ok(true) => match deadline.still_stored("nothing was run") {
             Ok(()) => return Ok(()),
             Err(error) => error,
@@ -932,6 +1013,38 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
 pub(crate) fn itself() -> Option<std::path::PathBuf> {
     let itself = INVOKE_DEADLINE.try_with(|deadline| deadline.itself.borrow().clone());
     itself.ok().flatten()
+}
+
+/// How the words of the call that this is part of name its document.
+pub(super) fn document_argument() -> String {
+    INVOKE_DEADLINE.with(|deadline| deadline.document.borrow().clone())
+}
+/// Notes the programs that the steps of a graph would start.
+pub(super) fn steps_start(programs: Vec<String>) {
+    INVOKE_DEADLINE.with(|deadline| deadline.programs.replace(programs));
+}
+/// Notes what tells how far a graph got, for an end that comes from outside.
+pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
+    INVOKE_DEADLINE.with(|deadline| deadline.steps.replace(Some(Box::new(steps))));
+}
+/// Ends when the input of the call that this is part of breaks off, and says why.
+pub(super) async fn input_breaks_off() -> String {
+    let deadline = INVOKE_DEADLINE.with(Rc::clone);
+    loop {
+        let changed = deadline.input_changed.notified();
+        if let Some(why) = &*deadline.input_broke.borrow() {
+            return why.clone();
+        }
+        changed.await;
+    }
+}
+pub(super) fn step_warns(warnings: Vec<Warning>) {
+    INVOKE_DEADLINE.with(|deadline| deadline.relayed.borrow_mut().extend(warnings));
+}
+fn relay(deadline: &Deadline, warnings: &Warnings) {
+    for warning in deadline.relayed.take() {
+        warnings.warn(warning);
+    }
 }
 
 /// How the attempt's run is delivered: inside ob, and whether it only reads
@@ -1062,6 +1175,17 @@ struct Deadline {
     runs: Cell<bool>,
     /// The program file of this ob, if it is the tool of the binding's source.
     itself: RefCell<Option<std::path::PathBuf>>,
+    /// How the call's words name the document.
+    document: RefCell<String>,
+    /// The programs that the steps of a graph would start, in words.
+    programs: RefCell<Vec<String>>,
+    /// Tells how far a graph got, in lines.
+    steps: RefCell<Option<Steps>>,
+    /// Why the input of a graph broke off.
+    input_broke: RefCell<Option<String>>,
+    input_changed: tokio::sync::Notify,
+    /// The warnings of a graph's steps.
+    relayed: RefCell<Vec<Warning>>,
     /// What the call uses of the store.
     uses: RefCell<Option<Uses>>,
     /// What [`delivered`] was told of the attempt's run, once there is one.
@@ -1077,6 +1201,7 @@ struct Deadline {
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
 }
+type Steps = Box<dyn Fn() -> graph::SoFar>;
 /// The key, the operation that is called, and what was found.
 type Uses = (store::Key, String, store::Found);
 impl Deadline {
@@ -1159,6 +1284,11 @@ impl Deadline {
 
     /// How far ob stopped a program that it had started.
     fn describe_stop(&self, error: &mut Error) {
+        if let Some(steps) = &*self.steps.borrow() {
+            let so_far = steps();
+            error.details.extend(so_far.lines);
+            error.report.graph = Some(so_far.report);
+        }
         if self.runs.get() && self.dispatches.any() {
             let stopped = match *self.delivery.borrow() {
                 Some(Ok(true)) => "The command ran inside this ob and changes nothing",
@@ -1231,6 +1361,12 @@ impl Deadline {
             kind: RefCell::default(),
             runs: Cell::default(),
             itself: RefCell::default(),
+            document: RefCell::default(),
+            programs: RefCell::default(),
+            steps: RefCell::default(),
+            input_broke: RefCell::default(),
+            input_changed: tokio::sync::Notify::default(),
+            relayed: RefCell::default(),
             uses: RefCell::default(),
             delivery: RefCell::default(),
             reprompt_diagnostic: Cell::default(),
@@ -1576,6 +1712,7 @@ async fn select<'a, 'ctx: 'a>(
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
+    deadline.document.replace(arg(opts.words, "obi").to_owned());
     let itself = crate::programs::itself(&opts.exact, &binding.source());
     deadline.itself.replace(itself);
     Ok(Call {
@@ -1632,6 +1769,10 @@ async fn execute(
         call.has_effect(context.as_ref(), &held)?;
         held.carry(context.as_ref());
         let request = call.request(context.clone());
+        let run = Run::here();
+        if let Some(step) = run.step() {
+            step.begins();
+        }
         let invocation = invoker
             .invoke(request, control.clone())
             .map_err(|e| Error::usage(e.to_string()))?;
@@ -1715,6 +1856,10 @@ async fn execute(
         }
         match outcome {
             None => {
+                if let Some(step) = run.step() {
+                    step.ended_well(observed.undelivered_inputs().unwrap_or(0));
+                }
+                relay(call.deadline, call.warnings);
                 for hint in &explanation.hints {
                     crate::output::diagnostic(
                         &mut crate::output::stderr(),
@@ -1732,7 +1877,11 @@ async fn execute(
                 return Ok(0);
             }
             Some(error) => {
-                if let Some(denied) = call.deadline.denied.take() {
+                let makes_calls = call.provider.makes_calls();
+                if let Some(mut denied) = call.deadline.denied.take() {
+                    if makes_calls {
+                        denied.tell(&error);
+                    }
                     return Err(denied);
                 }
                 // A challenge is the binding's, unless the kind carrying the
@@ -1742,7 +1891,10 @@ async fn execute(
                 if matches!(error.code(), "CONTEXT_REQUIRED" | "ERR_REFUSED") {
                     call.deadline.dispatches.ended_without_effect();
                 }
-                let mut challenge = error.context_required().filter(|_| carrier.is_none());
+                // What a step needs is stored for the step's source, and no answer
+                // here reaches it.
+                let answerable = carrier.is_none() && !makes_calls;
+                let mut challenge = error.context_required().filter(|_| answerable);
                 if let Some((retry, original)) = held.renewed.take()
                     && retry_refused(
                         error.code(),
@@ -3145,30 +3297,16 @@ impl Call<'_> {
         }
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
-        // ob asks for its own programs later, when their words are known.
-        if self.provider.runs_programs() {
+        // ob asks for its own programs later, when their words are known, and for
+        // those of a graph when it has looked through it.
+        if self.provider.runs_programs() || self.provider.makes_calls() {
             return Ok(());
         }
-        let source = self.binding.source();
-        let kind = source.kind();
-        let describe = DescribeKindRequest::new(&*kind)
-            .map_err(|_| Error::usage("cannot describe source kind"))?;
-        let desc = self
-            .provider
-            .descriptor()
-            .describe_kind(describe, control.clone())
-            .await;
-        let invoke =
-            invocation_disclosure(&kind, self.binding.key(), self.provider.origin(), desc)?;
-        if invoke.executes() {
-            let sentence: Vec<_> = invoke.description().utf16_units().collect();
-            let sentence = String::from_utf16_lossy(&sentence);
+        if let Some(sentence) = self.runs_something(control).await? {
             let approval = Approval::new(self.opts);
             // Only the kind knows which program and which words.
             let shows = |about: &str, _: bool| {
-                let source = self.binding.source_key();
-                let says = prompt::disclosure(self.provider, "call", &source, &sentence);
-                format!("{about} runs something that ob cannot show:\n  {says}")
+                format!("{about} runs something that ob cannot show:\n  {sentence}")
             };
             if !approval.given(shows).await? {
                 return Err(Error::new(
@@ -3180,6 +3318,68 @@ impl Call<'_> {
             }
         }
         Ok(())
+    }
+    /// What the kind says that the call runs on this computer, if it runs something.
+    async fn runs_something(&self, control: &CancellationToken) -> Result<Option<String>> {
+        let source = self.binding.source();
+        let kind = source.kind();
+        let describe = DescribeKindRequest::new(&*kind)
+            .map_err(|_| Error::usage("cannot describe source kind"))?;
+        let desc = self
+            .provider
+            .descriptor()
+            .describe_kind(describe, control.clone())
+            .await;
+        let invoke =
+            invocation_disclosure(&kind, self.binding.key(), self.provider.origin(), desc)?;
+        Ok(invoke.executes().then(|| {
+            let sentence: Vec<_> = invoke.description().utf16_units().collect();
+            let sentence = String::from_utf16_lossy(&sentence);
+            prompt::disclosure(self.provider, "call", &self.binding.source_key(), &sentence)
+        }))
+    }
+    /// What a graph needs to know of this step before its first one.
+    async fn seen(
+        &self,
+        context: Option<&Context>,
+        control: &CancellationToken,
+    ) -> Result<graph::Seen> {
+        let mut request = BindingRequest::new(self.binding.document().clone(), self.binding.key());
+        request.context = context.cloned();
+        let starts = self.provider.starts(&request);
+        let says = match self.provider.runs_programs() {
+            true => None,
+            false => self.runs_something(control).await?,
+        };
+        if starts.is_some() || says.is_some() {
+            // The call itself is as deep as this look.
+            ob_tool::has_room(&self.operation).map_err(|why| match why {
+                ob_tool::NotStarted::Refused(why) => Error::new(3, "ERR_REFUSED", why),
+                ob_tool::NotStarted::NoTool => unreachable!("no tool is looked for"),
+            })?;
+        }
+        let built_in = self.provider.origin() == "built-in";
+        let uses = self.provider.used_input(&self.binding);
+        let takes = match self.provider.one_input_per_call() {
+            // Only support that comes with ob says whether it takes one.
+            _ if !built_in => Takes::NotSaid,
+            true if uses.is_some_and(|members| members.is_empty()) => Takes::Nothing,
+            true => Takes::One,
+            false => Takes::Several,
+        };
+        let gives = match self.provider.several_outputs(&self.binding) {
+            Some(true) => Gives::Several,
+            Some(false) => Gives::One,
+            None => Gives::NotSaid,
+        };
+        Ok(graph::Seen {
+            binding: self.binding.key().to_owned(),
+            graph: false,
+            takes,
+            gives,
+            starts,
+            says,
+        })
     }
     async fn preflight(
         &self,
@@ -3205,8 +3405,18 @@ impl Call<'_> {
                 .map_err(|e| Error::usage(e.to_string()))?;
             let prediction = crate::install::answer::run(answer, pending).await;
             self.deadline.checkpoint().await;
+            let run = Run::here();
             let prediction = match prediction {
                 Ok(value) => value,
+                // A provider that cannot tell beforehand does not keep a graph from
+                // running.
+                Err(e)
+                    if let Some(step) = run.step()
+                        && !matches!(e.code(), "ERR_REFUSED" | "ERR_CANCELLED") =>
+                {
+                    step.saw(self.seen(context.as_ref(), control).await?);
+                    return Ok(Some(0));
+                }
                 Err(e)
                     if !self.opts.preflight
                         && !matches!(e.code(), "ERR_REFUSED" | "ERR_CANCELLED") =>
@@ -3245,6 +3455,15 @@ impl Call<'_> {
                 }
             };
             let mut challenge = prediction.challenge;
+            if let Some(ch) = &challenge
+                && self.provider.makes_calls()
+            {
+                self.show_prediction(&prediction.binding, Some(ch), None)
+                    .await?;
+                let needed = InvocationError::challenge(ch.clone());
+                let why = self.explain_challenge(ch, context.as_ref());
+                return Err(terminal(&needed, true, false, self, None, Some(&why)));
+            }
             if let Some(ch) = &challenge
                 && held.choice.is_some()
                 && let Some(error) =
@@ -3325,13 +3544,19 @@ impl Call<'_> {
                     continue;
                 }
             }
+            if let Some(step) = run.step().filter(|_| challenge.is_none()) {
+                step.saw(self.seen(context.as_ref(), control).await?);
+                return Ok(Some(0));
+            }
             if self.opts.preflight {
                 let planned = match &challenge {
                     None => self.planned(context.as_ref(), inputs).await?,
                     Some(_) => None,
                 };
-                self.show_prediction(&prediction.binding, challenge.as_ref(), planned)
-                    .await?;
+                if run.step().is_none() {
+                    self.show_prediction(&prediction.binding, challenge.as_ref(), planned)
+                        .await?;
+                }
                 if let Some(ch) = &challenge {
                     let why = self.explain_challenge(ch, context.as_ref());
                     let refused = unchosen.is_some() || why.context_refused;
@@ -3385,10 +3610,17 @@ impl Call<'_> {
         planned: Option<kinds::Planned>,
     ) -> Result<()> {
         let raw = challenge.map(|c| c.value().value().text());
+        let programs = match self.provider.makes_calls() {
+            true => {
+                let programs = self.deadline.programs.borrow();
+                format!(",\"programs\":{}", serde_json::json!(*programs))
+            }
+            false => String::new(),
+        };
         // Keep the exact challenge, compacting only when its whitespace would split the report.
         let value = carrier(raw.as_deref().unwrap_or("null"));
         let answer = format!(
-            "{{\"binding\":{},\"source\":{},\"challenge\":{value}{}}}\n",
+            "{{\"binding\":{},\"source\":{},\"challenge\":{value}{programs}{}}}\n",
             quoted(binding),
             quoted(&self.binding.source_key()),
             planned.map_or_else(String::new, |planned| {
@@ -3616,6 +3848,8 @@ impl Call<'_> {
         let provided = context.is_some();
         let action = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
+            // Only stored context reaches a step.
+            _ if Run::here().step().is_some() => self.set_stores(self.replaced(ch), false),
             _ if let Some(given) = self.one_call() => {
                 format!("the schema above describes the object to supply; correct {given}")
             }
@@ -4688,7 +4922,10 @@ fn terminal(
     let relayed = (e
         .data()
         .and_then(|d| d.view().as_str().map(std::borrow::Cow::into_owned)))
-    .or_else(|| explanation?.words.clone().filter(|_| e.data().is_none()))
+    .or_else(|| {
+        let words = explanation?.words.clone();
+        words.filter(|_| e.data().is_none() || call.provider.makes_calls())
+    })
     .filter(|_| answered.is_none());
     let message = match relayed {
         Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
@@ -4729,6 +4966,9 @@ fn terminal(
         );
     }
     error.report.may_have_taken_effect = Some(may_have_taken_effect);
+    if call.provider.makes_calls() {
+        error.tell(e);
+    }
     error.frame.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     if let Some(why) = explanation {
@@ -4836,6 +5076,22 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     }
     let mut sending = std::pin::pin!(input::feed(inputs, input));
     let mut done = false;
+    let deadline = advice.call.deadline;
+    // Input ob cannot read ends the live exchange, which may already have
+    // taken effect.
+    let unreadable = |mut error: Error| {
+        error.code = "ERR_CANCELLED".into();
+        let (status, effect) = deadline.effect();
+        error.status = status;
+        error.message.push_str("; ob cancelled the call");
+        error.message.push_str(match status {
+            2 => effect,
+            _ if deadline.dispatches.may_have_taken_effect() => ", which may have taken effect",
+            _ => NO_CHANGE,
+        });
+        error
+    };
+    let mut broke = None;
     let mut outputs = 0;
     let mut out = crate::output::stdout();
     let protect_key_input = || {
@@ -4850,26 +5106,16 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         let event = tokio::select! {
             event = output.next_frame() => event,
             fed = &mut sending, if !done => {
-                fed.map_err(|mut error| {
-                    // Input ob cannot read ends the live exchange, which may
-                    // already have taken effect.
-                    control.cancel();
-                    error.code = "ERR_CANCELLED".into();
-                    if advice.call.deadline.dispatches.any() {
-                        error.status = 1;
-                        let effect = if advice.call.deadline.dispatches.may_have_taken_effect() {
-                            ", which may have taken effect"
-                        } else {
-                            NO_CHANGE
-                        };
-                        error.message.push_str(&format!("; ob cancelled the call{effect}"));
-                    } else {
-                        error.status = 2;
-                        let effect = advice.call.deadline.nothing_sent();
-                        error.message.push_str(&format!("; ob cancelled the call{effect}"));
+                if let Err(error) = fed {
+                    if !advice.call.provider.makes_calls() {
+                        control.cancel();
+                        return Err(unreadable(error));
                     }
-                    error
-                })?;
+                    // Its steps that may act already are left to end.
+                    deadline.input_broke.replace(Some(error.message.clone()));
+                    deadline.input_changed.notify_waiters();
+                    broke = Some(error);
+                }
                 done = true;
                 continue;
             }
@@ -4918,6 +5164,11 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             }
             Some(OutputEvent::Error(e)) => {
                 protect_key_input();
+                if let Some(error) = broke.take() {
+                    let mut error = unreadable(error);
+                    error.tell(&e);
+                    return Err(error);
+                }
                 return Ok((Some(e), outputs));
             }
             _ => {

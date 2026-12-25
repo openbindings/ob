@@ -533,6 +533,15 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // All of its input as one list, once that has ended.
+                "gather" => {
+                    let mut all = Vec::new();
+                    while let Some(value) = io.next().await {
+                        all.push(value.text().into_owned());
+                    }
+                    std::fs::write("gathered", "").unwrap();
+                    io.send(output(&format!("[{}]", all.join(",")))).await?;
+                }
                 // Failures whose errors carry nothing: what the kind's
                 // transport recorded says what happened.
                 "unsent" => {

@@ -1,26 +1,39 @@
 //! One run of a graph (OG-025 to OG-035).
-use crate::{Cause, Count, Ending, Gives, Graph, Nest, Outcome, Report, Stop, Supplier, Takes};
-use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
+use crate::{Cause, Count, Ending, Gives, Nest, Node, Outcome, Report, Stop, Supplier, Takes};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{AbortHandle, Fuse, abortable},
+    stream::FuturesUnordered,
+};
 use openbindings::JsonValue;
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     ops::ControlFlow::{self, Break, Continue},
+    pin::{Pin, pin},
+    rc::Rc,
+    time::Duration,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::{
+    sync::{Semaphore, mpsc, watch},
+    time::Instant,
+};
 
-/// How the host makes the call of a node.
+/// How the host makes the call of a node whose supplier is a binding.
 pub trait Calls {
-    /// Calls what the node at this place of the graph names, once, with the
-    /// values of `input`, and gives `give` each output value in order. A break
-    /// means that no more is wanted. Dropping this cancels the call as far as
-    /// possible, and never lets its input look closed.
+    /// Calls what `node` names, once, with the values of `input`, and gives `give`
+    /// each output value in order. A break means that no more is wanted. `outer` is
+    /// the node of the outermost graph that leads here. Dropping this cancels the
+    /// call as far as possible, and never lets its input look closed. That can take
+    /// a while: a host waits for it before it says that the run has ended.
     ///
     /// # Errors
     /// How the call ended, if not in success. With [`Cause::Host`] it has not
     /// begun, and with [`Cause::NotTaken`] it left a value unread.
     fn call(
         &self,
-        node: usize,
+        node: &Node,
+        outer: &str,
         input: &mut Input,
         give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> impl Future<Output = Result<(), Stop>>;
@@ -31,15 +44,21 @@ pub struct Input {
     first: Option<JsonValue>,
     /// What else can come. None where the node takes one value.
     more: Option<mpsc::Receiver<JsonValue>>,
+    /// How many edges to the node have not ended.
+    open: Rc<Cell<usize>>,
 }
 impl Input {
     /// The next value, or none once the input has closed.
     pub async fn next(&mut self) -> Option<JsonValue> {
-        match (self.first.take(), &mut self.more) {
-            (Some(first), _) => Some(first),
-            (None, Some(more)) => more.recv().await,
-            (None, None) => None,
+        if let Some(first) = self.first.take() {
+            return Some(first);
         }
+        let next = self.more.as_mut()?.recv().await;
+        if next.is_none() && self.open.get() > 0 {
+            // Something went wrong. That does not close the input (OG-033).
+            std::future::pending::<()>().await;
+        }
+        next
     }
     /// Whether it is known now that it has no more than one value.
     pub fn is_whole(&self) -> bool {
@@ -47,13 +66,36 @@ impl Input {
     }
 }
 
-/// What became of the calls of a run, for the report and for a host whose run is
-/// cut off: a call that is open may have acted.
+/// What a host allows a run.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// How many calls that take one value can be open at a time. The others wait
+    /// for their turn. A graph within has half as many.
+    pub at_once: usize,
+    /// How long calls may go on after the run has stopped.
+    pub patience: Duration,
+}
+/// How many values wait on the way to a node, and to the caller. A reader that is
+/// slower holds back whoever gives them, and only then.
+const HELD: usize = 64;
+
+/// What became of the calls of a run. It outlives a run that is cut off.
 #[derive(Debug, Default)]
 pub struct Ledger {
+    /// What the calls of each node counted as, and how many are open.
     counts: RefCell<Vec<(Count, usize)>>,
     /// The caller has got a value.
     given: Cell<bool>,
+    /// The nodes whose suppliers are graphs, once they were called.
+    within: RefCell<BTreeMap<usize, Within>>,
+    /// How many runs of a graph with `each` ended in success, once one has begun.
+    runs: Cell<Option<usize>>,
+}
+#[derive(Clone, Debug, Default)]
+struct Within {
+    ledger: Rc<Ledger>,
+    /// What its run ended with, if not in success.
+    report: Option<Box<Report>>,
 }
 impl Ledger {
     fn change(&self, node: usize, change: impl FnOnce(&mut Count, &mut usize)) {
@@ -63,28 +105,56 @@ impl Ledger {
         let (count, open) = &mut counts[node];
         change(count, open);
     }
-    /// The nodes of `graph` that were called.
-    pub fn calls(&self, graph: &Graph) -> Vec<(String, Count)> {
+    fn is_open(&self, node: usize) -> bool {
         let counts = self.counts.borrow();
-        (graph.nodes.iter().zip(counts.iter()))
-            .map(|(node, (count, open))| {
-                let may_have_acted = count.may_have_acted + open;
-                (
-                    node.name.clone(),
-                    Count {
-                        may_have_acted,
-                        ..*count
-                    },
-                )
-            })
-            .filter(|(_, count)| *count != Count::default())
-            .collect()
+        counts.get(node).is_some_and(|(_, open)| *open > 0)
+    }
+    /// What the caller hears of a run of `nest` that was dropped.
+    pub fn cancelled(&self, nest: &Nest) -> Box<Report> {
+        self.tell(nest, None, Stop::said(Cause::Cancelled, "it was cancelled"))
+    }
+    fn tell(&self, nest: &Nest, node: Option<usize>, stop: Stop) -> Box<Report> {
+        let nodes = &nest.graph.nodes;
+        let mut report = stop.at(node.map(|node| &*nodes[node].name));
+        report.finished_runs = self.runs.get();
+        for (at, node) in nodes.iter().enumerate() {
+            let count = self.count(at);
+            if count != Count::default() {
+                report.calls.push((node.name.clone(), count));
+            }
+        }
+        for (at, within) in &*self.within.borrow() {
+            let inner = match (&within.report, &nest.suppliers[*at]) {
+                // It is in the stop already.
+                _ if node == Some(*at) => None,
+                (Some(report), _) => Some((**report).clone()),
+                (None, Supplier::Graph(nest)) if self.is_open(*at) => {
+                    Some(*within.ledger.cancelled(nest))
+                }
+                _ => None,
+            };
+            report
+                .within
+                .extend(inner.map(|inner| (nodes[*at].name.clone(), inner)));
+        }
+        report
+    }
+    /// What the calls of a node count as if those that are open are cut off now.
+    fn count(&self, node: usize) -> Count {
+        let counts = self.counts.borrow();
+        let (mut count, open) = counts.get(node).copied().unwrap_or_default();
+        let within = self.within.borrow();
+        match within.get(&node).is_some_and(|it| it.ledger.is_clean()) {
+            true => count.no_effect += open,
+            false => count.may_have_acted += open,
+        }
+        count
     }
     /// Whether it is sure that nothing was done, and the caller got nothing.
     pub fn is_clean(&self) -> bool {
-        let clean =
-            |(count, open): &(Count, usize)| count.completed + count.may_have_acted + open == 0;
-        !self.given.get() && self.counts.borrow().iter().all(clean)
+        let nodes = self.counts.borrow().len();
+        let mut counts = (0..nodes).map(|node| self.count(node));
+        !self.given.get() && counts.all(|count| count.completed + count.may_have_acted == 0)
     }
 }
 
@@ -105,180 +175,371 @@ impl<'a> Open<'a> {
 
 /// What stopped a run, and at which node.
 struct Fault(Option<usize>, Stop);
+/// How a run ended, if not in success, and its report.
+type Ended = Result<(), (Ending, Box<Report>)>;
 
-/// Carries out the graph of `nest`. `input` gives the caller's values, then none. `out`
-/// takes the output, and a break of it stops the run. `at_once` calls that take
-/// one value can be open at a time, and the others wait for their turn.
+/// Carries out the graph of `nest`, once, or for each value where its author wrote
+/// `each`. `input` gives the caller's values, then none. An error of it says that
+/// the input broke off. `out` takes the output, and a break of it cancels the run.
 ///
 /// A node is called at most once in a run. One whose binding takes one value
 /// waits until everything that leads to it has ended in success: a program can
 /// write an answer and fail after that. The first thing that goes wrong stops
-/// the run: every open call is dropped, nothing begins, nothing is repeated.
+/// the run: nothing begins, and nothing is repeated. An open call whose input has
+/// closed may already act, so it is left to end if it does so in time, and then
+/// the report knows its end. Every other open call is dropped.
+///
+/// Dropping this cancels the run and every call. `ledger` then has the
+/// [report](Ledger::cancelled) of that.
 ///
 /// # Errors
 /// The report of a run that did not end in success, and what the caller can rely on.
 pub async fn run<C: Calls>(
     nest: &Nest,
     calls: &C,
-    at_once: usize,
+    pace: Pace,
     ledger: &Ledger,
-    input: impl AsyncFnMut() -> Option<JsonValue>,
-    mut out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
-) -> Result<(), (Ending, Report)> {
-    let graph = &nest.graph;
-    let turns = Semaphore::new(at_once.max(1));
-    let once = Once {
+    input: impl AsyncFnMut() -> Result<Option<JsonValue>, Stop>,
+    out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+) -> Ended {
+    let whole = Whole {
         nest,
         calls,
-        turns: &turns,
+        pace,
         ledger,
+        outer: None,
+        around: None,
     };
-    let Err(Fault(node, stop)) = once.run(input, &mut out).await else {
-        return Ok(());
-    };
-    let ending = match (ledger.is_clean(), stop.outcome) {
-        (false, _) => Ending::Failed,
-        (true, Some(Outcome::ContextRequired)) => Ending::ContextRequired,
-        (true, _) => Ending::Refused,
-    };
-    let mut report = stop.at(node.map(|node| &*graph.nodes[node].name));
-    report.calls = ledger.calls(graph);
-    Err((ending, report))
+    whole.run(input, out).await
 }
 
-struct Once<'a, C> {
+/// All of what one call of a graph does.
+struct Whole<'a, C> {
     nest: &'a Nest,
     calls: &'a C,
-    turns: &'a Semaphore,
+    pace: Pace,
     ledger: &'a Ledger,
+    /// The node of the outermost graph that this one is in.
+    outer: Option<&'a str>,
+    /// Tells whether the run stopped that this one is a part of.
+    around: Option<watch::Receiver<bool>>,
 }
-/// Where the values of an output go. An edge ends once this is gone.
-struct Edges {
+impl<C: Calls> Whole<'_, C> {
+    async fn run(
+        &self,
+        input: impl AsyncFnMut() -> Result<Option<JsonValue>, Stop>,
+        out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+    ) -> Ended {
+        let ended = match self.nest.graph.each {
+            false => Once::new(self).until_it_ends(input, out).await,
+            true => self.each(input, out).await,
+        };
+        let Err(Fault(node, stop)) = ended else {
+            return Ok(());
+        };
+        let ending = match (stop.cause, self.ledger.is_clean(), stop.outcome) {
+            (Cause::Cancelled, _, _) => Ending::Cancelled,
+            (_, false, _) => Ending::Failed,
+            (_, true, Some(Outcome::ContextRequired)) => Ending::ContextRequired,
+            (_, true, _) => Ending::Refused,
+        };
+        Err((ending, self.ledger.tell(self.nest, node, stop)))
+    }
+
+    /// One run for each value, one after another (OG-027).
+    async fn each(
+        &self,
+        mut input: impl AsyncFnMut() -> Result<Option<JsonValue>, Stop>,
+        mut out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+    ) -> Result<(), Fault> {
+        loop {
+            let value = tokio::select! { biased;
+                value = input() => value.map_err(|stop| Fault(None, stop))?,
+                () = self.around_stops() => return Err(Fault::around()),
+            };
+            let Some(value) = value else {
+                return Ok(());
+            };
+            if self
+                .around
+                .as_ref()
+                .is_some_and(|stopped| *stopped.borrow())
+            {
+                return Err(Fault::around());
+            }
+            let runs = self.ledger.runs.get().unwrap_or(0);
+            self.ledger.runs.set(Some(runs));
+            let mut value = Some(value);
+            let one = async || Ok(value.take());
+            Once::new(self).until_it_ends(one, &mut out).await?;
+            self.ledger.runs.set(Some(runs + 1));
+        }
+    }
+
+    /// Ends when the run around this one has stopped.
+    async fn around_stops(&self) {
+        let Some(mut around) = self.around.clone() else {
+            return std::future::pending().await;
+        };
+        // An error says that it is over.
+        let _ = around.wait_for(|stopped| *stopped).await;
+    }
+}
+impl Fault {
+    fn around() -> Self {
+        let why = "the run that it is a part of has stopped";
+        Self(None, Stop::said(Cause::Cancelled, why))
+    }
+}
+
+/// One run.
+struct Once<'a, C> {
+    whole: &'a Whole<'a, C>,
+    nest: &'a Nest,
+    ledger: &'a Ledger,
+    turns: Semaphore,
+    /// How many edges to each node have not ended.
+    open: Vec<Rc<Cell<usize>>>,
+    stopped: watch::Sender<bool>,
+}
+/// Where the values of an output go. If this is gone without its [end](Self::end),
+/// something went wrong.
+struct Edges<'a> {
     nodes: Vec<(usize, mpsc::Sender<JsonValue>)>,
     answers: Option<mpsc::Sender<JsonValue>>,
+    open: &'a [Rc<Cell<usize>>],
+    stopped: &'a watch::Sender<bool>,
 }
-impl Edges {
+impl Edges<'_> {
+    /// No value can come any more, and that is no failure (OG-028).
+    fn end(self) {
+        if !*self.stopped.borrow() {
+            for (node, _) in &self.nodes {
+                self.open[*node].update(|open| open - 1);
+            }
+        }
+    }
     async fn carry(&self, value: JsonValue) -> Result<(), Fault> {
         // The caller first: what a slow node holds up is given already.
         if let Some(answers) = &self.answers {
-            // It is gone only when the run is over.
+            // Without a caller the run stops anyway.
             let _ = answers.send(value.clone()).await;
         }
         for (node, sender) in &self.nodes {
-            if sender.send(value.clone()).await.is_err() {
-                return Err(Fault(Some(*node), Stop::of(Cause::NotTaken)));
+            let mut stopped = self.stopped.subscribe();
+            // What a call still gives after a stop begins nothing (OG-053).
+            let taken = tokio::select! { biased;
+                _ = stopped.wait_for(|stopped| *stopped) => return Ok(()),
+                sent = sender.send(value.clone()) => sent.is_ok(),
+            };
+            if !taken {
+                return Err(Fault(Some(*node), Stop::not_taken()));
             }
         }
         Ok(())
     }
 }
 
-impl<C: Calls> Once<'_, C> {
-    async fn run(
+impl<'a, C: Calls> Once<'a, C> {
+    fn new(whole: &'a Whole<'a, C>) -> Self {
+        Self {
+            whole,
+            nest: whole.nest,
+            ledger: whole.ledger,
+            turns: Semaphore::new(whole.pace.at_once.max(1)),
+            open: whole
+                .nest
+                .graph
+                .nodes
+                .iter()
+                .map(|_| Rc::default())
+                .collect(),
+            stopped: watch::Sender::new(false),
+        }
+    }
+
+    async fn until_it_ends(
         &self,
-        mut input: impl AsyncFnMut() -> Option<JsonValue>,
-        out: &mut impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        mut input: impl AsyncFnMut() -> Result<Option<JsonValue>, Stop>,
+        mut out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Fault> {
         let graph = &self.nest.graph;
-        let (answers, mut answered) = mpsc::channel(1);
+        let (answers, mut answered) = mpsc::channel(HELD);
         let (senders, receivers): (Vec<_>, Vec<_>) =
-            graph.nodes.iter().map(|_| mpsc::channel(1)).unzip();
-        let edges = |nodes: &[usize], answer: bool| Edges {
-            nodes: nodes.iter().map(|to| (*to, senders[*to].clone())).collect(),
-            answers: answer.then(|| answers.clone()),
+            graph.nodes.iter().map(|_| mpsc::channel(HELD)).unzip();
+        let edges = |nodes: &[usize], answer: bool| {
+            for to in nodes {
+                self.open[*to].update(|open| open + 1);
+            }
+            Edges {
+                nodes: nodes.iter().map(|to| (*to, senders[*to].clone())).collect(),
+                answers: answer.then(|| answers.clone()),
+                open: &self.open,
+                stopped: &self.stopped,
+            }
         };
         let from_caller = edges(&graph.first, graph.passes);
         let caller = async move {
-            while let Some(value) = input().await {
+            while let Some(value) = input().await.map_err(|stop| Fault(None, stop))? {
                 from_caller.carry(value).await?;
             }
+            from_caller.end();
             Ok(())
         };
-        let mut caller = std::pin::pin!(caller.fuse());
+        // By itself, so that a slow caller holds back nothing but its own values.
+        let ledger = self.ledger;
+        let caller_gets = async move {
+            while let Some(value) = answered.recv().await {
+                ledger.given.set(true);
+                out(value).await?;
+            }
+            Continue(())
+        };
         let nodes = receivers.into_iter().enumerate().map(|(at, values)| {
             let node = &graph.nodes[at];
-            self.node(at, values, edges(&node.feeds, node.answers))
+            let node = self.node(at, values, edges(&node.feeds, node.answers));
+            let (node, cut) = abortable(async move { (at, node.await) });
+            (node, Some(cut))
         });
-        let mut nodes: FuturesUnordered<_> = nodes.collect();
-        // From here only calls that go on hold the edges open.
+        let (mut nodes, mut cuts): (FuturesUnordered<_>, Vec<_>) = nodes.unzip();
+        // From here only what goes on holds the edges open.
         drop((senders, answers));
-        let mut came = false;
-        let ended = loop {
-            tokio::select! { biased;
-                Some(value) = answered.recv() => {
-                    self.ledger.given.set(true);
-                    if out(value).await.is_break() {
-                        break Err(Fault(None, Stop::of(Cause::Host)));
+        let mut around = pin!(self.whole.around_stops().fuse());
+        let (mut caller, mut caller_gets) = (pin!(caller.fuse()), pin!(caller_gets));
+        let (mut came, mut given) = (false, false);
+        let (mut fault, mut until) = (None, Instant::now());
+        while !(nodes.is_empty() && came && given) {
+            let waits = fault.is_some() && !nodes.is_empty();
+            let found = tokio::select! { biased;
+                () = &mut around => {
+                    let left = |(at, cut): (usize, &Option<_>)| cut.is_some() && !self.is_at_work(at);
+                    let nothing_left = !cuts.iter().enumerate().any(left);
+                    if nothing_left {
+                        // It ends as it would have. A graph within hears of it too.
+                        self.stopped.send_replace(true);
                     }
+                    (!nothing_left).then(Fault::around)
                 }
-                ended = nodes.next(), if !nodes.is_empty() => {
-                    if let Some(Err(fault)) = ended {
-                        break Err(fault);
-                    }
+                ended = &mut caller_gets, if !given => {
+                    given = true;
+                    ended.is_break().then(|| {
+                        // Without a word, that is how a caller cancels (OG-039).
+                        nodes.clear();
+                        Fault(None, Stop::said(Cause::Cancelled, "nobody takes its output"))
+                    })
                 }
+                Some(ended) = nodes.next() => ended.ok().and_then(|(at, ended)| {
+                    cuts[at] = None;
+                    let within_stopped = |Fault(_, stop): &Fault| {
+                        let report = stop.report.as_ref();
+                        report.is_some_and(|report| report.stop.cause == Cause::Cancelled)
+                    };
+                    ended.err().map(|fault| match within_stopped(&fault) {
+                        true => Fault::around(),
+                        false => fault,
+                    })
+                }),
                 ended = &mut caller, if !came => {
                     came = true;
-                    if let Err(fault) = ended {
-                        break Err(fault);
-                    }
+                    ended.err()
                 }
-                else => break Ok(()),
-            }
-        };
-        // Nothing of the run goes on, before anyone hears of its end.
-        drop(nodes);
-        // What a call gave before it failed is output all the same.
-        while ended.is_err()
-            && let Ok(value) = answered.try_recv()
-        {
-            self.ledger.given.set(true);
-            if out(value).await.is_break() {
-                break;
+                () = tokio::time::sleep_until(until), if waits => {
+                    nodes.clear();
+                    None
+                }
+            };
+            if let Some(found) = found
+                && fault.is_none()
+            {
+                // Before anything is dropped: that must not look like an end.
+                self.stopped.send_replace(true);
+                self.not_going_on(&cuts).for_each(AbortHandle::abort);
+                caller.set(Fuse::terminated());
+                came = true;
+                until = Instant::now() + self.whole.pace.patience;
+                fault = Some(found);
             }
         }
-        ended
+        fault.map_or(Ok(()), Err)
+    }
+
+    /// Whether the node has all that it can get, and is called.
+    fn is_at_work(&self, at: usize) -> bool {
+        self.ledger.is_open(at) && self.open[at].get() == 0
+    }
+    /// The nodes that a stop ends: those that have not begun, and those that wait for
+    /// further values. What is not here is a call that may act already, or a graph,
+    /// which stops by itself.
+    fn not_going_on<'n>(
+        &self,
+        nodes: &'n [Option<AbortHandle>],
+    ) -> impl Iterator<Item = &'n AbortHandle> {
+        let goes_on = |at: usize| {
+            let is_graph = matches!(self.nest.suppliers[at], Supplier::Graph(_));
+            self.is_at_work(at) || is_graph && self.ledger.is_open(at)
+        };
+        let nodes = nodes.iter().enumerate();
+        nodes.filter_map(move |(at, cut)| cut.as_ref().filter(|_| !goes_on(at)))
     }
 
     async fn node(
         &self,
         at: usize,
-        mut values: mpsc::Receiver<JsonValue>,
-        edges: Edges,
+        values: mpsc::Receiver<JsonValue>,
+        edges: Edges<'_>,
     ) -> Result<(), Fault> {
         let node = &self.nest.graph.nodes[at];
         let (takes, gives) = match &self.nest.suppliers[at] {
             Supplier::Binding(takes, gives) => (*takes, *gives),
-            Supplier::Graph(_) => (Takes::NotSaid, Gives::NotSaid),
+            // Whatever its nodes give (OG-019).
+            Supplier::Graph(_) => (Takes::Several, Gives::Several),
         };
-        let first = values.recv().await;
+        let waits = matches!(takes, Takes::One | Takes::Nothing);
+        let gives_one = gives == Gives::One || gives == Gives::Each && waits;
+        let mut input = Input {
+            first: None,
+            more: Some(values),
+            open: self.open[at].clone(),
+        };
+        let first = input.next().await;
         if first.is_none() && node.fed_by_node {
+            edges.end();
             return Ok(());
         }
         let mut turn = None;
-        let mut input = if takes == Takes::One {
-            if values.recv().await.is_some() {
-                return Err(Fault(Some(at), Stop::of(Cause::Several)));
+        if waits {
+            while input.next().await.is_some() {
+                if takes == Takes::One {
+                    return Err(Fault(Some(at), Stop::several()));
+                }
             }
+            input.more = None;
             turn = self.turns.acquire().await.ok();
-            Input { first, more: None }
-        } else {
-            Input {
-                first,
-                more: Some(values),
-            }
-        };
+        }
+        input.first = first.filter(|_| takes != Takes::Nothing);
         let open = Open::new(self.ledger, at);
         let (mut kept, mut fault) = (Vec::new(), None);
-        let ended = self.calls.call(at, &mut input, async |value| {
-            if gives == Gives::One {
+        let give = async |value| {
+            if gives_one {
+                if !kept.is_empty() {
+                    let why = "it gave several values, and is known to give one";
+                    fault = Some(Fault(Some(at), Stop::said(Cause::Host, why)));
+                    return Break(());
+                }
                 kept.push(value);
             } else if let Err(why) = edges.carry(value).await {
                 fault = Some(why);
                 return Break(());
             }
             Continue(())
-        });
-        let ended = ended.await;
+        };
+        let ended = match &self.nest.suppliers[at] {
+            Supplier::Binding(..) => {
+                let outer = self.whole.outer.unwrap_or(&node.name);
+                self.whole.calls.call(node, outer, &mut input, give).await
+            }
+            Supplier::Graph(nest) => self.graph(at, nest, &mut input, give).await,
+        };
         drop(turn);
         match (fault, ended) {
             (Some(fault), _) => return Err(fault),
@@ -298,8 +559,71 @@ impl<C: Calls> Once<'_, C> {
         }
         // Its own output has ended only when nothing can come for it any more.
         match input.next().await {
-            Some(_) => Err(Fault(Some(at), Stop::of(Cause::NotTaken))),
-            None => Ok(()),
+            Some(_) => Err(Fault(Some(at), Stop::not_taken())),
+            None => {
+                edges.end();
+                Ok(())
+            }
         }
+    }
+
+    /// Runs the graph that carries out the node at this place.
+    async fn graph(
+        &self,
+        at: usize,
+        nest: &Nest,
+        input: &mut Input,
+        mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+    ) -> Result<(), Stop> {
+        let within = Within::default();
+        let ledger = within.ledger.clone();
+        self.ledger.within.borrow_mut().insert(at, within);
+        let whole = Whole {
+            nest,
+            calls: self.whole.calls,
+            pace: Pace {
+                at_once: self.whole.pace.at_once / 2,
+                ..self.whole.pace
+            },
+            ledger: &ledger,
+            outer: (self.whole.outer).or(Some(&self.nest.graph.nodes[at].name)),
+            around: Some(self.stopped.subscribe()),
+        };
+        let (sender, mut values) = mpsc::channel(1);
+        let run = whole.within(input, sender);
+        let give = async {
+            while let Some(value) = values.recv().await {
+                if give(value).await.is_break() {
+                    return Err(Stop::of(Cause::Host));
+                }
+            }
+            Ok(())
+        };
+        let (ended, ()) = tokio::try_join!(async { Ok(run.await) }, give)?;
+        ended.map_err(|(ending, report)| {
+            let mut within = self.ledger.within.borrow_mut();
+            within.entry(at).or_default().report = Some(report.clone());
+            let mut stop = report.into_stop(ending);
+            stop.no_effect = ledger.is_clean();
+            stop
+        })
+    }
+}
+impl<C: Calls> Whole<'_, C> {
+    /// In a box, as a graph can have others inside. Its values go through a channel,
+    /// so that the type of a run does not have itself inside either.
+    fn within<'r>(
+        &'r self,
+        input: &'r mut Input,
+        out: mpsc::Sender<JsonValue>,
+    ) -> Pin<Box<dyn Future<Output = Ended> + 'r>> {
+        Box::pin(async move {
+            let input = async || Ok(input.next().await);
+            let out = async |value| match out.send(value).await {
+                Ok(()) => Continue(()),
+                Err(_) => Break(()),
+            };
+            self.run(input, out).await
+        })
     }
 }

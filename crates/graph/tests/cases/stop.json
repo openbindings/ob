@@ -1,0 +1,496 @@
+{
+ "cases": [
+  {
+   "id": "payment-at-work-on-another-branch",
+   "about": "`check` fails while the payment works. The input of the payment has closed, so it is left to end, and the caller hears that it was made.",
+   "rules": ["OG-033", "OG-053"],
+   "open": [7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "check": "check"}, "edges": [["$input", "pay"], ["$input", "check"], ["pay", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true},
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["check", "pay"],
+     "input": ["r1"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [["r1"]], "check": [["r1"]]},
+       "effects": {"pay": 1},
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"pay": {"completed": 1}, "check": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid"],
+       "calls": {"pay": [["r1"]], "check": [["r1"]]},
+       "effects": {"pay": 1},
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"pay": {"completed": 1}, "check": {"mayHaveActed": 1}}}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "not-over-in-time",
+   "about": "The same, but the payment does not end in the time that the host allows after a stop.",
+   "rules": ["OG-035", "OG-053"],
+   "open": [7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "check": "check"}, "edges": [["$input", "pay"], ["$input", "check"], ["pay", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "never"}], "effect": true},
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "late": ["check"],
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"pay": [["r1"]], "check": [["r1"]]},
+      "effects": {"pay": 1},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"pay": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "takes-no-more",
+   "about": "`payFirst` takes the first refund, says that it takes no more, and stays at work. The next refund was not taken.",
+   "rules": ["OG-033", "OG-053"],
+   "open": [3, 7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "feed": {}, "payFirst": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payFirst": "payFirst"}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
+      },
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "payFirst": {"operation": "payFirst", "source": "remote", "data": "payFirst"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2", "r3"]}]},
+    "payFirst": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "first",
+     "answers": [{"to": "r1", "give": ["paid r1"], "end": "never"}],
+     "effect": true,
+     "saysNoMore": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "late": ["feed"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"feed": [["x"]], "payFirst": [{"begin": ["r1"]}]},
+      "effects": {"payFirst": 1},
+      "varies": ["feed"],
+      "report": {"cause": "notTaken", "node": "payFirst", "calls": {"payFirst": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "reason-and-data",
+   "about": "A refusal carries a reason and data. Both are in the report.",
+   "rules": ["OG-036"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"give": [], "end": "refused", "noEffect": true, "reason": "closed", "data": {"opens": 9}}]
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {
+      "end": "refused",
+      "outputs": [],
+      "calls": {"pay": [[1]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "pay", "outcome": "refused", "data": {"opens": 9}, "reason": "closed", "calls": {"pay": {"noEffect": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "supplier-replaced-during-the-run",
+   "about": "While `reserve` works, the binding of `pay` is replaced in the host by one that leads elsewhere. The old one is called, or none.",
+   "rules": ["OG-018"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "reserve": {}, "pay": {}, "payElsewhere": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"reserve": "reserve", "pay": "pay"}, "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "$output"]]}
+      },
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "payElsewhere": {"operation": "payElsewhere", "source": "remote", "data": "payElsewhere"}
+     }
+    }
+   },
+   "suppliers": {
+    "reserve": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["held"]}], "effect": true},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true},
+    "payElsewhere": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "during": {"script": "reserve", "replaceBindingData": {"document": "main", "binding": "pay", "data": "payElsewhere"}},
+     "input": ["o1"],
+     "expect": [
+      {"end": "success", "outputs": ["paid"], "calls": {"reserve": [["o1"]], "pay": [["held"]]}, "effects": {"reserve": 1, "pay": 1}},
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"reserve": [["o1"]]},
+       "effects": {"reserve": 1},
+       "report": {"cause": "host", "node": "pay", "calls": {"reserve": {"completed": 1}}}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "circle-that-no-document-shows",
+   "about": "`again` is a service that asks the same host for the same graph, each time as a new request. The host has to end it.",
+   "rules": ["OG-022"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "again": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay", "again": "again"}, "edges": [["$input", "pay"], ["pay", "again"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "again": {"operation": "again", "source": "remote", "data": "again"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}], "effect": true},
+    "again": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"asksFor": {"document": "main", "binding": "main"}}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"requestsInside": 4},
+     "input": ["r1"],
+     "expect": {"end": "failed", "outputs": [], "callsAtMost": {"pay": 4, "again": 4}, "effectsAtMost": {"pay": 4}}
+    }
+   ]
+  },
+  {
+   "id": "slow-caller",
+   "about": "The feed gives 5,000 values. None of them may be lost and called a success, and the run must end.",
+   "rules": ["OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "feed": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": "feed"}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"}
+     }
+    }
+   },
+   "suppliers": {"feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"giveNumbersTo": 5000}]}},
+   "runs": [
+    {
+     "name": "one value each millisecond",
+     "run": {"document": "main", "binding": "main"},
+     "caller": {"pauseMs": 1},
+     "input": ["x"],
+     "expect": {"end": "success", "outputs": {"numbersTo": 5000}, "calls": {"feed": [["x"]]}, "effects": {}}
+    },
+    {
+     "name": "nothing for three seconds, then everything",
+     "run": {"document": "main", "binding": "main"},
+     "caller": {"beginsAfterMs": 3000},
+     "input": ["x"],
+     "expect": [
+      {"end": "success", "outputs": {"numbersTo": 5000}, "calls": {"feed": [["x"]]}, "effects": {}},
+      {
+       "end": "failed",
+       "outputs": {"beginningOfNumbersTo": 5000},
+       "calls": {"feed": [["x"]]},
+       "effects": {},
+       "report": {"cause": "host"},
+       "nodeMayBeNamed": true,
+       "varies": ["feed"]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "check-fails-while-payEach-pays",
+   "about": "The feed is still open, so the input of `payEach` is too. `check` fails while the first payment is at work. The graph within is told to stop, not cancelled: the payment ends, the second does not begin, and the report within says so.",
+   "rules": ["OG-033", "OG-035", "OG-036", "OG-053"],
+   "open": [1, 7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "feed": {}, "pay": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"feed": "feed", "payEach": "payEach", "check": "check"},
+        "edges": [["$input", "feed"], ["$input", "check"], ["feed", "payEach"], ["payEach", "$output"]]
+       }
+      },
+      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2"], "end": "never"}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    },
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 2000},
+     "late": ["check", "pay"],
+     "input": ["today"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["today"]], "pay": [["r1"]], "check": [["today"]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "failed",
+        "calls": {"feed": {"mayHaveActed": 1}, "payEach": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
+        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}}]
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"feed": [["today"]], "pay": [["r1"]], "check": [["today"]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "failed",
+        "calls": {"feed": {"mayHaveActed": 1}, "payEach": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
+        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}}]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "within-ends-well-after-a-stop",
+   "about": "The graph within has nothing left to begin when `check` fails. Its payment ends well, and so does the graph within.",
+   "rules": ["OG-033", "OG-035"],
+   "open": [7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "order": {}, "pay": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"order": "order", "check": "check"}, "edges": [["$input", "order"], ["$input", "check"], ["order", "$output"]]}
+      },
+      "order": {"operation": "order", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    },
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["check", "pay"],
+     "input": ["r1"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [["r1"]], "check": [["r1"]]},
+       "effects": {"pay": 1},
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"order": {"completed": 1}, "check": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"pay": [["r1"]], "check": [["r1"]]},
+       "effects": {"pay": 1},
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"order": {"completed": 1}, "check": {"mayHaveActed": 1}}}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "within-that-began-nothing",
+   "about": "`order` has a value, and its input is still open. So `pay` has not begun when `check` fails. The graph within has done nothing.",
+   "rules": ["OG-033", "OG-035", "OG-036"],
+   "open": [7],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "order": {}, "watch": {}, "pay": {}, "check": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"watch": "watch", "order": "order", "check": "check"},
+        "edges": [["$input", "watch"], ["$input", "check"], ["watch", "order"], ["order", "$output"]]
+       }
+      },
+      "order": {"operation": "order", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "watch": {"operation": "watch", "source": "remote", "data": "watch"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "check": {"operation": "check", "source": "local", "data": "check"}
+     }
+    }
+   },
+   "suppliers": {
+    "watch": {"takes": "one", "acts": "close", "answers": [{"give": ["r1"], "end": "never"}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    },
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "late": ["check"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"watch": [["x"]], "check": [["x"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "failed",
+       "calls": {"watch": {"mayHaveActed": 1}, "order": {"noEffect": 1}, "check": {"mayHaveActed": 1}},
+       "within": [{"node": "order", "report": {"cause": "cancelled"}}]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

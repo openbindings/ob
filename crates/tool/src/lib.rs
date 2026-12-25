@@ -38,7 +38,7 @@ use std::{ops::ControlFlow, path::PathBuf};
 
 mod memory;
 mod process;
-pub use memory::{Code, Entered, Memory, Messages, Output, Stop};
+pub use memory::{Code, Entered, Memory, Messages, Output, Stop, Together, enter, has_room};
 pub use process::{DEPTH, Process, Start};
 
 /// One run of a tool.

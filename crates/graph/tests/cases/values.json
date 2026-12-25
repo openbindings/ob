@@ -477,6 +477,31 @@
      "expect": {"end": "success", "outputs": ["paid"], "calls": {"pay": [[1]], "audit": [[1]]}, "effects": {"pay": 1, "audit": 1}}
     }
    ]
+  },
+  {
+   "id": "a-node-named-x-ray",
+   "about": "A name that begins with `x-` is a name like any other. The payment is made.",
+   "rules": ["OG-010", "OG-011"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"x-ray": "pay"}, "edges": [["$input", "x-ray"], ["x-ray", "$output"]]}},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}},
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [1],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"pay": [[1]]}, "effects": {"pay": 1}}
+    }
+   ]
   }
  ]
 }

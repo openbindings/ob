@@ -761,6 +761,87 @@
      }
     }
    ]
+  },
+  {
+   "id": "sign-in-on-a-way-not-taken",
+   "about": "A small refund never reaches the approver, whose sign-in is missing. A runner that knows it beforehand pays nothing. One that cannot know it pays.",
+   "rules": ["OG-024", "OG-046"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "pay": "pay"},
+        "edges": [["$input", "small"], ["$input", "large"], ["large", "ask"], ["ask", "pay"], ["small", "pay"], ["pay", "$output"]]
+       }
+      },
+      "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
+      "keepLarge": {"operation": "keepLarge", "source": "local", "data": "keepLarge"},
+      "askApprover": {"operation": "askApprover", "source": "remote", "data": "askApprover"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "keepSmall": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"give": [{"id": "r50", "amount": 50}]}]},
+    "keepLarge": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"give": []}]},
+    "askApprover": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"give": [{"id": "r50", "amount": 50}]}],
+     "needsContext": {
+      "message": "Sign in to the shop.",
+      "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+     }
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "not known",
+     "run": {"document": "main", "binding": "main"},
+     "input": [{"id": "r50", "amount": 50}],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {"keepSmall": [[{"id": "r50", "amount": 50}]], "keepLarge": [[{"id": "r50", "amount": 50}]], "pay": [[{"id": "r50", "amount": 50}]]},
+      "effects": {"pay": 1}
+     }
+    },
+    {
+     "name": "known",
+     "run": {"document": "main", "binding": "main"},
+     "host": {
+      "knownMissing": {
+       "askApprover": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     },
+     "input": [{"id": "r50", "amount": 50}],
+     "expect": {
+      "end": "contextRequired",
+      "outputs": [],
+      "calls": {},
+      "effects": {},
+      "needs": {
+       "nodes": ["ask"],
+       "description": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     }
+    }
+   ]
   }
  ]
 }

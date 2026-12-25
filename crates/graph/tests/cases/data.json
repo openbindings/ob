@@ -60,6 +60,12 @@
    "why": "A name only must not be empty or begin with $",
    "data": {"nodes": {"0": "opA", "a.b $x": "opB"}, "edges": [["$input", "0"], ["0", "a.b $x"]]}
   },
+  {
+   "id": "x-name",
+   "valid": true,
+   "why": "x-ray is a node",
+   "data": {"nodes": {"x-ray": "opA", "b": "opB"}, "edges": [["$input", "x-ray"], ["x-ray", "b"]]}
+  },
   {"id": "no-data", "valid": false, "why": "null is no graph", "data": null},
   {"id": "nodes-missing", "valid": false, "why": "OG-010", "data": {"edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
   {"id": "edges-missing", "valid": false, "why": "OG-010", "data": {"nodes": {"a": "opA", "b": "opB"}}},
@@ -74,9 +80,15 @@
   },
   {
    "id": "x-word",
-   "valid": false,
-   "why": "OG-010",
+   "valid": true,
+   "why": "Ignored",
    "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "x-note": "hi"}
+  },
+  {
+   "id": "x-word-in-dependency",
+   "valid": true,
+   "why": "Ignored",
+   "data": {"nodes": {"a": {"dependency": "card", "x-note": 1}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "each-text",

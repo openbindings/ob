@@ -174,6 +174,13 @@ pub(super) async fn first(inputs: &mut [Input], most: usize) -> Result<Vec<JsonV
     }
     Ok(first)
 }
+/// The call has this value now, though its kind may not have taken it yet.
+fn accepted(value: &JsonValue) {
+    crate::kinds::Exchange::accepted_key_input(value);
+    if let Some(step) = Run::here().step() {
+        step.accepted();
+    }
+}
 /// Write every input value in order.
 pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Result<()> {
     for input in inputs {
@@ -185,7 +192,7 @@ pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Res
                 if sink.send(value.clone()).await.is_err() {
                     break;
                 }
-                crate::kinds::Exchange::accepted_key_input(value);
+                accepted(value);
             }
             Input::Stream(stream) => stream.send(&mut sink).await?,
         }
@@ -347,7 +354,7 @@ impl Stream {
                 if sink.send(value.clone()).await.is_err() {
                     return Ok(());
                 }
-                crate::kinds::Exchange::accepted_key_input(&value);
+                accepted(&value);
             }
             if let Some(problem) = problem {
                 return Err(problem.into());

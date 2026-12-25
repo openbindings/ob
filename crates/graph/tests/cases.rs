@@ -1,8 +1,8 @@
 //! The cases that were written with the candidate text, by its author. Each
 //! says what its suppliers do and what a caller must see.
 use ob_graph::{
-    Calls, Cause, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names, Nest,
-    Outcome, Report, Stop, Supplier, Suppliers, Takes, look, run,
+    Calls, Cause, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names, Node,
+    Outcome, Pace, Report, Stop, Suppliers, Takes, look, run,
 };
 use openbindings::JsonValue;
 use serde_json::{Map, Value, json};
@@ -10,30 +10,51 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     ops::ControlFlow::{self, Break, Continue},
-    pin::Pin,
     time::Duration,
 };
 
-/// What `ob` does and this crate does not: a source's data, references in a
-/// document, the choice of a binding for one node, a context that a caller
-/// gives, and input that breaks off. The last three ask for a run for each
-/// value, which waits for a decision.
-const ELSEWHERE: [&str; 9] = [
-    "source-with-data",
-    "binding-by-reference",
-    "choice-for-each-node",
-    "context-through-a-graph",
-    "context-for-one-node",
-    "input-breaks-off",
-    "once-for-each",
-    "once-for-each-second-lost",
-    "once-for-each-of-the-caller",
+/// The cases that this crate alone cannot play, in whole or in part, and why.
+const ELSEWHERE: [(&str, &str); 10] = [
+    ("source-with-data", "ob reads the source"),
+    ("binding-by-reference", "ob reads the document"),
+    ("choice-for-each-node", "a choice is for an operation"),
+    ("choice-for-an-inner-node", "a choice is for an operation"),
+    ("an-equal-copy-is-no-circle", "a choice is for one document"),
+    (
+        "context-through-a-graph",
+        "no context is taken from a caller",
+    ),
+    ("context-for-one-node", "no context is taken from a caller"),
+    (
+        "supplier-replaced-during-the-run",
+        "nothing here can change",
+    ),
+    (
+        "circle-that-no-document-shows",
+        "ob counts the runs inside one another",
+    ),
+    ("takes-no-more", "no supplier of ob says so before its end"),
 ];
-const FILES: [(&str, &str); 7] = [
+/// Whether this run is not played here.
+fn elsewhere(case: &Value, run: &Value) -> bool {
+    let id = case["id"].as_str().unwrap();
+    // Of these, only the runs that say something for one node.
+    let for_a_node = run.get("context").or(run["choices"].get("nodes"));
+    let in_part = id.starts_with("choice-for-") || id.starts_with("context-");
+    let named = ELSEWHERE.iter().any(|(name, _)| *name == id);
+    named && (!in_part || for_a_node.is_some())
+}
+/// How many runs that leaves: of the cases that rest on no open question, on the
+/// first one, and on others.
+const RUNS: [usize; 3] = [81, 22, 10];
+const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
+    ("each", include_str!("cases/each.json")),
+    ("facts", include_str!("cases/facts.json")),
     ("failure", include_str!("cases/failure.json")),
     ("nesting", include_str!("cases/nesting.json")),
     ("repetition", include_str!("cases/repetition.json")),
+    ("stop", include_str!("cases/stop.json")),
     ("suppliers", include_str!("cases/suppliers.json")),
     ("unread", include_str!("cases/unread.json")),
     ("values", include_str!("cases/values.json")),
@@ -101,7 +122,12 @@ impl Lab<'_> {
                     return Ok(place("main", binding));
                 }
                 let bindings = main["bindings"].as_object().unwrap();
-                let mut of = bindings.iter().filter(|(_, b)| b["operation"] == **key);
+                let can = &self.run["host"]["canActOn"];
+                let mut of = bindings.iter().filter(|(binding, b)| {
+                    let kind = self.kind(&place("main", binding));
+                    let can = can.is_null() || kind == KIND || list(can).contains(kind);
+                    can && b["operation"] == **key
+                });
                 match (of.next(), of.next()) {
                     (Some((binding, _)), None) => Ok(place("main", binding)),
                     _ => Err(Stop::of(Cause::Supplier)),
@@ -136,6 +162,7 @@ impl Lab<'_> {
             nodes: 100,
             levels: usize::try_from(levels).unwrap(),
             calls: 16,
+            unsaid_after_a_call: true,
         }
     }
 }
@@ -145,26 +172,30 @@ impl Suppliers for Lab<'_> {
         if self.kind(&place) == KIND {
             let within = |stop: Stop| {
                 let why = json!({"cause": stop.cause.word()});
-                Stop::undone(Outcome::Refused, Some(exact(&why)))
+                Stop::refused(Some(exact(&why)))
             };
-            return Ok(Found::Graph(
-                place.clone(),
-                self.graph(&place).map_err(within)?,
-            ));
+            let graph = self.graph(&place).map_err(within)?;
+            return Ok(Found::Graph(place, graph));
         }
         let (name, supplier) = self.supplier(&place);
         let host = &self.run["host"];
         if let Some(needs) = host["knownMissing"].get(name) {
-            return Err(Stop::undone(Outcome::ContextRequired, Some(exact(needs))));
+            return Err(Stop::needs(exact(needs)));
         }
         if self::names(&host["willNotCall"]).any(|not| not == name) {
             return Err(Stop::of(Cause::Host));
         }
-        let takes = match supplier["takes"].as_str() {
+        let fact = |what| {
+            let supplied = host["facts"][name][what].as_str();
+            supplier[what].as_str().or(supplied)
+        };
+        let takes = match fact("takes") {
             Some("one") => Takes::One,
+            Some("many") => Takes::Several,
+            Some("none") => Takes::Nothing,
             _ => Takes::NotSaid,
         };
-        let gives = match supplier["gives"].as_str() {
+        let gives = match fact("gives") {
             Some("one") => Gives::One,
             Some("each") => Gives::Each,
             Some("many") => Gives::Several,
@@ -174,135 +205,110 @@ impl Suppliers for Lab<'_> {
     }
 }
 
-struct At<'a>(&'a Lab<'a>, &'a Nest);
-type Call<'a> = Pin<Box<dyn Future<Output = Result<(), (Ending, Report)>> + 'a>>;
-impl At<'_> {
-    async fn inner(
-        &self,
-        nest: &Nest,
-        input: &mut Input,
-        mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
-    ) -> Result<(), Stop> {
-        let (sender, mut values) = tokio::sync::mpsc::channel(1);
-        let (at, ledger) = (At(self.0, nest), Ledger::default());
-        let out = async |value| match sender.send(value).await {
-            Ok(()) => Continue(()),
-            Err(_) => Break(()),
-        };
-        let mut call: Call<'_> =
-            Box::pin(run(nest, &at, 4, &ledger, async || input.next().await, out));
-        let ended = loop {
-            tokio::select! { biased;
-                Some(value) = values.recv() => {
-                    if give(value).await.is_break() {
-                        return Err(Stop::of(Cause::Host));
-                    }
-                }
-                ended = &mut call => break ended,
-            }
-        };
-        drop(call);
-        while let Ok(value) = values.try_recv() {
-            let _ = give(value).await;
-        }
-        ended.map_err(|(ending, report)| match ending {
-            Ending::Refused => Stop::undone(Outcome::Refused, Some(report.json())),
-            Ending::ContextRequired => Stop::undone(Outcome::ContextRequired, report.challenge()),
-            Ending::Failed => Stop {
-                outcome: Some(Outcome::Failed),
-                identifier: Some(FAILED.into()),
-                data: Some(report.json()),
-                ..Stop::of(Cause::Call)
-            },
-        })
-    }
-}
-impl Calls for At<'_> {
+impl Calls for Lab<'_> {
     async fn call(
         &self,
-        node: usize,
+        node: &Node,
+        _: &str,
         input: &mut Input,
         mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Stop> {
-        if let Supplier::Graph(nest) = &self.1.suppliers[node] {
-            return self.inner(nest, input, give).await;
-        }
-        let lab = self.0;
-        let place = lab.chosen(&self.1.graph.nodes[node].names)?;
-        let (name, supplier) = lab.supplier(&place);
+        let place = self.chosen(&node.names)?;
+        let (name, supplier) = self.supplier(&place);
         let call = {
-            let mut calls = lab.calls.borrow_mut();
+            let mut calls = self.calls.borrow_mut();
             let calls = calls.entry(name.into()).or_default();
             calls.push(Vec::new());
             calls.len() - 1
         };
         let note = |value: &JsonValue| {
-            lab.calls.borrow_mut().get_mut(name).unwrap()[call].push(loose(value));
+            self.calls.borrow_mut().get_mut(name).unwrap()[call].push(loose(value));
         };
-        if names(&lab.run["late"]).any(|late| late == name) {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        if supplier["acts"] == "close" {
-            let mut got = Vec::new();
-            while let Some(value) = input.next().await {
-                note(&value);
-                got.push(loose(&value));
-            }
-            let fits = |answer: &&Value| match answer.get("to") {
-                None => true,
-                Some(to) if answer["anyOrder"] == true => same_in_any_order(list(to), &got),
-                Some(to) => list(to) == got,
-            };
-            let answer = list(&supplier["answers"]).iter().find(fits);
-            let answer = answer.unwrap_or_else(|| panic!("{name} has no answer to {got:?}"));
-            return lab.answer(name, supplier, answer, &mut give).await;
-        }
+        let act = supplier["acts"].as_str().unwrap();
+        let (mut got, mut taken) = (Vec::new(), 0);
         while let Some(value) = input.next().await {
             note(&value);
-            let got = loose(&value);
-            let fits = |answer: &&Value| answer.get("to").is_none_or(|to| *to == got);
-            let answer = list(&supplier["answers"]).iter().find(fits);
-            let answer = answer.unwrap_or_else(|| panic!("{name} has no answer to {got}"));
-            lab.answer(name, supplier, answer, &mut give).await?;
-            if supplier["acts"] == "first" {
-                break;
+            got.push(loose(&value));
+            if act != "close" {
+                let value = got.pop().unwrap();
+                self.act(name, supplier, value, &mut give).await?;
+                taken += 1;
+                if act == "first" {
+                    break;
+                }
+            }
+        }
+        if act == "close" {
+            self.act(name, supplier, json!(got), &mut give).await?;
+        }
+        if supplier["saysTaken"] == true && act == "first" && taken > 0 {
+            // The others are known only once they have come.
+            while input.next().await.is_some() {
+                taken += 1;
+            }
+            if taken > 1 {
+                return Err(Stop::of(Cause::NotTaken));
             }
         }
         Ok(())
     }
 }
 impl Lab<'_> {
-    async fn answer(
+    /// A script that is late takes a step only when nothing else can happen.
+    async fn step(&self, name: &str) {
+        let place = names(&self.run["late"]).position(|late| late == name);
+        let pause = place.map_or(0, |place| 1000 * (place as u64 + 1));
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+    }
+    /// Answers to a value, or to the list of all of them.
+    async fn act(
         &self,
         name: &str,
         supplier: &Value,
-        answer: &Value,
+        got: Value,
         give: &mut impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Stop> {
+        if let Some(needs) = supplier.get("needsContext") {
+            return Err(Stop::needs(exact(needs)));
+        }
+        let fits = |answer: &&Value| match answer.get("to") {
+            None => true,
+            Some(to) if answer["anyOrder"] == true => same_in_any_order(list(to), list(&got)),
+            Some(to) => *to == got,
+        };
+        let answer = list(&supplier["answers"]).iter().find(fits);
+        let answer = answer.unwrap_or_else(|| panic!("{name} has no answer to {got}"));
+        self.step(name).await;
         if supplier["effect"] == true && answer["noEffect"] != true {
             *self.effects.borrow_mut().entry(name.into()).or_default() += 1;
         }
-        for value in list(&answer["give"]) {
-            if give(exact(value)).await.is_break() {
+        let numbers = answer["giveNumbersTo"].as_u64().unwrap_or(0);
+        let numbers = (1..=numbers).map(|number| json!(number));
+        for value in list(&answer["give"]).iter().cloned().chain(numbers) {
+            if give(exact(&value)).await.is_break() {
                 return Err(Stop::of(Cause::Host));
             }
+            self.step(name).await;
         }
+        let (data, reason) = (answer.get("data"), answer.get("reason"));
+        let ends = Stop {
+            data: data.or(reason).map(exact),
+            reason: data.and(reason).map(exact),
+            ..Stop::of(Cause::Call)
+        };
         match answer["end"].as_str() {
             None | Some("success") => Ok(()),
             Some("never") => std::future::pending().await,
-            Some("refused") => Err(Stop::undone(
-                Outcome::Refused,
-                answer.get("reason").map(exact),
-            )),
-            Some("contextRequired") => {
-                let needs = Some(exact(&answer["description"]));
-                Err(Stop::undone(Outcome::ContextRequired, needs))
-            }
+            Some("refused") => Err(Stop {
+                outcome: Some(Outcome::Refused),
+                no_effect: true,
+                ..ends
+            }),
+            Some("contextRequired") => Err(Stop::needs(exact(&answer["description"]))),
             Some("failed") => Err(Stop {
                 outcome: Some(Outcome::Failed),
                 identifier: answer["identifier"].as_str().map(str::to_owned),
-                data: answer.get("data").map(exact),
-                ..Stop::of(Cause::Call)
+                ..ends
             }),
             Some(other) => panic!("an end that this runner does not know: {other}"),
         }
@@ -313,44 +319,74 @@ impl Lab<'_> {
 struct Saw {
     end: &'static str,
     outputs: Vec<Value>,
-    report: Option<Report>,
+    report: Option<Box<Report>>,
 }
 async fn play(lab: &Lab<'_>) -> Saw {
-    let (mut outputs, ledger) = (Vec::new(), Ledger::default());
     let asked = place("main", lab.run["run"]["binding"].as_str().unwrap());
-    let refused = |report: Report| {
-        let end = match report.stop.outcome {
-            Some(Outcome::ContextRequired) => "contextRequired",
-            _ => "refused",
-        };
-        let (outputs, report) = (Vec::new(), Some(report));
-        Saw {
-            end,
-            outputs,
-            report,
-        }
-    };
     let nest = look(&asked, lab.graph(&asked).unwrap(), lab, lab.limits()).await;
     let nest = match nest {
         Ok(nest) => nest,
-        Err(report) => return refused(report),
+        Err(report) => {
+            let needs = report.challenge().is_some();
+            return Saw {
+                end: if needs { "contextRequired" } else { "refused" },
+                outputs: Vec::new(),
+                report: Some(report),
+            };
+        }
     };
-    let most = lab.run["cancelAfterOutputs"].as_u64();
+    let wait = lab.run["host"]["waitAfterStop"].as_u64().unwrap_or(10_000);
+    let pace = Pace {
+        at_once: 4,
+        patience: Duration::from_millis(wait),
+    };
+    let after = |what: &str| lab.run[what].as_u64();
+    let (cancels, gone) = (after("cancelAfterOutputs"), after("goneAfterOutputs"));
+    let caller = |what: &str| Duration::from_millis(lab.run["caller"][what].as_u64().unwrap_or(0));
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let mut cancel = Some(cancel);
+    let breaks_off = lab.run["inputEnd"] == "breaksOff";
     let mut input = list(&lab.run["input"]).iter();
-    let (calls, mut cancelled) = (At(lab, &nest), false);
-    let next = async || input.next().map(exact);
-    let out = async |value: JsonValue| {
-        outputs.push(loose(&value));
-        cancelled = most == Some(outputs.len() as u64);
-        if cancelled { Break(()) } else { Continue(()) }
+    let next = async || {
+        let next = input.next().map(exact);
+        match next.is_none() && breaks_off {
+            true => Err(Stop::of(Cause::Input)),
+            false => Ok(next),
+        }
     };
-    let ended = run(&nest, &calls, 4, &ledger, next, out).await;
+    let (mut outputs, ledger) = (Vec::new(), Ledger::default());
+    let out = async |value: JsonValue| {
+        if outputs.is_empty() {
+            tokio::time::sleep(caller("beginsAfterMs")).await;
+        }
+        tokio::time::sleep(caller("pauseMs")).await;
+        outputs.push(loose(&value));
+        let given = Some(outputs.len() as u64);
+        if given == cancels {
+            cancel.take().unwrap().send(()).unwrap();
+            std::future::pending::<()>().await;
+        }
+        if given == gone {
+            Break(())
+        } else {
+            Continue(())
+        }
+    };
+    let ended = tokio::select! { biased;
+        Ok(()) = cancelled => Err((Ending::Cancelled, ledger.cancelled(&nest))),
+        ended = run(&nest, lab, pace, &ledger, next, out) => ended,
+    };
     let (end, report) = match ended {
-        _ if cancelled => ("cancelled", None),
         Ok(()) => ("success", None),
-        Err((Ending::Refused, report)) => ("refused", Some(report)),
-        Err((Ending::ContextRequired, report)) => ("contextRequired", Some(report)),
-        Err((Ending::Failed, report)) => ("failed", Some(report)),
+        Err((ending, report)) => {
+            let end = match ending {
+                Ending::Refused => "refused",
+                Ending::ContextRequired => "contextRequired",
+                Ending::Failed => "failed",
+                Ending::Cancelled => "cancelled",
+            };
+            (end, Some(report))
+        }
     };
     Saw {
         end,
@@ -362,10 +398,44 @@ async fn play(lab: &Lab<'_>) -> Saw {
 /// Whether the values are those that a case names, which can be in any order,
 /// or only the first ones.
 fn fits(expected: &Value, got: &[Value]) -> bool {
-    match (expected.get("anyOrder"), expected.get("begin")) {
-        (Some(all), _) => same_in_any_order(list(all), got),
-        (_, Some(begin)) => got.starts_with(list(begin)),
-        _ => list(expected) == got,
+    let number = |what: &str| expected.get(what)?.as_u64();
+    let numbers = |to: u64| (1..=to).map(|number| json!(number));
+    if let Some(all) = expected.get("anyOrder") {
+        same_in_any_order(list(all), got)
+    } else if let Some(begin) = expected.get("begin") {
+        got.starts_with(list(begin))
+    } else if let Some(to) = number("numbersTo") {
+        numbers(to).eq(got.iter().cloned())
+    } else if let Some(to) = number("beginningOfNumbersTo") {
+        got.len() as u64 <= to && numbers(got.len() as u64).eq(got.iter().cloned())
+    } else {
+        list(expected) == got
+    }
+}
+/// Takes out of a report, and of those in it, what is not compared.
+fn comparable(report: &mut Value, varies: &[&str], also: &[&str]) {
+    let Some(members) = report.as_object_mut().filter(|it| it.contains_key("cause")) else {
+        return;
+    };
+    for name in also.iter().chain(&["message"]) {
+        members.remove(*name);
+    }
+    if let Some(calls) = members.get_mut("calls").and_then(Value::as_object_mut) {
+        calls.retain(|node, _| !varies.contains(&&**node));
+    }
+    if let Some(within) = members.get_mut("within").and_then(Value::as_array_mut) {
+        within.retain(|it| !varies.contains(&it["node"].as_str().unwrap()));
+        within.sort_by_key(|it| it["node"].to_string());
+        for it in within {
+            comparable(&mut it["report"], &[], &[]);
+        }
+    }
+    members.retain(|name, value| {
+        let empty = *value == json!({}) || *value == json!([]);
+        !(empty && matches!(&**name, "calls" | "within"))
+    });
+    if let Some(data) = members.get_mut("data") {
+        comparable(data, &[], &[]);
     }
 }
 /// Why the run is not as expected.
@@ -407,29 +477,27 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
         let Some(report) = &saw.report else {
             return Some("there was no report".into());
         };
+        let varies: Vec<_> = names(&expect["varies"]).collect();
+        let also: &[&str] = match expect["nodeMayBeNamed"] == true {
+            true => &["node"],
+            false => &[],
+        };
         let (mut expected, mut got) = (expected.clone(), loose(&report.json()));
-        for varies in names(&expect["varies"]) {
-            for report in [&mut expected, &mut got] {
-                if let Some(calls) = report["calls"].as_object_mut() {
-                    calls.remove(varies);
-                }
-            }
-        }
         for report in [&mut expected, &mut got] {
-            let report = report.as_object_mut().unwrap();
-            if report.get("calls").is_some_and(|calls| calls == &json!({})) {
-                report.remove("calls");
-            }
+            comparable(report, &varies, also);
         }
         if expected != got {
             return Some(format!("the report was {got}"));
         }
     }
     let needs = expect.get("needs")?;
-    let Some(challenge) = saw.report.as_ref().and_then(Report::challenge) else {
-        return Some("it did not say what it needs".into());
-    };
-    let challenge = loose(&challenge);
+    let report = saw.report.as_ref();
+    let got = report.map(|report| loose(&report.json())["needs"].clone());
+    if got.as_ref() != Some(needs) {
+        return Some(format!("it said that it needs {got:?}"));
+    }
+    // A caller of ob gets that as a challenge, whose schema leads to the call's own.
+    let challenge = loose(&report.and_then(|report| report.challenge()).unwrap());
     let mut schema = &challenge["schema"];
     for node in names(&needs["nodes"]) {
         schema = &schema["properties"]["nodes"]["properties"][node];
@@ -442,48 +510,65 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
     (!right).then(|| format!("it asked for {challenge}"))
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_case_ends_as_its_author_wrote() {
-    let (mut wrong, mut ran, mut left) = (Vec::new(), 0, Vec::new());
+/// The first open question that a case rests on, or 0.
+fn question(case: &Value) -> u64 {
+    list(&case["open"])
+        .first()
+        .map_or(0, |it| it.as_u64().unwrap())
+}
+/// Plays the cases that rest on these questions, and expects that many runs.
+async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
+    let (mut wrong, mut ran) = (Vec::new(), 0);
     for (file, text) in FILES {
-        for case in list(&parse(text)["cases"]) {
-            let id = case["id"].as_str().unwrap();
-            if ELSEWHERE.contains(&id) {
-                left.push(id.to_owned());
-                continue;
-            }
+        let all = parse(text);
+        for case in list(&all["cases"])
+            .iter()
+            .filter(|case| rests_on(question(case)))
+        {
             for run in list(&case["runs"]) {
+                if elsewhere(case, run) {
+                    continue;
+                }
                 let lab = Lab {
                     case,
                     run,
                     calls: RefCell::default(),
                     effects: RefCell::default(),
                 };
+                let name = format!("{file}: {} {}", case["id"], run["name"]);
                 let saw = tokio::time::timeout(Duration::from_secs(60), play(&lab)).await;
-                let saw = saw.unwrap_or_else(|_| panic!("{file}: {id} does not end"));
+                let saw = saw.unwrap_or_else(|_| panic!("{name} does not end"));
                 let expect = &run["expect"];
-                let all = expect
-                    .as_array()
-                    .map_or(std::slice::from_ref(expect), Vec::as_slice);
+                let all = expect.as_array();
+                let all = all.map_or(std::slice::from_ref(expect), Vec::as_slice);
                 let why: Vec<_> = all.iter().map(|one| differs(one, &saw, &lab)).collect();
                 if why.iter().all(Option::is_some) {
-                    wrong.push(format!("{file}: {id} {}: {why:?}", run["name"]));
+                    wrong.push(format!("{name}: {why:?}"));
                 }
                 ran += 1;
             }
         }
     }
+    let count = wrong.len();
     assert!(
         wrong.is_empty(),
-        "{} of {ran} runs:\n{}",
-        wrong.len(),
+        "{count} of {ran} runs:\n{}",
         wrong.join("\n")
     );
-    left.sort_unstable();
-    let mut elsewhere = ELSEWHERE;
-    elsewhere.sort_unstable();
-    assert_eq!(left, elsewhere);
-    assert!(ran >= 60, "only {ran} runs");
+    assert_eq!(ran, runs);
+}
+#[tokio::test(start_paused = true)]
+async fn every_case_that_rests_on_no_open_question() {
+    play_those(|question| question == 0, RUNS[0]).await;
+}
+/// When is a node called more than once?
+#[tokio::test(start_paused = true)]
+async fn every_case_that_depends_on_question_1() {
+    play_those(|question| question == 1, RUNS[1]).await;
+}
+#[tokio::test(start_paused = true)]
+async fn every_case_that_depends_on_questions_2_to_7() {
+    play_those(|question| question > 1, RUNS[2]).await;
 }
 
 #[tokio::test]

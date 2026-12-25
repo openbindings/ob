@@ -324,6 +324,84 @@
      "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}}
     }
    ]
+  },
+  {
+   "id": "choice-for-an-inner-node",
+   "about": "The host chooses one binding for the operation, and another for one node. The node wins. The inner node has the same name as an outer one.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "finish": {}, "translate": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"draft": "translate", "rest": "finish"}, "edges": [["$input", "draft"], ["draft", "rest"], ["rest", "$output"]]}
+      },
+      "finish": {"operation": "finish", "source": "graphs", "data": {"nodes": {"draft": "translate"}, "edges": [["$input", "draft"], ["draft", "$output"]]}},
+      "quick": {"operation": "translate", "source": "local", "data": "quick"},
+      "careful": {"operation": "translate", "source": "remote", "data": "careful"}
+     }
+    }
+   },
+   "suppliers": {
+    "quick": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["a"], "give": ["b"]}, {"to": ["b"], "give": ["q"]}]},
+    "careful": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["b"], "give": ["c"]}]}
+   },
+   "runs": [
+    {
+     "name": "one node chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"translate": "quick"}, "nodes": {"rest/draft": "careful"}},
+     "input": ["a"],
+     "expect": {"end": "success", "outputs": ["c"], "calls": {"quick": [["a"]], "careful": [["b"]]}, "effects": {}}
+    },
+    {
+     "name": "only the operation chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"translate": "quick"}},
+     "input": ["a"],
+     "expect": {"end": "success", "outputs": ["q"], "calls": {"quick": [["a"], ["b"]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "preference-does-not-choose",
+   "about": "The author prefers one binding, and the host has chosen none.",
+   "rules": ["OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "convert": {}, "store": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"convert": "convert", "store": "store"}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
+      },
+      "convertHere": {"operation": "convert", "source": "local", "data": "convertHere", "preference": 5},
+      "convertThere": {"operation": "convert", "source": "remote", "data": "convertThere", "deprecated": true},
+      "store": {"operation": "store", "source": "local", "data": "store"}
+     }
+    }
+   },
+   "suppliers": {
+    "convertHere": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [10], "give": [9]}]},
+    "convertThere": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"to": 10, "give": [9]}]},
+    "store": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [9], "give": ["stored"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": [10],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "convert"}}
+    }
+   ]
   }
  ]
 }

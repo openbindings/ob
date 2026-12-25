@@ -15,8 +15,8 @@ mod report;
 mod run;
 pub use graph::{Graph, Names, Node};
 pub use look::{Found, Gives, Limits, Nest, Supplier, Suppliers, Takes, look};
-pub use report::{Cause, Count, Ending, Outcome, Report, Stop};
-pub use run::{Calls, Input, Ledger, run};
+pub use report::{Cause, Count, Ending, Needs, Outcome, Report, Stop};
+pub use run::{Calls, Input, Ledger, Pace, run};
 
 pub const KIND: &str = "local.operation-graph.r1";
 /// The code of a run that failed (OG-036), which is the kind's own.

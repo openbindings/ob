@@ -67,6 +67,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let (check, used) = (usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
     let (reach, recall) = (usage.clone(), usage.clone());
+    let (framing, starts) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_invoker(usage, 0)
@@ -84,6 +85,12 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             let read = used.with_binding(binding.document(), binding.key(), |u| Ok(placed(u)));
             read.ok().flatten()
         }))
+        .with_several_outputs(Rc::new(move |binding| {
+            let by_line = |usage: &ob_usage::Binding<'_>| Ok(usage.framing() == Framing::Jsonl);
+            let read = framing.with_binding(binding.document(), binding.key(), by_line);
+            read.ok()
+        }))
+        .with_starts(Rc::new(move |request| starts.starts(request)))
         .with_plan(Rc::new(move |request, input| {
             let planned = plan.plan(request, input);
             planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
@@ -242,6 +249,14 @@ impl<P: Programs> Usage<P> {
         let run = run.map_err(refused)?;
         let placed = self.programs.place(&run);
         placed.map(drop).map_err(|why| not_started(&run, why))
+    }
+
+    /// The program file that a call would start, whatever its input.
+    fn starts(&self, request: &BindingRequest) -> Option<PathBuf> {
+        let context = request.context.as_ref().map(context);
+        let look = |usage: &ob_usage::Binding<'_>| usage.surroundings(context);
+        let run = self.with_binding(&request.interface, &request.binding, look);
+        Some(self.programs.place(&run.ok()?).ok()?.0)
     }
 
     /// The program of a source. A file that context names is not looked at.

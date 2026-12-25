@@ -12,6 +12,10 @@ use std::{
 };
 const CHALLENGE: &str = include_str!("../fixtures/service-challenge.json");
 const LIST: &str = "[{\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}]\n";
+/// The kinds of a call that a test makes, in the process that makes it.
+pub(crate) fn kinds() -> Option<fn() -> crate::kinds::Registry> {
+    std::env::var_os("OB_SERVICE_FIXTURE_ARGS").map(|_| kinds::registry as fn() -> _)
+}
 #[test]
 fn service_driver() {
     let Ok(args) = std::env::var("OB_SERVICE_FIXTURE_ARGS") else {
@@ -4560,4 +4564,93 @@ fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
             config.display()
         ),
     );
+}
+
+/// A step that takes several values gets them as other steps give them, and the end
+/// only when all of these ended well. No kind that comes with ob takes several yet,
+/// so these are kinds of the tests.
+#[test]
+fn a_step_can_take_several_values() {
+    let d = Dir::new();
+    let call = |left: &str, join: &str, source: &str| {
+        let bind = |operation: &str, source: &str, data: &str| serde_json::json!({"operation": operation, "source": source, "data": data});
+        let mut document = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"both": {}, "left": {}, "right": {}, "join": {}},
+            "sources": {
+                "echo": {"kind": "fixture.echo"},
+                "delegate": {"kind": "fixture.delegate"},
+                "graph": {"kind": "local.operation-graph.r1"}
+            },
+            "bindings": {
+                "left.echo": bind("left", "echo", left),
+                "right.echo": bind("right", "echo", "echo"),
+                "join.it": bind("join", source, join)
+            }
+        });
+        document["bindings"]["both.graph"] = serde_json::json!({
+            "operation": "both", "source": "graph",
+            "data": {
+                "nodes": {"left": "left", "right": "right", "join": "join"},
+                "edges": [["$input", "left"], ["$input", "right"], ["left", "join"],
+                    ["right", "join"], ["join", "$output"]]
+            }
+        });
+        fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+        let words = [
+            "invoke",
+            "graph.obi.json",
+            "both",
+            "--input",
+            "7",
+            "-F",
+            "json",
+        ];
+        let run = d.run(&words, "");
+        let report = run.err.lines().last().map(serde_json::from_str);
+        let report: Option<serde_json::Value> = report.and_then(Result::ok);
+        let gathered = fs::remove_file(d.path("gathered")).is_ok();
+        (run, report.unwrap_or_default()["graph"].take(), gathered)
+    };
+    let (run, _, gathered) = call("echo", "gather", "echo");
+    assert_eq!(
+        (run.code, &*run.out, gathered),
+        (0, "[7,7]\n", true),
+        "{}",
+        run.err
+    );
+
+    // The other branch gives a value and then fails. The step that has begun is
+    // stopped, and its input never looks complete.
+    let (run, report, gathered) = call("output-then-fail", "gather", "echo");
+    assert_eq!(
+        (run.code, &*run.out, gathered),
+        (1, "", false),
+        "{}",
+        run.err
+    );
+    assert_eq!(report["node"], "left");
+    let may = serde_json::json!({"mayHaveActed": 1});
+    assert_eq!(
+        (&report["calls"]["left"], &report["calls"]["join"]),
+        (&may, &may)
+    );
+
+    // It takes the first value and ends, so the second has nowhere to go.
+    let (run, report, _) = call("echo", "discard-input", "echo");
+    assert_eq!(
+        (run.code, &report["cause"]),
+        (1, &"notTaken".into()),
+        "{}",
+        run.err
+    );
+    // Behind a call, a kind that does not say how many it takes is refused.
+    let (run, report, _) = call("echo", "gather", "delegate");
+    assert_eq!(
+        (run.code, &report["cause"]),
+        (3, &"host".into()),
+        "{}",
+        run.err
+    );
+    assert_eq!(report.get("calls"), None);
 }

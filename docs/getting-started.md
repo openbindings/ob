@@ -49,19 +49,21 @@ a macOS or Linux shell. Check that you are running the new build:
 $ ob --version
 ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)
 $ ob kind
-KIND                   SUPPORTS               PROVIDER
-local.openapi-3.2.r4   check, pull, invoke    built in (preview)
-local.openapi-3.1.r3   check, pull, invoke    built in (preview)
-local.openapi-3.0.r3   check, pull, invoke    built in (preview)
-local.openapi-2.0.r3   check, pull, invoke    built in (preview)
-local.usage-7.7.r1     check, invoke          built in (preview)
+KIND                       SUPPORTS               PROVIDER
+local.openapi-3.2.r4       check, pull, invoke    built in (preview)
+local.openapi-3.1.r3       check, pull, invoke    built in (preview)
+local.openapi-3.0.r3       check, pull, invoke    built in (preview)
+local.openapi-2.0.r3       check, pull, invoke    built in (preview)
+local.usage-7.7.r1         check, invoke          built in (preview)
+local.operation-graph.r1   invoke                 built in (preview)
 ```
 
 If `ob --version` says `unknown flag`, your shell found ob 0.1. Run the first
 `export` line again from the checkout. `ob kind` lists the kinds of source this
 build can read and call. The first four are for HTTP APIs described with OpenAPI
-or Swagger, which this page uses. The last is for [command-line
-programs](command-line-programs.md). All are previews whose names and behavior
+or Swagger, which this page uses. The fifth is for [command-line
+programs](command-line-programs.md), and the last makes one operation out of
+[several others](operation-graphs.md). All are previews whose names and behavior
 can change.
 
 ## Write a first document

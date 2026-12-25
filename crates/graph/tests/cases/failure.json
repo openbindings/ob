@@ -336,7 +336,19 @@
       "outputs": [],
       "calls": {"reserve": [[{"order": "o1"}]], "pay": [[{"order": "o1", "held": true}]]},
       "effects": {"reserve": 1},
-      "report": {"cause": "call", "node": "pay", "outcome": "contextRequired", "calls": {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}}
+      "report": {
+       "cause": "call",
+       "node": "pay",
+       "outcome": "contextRequired",
+       "needs": {
+        "nodes": ["pay"],
+        "description": {
+         "message": "Sign in to the shop.",
+         "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+        }
+       },
+       "calls": {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}
+      }
      }
     }
    ]
@@ -471,6 +483,7 @@
    "runs": [
     {
      "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
      "late": ["check"],
      "input": ["go"],
      "expect": {
@@ -504,8 +517,24 @@
    "suppliers": {"watch": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["a", "b", "c"], "end": "never"}]}},
    "runs": [
     {
+     "name": "cancelled",
      "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
      "cancelAfterOutputs": 2,
+     "input": ["log"],
+     "expect": {
+      "end": "cancelled",
+      "outputs": ["a", "b"],
+      "calls": {"watch": [["log"]]},
+      "effects": {},
+      "report": {"cause": "cancelled", "calls": {"watch": {"mayHaveActed": 1}}}
+     }
+    },
+    {
+     "name": "the caller goes away",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 200},
+     "goneAfterOutputs": 2,
      "input": ["log"],
      "expect": {"end": "cancelled", "outputs": ["a", "b"], "calls": {"watch": [["log"]]}, "effects": {}}
     }

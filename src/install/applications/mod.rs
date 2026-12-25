@@ -96,7 +96,7 @@ impl Taken {
             validated: Mutex::default(),
         })
     }
-    /// Reads what is stored for this operation, so that it and the document are
+    /// Reads what is stored for this operation and its steps, so that it and the document are
     /// of one moment. False where the registration has another version by now:
     /// the call has done nothing yet, and begins again.
     pub(crate) fn begins(&mut self, operation: &str) -> bool {
@@ -107,9 +107,14 @@ impl Taken {
         let (Some(document), Some(operation)) = (&document, operation) else {
             return true;
         };
-        let sources: Vec<_> = (operation.bindings().iter())
-            .map(|binding| binding.source())
-            .collect();
+        let own = operation.bindings();
+        let own = own.iter().map(|binding| binding.source());
+        // A graph calls other operations of the document, at the same version.
+        let graph = own.clone().any(|source| source.kind() == ob_graph::KIND);
+        let sources: Vec<_> = match document.sources().filter(|_| graph) {
+            Some(all) => all.into_iter().collect(),
+            None => own.collect(),
+        };
         #[cfg(all(unix, test))]
         crate::loopback::begins();
         // A call whose document has native references uses nothing stored. It
