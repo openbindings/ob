@@ -562,6 +562,21 @@ fn usage_errors_are_obs_own_lines() {
             "error: --no-input is given before the command that takes it\nhint: options follow the command: ob runtime update --no-input ...\n",
         ),
         (
+            vec!["-F", "json", "show", "tasks.obi.json"],
+            "error: -F is given before the command that takes it\nhint: options follow the command: ob show -F ...\n",
+        ),
+        (
+            vec![
+                "--no-input",
+                "--timeout",
+                "5s",
+                "invoke",
+                "tasks.obi.json",
+                "listTasks",
+            ],
+            "error: --no-input is given before the command that takes it\nhint: options follow the command: ob invoke --no-input ...\n",
+        ),
+        (
             vec!["source", "--check", "pull", "tasks.obi.json"],
             "error: --check is given before the command that takes it\nhint: options follow the command: ob source pull --check ...\n",
         ),

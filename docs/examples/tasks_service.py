@@ -82,13 +82,18 @@ def answers(port):
 
 if __name__ == "__main__":
     description = json.loads(Path(__file__).with_name("tasks.openapi.json").read_text(encoding="utf-8"))
-    port = urlsplit(description["servers"][0]["url"]).port
+    port = urlsplit(description["servers"][0]["url"]).port or 80
     try:
         if answers(port):
             raise OSError(errno.EADDRINUSE, "in use")
         server = Server(("127.0.0.1", port), Tasks)
     except OSError as error:
-        if error.errno not in (errno.EADDRINUSE, errno.EACCES):
+        if error.errno == errno.EACCES:
+            sys.exit(
+                f"This computer does not let the service use port {port}. In tasks.openapi.json, "
+                "name another one, as in http://127.0.0.1:4011, and start this again."
+            )
+        if error.errno != errno.EADDRINUSE:
             raise
         sys.exit(
             f"Port {port} is in use by another program. Leave that program running. In tasks.openapi.json, "

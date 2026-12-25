@@ -33,8 +33,8 @@ that waits in another window, and try again. Task Manager lists them as `ob.exe`
 
 If you were given `ob` in a folder with an `INSTALL.md` instead, install it as
 that file says. Its practice files are in `examples/cli`. Wherever these guides
-copy from `docs/examples`, copy from there, and leave out the first line of the
-next block.
+copy from `docs/examples`, copy from there. In the next block, leave out the line
+that puts `target/release` on your `PATH`.
 
 Now make a practice folder beside the checkout. Its `OB_CONFIG_DIR` keeps
 anything `ob` stores inside that folder, away from your own settings.

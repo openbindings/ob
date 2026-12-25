@@ -474,6 +474,23 @@ pub(crate) fn command_named<'a, S: AsRef<str>>(
     (path, current)
 }
 
+/// [`command_named`] for words whose options come before the command: in
+/// `ob -F json show x`, `json` names no command and follows an option, so it
+/// is taken for the option's value and does not end the walk.
+fn command_past_values<'a, S: AsRef<str>>(root: &'a Command, words: &[S]) -> (String, &'a Command) {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut after_option = false;
+    for word in words.iter().map(AsRef::as_ref) {
+        let names_none = command_named(root, &kept).1.find_subcommand(word).is_none();
+        let option = word.starts_with('-') && word != "--";
+        if option || !after_option || !names_none {
+            kept.push(word);
+        }
+        after_option = option;
+    }
+    command_named(root, &kept)
+}
+
 /// A usage failure can precede clap's matches. Find invoke's reporting
 /// options, respecting attached values, other options' operands and `--`.
 pub(crate) fn invoke_usage_options<S: AsRef<str>>(root: &Command, words: &[S]) -> (bool, bool) {
@@ -866,7 +883,12 @@ pub(crate) fn parser_error<S: AsRef<str>>(
             unknown_command(&path, leaf, words, &arg)
         }
         ErrorKind::UnknownArgument if arg.starts_with('-') => {
-            unknown_option(&path, leaf, &typed_argument(words, &arg))
+            let typed = typed_argument(words, &arg);
+            let (named, command) = command_past_values(root, words);
+            if takes(command, &typed) {
+                return unknown_option(&named, command, &typed);
+            }
+            unknown_option(&path, leaf, &typed)
         }
         ErrorKind::UnknownArgument => {
             let message = no_further_argument(&path, &arg);

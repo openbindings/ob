@@ -214,6 +214,11 @@ def check(program, home, plant):
         for command in edits:
             wrong.append(command)
             print(f'\n{guide} no longer has the command {command!r}, before which this check changes a file')
+    for guide in GUIDES:  # A command in a block of another language would be lost without a word.
+        text = re.sub(r'^```console\n.*?^```', '', (DOCS / guide).read_text(encoding='utf-8'), flags=re.M | re.S)
+        for command in re.findall(r'^\$ (.*)', text, re.M):
+            wrong.append(command)
+            print(f'\n{guide} shows this command outside a console block: {command}')
     for data in stranger.received:
         wrong.append('port 4010')
         print(f'\nThe other program at port 4010 received {data[:200]!r}')
