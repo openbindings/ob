@@ -414,11 +414,14 @@ fn put(file: &Path, text: &str) {
 
 /// An editor that has the document open. It saves and closes it at `when`.
 fn editor(document: &Path) -> fs::File {
-    fs::OpenOptions::new()
-        .write(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(document)
-        .unwrap()
+    let mut options = fs::OpenOptions::new();
+    let options = (options.write(true)).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    let mut editor = None;
+    wait("the document stays in use", || {
+        editor = options.open(document).ok();
+        editor.is_some()
+    });
+    editor.unwrap()
 }
 fn save(mut editor: fs::File, when: Instant) {
     // A sleep alone can end a millisecond late.
@@ -459,9 +462,9 @@ fn a_volume_without_the_newer_rename_keeps_a_save_made_between_two_tries() {
 }
 
 /// What that rests on, without ob: nobody opens a document alone while somebody has
-/// it open. So no save is lost if it is compared so before each rename. How many are
-/// lost if it is compared while others can have it open is printed: about as often
-/// would the test above fail in one round without that.
+/// it open. So a save by who had it open before is not lost if the document is compared
+/// so before each rename. How many are lost if it is compared while others can have it
+/// open is printed: about as often would the test above fail in one round without that.
 #[test]
 #[ignore = "needs the folders in OB_TEST_VOLUMES"]
 fn a_volume_without_the_newer_rename_opens_no_document_alone_that_somebody_has() {

@@ -117,16 +117,15 @@ fn open(path: &Path) -> io::Result<fs::File> {
     patient(|| opening().read(true).open(path))
 }
 /// Open a document that another ob on Windows can have to itself for the moment in
-/// which it compares it ([compared_alone]). That takes a millisecond or two on a
-/// share nearby, and some answers of the server on a slow one. So wait for a quarter
-/// of a second at most: a document that stays open elsewhere is reported soon.
+/// which it compares it ([compared_alone]). On a share that takes several answers of
+/// the server, and more for a large document. So wait for that, a second at most.
 pub(crate) fn patient(open: impl Fn() -> io::Result<fs::File>) -> io::Result<fs::File> {
     #[cfg(windows)]
     {
         let began = std::time::Instant::now();
         loop {
             match open() {
-                Err(e) if obi::in_use(&e) && began.elapsed().as_millis() < 250 => {
+                Err(e) if obi::in_use(&e) && began.elapsed().as_secs() < 1 => {
                     std::thread::sleep(windows::PAUSE);
                 }
                 result => return result,
@@ -837,8 +836,8 @@ fn compared(path: &str, dest: &Path, old: &[u8]) -> Result<Snapshot> {
 /// [compared] where the rename that follows needs a document that nobody has open.
 /// Whoever has it open could save and close it after a comparison, and the rename
 /// would then replace the save. So ob has the document to itself as it compares, which
-/// fails, as the inner error, while anybody has it open. Only who opens, saves and
-/// closes it before the rename is not seen.
+/// fails, as the inner error, while anybody has it open that the server of a share
+/// knows of. Who opens, saves and closes it before the rename is not seen.
 #[cfg(windows)]
 fn compared_alone(path: &str, dest: &Path, old: &[u8]) -> Result<io::Result<()>> {
     let unreadable = |e: io::Error| unreadable(path, &e);

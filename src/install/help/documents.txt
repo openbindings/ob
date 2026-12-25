@@ -110,22 +110,23 @@ or add one that fails. They refuse a file that changed after ob read it (exit
 3, ERR_DOCUMENT_CHANGED), which is the last thing they check before they
 replace it; the same command run again starts from the file as it is now. On
 Windows, or where a file system cannot swap two files in one step, a save made
-between that check and the replacement, about the time that renaming a file
-takes, is lost. On a network share, two ob wait for each other only if both run
-on Windows and both use the share. One on macOS or Linux, or on the computer
-that has the folder, does not wait, so of two changes at once one can be lost.
-They never replace a read-only file in place (exit 2); --force on ob init does,
-except on Windows on a FAT32 or exFAT volume or a network share. All but ob
-init take --dry-run and -F json: --dry-run prints the change instead of writing
-it, a unified diff, or with -F json a report holding the RFC 6902 patch. An
-applied change prints nothing on standard output in text; with -F json it
-prints that report after writing, holding the patch it applied, and refuses -F
-json when it reads - (exit 2), since standard output then carries the document.
-ob fmt's report holds no patch, since formatting changes no value. Each also
-prints a one-line summary of what changed on standard error, or no change; with
---dry-run, of what would change (would add operation acme.tasks.deleteTask). An
-interrupted change removes the temporary file (.ob- and a suffix) it was
-writing beside the document; a killed one can leave it.
+between that check and the replacement, about the time that a rename takes, is
+lost. On a network share whose server does not run Windows, so may be a later
+one by a program that has the file open. On any share, two ob wait for each
+other only if both run on Windows and use the share. One on macOS or Linux, or
+on the computer that has the folder, does not, so of two changes at once one
+can be lost. They never replace a read-only file in place (exit 2); --force on
+ob init does, except on Windows on a FAT32 or exFAT volume or a share. All but
+ob init take --dry-run and -F json: --dry-run prints the change instead of
+writing it, a unified diff, or with -F json a report holding the RFC 6902
+patch. An applied change prints nothing on standard output in text; with -F
+json it prints that report after writing, holding the patch it applied, and
+refuses -F json when it reads - (exit 2), since standard output then carries
+the document. ob fmt's report holds no patch, since formatting changes no
+value. Each also prints a one-line summary of what changed on standard error,
+or no change; with --dry-run, of what would change (would add operation
+acme.tasks.deleteTask). An interrupted change removes the temporary file (.ob-
+and a suffix) it was writing beside the document; a killed one can leave it.
 
 Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).
