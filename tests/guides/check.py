@@ -226,6 +226,7 @@ def check(program, home, plant):
 
 
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # So that a stopped run ends the service too.
     program, plant = Path(sys.argv[1]).resolve(strict=True), sys.argv[2:] == ['--plant']
     with_commands = {page.name for page in DOCS.glob('*.md') if '\n```console\n' in page.read_text(encoding='utf-8')}
     if with_commands != set(GUIDES):
