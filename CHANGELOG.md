@@ -92,9 +92,11 @@ and is not kept.
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
   Omit an optional value to leave the query available.
-- OpenAPI 3.2 requests can send modeled Link headers and bodies, and a named multipart
-  field can contain a URL form or positional `multipart/mixed` parts with
-  explicit media types. Deeper nesting and top-level positional requests
+- OpenAPI 3.2 requests can send modeled Link headers and bodies, and a named
+  multipart field can contain a URL form or positional `multipart/mixed` parts.
+  A part without a media type gets the default for its value. A field of a
+  whole-query form can contain a form. Text beyond US-ASCII in such an inner
+  part names `charset=utf-8`. Deeper nesting and top-level positional requests
   remain unsupported.
 - OpenAPI 3.2 whole-query forms keep their field constraints through
   pull and update. A shared field name must use a media type accepted
@@ -1343,6 +1345,18 @@ and is not kept.
   lacks a base address or has more than one target still stops the whole call.
   When a source entry changes, no stored credential goes on to a login that is
   malformed or that `ob` does not know.
+- Where an OpenAPI 3.2 description names a login by a URI, a hint about its
+  credential shows neither the URI's userinfo nor the values of its query, and
+  says so. `remedy.target` in the JSON report keeps the exact name, since a
+  program sets the credential there.
+- Two OpenAPI 3.2 documents that give the same `$self` no longer make the whole
+  source unusable. Only an operation that refers to that address from another
+  document is left out. A `$self` can hold userinfo.
+- A form field whose schema has a `type` beside `anyOf` or `oneOf` is sent when
+  one combination of them leaves it a type, as with a string beside string or
+  null. It was refused.
+- The braces of a Swagger 2.0 `basePath` are sent as text. The description was
+  refused.
 
 ### Removed
 
