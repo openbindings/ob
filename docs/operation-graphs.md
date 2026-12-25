@@ -216,7 +216,7 @@ graph can decide otherwise:
   takes. `ob` knows that only of the kinds that come with it.
 - `--context` is refused for a graph. Each step uses what is stored for its source.
 - A node cannot say which binding it uses. If `ob` can call several bindings of an
-  operation and none is preferred, the graph is refused.
+  operation, the graph is refused, also if the document prefers one of them.
 - The whole run may take 24 hours, and steps at work get 30 seconds to end after
   another one failed.
 - At most 64 values wait in front of a step. Then whoever gives them waits.

@@ -1144,6 +1144,10 @@ fn a_graph_of_requests_works_on_every_system() {
     let (origin, seen) = service();
     let mut obi: Value = serde_json::from_str(&document(&origin)).unwrap();
     obi["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    // None of these requests has a place for what the step before gives.
+    for binding in obi["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["data"]["input"] = json!({});
+    }
     for (name, last) in [("twice", "open"), ("fails", "broken"), ("closed", "secret")] {
         obi["operations"][name] = json!({});
         obi["bindings"][format!("{name}.graph")] = json!({

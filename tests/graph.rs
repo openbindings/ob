@@ -159,6 +159,8 @@ fn a_graph_that_cannot_run_starts_nothing() {
     nobody["operations"]["gone"] = json!({});
     let mut two = obi(&[("order", graph(ORDER))]);
     two["bindings"]["pay.other"] = two["bindings"]["pay.cli"].clone();
+    // A preference is a word of the author. ob does not choose by it.
+    two["bindings"]["pay.other"]["preference"] = json!(1);
     for (obi, report) in [
         (
             obi(&[("order", twice)]),
@@ -183,11 +185,6 @@ fn a_graph_that_cannot_run_starts_nothing() {
         assert_eq!(desk.order(&["--preflight"]).code, Some(3));
         assert!(desk.log().is_empty(), "{report}");
     }
-    // The document can prefer one of two, as for every call.
-    let mut one = obi(&[("order", graph(ORDER))]);
-    one["bindings"]["pay.other"] = one["bindings"]["pay.cli"].clone();
-    one["bindings"]["pay.other"]["preference"] = json!(1);
-    assert_eq!(Shop::of(&one).order(&[]).code, Some(0));
     // Neither does a program that is not there, though it is the last of them.
     let mut other = obi(&[("order", graph(ORDER))]);
     let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
