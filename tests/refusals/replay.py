@@ -149,6 +149,11 @@ def execute(binary, case, mode, work, stack):
                 data = {"openbindings":"0.2.0","operations":{"op":{"output":{"$ref":"#/schemas/S"}}},"schemas":{"S":schema}}
                 if case.get("wide_source"):
                     data["sources"] = {"api":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"A","version":"1"},"paths":{"/x":{"get":{"operationId":"go","responses":{"200":{"description":"ok"}}}}}}}}}
+        if case.get("heavy_example"):
+            # One value's part of the work is small beside so many others.
+            examples = {f"e{i}": {"output": []} for i in range(50000)}
+            examples["heavy"] = {"input": [{"id": i} for i in range(10000)]}
+            data["operations"]["read"]["examples"] = examples
         if case.get("large_reference_inventory"):
             data["operations"]["read"]["input"] = {"$defs": {"x" * 8192: {"allOf": [{"$ref": "#/schemas/T"}] * 1100}}}
             data["schemas"] = {"T": {}}
