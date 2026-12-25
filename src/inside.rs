@@ -92,10 +92,12 @@ pub(crate) fn code(start: &Start<'_>) -> Result<Code, String> {
     if !anywhere && !env::current_dir().is_ok_and(|here| here == start.folder) {
         return Err("it runs in another folder than this ob".into());
     }
+    let around = Run::here();
     let enter = move |entered: Entered| {
         let input = io::Cursor::new(entered.input.unwrap_or_default());
         let run = Run::given(entered.folder, input, entered.output, entered.messages);
-        asked.enter(run.stopped_by(entered.stop)).into()
+        let run = run.stopped_by(entered.stop).inside(around);
+        asked.enter(run).into()
     };
     Ok(Code {
         enter: Box::new(enter),

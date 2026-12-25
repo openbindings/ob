@@ -349,6 +349,13 @@ and is not kept.
   `comparison-work-limit`), leaves those output changes to `--apply=<entry>`,
   and exits 4 unless something else failed. `ob source add --pull` ends with
   the exit status its pull gives. It gave 0.
+- `ob validate` has one fixed limit on the work of checking all the values of
+  a document against their schemas, the same on every machine. The values share
+  it equally. The largest real descriptions we measured stay far below it. Each
+  value the limit stopped gets no verdict. `--examples` and `--operation`
+  with values then exit 4. The plain check warns how many example values have
+  no verdict and leaves `failingExampleValues` out of its report. The document's
+  own conclusion never rested on its examples and stays as it is.
 - Comparing a schema that names another several times, at many levels, takes
   time in step with the schemas and not with the paths through them. A small
   document of 40 such levels gets its verdict, where it reached the limit
@@ -464,7 +471,7 @@ and is not kept.
 
 - The built-in OpenAPI kinds use the adapter from openapi#59. An empty response with a content coding follows the ordinary empty-body rules, including when the binding maps a failure status. An unmapped failure reports an empty diagnostic excerpt of length zero.
 
-- Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential still masks a matching word anywhere in the explanation.
+- Invoke masks sent parameter values inside the adapter’s marked values and throughout unstructured client diagnostics. The initial request origin, proxy, negotiation defaults and recognized client failure labels remain readable when a parameter matches them. Origins taken from redirects mask echoed values. A credential is masked wherever a value repeats it, however short it is, and not inside `ob`'s own fixed words.
 
 - Source pull groups omitted targets by status, code and rule. When the sentences differ, each distinct explanation gets a place under the heading before repeated targets fill the text display limit. In those groups, text counts unlabelled items that share a sentence.
 
@@ -1093,7 +1100,8 @@ and is not kept.
 
 - Pull reports unusable bindings in its summary and in `unusableBindings` in JSON. A keep refusal gives the applicable proposal or validation command. A writing pull preserves a keep record while the kind still reports a problem with the binding.
 
-- Lock `serde_json` to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+- Require `serde_json` 1.0.157 or later in the 1.x line, and lock it there, for
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650. The packages accepted 1.0.151.
 
 - `ob validate --kinds` reports an unusable OpenAPI response media selector at the binding's `responseMedia` member and gives the OA31-105 refusal.
 
@@ -1233,8 +1241,28 @@ and is not kept.
 - On Unix, SIGTERM ends an invocation with a final cancellation frame and
   exit 143. SIGINT and SIGTERM say whether the call may have taken effect.
 
-- Context store readers and writers report a contended lock after 250 ms.
-  Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).
+- A call looks for context stored for another document only where the system's
+  store answers without a question. With the Secret Service on Linux it cannot,
+  so there ob neither mentions such context nor offers to move it. On macOS that
+  is so while the Keychain does not know the ob that asks. ob context list shows
+  what is stored.
+
+- An answer that ob cannot store no longer ends a call that still gives values.
+  ob says so, and fails with the same message once the call is complete. Where
+  ob cannot check the store first, the answer serves the call alone. Where ob
+  tried to store it and then a deadline or a signal ends the call, ob still says
+  that it is not stored.
+
+- ob says before it asks whether to store a login that its renewal token does
+  not fit beside it. It left the token out in silence.
+
+- On Linux, a record in a Secret Service collection that stays locked is no
+  longer taken for a missing one, and is not reported as removed.
+
+- Context store readers and writers report a contended lock after 250 ms, and
+  a system store that takes as long, since it may be asking a person.
+  Invoke bounds the wait for the lock and for reading by its call deadline
+  (`ERR_CONTEXT_LOCKED`). What it began to store or remove there it finishes.
 
 - A security re-election names schemes declared by an embedded YAML
   description as it does for JSON.

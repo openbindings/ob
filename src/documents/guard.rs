@@ -291,7 +291,9 @@ impl<'a> Guard<'a> {
         (new, name): (&ConformantDocument, &str),
         warnings: &mut Vec<Warning>,
     ) {
-        for op in new.operations() {
+        let operations: Vec<_> = new.operations().into_iter().collect();
+        let values = ob_validate::verdict::example_values(&operations);
+        for op in operations {
             let Some(examples) = op.examples().filter(|items| !items.is_empty()) else {
                 continue;
             };
@@ -301,7 +303,7 @@ impl<'a> Guard<'a> {
                 self.example_side(
                     (old, prior.as_ref()),
                     (new, &op, name),
-                    &examples,
+                    (&examples, values),
                     side,
                     warnings,
                 );
@@ -313,11 +315,11 @@ impl<'a> Guard<'a> {
         &self,
         (old, prior): (&ConformantDocument, Option<&Operation>),
         (new, op, document): (&ConformantDocument, &Operation, &str),
-        examples: &[Example],
+        (examples, values): (&[Example], usize),
         name: &str,
         warnings: &mut Vec<Warning>,
     ) {
-        let prepare: fn(&Operation) -> Side = if name == "input" {
+        let prepare: fn(&Operation, usize) -> Side = if name == "input" {
             Side::input
         } else {
             Side::output
@@ -331,7 +333,7 @@ impl<'a> Guard<'a> {
         let mut old_side = None;
         for ex in examples {
             let Some(now) = value(ex) else { continue };
-            let side = new_side.get_or_insert_with(|| prepare(op));
+            let side = new_side.get_or_insert_with(|| prepare(op, values));
             if !side.fails(&now) {
                 continue;
             }
@@ -351,7 +353,7 @@ impl<'a> Guard<'a> {
             };
             if !matches!(
                 old_side
-                    .get_or_insert_with(|| prepare(prior))
+                    .get_or_insert_with(|| prepare(prior, values))
                     .check(&was, old),
                 Outcome::Satisfies
             ) {

@@ -77,8 +77,9 @@ not add a stub that prints a successful-looking result.
 
 CI runs formatting, Clippy, tests, release builds, and release-binary smoke
 checks on Linux, macOS, and Windows. One Ubuntu job runs
-`cargo deny check advisories`, which fails on a known vulnerability or a yanked
-version in either `Cargo.lock`; `deny.toml` holds the policy. The required `ci` result
+`cargo deny check advisories licenses sources`, which fails on a known
+vulnerability, a yanked version, or a license or a source that `deny.toml` does
+not allow, in either `Cargo.lock`. The required `ci` result
 fails if any mandatory job fails, is cancelled, or is skipped. CI needs only
 this repository, its locked Cargo dependencies and the public RustSec
 advisories; it does not check out Go SDKs or trigger a project-wide integration
@@ -89,8 +90,9 @@ often a loopback socket. CI runs every one on each system it compiles for,
 except those its "Run every opt-in test on loopback" step names with the reason
 they stay out. A new one that needs only loopback joins by itself. Add one that
 needs a real account, credential store or network to that step's skip list, with
-its reason in the comment above the step. One test writes to the real credential
-store, so skip it here too:
+its reason in the comment above the step. The `native_credential_store_` tests
+write to the system's real credential store. A CI step of their own runs them on
+Windows and macOS. Skip them on your own machine:
 
 ```sh
 cargo test --locked --workspace -- --ignored --skip native_credential_store_ --test-threads=4

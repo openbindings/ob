@@ -152,6 +152,17 @@ impl Process {
     /// this is false.
     #[cfg(target_vendor = "apple")]
     fn kill(&mut self, pipes: &mut Pipes, limit: Duration) -> bool {
+        self.kill_listed(pipes, limit, members)
+    }
+
+    /// The same with the list that `members` gives.
+    #[cfg(target_vendor = "apple")]
+    fn kill_listed(
+        &mut self,
+        pipes: &mut Pipes,
+        limit: Duration,
+        members: fn(Pid) -> Option<Vec<libc::pid_t>>,
+    ) -> bool {
         let group = pid(&self.child);
         let begun = Instant::now();
         let mut scrap = vec![0; CHUNK];
@@ -431,6 +442,8 @@ mod tests {
     use super::*;
     use crate::{Limits, run};
     use std::path::Path;
+    #[cfg(target_vendor = "apple")]
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     /// What Linux lists. The list is made up, so that this runs everywhere.
     #[test]
@@ -534,6 +547,31 @@ mod tests {
         assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, 1));
         assert!(!running.kill(&mut pipes, Duration::ZERO));
         assert!(running.kill(&mut pipes, Duration::from_secs(20)));
+    }
+
+    /// A sandbox can hide the list. Then only the signal's answers decide, and the
+    /// group counts as gone once so many in a row found nobody. The first one here
+    /// finds the program.
+    #[cfg(target_vendor = "apple")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_hidden_list_leaves_the_answers_of_the_signal() {
+        static ROUNDS: AtomicUsize = AtomicUsize::new(0);
+        let hidden = |_| {
+            ROUNDS.fetch_add(1, Relaxed);
+            None
+        };
+        let program = Program {
+            file: Path::new("/bin/sleep"),
+            words: &["20".into()],
+            stdin: None,
+            folder: Path::new("/"),
+            environment: None,
+            mark: None,
+        };
+        let (mut running, mut pipes) = Process::start(&program).unwrap();
+        // One is enough, unless this computer takes seconds to end a program.
+        assert!((0..12).any(|_| running.kill_listed(&mut pipes, KILLED, hidden)));
+        assert!(ROUNDS.load(Relaxed) > KILLS);
     }
 
     /// The system may have given the program's number to another by then.

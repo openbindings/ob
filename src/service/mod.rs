@@ -527,10 +527,11 @@ fn reader_job<T: Send + 'static>(
     read: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<tokio::sync::oneshot::Receiver<Result<T>>> {
     let (reply, receive) = tokio::sync::oneshot::channel();
-    let run = Run::here();
+    let (run, waiting) = (Run::here(), invoke::waiting());
     std::thread::Builder::new()
         .name("ob read".into())
         .spawn(move || {
+            waiting.tell_here();
             let _ = reply.send(run.within(read));
         })?;
     Ok(receive)

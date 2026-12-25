@@ -364,7 +364,7 @@ fn masked_request(method: &str, path: &str) -> MaskedRequest {
             start += pair.len() + 1;
         }
     }
-    let mask = Exchange::request_mask(&target, CREDENTIALS, values);
+    let mask = Exchange::request_mask(&target, method.len() + 1, CREDENTIALS, values);
     let shown = mask(target.len());
     let without_query = target
         .split_once('?')

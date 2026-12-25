@@ -63,8 +63,8 @@ pub(crate) fn writes() {
 }
 
 /// Counts a command that a call of ob enters, and does to it what the record
-/// asks: `hold` holds it for as long as it is there, and `crash`, `overflow` and
-/// `memory` end it. The next call itself takes `hold-call`, once it has read its
+/// asks: `hold` holds it for as long as it is there, `crash`, `overflow` and
+/// `memory` end it, and with `gives-up` it is one that gave up on a stop. The next call itself takes `hold-call`, once it has read its
 /// registration and before anything else, and is held while `held` is there.
 pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
@@ -83,6 +83,9 @@ pub(crate) fn entered(words: &[OsString], run: &Run) {
         true => env::current_dir().unwrap(),
         false => run.path(".").components().collect(),
     };
+    if record.join("gives-up").exists() {
+        run.gives_up();
+    }
     append(
         &record.join("runs"),
         &format!("{delivery}\t{:?} in {}\n", &words[1..], folder.display()),
@@ -1429,18 +1432,24 @@ impl Shop {
         names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
         names
     }
-    /// Moves what is stored to a store that asks a person, and says where.
+    /// Moves what is stored to a store that asks a person, and says where the
+    /// last of it is.
     fn asks(&self) -> PathBuf {
-        let stored = self.stored();
-        let [id] = &stored[..] else {
-            panic!("{stored:?}")
-        };
-        let file = self.desk.at("config/contexts").join(id);
-        let record = self.desk.at("config/asks").join(id);
         fs::create_dir(self.desk.at("config/asks")).unwrap();
-        fs::copy(&file, &record).unwrap();
-        fs::write(&file, "ob:asks:1\n").unwrap();
-        record
+        let mut last = None;
+        for id in self.stored() {
+            let file = self.desk.at("config/contexts").join(&id);
+            let record = self.desk.at("config/asks").join(&id);
+            fs::copy(&file, &record).unwrap();
+            fs::write(&file, "ob:asks:1\n").unwrap();
+            last = Some(record);
+        }
+        last.unwrap()
+    }
+    /// How often that store was asked.
+    fn asked(&self) -> usize {
+        let asked = fs::read_to_string(self.desk.at("config/asks/asked"));
+        asked.unwrap_or_default().lines().count()
     }
     /// Runs ob, killed before a write, and says how it ended.
     fn killed(&self, at: usize, words: &[&str]) -> Left {
@@ -1683,6 +1692,120 @@ fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
     }
 }
 
+/// What is stored for another document may be of use to a call that has nothing
+/// of its own. ob says so where it knows, and asks nobody to find it out.
+#[test]
+fn a_call_asks_for_no_sign_in_of_another_document() {
+    // The last: other users can read what names the store, as in a copied folder.
+    for (asks, open) in [(false, false), (true, false), (true, true)] {
+        let shop = Shop::new(true);
+        let desk = &shop.desk;
+        let at = format!("http://127.0.0.1:{}", shop.ports[0]);
+        let keys = json!({"credentials": {at: {"key": "k-1"}}});
+        let post = |obi: &mut Value| {
+            let paths = &mut obi["sources"]["api"]["data"]["document"]["paths"];
+            paths["/orders"]["post"] = paths["/orders"]["get"].clone();
+            obi["bindings"]["orders"]["data"]["method"] = json!("post");
+        };
+        for login in [false, true] {
+            let file = if login {
+                "login.obi.json"
+            } else {
+                "open.obi.json"
+            };
+            shop.version(file, login, post);
+            fs::copy(desk.at(file), desk.at(&format!("copy-{file}"))).unwrap();
+            let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
+            let value = desk.context(if login { &keys } else { &port });
+            let set = ["context", "set", file, "api"];
+            let one = ["--operation", "orders"];
+            desk.does(&[&set[..], if login { &[] } else { &one }, &[&value]].concat());
+        }
+        if asks {
+            shop.asks();
+        }
+        for id in shop.stored().iter().filter(|_| open) {
+            let file = desk.at("config/contexts").join(id);
+            let mut opens = Command::new(if cfg!(windows) { "icacls" } else { "chmod" });
+            match cfg!(windows) {
+                true => opens.arg(file).args(["/grant", "*S-1-1-0:(R)"]),
+                false => opens.arg("644").arg(file),
+            };
+            assert!(opens.output().unwrap().status.success());
+        }
+        for (file, code, sent, says) in [
+            (
+                "copy-open.obi.json",
+                Some(0),
+                &["default /orders"][..],
+                "Context for this entry is stored for open.obi.json.",
+            ),
+            (
+                "copy-login.obi.json",
+                Some(3),
+                &[],
+                "context for this entry is stored for login.obi.json.",
+            ),
+        ] {
+            let call = ["invoke", file, "orders", "--no-input"];
+            let left = desk.left(desk.ob(By::Itself, &call).spawn().unwrap());
+            let got = shop.got();
+            let got: Vec<_> = got.iter().map(String::as_str).collect();
+            assert_eq!((left.code, &got[..]), (code, sent), "{left:?}");
+            assert_eq!(left.err.contains(says), !asks, "{left:?}");
+            assert_eq!(shop.asked(), 0, "{left:?}");
+        }
+    }
+}
+
+/// A store that asks a person can take as long as they do. A call says that it
+/// waits, and its deadline or a signal ends the wait. Windows asks nobody, and
+/// ob does not say that it may.
+#[test]
+fn a_call_says_that_it_waits_for_a_store_that_asks() {
+    const SAYS: &str = match cfg!(windows) {
+        true => "waiting: the store that asks did not answer yet\n",
+        false => "waiting: the store that asks may be asking in a window\n",
+    };
+    const HINT: &str = match cfg!(windows) {
+        true => "hint: the store that asks did not answer yet. Run again, or give --context @FILE",
+        false => {
+            "hint: the store that asks may be asking in a window. Run again and answer it, or give --context @FILE"
+        }
+    };
+    let begun = |timeout: &[&str]| {
+        let shop = Shop::new(true);
+        shop.asks();
+        shop.desk.write("config/asks/open", "");
+        let words = [&ORDERS[..4], timeout].concat();
+        let mut call = shop.desk.ob_with_ctrl_c(By::Itself, &words);
+        let call = call.spawn().unwrap();
+        wait(|| shop.asked() == 1);
+        (shop, call)
+    };
+    let (shop, call) = begun(&[]);
+    thread::sleep(Duration::from_millis(600));
+    fs::remove_file(shop.desk.at("config/asks/open")).unwrap();
+    let left = shop.desk.left(call);
+    let sent = vec!["chosen /orders k-1".to_owned()];
+    assert_eq!((left.code, shop.got()), (Some(0), sent), "{left:?}");
+    assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
+
+    let (shop, call) = begun(&["--timeout", "3s"]);
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
+    assert_eq!(left.err.matches(SAYS).count(), 1, "{left:?}");
+    let says = "the 3s deadline passed while waiting for the store that asks; nothing was sent (ERR_CONTEXT_LOCKED)";
+    assert!(left.err.contains(says), "{left:?}");
+    assert!(left.err.contains(HINT), "{left:?}");
+
+    let (shop, call) = begun(&[]);
+    shop.desk.press_ctrl_c(&call);
+    let left = shop.desk.left(call);
+    assert_eq!((left.code, shop.got().len()), (Some(130), 0), "{left:?}");
+    assert!(left.err.contains("cancelled by SIGINT"), "{left:?}");
+}
+
 /// What a person stores next is added to what a killed update left waiting,
 /// not to what was there before.
 #[test]
@@ -1748,6 +1871,52 @@ fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
     }
 }
 
+/// A login of several long tokens can be larger than what the store of Windows
+/// holds in one record. It is stored whole or refused, also in a preview, and
+/// what was there stays.
+#[test]
+fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
+    let shop = Shop::new(true);
+    let desk = &shop.desk;
+    let record = shop.asks();
+    let text = || fs::read_to_string(&record).unwrap();
+    let set = |letters: usize, rest: &[&str], code: i32| {
+        let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+        // As an access, a refresh and an identity token would share the room.
+        let long = "t".repeat(letters - 1600);
+        let tokens = json!({"key": long, "other": "u".repeat(800), "third": "v".repeat(800)});
+        let value = desk.context(&json!({"credentials": {at: tokens}}));
+        let words = [&["context", "set", "app:shop", "api", &value], rest].concat();
+        desk.beside(&words, code)
+    };
+    set(1700, &[], 0);
+    let room = 1700 + 2560 - text().len();
+    set(room, &["--dry-run"], 0);
+    set(room, &[], 0);
+    let full = text();
+    assert_eq!(full.len(), 2560);
+    for rest in [&["--dry-run"][..], &[]] {
+        let err = set(room + 1, rest, 2);
+        let says = "with it the record would take 2561 bytes, and the store that asks holds at most 2560 in one";
+        assert!(err.contains(says), "{err}");
+        assert!(
+            err.contains("hint: give it to each call with --context @FILE"),
+            "{err}"
+        );
+        assert_eq!(text(), full);
+    }
+    // Longer than the port that is stored as the choice for stock.
+    let port = "1".repeat(20);
+    let choice = desk.context(&json!({"server": {"variables": {"port": port}}}));
+    let one = ["context", "set", "app:shop", "api", "--operation", "stock"];
+    for rest in [&["--dry-run"][..], &[]] {
+        let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
+        assert!(err.contains("holds at most 2560 in one"), "{err}");
+        assert_eq!(text(), full);
+    }
+    assert_eq!(shop.orders().0, Some(0));
+}
+
 /// A record that waits for a version is 33 bytes longer. An update for which
 /// a system's store has no room is refused, and changes nothing.
 #[test]
@@ -1782,7 +1951,7 @@ fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
             }]
         );
         if !fits {
-            assert!(left.err.contains("2560-byte limit"), "{left:?}");
+            assert!(left.err.contains("holds at most 2560"), "{left:?}");
             assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
         }
     }
@@ -2516,6 +2685,72 @@ fn a_call_stopped_while_it_runs_may_have_taken_effect() {
             assert!(ends[0].contains(stopped), "{ends:?}");
             assert_eq!(ends[0].replace(stopped, inside), ends[1]);
         }
+    }
+}
+
+/// The command inside this ob is held and never hears of the stop, so ob gives up
+/// on it. Then ob must not say that it stopped it.
+#[test]
+fn a_call_says_that_something_may_still_run_where_ob_gave_up() {
+    let desk = Desk::two();
+    desk.write("record/hold", "");
+    let calls = ["text", "json"].map(|format| {
+        let rest = ["one.list", "--timeout", "3s", "-F", format];
+        desk.command(By::Itself, CALLER, &rest).spawn().unwrap()
+    });
+    let [text, json] = calls.map(|call| {
+        let ended = ends(call);
+        assert_eq!((ended.status.code(), &*ended.stdout), (Some(1), &b""[..]));
+        String::from_utf8(ended.stderr).unwrap()
+    });
+    says_that_ob_gave_up(&text, &json);
+    let runs = fs::read_to_string(desk.at("record/runs")).unwrap();
+    assert_eq!(runs.matches("memory\t").count(), 2, "{runs}");
+}
+
+/// Here the command inside this ob gives up on a program of its own. What it says
+/// after its stop is dropped, so the call has to say it, whether it stops the
+/// command because of Ctrl-C or because of too much output.
+#[test]
+fn a_call_says_that_something_may_still_run_where_its_command_gave_up() {
+    let desk = Desk::two();
+    desk.write("record/gives-up", "");
+    desk.script("own/acme", Does::Ticks("record/ticks"));
+    let [text, json] = ["text", "json"].map(|format| {
+        let _ = fs::remove_file(desk.at("record/ticks"));
+        let call = desk
+            .command_with_ctrl_c(By::Itself, CALLER, &["one.list", "-F", format])
+            .spawn()
+            .unwrap();
+        wait(|| desk.at("record/ticks").exists());
+        desk.press_ctrl_c(&call);
+        let left = desk.left(call);
+        assert_eq!((left.code, left.by()), (Some(130), vec!["memory"]));
+        left.err
+    });
+    says_that_ob_gave_up(&text, &json);
+
+    desk.write("too-much", &too_many_lines());
+    desk.script("own/acme", Does::Gives { ticks: false });
+    let [text, json] = ["text", "json"].map(|format| {
+        let left = desk.call(By::Itself, CALLER, &["one.whole", "-F", format]);
+        assert_eq!((left.code, left.by()), (Some(1), vec!["memory"]));
+        assert!(left.err.contains("it wrote too much output"), "{left:?}");
+        left.err
+    });
+    says_that_ob_gave_up(&text, &json);
+}
+
+fn says_that_ob_gave_up(text: &str, json: &str) {
+    let gave_up =
+        "ob gave up before everything that it tried to stop had ended, so some of it may still run";
+    let report = json.lines().find(|line| line.starts_with('{')).unwrap();
+    let report: Value = serde_json::from_str(report).unwrap();
+    let details = report["details"].as_array().unwrap();
+    assert!(details.contains(&json!(gave_up)), "{report}");
+    for said in [text, json] {
+        assert_eq!(said.matches(gave_up).count(), 1, "{said}");
+        assert!(!said.contains("ob stopped"), "{said}");
     }
 }
 

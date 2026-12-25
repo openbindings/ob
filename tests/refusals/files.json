@@ -150,6 +150,7 @@
   "validate-document-version-outside/future.obi": {"value": {"openbindings": "9.0.0", "operations": {}}},
   "validate-false-schema/rule.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {"input": false}}}},
   "validate-incomplete-pattern/rule.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {"input": {"pattern": "["}}}}},
+  "validate-value-work/list.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {"input": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}, "output": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}}}}},
   "validate-invalid-document/invalid-shape.obi": {"value": {"openbindings": "0.2.0", "operations": {"bad": {"input": 24}}}},
   "validate-invalid-example/examples.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {"input": {"type": "string"}, "examples": {"wrong": {"input": 9}}}}}},
   "validate-unknown-dialect/rule.obi": {"value": {"openbindings": "0.2.0", "operations": {"read": {"input": {"$schema": "urn:audit:unknown", "type": "string"}}}}},

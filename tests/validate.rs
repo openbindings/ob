@@ -3396,6 +3396,74 @@ fn json_keeps_the_number_of_failing_example_values_from_the_warning() {
     assert_eq!(entry["examples"].as_array().unwrap().len(), 2);
 }
 
+/// One limit covers the work of all the values a check judges. A list of 10,000
+/// items is judged alone. Beside 50,000 values of the other side its part of
+/// the work is too small, and it gets no verdict, never that it satisfies.
+#[test]
+fn the_values_of_a_document_share_one_limit_on_the_work() {
+    const MANY: usize = 50_000;
+    let dir = Dir::new();
+    let items: Vec<_> = (0..10_000)
+        .map(|id| serde_json::json!({"id": id}))
+        .collect();
+    let mut examples: serde_json::Map<_, _> = (0..MANY)
+        .map(|i| (format!("e{i}"), serde_json::json!({"output": []})))
+        .collect();
+    examples.insert("heavy".into(), serde_json::json!({"input": items}));
+    let item = serde_json::json!({
+        "type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}},
+    });
+    let list = serde_json::json!({"type": "array", "items": item});
+    let document = serde_json::json!({"openbindings": "0.2.0", "operations":
+        {"op": {"input": list, "output": list, "examples": examples}}});
+    dir.write("heavy", document.to_string());
+
+    let run = dir.run(&["validate", "heavy", "-F", "json"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stderr.contains(
+            "an example value has no verdict: checking the values against their schemas takes \
+             more work than ob's fixed limit allows; ob validate heavy --examples lists it"
+        ),
+        "{}",
+        run.stderr
+    );
+    let entry = &run.json()["documents"][0];
+    assert_eq!(entry["conclusion"], "conformant");
+    assert!(entry.get("failingExampleValues").is_none());
+    // Conformance does not rest on examples, so -q, which checks none, ends
+    // with the same status.
+    assert_eq!(dir.run(&["validate", "heavy", "-q"]).code, run.code);
+
+    let only_the_heavy_one = |run: &Run, member: &str| {
+        assert_eq!(run.code, 4, "{}", run.stderr);
+        let results = run.json()["documents"][0][member].clone();
+        let results = results.as_array().unwrap();
+        assert_eq!(results.len(), MANY + 1);
+        let unsettled: Vec<_> = (results.iter())
+            .filter(|result| result["outcome"] != "satisfies")
+            .collect();
+        assert_eq!(unsettled.len(), 1);
+        assert_eq!(unsettled[0]["outcome"], "no-verdict");
+        assert_eq!(unsettled[0]["code"], "evaluation-work-limit");
+        unsettled[0].clone()
+    };
+    let run = dir.run(&["validate", "heavy", "--examples", "-F", "json"]);
+    let heavy = only_the_heavy_one(&run, "examples");
+    assert_eq!(heavy["example"], "heavy");
+
+    // Values that are given share the limit too.
+    dir.write("list.json", serde_json::json!(items).to_string());
+    dir.write("small.json", "[]\n".repeat(MANY));
+    let given = |more: &[&str]| {
+        let named = ["validate", "heavy", "--operation", "op", "-F", "json"];
+        dir.run(&[&named[..], &["--input", "@list.json"], more].concat())
+    };
+    only_the_heavy_one(&given(&["--output", "@small.json"]), "results");
+    let run = given(&[]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+}
+
 #[test]
 fn writes_each_json_document_before_reading_the_next() {
     let d = Dir::new();

@@ -18,7 +18,10 @@ use std::{
     cell::RefCell,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 /// By default the process's own.
@@ -31,7 +34,12 @@ struct Given {
     stdout: Mutex<Box<dyn Write + Send>>,
     stderr: Mutex<Box<dyn Write + Send>>,
     stop: OnceLock<Stop>,
+    around: OnceLock<Run>,
+    gave_up: AtomicBool,
 }
+
+/// [`Run::gave_up`] of the process's own run.
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HERE: RefCell<Run> = const { RefCell::new(Run(None, None)) };
@@ -59,6 +67,8 @@ impl Run {
             stdout: Mutex::new(Box::new(stdout)),
             stderr: Mutex::new(Box::new(stderr)),
             stop: OnceLock::new(),
+            around: OnceLock::new(),
+            gave_up: AtomicBool::new(false),
         };
         Self(Some(Arc::new(given)), None)
     }
@@ -81,6 +91,14 @@ impl Run {
         }
         self
     }
+    /// The run as it is, for one that the run `around` makes. That one also knows
+    /// of what this one gives up on ([`Run::gives_up`]).
+    pub(crate) fn inside(self, around: Run) -> Self {
+        if let Some(given) = &self.0 {
+            let _ = given.around.set(around);
+        }
+        self
+    }
     fn stop(&self) -> Option<&Stop> {
         self.0.as_ref()?.stop.get()
     }
@@ -96,6 +114,24 @@ impl Run {
             Some(mut stop) => stop.comes().await,
             None => std::future::pending().await,
         }
+    }
+    /// Notes that this run stopped a program or a command and gave up on it. This
+    /// is never taken back, because a run is one command line and answers for all
+    /// that it started. So does each run [around](Run::inside) it: nobody hears
+    /// what a run says once it is stopped. Runs side by side know nothing of each
+    /// other. If the run around has ended, the note only comes too late.
+    pub(crate) fn gives_up(&self) {
+        self.mark().store(true, Relaxed);
+        if let Some(around) = self.0.as_ref().and_then(|given| given.around.get()) {
+            around.gives_up();
+        }
+    }
+    /// Whether something that this run tried to stop may still go on.
+    pub(crate) fn gave_up(&self) -> bool {
+        self.mark().load(Relaxed)
+    }
+    fn mark(&self) -> &AtomicBool {
+        self.0.as_ref().map_or(&GAVE_UP, |given| &given.gave_up)
     }
     /// The run of this thread.
     pub(crate) fn here() -> Self {
@@ -193,5 +229,25 @@ impl Write for Lent<dyn Write + Send> {
     }
     fn flush(&mut self) -> io::Result<()> {
         self.with(|stream| stream.flush())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a run gives up on, each run around it knows too, and no other.
+    #[test]
+    fn a_run_answers_for_what_the_runs_inside_it_gave_up_on() {
+        let outer = Run::silent();
+        let [middle, beside] = [(); 2].map(|()| Run::silent().inside(outer.clone()));
+        let [inner, other] = [(); 2].map(|()| Run::silent().inside(middle.clone()));
+        let know = || [&outer, &middle, &beside, &inner, &other].map(Run::gave_up);
+        assert_eq!(know(), [false; 5]);
+        beside.clone().within(|| Run::here().gives_up());
+        assert_eq!(know(), [true, false, true, false, false]);
+        inner.clone().within(|| Run::here().gives_up());
+        assert_eq!(know(), [true, true, true, true, false]);
+        assert!(!Run::default().gave_up());
     }
 }

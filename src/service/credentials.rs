@@ -2,6 +2,7 @@
 //! name. The native record holds the document and source key, the digest of
 //! the exact source entry, its context and any renewal tokens from sign-in.
 use super::*;
+use std::sync::mpsc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Backend {
@@ -93,7 +94,27 @@ impl Backend {
             _ => None,
         }
     }
+    /// What a person calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Files => "the context store",
+            #[cfg(target_os = "macos")]
+            Self::Keychain => "the macOS Keychain",
+            #[cfg(target_os = "linux")]
+            Self::SecretService => "the Secret Service",
+            #[cfg(windows)]
+            Self::Windows => "Windows Credential Manager",
+            #[cfg(test)]
+            Self::Asks => "the store that asks",
+        }
+    }
+    /// The system can ask a person first, for as long as they take. ob says that
+    /// it waits, and a deadline or a signal ends the wait, not the question.
     pub fn read(self, id: &str) -> Result<Option<Vec<u8>>> {
+        let id = id.to_owned();
+        waited(self.name(), move || self.read_now(&id))
+    }
+    fn read_now(self, id: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Files => unreachable!("plain record already read"),
             #[cfg(target_os = "macos")]
@@ -106,7 +127,7 @@ impl Backend {
                 Err(e) => Err(keychain_error("read", e.code())),
             },
             #[cfg(target_os = "linux")]
-            Self::SecretService => secret_tool("lookup", id, None),
+            Self::SecretService => secret_tool(SECRET_TOOL, "lookup", id, None),
             #[cfg(windows)]
             Self::Windows => windows::read(id),
             #[cfg(test)]
@@ -136,9 +157,13 @@ impl Backend {
                 None
             }
         };
-        self.read(id)
+        self.read_now(id)
     }
+    /// What is begun is finished, whatever a person takes to allow it.
     pub fn write(self, id: &str, bytes: &[u8]) -> Result<()> {
+        said(self.name(), || self.write_now(id, bytes))
+    }
+    fn write_now(self, id: &str, bytes: &[u8]) -> Result<()> {
         match self {
             Self::Files => unreachable!("plain records use atomic replacement"),
             #[cfg(target_os = "macos")]
@@ -149,7 +174,7 @@ impl Backend {
             )
             .map_err(|e| keychain_error("store", e.code())),
             #[cfg(target_os = "linux")]
-            Self::SecretService => secret_tool("store", id, Some(bytes)).map(|_| ()),
+            Self::SecretService => secret_tool(SECRET_TOOL, "store", id, Some(bytes)).map(|_| ()),
             #[cfg(windows)]
             Self::Windows => windows::write(id, bytes),
             #[cfg(test)]
@@ -157,6 +182,9 @@ impl Backend {
         }
     }
     pub fn remove(self, id: &str) -> Result<()> {
+        said(self.name(), || self.remove_now(id))
+    }
+    fn remove_now(self, id: &str) -> Result<()> {
         match self {
             Self::Files => Ok(()),
             #[cfg(target_os = "macos")]
@@ -169,7 +197,7 @@ impl Backend {
                 Err(e) => Err(keychain_error("remove", e.code())),
             },
             #[cfg(target_os = "linux")]
-            Self::SecretService => secret_tool("clear", id, None).map(|_| ()),
+            Self::SecretService => secret_tool(SECRET_TOOL, "clear", id, None).map(|_| ()),
             #[cfg(windows)]
             Self::Windows => windows::remove(id),
             #[cfg(test)]
@@ -178,7 +206,62 @@ impl Backend {
     }
 }
 
-/// Files in `asks` beside the context store, and each use in `asks/asked`.
+/// What such a store can be doing in the meantime. Windows asks nobody.
+pub(super) const ASKING: &str = match cfg!(windows) {
+    true => " did not answer yet",
+    false => " may be asking in a window",
+};
+/// Does `work` in the system's store `name`, and says so where it takes long.
+fn said<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    let (done, waits) = mpsc::channel::<()>();
+    let run = Run::here();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if waits.recv_timeout(store::LOCK_NOTICE) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let mut to = run.stderr();
+                let _ = writeln!(to, "waiting: {name}{ASKING}");
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
+}
+/// The same for `work` that a deadline or a signal leaves alone with its question.
+pub(super) fn waited<T: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (reply, answer) = mpsc::channel();
+    let run = Run::here();
+    std::thread::Builder::new()
+        .name("ob store".into())
+        .spawn(move || drop(reply.send(run.within(work))))?;
+    let waiting = invoke::waiting();
+    waiting.set(Some(name));
+    said(name, || {
+        loop {
+            match answer.recv_timeout(std::time::Duration::from_millis(10)) {
+                Ok(result) => {
+                    waiting.set(None);
+                    return result;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    invoke::going_on()?;
+                    Run::here().going_on()?;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    waiting.set(None);
+                    return Err(Error::usage(format!("{name} gave no answer"))
+                        .hint("give --context @FILE for this call"));
+                }
+            }
+        }
+    })
+}
+
+/// Files in `asks` beside the context store, and each use in `asks/asked`. A
+/// read there waits for as long as `asks/open` does, as for a person.
 #[cfg(test)]
 mod asks {
     use super::*;
@@ -197,11 +280,15 @@ mod asks {
         Ok(dir.join(id))
     }
     pub fn read(id: &str) -> Result<Option<Vec<u8>>> {
-        Ok(fs::read(used("read", id)?).ok())
+        let file = used("read", id)?;
+        while file.with_file_name("open").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(fs::read(file).ok())
     }
     pub fn write(id: &str, bytes: &[u8]) -> Result<()> {
         let path = used("write", id)?;
-        windows_failure::check_size(bytes.len(), LIMIT)?;
+        assert!(bytes.len() <= LIMIT, "more than such a store holds");
         Ok(fs::write(path, bytes)?)
     }
     pub fn remove(id: &str) -> Result<()> {
@@ -216,7 +303,7 @@ fn secret_service_available() -> bool {
         path::{Path, PathBuf},
         process::{Command, Stdio},
     };
-    if !Path::new("/usr/bin/secret-tool").is_file() {
+    if !Path::new(SECRET_TOOL).is_file() {
         return false;
     }
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
@@ -260,9 +347,16 @@ fn secret_service_available() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn secret_tool(action: &str, id: &str, input: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn secret_tool(
+    program: &str,
+    action: &str,
+    id: &str,
+    input: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>> {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("/usr/bin/secret-tool");
+    let mut cmd = Command::new(program);
     cmd.arg(action);
     if input.is_some() {
         cmd.arg("--label=OpenBindings context");
@@ -279,7 +373,17 @@ fn secret_tool(action: &str, id: &str, input: Option<&[u8]>) -> Result<Option<Ve
     let result = child.wait_with_output()?;
     if !result.status.success() {
         if action != "store" && result.status.code() == Some(1) && result.stderr.is_empty() {
-            return Ok(None);
+            // It ends the same way where a person closed the window that asks to
+            // unlock. A search names a locked record too, and opens none.
+            let search = Command::new(program)
+                .args(["search", "application", "openbindings-ob", "entry", id])
+                .stdin(Stdio::null())
+                .output()?;
+            return match (search.status.success(), search.stdout.is_empty()) {
+                (true, true) => Ok(None),
+                (true, false) => Err(secret_service_locked(action)),
+                (false, _) => Err(secret_service_failure("search for", search.status)),
+            };
         }
         return Err(secret_service_failure(action, result.status));
     }
@@ -311,12 +415,16 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(backend, id.clone());
-        for bytes in [b"first".as_slice(), b"second".as_slice()] {
-            assert!(backend.write(&id, bytes).is_ok(), "native write failed");
-            assert!(matches!(backend.read(&id), Ok(Some(record)) if record == bytes));
+        // The store's own words have the system's status, and nothing of a record.
+        fn done<T>(result: Result<T>) -> T {
+            result.unwrap_or_else(|error| panic!("{}", error.message))
         }
-        assert!(backend.remove(&id).is_ok());
-        assert!(matches!(backend.read(&id), Ok(None)));
+        for bytes in [b"first".as_slice(), b"second".as_slice()] {
+            done(backend.write(&id, bytes));
+            assert!(done(backend.read(&id)).unwrap() == bytes);
+        }
+        done(backend.remove(&id));
+        assert!(done(backend.read(&id)).is_none());
     }
 }
 
@@ -359,16 +467,6 @@ pub(super) mod windows_failure {
             .hint("replace it with ob context set")
     }
 
-    pub(crate) fn check_size(size: usize, limit: usize) -> Result<()> {
-        if size > limit {
-            return Err(Error::usage(format!(
-                "the context record exceeds Windows Credential Manager's {limit}-byte limit"
-            ))
-            .hint("use OB_CONFIG_DIR for an owner-only file store"));
-        }
-        Ok(())
-    }
-
     pub(crate) fn console(action: &str, cause: std::io::Error) -> Error {
         Error::usage(format!("{action} ({cause})"))
             .hint("give the context from a private file with --context @FILE")
@@ -385,16 +483,11 @@ pub(super) mod windows_failure {
         }
     }
     #[test]
-    fn missing_or_oversized_blobs_offer_the_appropriate_store() {
+    fn an_empty_blob_is_to_be_replaced() {
         let error = empty();
         assert!(
             error.message.contains("empty context record")
                 && error.hints[0].contains("ob context set")
-        );
-        assert!(check_size(2560, 2560).is_ok());
-        let error = check_size(2561, 2560).unwrap_err();
-        assert!(
-            error.message.contains("2560-byte limit") && error.hints[0].contains("OB_CONFIG_DIR")
         );
     }
     #[test]
@@ -430,6 +523,14 @@ fn supply_secret<W: std::io::Write>(input: Option<W>, data: &[u8]) -> Result<()>
     input.ok_or_else(closed).and_then(|mut stream| stream.write_all(data)).map_err(|why| {
         Error::usage(format!("cannot supply context to Secret Service: {why}. Unlock the service or set OB_CONFIG_DIR to a private directory"))
     })
+}
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn secret_service_locked(action: &str) -> Error {
+    let action = if action == "clear" { "remove" } else { "read" };
+    Error::usage(format!(
+        "cannot {action} the context record in Secret Service, because its collection is locked"
+    ))
+    .hint("unlock it and run the command again")
 }
 #[cfg(any(target_os = "linux", all(unix, test)))]
 fn secret_service_failure(action: &str, status: std::process::ExitStatus) -> Error {
@@ -470,5 +571,43 @@ fn native_store_failures_name_the_operation_and_private_alternative() {
                     .contains("set OB_CONFIG_DIR to a private directory")
         );
         assert!(!error.message.contains("private-token"));
+    }
+}
+
+/// secret-tool says nothing and ends with 1 both where there is no record and
+/// where a person closed the window that asks to unlock.
+#[cfg(all(test, unix))]
+#[test]
+fn a_record_that_stays_locked_is_not_taken_for_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("secret-tool");
+    for (search, says) in [
+        ("exit 0", None),
+        (
+            "echo '[/org/freedesktop/secrets/collection/login/1]'",
+            Some("its collection is locked"),
+        ),
+        ("exit 3", Some("could not search for the context record")),
+    ] {
+        let script = format!("#!/bin/sh\nif [ \"$1\" = search ]; then {search}; else exit 1; fi\n");
+        // By another process, since a file that is open for writing cannot start,
+        // and a program that a test starts meanwhile would hold it open.
+        let writes = "rm -f \"$1\"; printf %s \"$2\" > \"$1\"; chmod 700 \"$1\"";
+        let written = std::process::Command::new("sh")
+            .args(["-c", writes, "sh", tool.to_str().unwrap(), &script])
+            .status();
+        assert!(written.unwrap().success());
+        for action in ["lookup", "clear"] {
+            match (
+                secret_tool(tool.to_str().unwrap(), action, "id", None),
+                says,
+            ) {
+                (Ok(None), None) => (),
+                (Err(error), Some(says)) => {
+                    assert!(error.message.contains(says), "{}", error.message);
+                }
+                _ => panic!("{action} {search}"),
+            }
+        }
     }
 }

@@ -41,7 +41,6 @@ pub(super) fn read(id: &str) -> Result<Option<Vec<u8>>> {
 pub(super) const RECORD_LIMIT: usize = CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
 
 pub(super) fn write(id: &str, data: &[u8]) -> Result<()> {
-    windows_failure::check_size(data.len(), RECORD_LIMIT)?;
     let mut name = target(id);
     let item = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,

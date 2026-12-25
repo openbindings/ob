@@ -16,7 +16,6 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 pub(crate) struct Local;
@@ -42,16 +41,9 @@ fn process<A>(allow: A) -> Process<A> {
     Process {
         path: env::var_os("PATH").unwrap_or_default(),
         allow,
-        outlived: || OUTLIVED.store(true, Relaxed),
+        // The thread that stops a program is the one of the run that started it.
+        outlived: || crate::run::Run::here().gives_up(),
     }
-}
-
-/// For all of ob's threads, since a command inside this ob runs on another one.
-static OUTLIVED: AtomicBool = AtomicBool::new(false);
-
-/// Whether ob gave up on stopping something, which may still run.
-pub(crate) fn outlived() -> bool {
-    OUTLIVED.load(Relaxed)
 }
 
 /// What takes back that a program was about to start.

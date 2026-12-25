@@ -221,6 +221,7 @@ fn service() -> (String, mpsc::Receiver<Request>) {
             let request = Request::read(&stream);
             let path = request.line.split(' ').nth(1).unwrap().to_owned();
             let mut location = String::new();
+            let key = request.field("x-key").unwrap_or_default().to_owned();
             let (status, body) = match path.split('?').next().unwrap() {
                 "/moved" => {
                     location = format!("Location: {address}/tasks.obi?token=SECRET\r\n");
@@ -230,6 +231,7 @@ fn service() -> (String, mpsc::Receiver<Request>) {
                 "/secret" if request.field("x-key") == Some("k-1") => (200, "\"told\""),
                 "/secret" => (401, ""),
                 "/broken" => (500, "{\"why\":\"broken\"}"),
+                "/echo" => (500, &key[..]),
                 _ => (200, &served[..]),
             };
             let _ = send.send(request);
@@ -4259,6 +4261,42 @@ fn another_query_is_another_place_to_sign_in() {
     assert_eq!(work.stored()[0].1, json!(false));
 }
 
+/// One update deletes the key, since it would be sent in an address now, and
+/// keeps the login that was chosen. The next review does not speak of a
+/// sign-in that is still there.
+#[test]
+fn a_login_whose_key_an_update_deleted_is_no_sign_in() {
+    let work = Work::new();
+    let of = |place: &str, title: &str| {
+        let mut document: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+        let api = document.pointer_mut("/sources/api/data/document").unwrap();
+        api["info"]["title"] = json!(title);
+        api["components"]["securitySchemes"]["key"] =
+            json!({"type": "apiKey", "in": place, "name": "key"});
+        document.to_string()
+    };
+    work.file("tasks.obi", of("header", "a"));
+    work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+    let key = json!({"security": ["key"], "credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.file("new.obi", of("query", "a"));
+    accept(&work, "acme", "new.obi");
+    assert!(
+        !work
+            .json(&["context", "list", "app:acme"])
+            .to_string()
+            .contains(NOWHERE)
+    );
+    work.file("new.obi", of("query", "b"));
+    let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
+    let called = "the source \"api\" is still called, with the login \"key\" that you chose\n";
+    assert!(
+        review.contains(called) && !review.contains("stays in use"),
+        "{review}"
+    );
+}
+
 /// Where the description does not say as it should where people sign in, ob cannot tell
 /// that it is the same place. An update says so and does not use what was given before.
 /// The same description of it in both versions changes nothing.
@@ -4989,6 +5027,43 @@ fn the_obi_of_the_commands_is_enough_to_call_them() {
     work.run(&["runtime", "expose", "acme", "--at", "store"], 0);
     call("ob shop listTasks", &given, 1);
     assert_eq!(arrived(&seen).len(), 0);
+}
+
+/// A service can repeat the key in its error, and the key can be a word that ob
+/// says itself. The caller of a described command sees the words and no echo, and
+/// the description says nothing of what is stored.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn the_caller_of_a_described_command_sees_no_stored_key() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    work.file("tasks.obi", commands(&origin).replace("/secret", "/echo"));
+    let register = ["runtime", "register", "acme", "tasks.obi", "--at", "shop"];
+    work.run(&register, 0);
+    let key = json!({"credentials": {(origin.clone()): {"key": "answered"}}});
+    work.file("key.json", key.to_string());
+    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    assert!(!told.out.contains("answered") && !told.err.contains("answered"));
+    work.file("told.obi", &told.out);
+    for way in [
+        &["shop", "--exact", "secret"][..],
+        &["-F", "json", "shop", "secret"],
+        &["invoke", "app:acme", "secret"],
+        &["invoke", "told.obi", "secret", "--no-input"],
+        &["invoke", "told.obi", "secret", "--no-input", "-F", "json"],
+    ] {
+        let failed = caller(&work, way, 1);
+        let sent = arrived(&seen);
+        assert!(sent.len() == 1 && sent[0].0.contains("answered"), "{way:?}");
+        assert_eq!(failed.out, "", "{way:?}");
+        assert!(failed.err.contains("<masked>"), "{way:?}: {}", failed.err);
+        let said = failed.err.matches("answered").count();
+        let words = failed.err.matches("answered with status 500").count();
+        assert!(said == words && said > 0, "{way:?}: {}", failed.err);
+        println!("{way:?}\n{}", failed.err);
+    }
 }
 
 /// A binding can pass on the whole input, and then {} and no input are two
