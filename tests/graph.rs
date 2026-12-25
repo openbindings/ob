@@ -283,6 +283,46 @@ fn folder(desk: &Desk) -> String {
     folder.into_os_string().into_string().unwrap()
 }
 
+/// The end of a graph says once, in text and in JSON, that a step which was
+/// answered with a failure may have done something.
+#[test]
+fn a_failing_answer_to_a_step_may_have_taken_effect() {
+    let url = answers("500 Internal Server Error", "{}".into());
+    let origin = url.strip_suffix("/shop.obi.json").unwrap();
+    let mut obi = obi(&[("order", graph(ORDER))]);
+    obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+        "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
+        "servers": [{"url": origin}],
+        "paths": {"/pay": {"post": {"responses": {"200": {"description": "Paid"}}}}}
+    }}});
+    let bindings = obi["bindings"].as_object_mut().unwrap();
+    bindings.remove("pay.cli");
+    let bank =
+        json!({"operation": "pay", "source": "bank", "data": {"path": "/pay", "method": "post"}});
+    bindings.insert("pay.bank".into(), bank);
+    // The request takes nothing from its input.
+    obi["bindings"]["reserve.cli"]["data"]["output"] = json!("{}");
+    let desk = Shop::of(&obi);
+
+    let end = desk.order(&[]);
+    assert_eq!(end.code, Some(1), "{end:?}");
+    let said = "step \"pay\": ";
+    assert!(end.err.contains(said), "{end:?}");
+    assert!(end.err.contains("answered with status 500"), "{end:?}");
+    let effect = |text: &str| text.matches("may have taken effect").count();
+    assert_eq!(effect(&end.err), 1, "{end:?}");
+    assert!(end.err.contains("step \"pay\" may have acted"), "{end:?}");
+
+    let end = desk.order(&["-F", "json"]);
+    let error = end.json();
+    assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
+    assert_eq!(effect(error["message"].as_str().unwrap()), 1, "{error}");
+    let calls = json!({
+        "check": {"completed": 1}, "reserve": {"completed": 1}, "pay": {"mayHaveActed": 1}
+    });
+    assert_eq!(end.graph()["calls"], calls, "{error}");
+}
+
 /// A program can write its answer and fail after that.
 #[test]
 fn no_step_begins_on_the_word_of_one_that_fails() {
@@ -778,6 +818,10 @@ fn a_change_of_the_file_during_a_run_does_not_reach_it() {
 
 /// Serve `body` at an address until the test process ends.
 fn serve(body: String) -> String {
+    answers("200 OK", body)
+}
+/// Answer every request with `status` and `body` until the test process ends.
+fn answers(status: &'static str, body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/shop.obi.json", listener.local_addr().unwrap());
     thread::spawn(move || {
@@ -793,7 +837,7 @@ fn serve(body: String) -> String {
             }
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         }

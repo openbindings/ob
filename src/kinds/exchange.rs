@@ -1102,8 +1102,10 @@ impl Exchange {
                     .last()
                     .is_some_and(|h| h.status.is_some() && h.bound.is_none() && h.failure.is_none())
             {
-                let said = self.said_of(true);
-                explanation.outcome = said.map(|said| said.trim_end_matches('.').to_owned());
+                explanation.outcome = self.ending(true).map(|mut end| {
+                    end.why.truncate(end.why.trim_end_matches('.').len());
+                    end
+                });
             }
         }
         if explanation.attempt_timed_out {
@@ -1377,11 +1379,11 @@ impl Exchange {
     /// named, and the `Retry-After` value of the response the call ended on
     /// follows its status.
     pub fn said(&self) -> Option<String> {
-        self.said_of(false)
+        self.ending(false).map(|end| end.how + &end.why)
     }
     /// The same, saying first that the call failed where the last status alone
     /// made it fail.
-    fn said_of(&self, failed: bool) -> Option<String> {
+    fn ending(&self, failed: bool) -> Option<super::Ending> {
         let last = self.hops.last()?;
         let mask = MessageMask::for_call(None);
         let origin = self.shown_origin(&last.origin, &mask);
@@ -1393,22 +1395,22 @@ impl Exchange {
         };
         let reason = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref());
         let goes_on = self.diagnosed.as_ref().is_some_and(|d| d.failed);
-        let with_failure = |said: String| match (last.bound, &last.failure) {
-            (Some(bound), _) => format!("{said}: {}", bound.words(last.status.is_some())),
+        let failure = match (last.bound, &last.failure) {
+            (Some(bound), _) => format!(": {}", bound.words(last.status.is_some())),
             // The adapter's reason already says why it read no further.
             (None, Some(failure))
                 if failure.as_str() == OBSERVATION_STOPPED && reason.is_some() =>
             {
-                said
+                String::new()
             }
             (None, Some(failure)) => {
                 let spans = last.failure_reason().map(|_| [].as_slice());
                 let failure = mask.sentence(failure, spans, CONTENT_SHOWN).line();
-                format!("{said}: {failure}")
+                format!(": {failure}")
             }
-            (None, None) => said,
+            (None, None) => String::new(),
         };
-        Some(self.status_line(match last.status {
+        let (how, why) = match last.status {
             _ if self.unsent().is_some() => match self.earlier_sent {
                 // Only this retry sent nothing: an earlier attempt's request may have.
                 Some(status) => {
@@ -1423,12 +1425,13 @@ impl Exchange {
                     } else {
                         "sent nothing to"
                     };
-                    with_failure(format!("{earlier}. The retry {retry} {origin}{through}"))
+                    let how = format!("{earlier}. The retry {retry} {origin}{through}");
+                    (how, failure)
                 }
-                None => with_failure(format!("nothing was sent to {origin}{through}")),
+                None => (format!("nothing was sent to {origin}{through}"), failure),
             },
             Some(status) => {
-                let mut answer = format!(
+                let how = format!(
                     "{origin} answered with status {status}{}{}",
                     self.retry_after(),
                     if failed || goes_on {
@@ -1437,25 +1440,32 @@ impl Exchange {
                         ""
                     }
                 );
-                if let Some(reason) = reason {
-                    if !goes_on {
-                        answer.push_str(": ");
-                    }
-                    answer.push_str(&reason.line());
-                }
-                with_failure(answer)
+                let why = match reason {
+                    Some(reason) if goes_on => reason.line() + &failure,
+                    Some(reason) => format!(": {}{failure}", reason.line()),
+                    None => failure,
+                };
+                (how, why)
             }
-            None if !last.dispatched => with_failure(format!(
-                "stopped before sending the request to {origin}{through}"
-            )),
+            None if !last.dispatched => {
+                let how = format!("stopped before sending the request to {origin}{through}");
+                (how, failure)
+            }
             None => match last.bound {
-                Some(Bound::Request(limit)) => format!(
-                    "the request to {origin} got no response within {}, ob's limit on a request",
-                    span(limit)
-                ),
-                _ => with_failure(format!("the request to {origin} got no response")),
+                Some(Bound::Request(limit)) => {
+                    let how = format!(
+                        "the request to {origin} got no response within {}, ob's limit on a request",
+                        span(limit)
+                    );
+                    (how, String::new())
+                }
+                _ => (format!("the request to {origin} got no response"), failure),
             },
-        }))
+        };
+        Some(super::Ending {
+            how: self.status_line(how),
+            why,
+        })
     }
 }
 
