@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Write,
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::mpsc,
     thread,
@@ -19,6 +19,9 @@ mod http_request;
 #[path = "support/warnings.rs"]
 mod warnings;
 use http_request::Request;
+#[path = "support/programs.rs"]
+#[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
+mod programs;
 
 fn digest(text: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -60,6 +63,38 @@ fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
 fn beside(work: &Work, from: &str, name: &str, text: &str) {
     fs::copy(work.record(from), work.record(name)).unwrap();
     fs::write(work.record(name), text).unwrap();
+}
+
+/// Takes from this user the right to read a file, or to put files in a folder.
+fn close(path: &Path) {
+    #[cfg(unix)]
+    chmod(path, if path.is_dir() { 0o500 } else { 0o000 });
+    #[cfg(windows)]
+    icacls(
+        path,
+        "/deny",
+        if path.is_dir() { ":(WD,AD)" } else { ":(RD)" },
+    );
+}
+/// Gives it back.
+fn open(path: &Path) {
+    #[cfg(unix)]
+    chmod(path, if path.is_dir() { 0o700 } else { 0o600 });
+    #[cfg(windows)]
+    icacls(path, "/remove:d", "");
+}
+#[cfg(unix)]
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+#[cfg(windows)]
+fn icacls(path: &Path, what: &str, rights: &str) {
+    // Everyone goes by a number, since the name is in the system's language.
+    let everyone = format!("*S-1-1-0{rights}");
+    let mut icacls = Command::new("icacls");
+    let done = icacls.arg(path).args([what, &everyone]).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
 }
 
 struct Work(tempfile::TempDir);
@@ -406,8 +441,14 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     assert_eq!(facts("piped"), (piped.clone(), json!(false)));
     if cfg!(unix) {
         work.piped(&["runtime", "register", "device", "/dev/stdin"], &text, 0);
-        assert_eq!(facts("device"), (piped, json!(false)));
+        assert_eq!(facts("device"), (piped.clone(), json!(false)));
     }
+    let pipe = programs::Pipe::new(&work.path(""), "tasks.pipe");
+    let (name, given) = (pipe.name.clone(), text.clone());
+    let writer = thread::spawn(move || pipe.gives(&given, || {}));
+    work.run(&["runtime", "register", "pipe", &name], 0);
+    writer.join().unwrap();
+    assert_eq!(facts("pipe"), (piped, json!(false)));
     work.file("tasks.obi", &text);
     work.run(&["runtime", "register", "file", "tasks.obi"], 0);
     let path = work.path("tasks.obi");
@@ -808,7 +849,7 @@ fn one_registration_ob_cannot_read_stops_no_other() {
 }
 
 /// Other users could have written a registration they can write, so ob uses
-/// none, and says how to close it.
+/// none, and says how to close it. For Windows, tests/install.rs has the like.
 #[cfg(unix)]
 #[test]
 fn a_registration_open_to_others_is_not_used() {
@@ -1524,7 +1565,6 @@ fn an_application_without_commands_says_how_to_get_them() {
 /// Each name in the list of commands is written as a shell takes it, and what
 /// is written there calls the operation.
 #[test]
-#[cfg(unix)]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn every_listed_name_is_a_command() {
     let work = Work::new();
@@ -1549,17 +1589,28 @@ fn every_listed_name_is_a_command() {
     let shell = |line: &str| {
         let mut command = work.ob(&[]);
         let ob = PathBuf::from(command.get_program());
-        let mut shell = Command::new("/bin/bash");
+        let mut shell = Command::new(if cfg!(windows) { "pwsh" } else { "/bin/bash" });
         for (name, value) in command.current_dir(work.path("")).get_envs() {
             match value {
                 Some(value) => shell.env(name, value),
                 None => shell.env_remove(name),
             };
         }
-        let path = format!("{}:/usr/bin:/bin", ob.parent().unwrap().display());
-        shell.current_dir(work.path("")).env("PATH", path);
-        shell.stdin(Stdio::null()).args(["-c", line]);
-        Run::of(&[line], shell.output().unwrap(), 0)
+        let path = std::env::var_os("PATH").unwrap();
+        let folders = std::iter::once(ob.parent().unwrap().to_owned());
+        let path = std::env::join_paths(folders.chain(std::env::split_paths(&path)));
+        shell.current_dir(work.path("")).env("PATH", path.unwrap());
+        shell.stdin(Stdio::null());
+        if cfg!(windows) {
+            let line = format!("{line}; exit $LASTEXITCODE");
+            shell.args(["-NoProfile", "-NonInteractive", "-Command", &line]);
+        } else {
+            shell.args(["-c", line]);
+        }
+        let mut run = Run::of(&[line], shell.output().unwrap(), 0);
+        // PowerShell ends each line in its own way.
+        run.out = run.out.replace("\r\n", "\n");
+        run
     };
     for row in rows {
         let row = row.trim();
@@ -1906,18 +1957,12 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
 
 /// A file ob cannot open may be whole, and a person's own. ob leaves it, and
 /// advises nothing that would lose it.
-#[cfg(unix)]
 #[test]
 fn a_record_ob_cannot_open_is_not_replaced_or_removed() {
-    use std::os::unix::fs::PermissionsExt;
     let work = Work::new();
     foreign(&work);
     let before = kept(&work);
-    let mode = |mode| {
-        let mode = fs::Permissions::from_mode(mode);
-        fs::set_permissions(work.record("documents"), mode).unwrap();
-    };
-    mode(0o000);
+    close(&work.record("documents"));
     let cause = format!("cannot read {}: ", work.record("documents").display());
     for (args, code) in [
         (&RESTORE[..], 2),
@@ -1933,13 +1978,12 @@ fn a_record_ob_cannot_open_is_not_replaced_or_removed() {
             assert!(!run.err.contains(advice), "{args:?}: {run:?}");
         }
     }
-    mode(0o600);
+    open(&work.record("documents"));
     assert_eq!(kept(&work), before);
 }
 
 /// ob made no folder and no link where a record belongs. It says what is
 /// there and how to move it, and neither follows nor removes it.
-#[cfg(unix)]
 #[test]
 fn a_folder_or_a_link_in_the_place_of_a_record_is_left_alone() {
     let work = Work::new();
@@ -1953,7 +1997,10 @@ fn a_folder_or_a_link_in_the_place_of_a_record_is_left_alone() {
         if what == "a folder" {
             fs::create_dir(&record).unwrap();
         } else {
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(&elsewhere, &record).unwrap();
         }
         let aside = work.path(&format!("config/applications/documents.aside-{count}"));
         let (from, to) = (record.display(), aside.display());
@@ -2593,18 +2640,12 @@ fn a_program_restores_through_the_runtime() {
 
 /// A record that cannot be read is named, and the others are still listed. One
 /// that ob cannot open is neither replaced nor removed.
-#[cfg(unix)]
 #[test]
 fn the_runtime_names_a_record_it_cannot_use() {
-    use std::os::unix::fs::PermissionsExt;
     let work = Work::new();
     mine(&work, "mine");
     work.run(&RESTORE, 0);
-    let mode = |mode| {
-        let mode = fs::Permissions::from_mode(mode);
-        fs::set_permissions(work.record("documents"), mode).unwrap();
-    };
-    mode(0o000);
+    close(&work.record("documents"));
     let list = answer(&work, "listApplications", json!(null));
     assert_eq!(list["applications"].as_array().unwrap().len(), 1);
     assert_eq!(list["unreadable"][0]["name"], "documents");
@@ -2615,29 +2656,37 @@ fn the_runtime_names_a_record_it_cannot_use() {
             [("record-not-usable", Some("documents"), None)]
         );
     }
-    mode(0o600);
+    open(&work.record("documents"));
     work.run(&["show", "app:documents"], 0);
+}
+
+/// Puts another program called `ob` in `bin`, which answers in its own way.
+fn decoy(work: &Work) {
+    fs::create_dir(work.path("bin")).unwrap();
+    let answer = r#"{"conclusion":"decoy"}"#;
+    #[cfg(unix)]
+    {
+        let script = format!("#!/bin/sh\n/bin/cat > /dev/null\necho '{answer}'\n");
+        work.file("bin/ob", script);
+        programs::executable(&work.path("bin/ob"));
+    }
+    #[cfg(windows)]
+    {
+        let bin = work.path("bin");
+        let lines = ["ob", bin.to_str().unwrap(), "says", answer];
+        programs::install_script(&work.path("bin/ob.exe"), &lines);
+    }
 }
 
 /// ob invoke runs the ob it is, whatever `ob` is first in PATH, for the
 /// documents that ob ships and nobody changed. Any other names a program.
-#[cfg(unix)]
 #[test]
 fn a_shipped_document_is_run_by_the_ob_that_ships_it() {
-    use std::os::unix::fs::PermissionsExt;
     let work = Work::new();
-    fs::create_dir(work.path("bin")).unwrap();
-    work.file(
-        "bin/ob",
-        "#!/bin/sh\ncat > /dev/null\nprintf '{\"conclusion\":\"decoy\"}'\n",
-    );
-    fs::set_permissions(work.path("bin/ob"), PermissionsExt::from_mode(0o755)).unwrap();
+    decoy(&work);
     let invoke = |document: &str, operation: &str, input: Option<Value>, code| {
         let mut call = work.ob(&["invoke", document, operation, "--no-input"]);
-        call.env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", work.path("bin").display()),
-        );
+        call.env("PATH", work.path("bin"));
         call.args(
             input
                 .iter()
@@ -3207,10 +3256,8 @@ fn two_sources(origin: &str, version: u32) -> Value {
 
 /// A document that cannot be saved leaves everything as it was, also what was
 /// moved for it.
-#[cfg(unix)]
 #[test]
 fn an_update_that_cannot_be_saved_changes_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let work = Work::new();
     work.file("tasks.obi", two_sources(NOWHERE, 1).to_string());
     work.file("new.obi", two_sources(NOWHERE, 2).to_string());
@@ -3224,12 +3271,11 @@ fn an_update_that_cannot_be_saved_changes_nothing() {
     // The sign-in goes first, so a document is never there without it.
     for (folder, told) in [("contexts", "context"), ("applications", "ERR_APPLICATION")] {
         let folder = work.path(&format!("config/{folder}"));
-        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o500);
+        close(&folder);
         let failed = work
             .ob(&[&update[..], &["--accept", &digest]].concat())
             .output();
-        mode(0o700);
+        open(&folder);
         let failed = Run::of(&update, failed.unwrap(), 2);
         assert!(failed.err.contains(told), "{failed:?}");
         assert_eq!(kept(&work), before);
@@ -3319,17 +3365,14 @@ fn an_update_says_which_sign_in_has_to_be_given_again() {
     assert!(!told.contains("ob context set") && stored == 0, "{told}");
 }
 
-/// Updates `acme` to `new.obi` at a terminal, with this answer.
-#[cfg(unix)]
-fn answered(work: &Work, answer: &Value) -> Output {
-    let driver = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/service_terminal.py"
-    );
+/// Updates `acme` to the document in `file` at a terminal, with this answer.
+fn answered(work: &Work, file: &str, answer: &Value) -> Output {
     let steps = json!([["Update app:acme? [y/N] ", answer]]);
-    Command::new("python3")
-        .args([driver, env!("CARGO_BIN_EXE_ob")])
-        .args(["runtime", "update", "acme", "new.obi"])
+    Command::new(programs::python())
+        .arg(programs::support(programs::TERMINAL))
+        .arg(env!("CARGO_BIN_EXE_ob"))
+        .args(["runtime", "update", "acme", file])
+        .env("OB_SERVICE_TTY_COLUMNS", "1000")
         .current_dir(work.path(""))
         .env("OB_CONFIG_DIR", work.path("config"))
         .env("OB_SERVICE_TTY_STEPS", steps.to_string())
@@ -3339,24 +3382,16 @@ fn answered(work: &Work, answer: &Value) -> Output {
 
 /// At a terminal the review is there before the question. What was read for it
 /// is what is saved: this file can be read only once.
-#[cfg(unix)]
 #[test]
 fn a_yes_at_a_terminal_saves_what_was_shown() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let new = document(NOWHERE).replace("\"4\"", "\"5\"");
-    let pipe = work.path("new.obi");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let writer = (new.clone(), pipe);
-    thread::spawn(move || fs::write(writer.1, writer.0).unwrap());
-    let updated = answered(&work, &json!("y"));
+    let pipe = programs::Pipe::new(&work.path(""), "new.obi");
+    let (name, text) = (pipe.name.clone(), new.clone());
+    thread::spawn(move || pipe.gives(&text, || {}));
+    let updated = answered(&work, &name, &json!("y"));
     assert_eq!(updated.status.code(), Some(0), "{updated:?}");
     let said = String::from_utf8_lossy(&updated.stderr);
     let (review, _) = said.split_once("Update app:acme? [y/N] ").unwrap();
@@ -3450,7 +3485,6 @@ fn a_digest_is_for_the_sign_ins_that_were_shown() {
 }
 
 /// The same holds while the question waits for an answer.
-#[cfg(unix)]
 #[test]
 fn a_yes_is_for_the_sign_ins_that_were_shown() {
     let work = Work::new();
@@ -3461,7 +3495,7 @@ fn a_yes_is_for_the_sign_ins_that_were_shown() {
     work.file("key.json", key.to_string());
     let ob = env!("CARGO_BIN_EXE_ob");
     let set = json!([ob, "context", "set", "app:acme", "api", "@key.json"]);
-    let refused = answered(&work, &json!({"run": set, "reply": "y"}));
+    let refused = answered(&work, "new.obi", &json!({"run": set, "reply": "y"}));
     assert_eq!(refused.status.code(), Some(3), "{refused:?}");
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("is no longer what was shown"), "{said}");
@@ -3473,10 +3507,8 @@ fn a_yes_is_for_the_sign_ins_that_were_shown() {
 
 /// A yes is for the program that the review named, and not for another of
 /// that name that is found first later.
-#[cfg(unix)]
 #[test]
 fn a_digest_is_for_the_programs_that_were_shown() {
-    use std::os::unix::fs::PermissionsExt;
     let work = Work::new();
     let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
     work.file("tasks.obi", new.to_string());
@@ -3488,22 +3520,24 @@ fn a_digest_is_for_the_programs_that_were_shown() {
     work.file("new.obi", new.to_string());
     let install = |folder: &str| {
         fs::create_dir_all(work.path(folder)).unwrap();
-        work.file(&format!("{folder}/notes"), "#!/bin/sh\n");
-        let closed = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(work.path(&format!("{folder}/notes")), closed).unwrap();
+        let file = program(&work, folder, "notes");
+        fs::write(&file, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        programs::executable(&file);
     };
-    let search = ["first", "second"].map(|folder| work.path(folder).display().to_string());
+    let search = std::env::join_paths(["first", "second"].map(|folder| work.path(folder)));
+    let search = search.unwrap();
     let update = |more: &[&str]| {
         let args = [&["runtime", "update", "acme", "new.obi"], more].concat();
-        let output = work.ob(&args).env("PATH", search.join(":")).output();
+        let output = work.ob(&args).env("PATH", &search).output();
         Run::of(&args, output.unwrap(), 3)
     };
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     install("second");
     let review = update(&[]);
     let shown = format!(
-        "starts a program it did not: \"notes\", which is {}/notes now",
-        search[1]
+        "starts a program it did not: \"notes\", which is {} now",
+        program(&work, "second", "notes").display()
     );
     assert!(review.err.contains(&shown), "{review:?}");
     let digest = offered(&review);
@@ -4357,33 +4391,47 @@ fn a_program_can_tell_one_registration_from_another() {
     assert_eq!(unreadable.keys().collect::<Vec<_>>(), ["message", "name"]);
 }
 
+/// The file of a program in a folder of the test.
+fn program(work: &Work, folder: &str, name: &str) -> PathBuf {
+    work.path(&format!("{folder}/{name}{}", std::env::consts::EXE_SUFFIX))
+}
 /// A program `name` in `bin` that notes its first word and the TOKEN it gets,
 /// and prints them. One that `waits` does so before it prints, while there is
 /// a file `hold`.
-#[cfg(unix)]
 fn tool(work: &Work, name: &str, waits: bool) {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(work.path("bin")).unwrap();
-    let file = work.path("bin").join(name);
-    // A shell that runs the one before reads on in that one.
-    let _ = fs::remove_file(&file);
-    let wait = if waits {
-        "while [ -e hold ]; do sleep 0.02; done\n"
-    } else {
-        ""
-    };
-    let script = format!(
-        "#!/bin/sh\ncat > /dev/null\ncd '{}'\necho \"$1 $TOKEN\" >> ran\n{wait}echo \"\\\"$1 $TOKEN\\\"\"\n",
-        work.path("").display()
-    );
-    fs::write(&file, script).unwrap();
-    fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let file = program(work, "bin", name);
+    #[cfg(unix)]
+    {
+        // A shell that runs the one before reads on in that one.
+        let _ = fs::remove_file(&file);
+        let wait = if waits {
+            "while [ -e hold ]; do sleep 0.02; done\n"
+        } else {
+            ""
+        };
+        let script = format!(
+            "#!/bin/sh\ncat > /dev/null\ncd '{}'\necho \"$1 $TOKEN\" >> ran\n{wait}echo \"\\\"$1 $TOKEN\\\"\"\n",
+            work.path("").display()
+        );
+        fs::write(&file, script).unwrap();
+        programs::executable(&file);
+    }
+    #[cfg(windows)]
+    {
+        // One that runs can only be moved.
+        let _ = fs::rename(&file, file.with_extension("old"));
+        let (bin, folder) = (work.path("bin"), work.path(""));
+        let waits = if waits { "waits" } else { "" };
+        let paths = [&bin, &folder].map(|path| path.to_str().unwrap());
+        programs::install_script(&file, &[name, paths[0], "tells", paths[1], waits]);
+    }
 }
-#[cfg(unix)]
 fn with_tools(work: &Work, args: &[&str]) -> Command {
     let mut command = work.ob(args);
-    let path = format!("{}:/usr/bin:/bin", work.path("bin").display());
-    command.env("PATH", path);
+    let folders = programs::FOLDERS.iter().map(PathBuf::from);
+    let path = std::iter::once(work.path("bin")).chain(folders);
+    command.env("PATH", std::env::join_paths(path).unwrap());
     command
 }
 
@@ -4391,7 +4439,6 @@ fn with_tools(work: &Work, args: &[&str]) -> Command {
 /// under a new ID, whoever asks for them, and no sign-in does, though the
 /// document and the name are the same. The others keep theirs, an edited copy
 /// included, and use them.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_lost_registration_comes_back_without_its_sign_in() {
@@ -4511,27 +4558,23 @@ fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
 
 /// The value is waited for, and meanwhile the name goes to another registration.
 /// No call would use what is stored then, so nothing is, and ob says so.
-#[cfg(unix)]
 #[test]
 fn nothing_is_stored_for_a_registration_that_is_gone() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     let register = ["runtime", "register", "acme", "tasks.obi"];
     work.run(&register, 0);
-    let pipe = work.path("value.json");
-    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
-    assert!(made.success());
-    let mut set = work.ob(&["context", "set", "app:acme", "api", "@value.json"]);
+    let pipe = programs::Pipe::new(&work.path(""), "value.json");
+    let value = format!("@{}", pipe.name);
+    let mut set = work.ob(&["context", "set", "app:acme", "api", &value]);
     set.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let set = set.spawn().unwrap();
-    // This opens only once ob reads the value.
-    let mut value = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
-    work.run(&["runtime", "remove", "acme"], 0);
-    work.run(&register, 0);
-    value.write_all(b"{\"credentials\":{}}").unwrap();
-    drop(value);
+    pipe.gives("{\"credentials\":{}}", || {
+        work.run(&["runtime", "remove", "acme"], 0);
+        work.run(&register, 0);
+    });
     let ended = Run::of(&["set"], set.wait_with_output().unwrap(), 3);
     let says = "app:acme was registered again before the value was given. Nothing was stored";
     assert!(ended.err.contains(says), "{ended:?}");
@@ -4646,7 +4689,6 @@ fn an_open_call_ends_on_the_version_it_began_with() {
 
 /// The same for a call that runs a program: the one that runs is neither
 /// stopped nor run again.
-#[cfg(unix)]
 #[test]
 fn a_running_program_ends_on_the_version_it_began_with() {
     let work = Work::new();
@@ -4712,7 +4754,6 @@ fn a_running_program_ends_on_the_version_it_began_with() {
 
 /// Puts each of two records in place in turn, as fast as it can, while `calls`
 /// are made.
-#[cfg(unix)]
 fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let files = [0, 1].map(|at| {
@@ -4728,7 +4769,12 @@ fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()
             while !done.load(Ordering::Relaxed) {
                 for file in &files {
                     fs::copy(file, &next).unwrap();
-                    fs::rename(&next, work.record(name)).unwrap();
+                    // On Windows whoever looks at the file can be in the way.
+                    let start = Instant::now();
+                    while let Err(error) = fs::rename(&next, work.record(name)) {
+                        let limit = Duration::from_secs(if cfg!(windows) { 5 } else { 0 });
+                        assert!(start.elapsed() < limit, "{error}");
+                    }
                 }
             }
         });
@@ -4746,15 +4792,16 @@ fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()
 
 /// An update may be accepted at any moment of a call. The path, the options
 /// and what is called are those of one version.
-#[cfg(unix)]
 #[test]
 fn no_call_is_of_two_versions() {
     let work = Work::new();
+    // Any program that every computer has. It does not run.
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
     let document = |operations: &[(&str, &str, &str)]| {
         let mut document = json!({
             "openbindings": "0.2.0", "operations": {}, "bindings": {},
             "sources": {"cli": {"kind": "local.usage-7.7.r1", "data": {"document":
-                "bin \"sh\"\ncmd \"first\" { arg \"[word]\" }\ncmd \"mixed\" { arg \"[word]\" }\ncmd \"second\" { arg \"[word]\" }\n"}}}
+                &(format!("bin \"{shell}\"\n") + "cmd \"first\" { arg \"[word]\" }\ncmd \"mixed\" { arg \"[word]\" }\ncmd \"second\" { arg \"[word]\" }\n")}}}
         });
         for (operation, option, command) in operations {
             document["operations"][operation] = json!({"input": {
@@ -4799,7 +4846,6 @@ fn no_call_is_of_two_versions() {
 /// A name can be given to another registration at any moment of a call. The call
 /// is then of one of the two: no document meets the sign-in of the other, nor
 /// the server that was chosen with it, which settles what ob would ask.
-#[cfg(unix)]
 #[test]
 fn a_call_by_name_is_of_one_registration() {
     let credentials = json!({(NOWHERE): {"key": "k-1"}});
@@ -4815,7 +4861,6 @@ fn a_call_by_name_is_of_one_registration() {
         is_of_one_registration(&document(NOWHERE), &alone, more);
     }
 }
-#[cfg(unix)]
 fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
     let work = Work::new();
     work.file("key.json", key.to_string());

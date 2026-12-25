@@ -57,5 +57,10 @@ fn main() {
             .unwrap();
         thread::sleep(Duration::from_secs(20));
     }
+    // A status of Windows, which is given as text.
+    if let Some(status) = end.strip_prefix("\"0x") {
+        let status = u32::from_str_radix(status.trim_end_matches('"'), 16);
+        exit(status.unwrap().cast_signed());
+    }
     exit(end.parse().unwrap());
 }

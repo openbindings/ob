@@ -19,6 +19,9 @@ mod maintenance;
 mod media;
 #[path = "journeys/openapi.rs"]
 mod openapi;
+#[path = "support/programs.rs"]
+#[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
+mod programs;
 #[path = "journeys/protocol.rs"]
 mod protocol;
 #[path = "journeys/pull.rs"]

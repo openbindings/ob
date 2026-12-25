@@ -11,6 +11,10 @@ publish = false
 ob-runner = { version = "=0.0.0", path = "../runner" }
 tokio = { version = "1.54.1", features = ["sync"] }
 
+[target.'cfg(windows)'.dependencies]
+# For the tool of the tests, which cannot have a dependency of its own.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }

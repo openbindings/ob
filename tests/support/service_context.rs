@@ -33,7 +33,6 @@ impl Dir {
 /// What a `secured:` fixture call outputs: where its request went, under
 /// which alternative, and the context it was given, by member and by the
 /// schemes held for each origin.
-#[cfg(unix)]
 fn sent(
     origin: &str,
     security: &[&str],
@@ -53,8 +52,6 @@ impl Run {
         serde_json::from_str(&self.out).unwrap()
     }
 }
-// Only the Unix terminal tests read it.
-#[cfg(unix)]
 const DECLINED: &str = "Store this for s in config/contexts once used:\n  1) for every operation of this API   2) only for call   3) do not store\n> 3\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set api s - stores it\n";
 
 /// C1: ob walks a challenge shaped as the OpenAPI kinds' are. It offers
@@ -62,7 +59,6 @@ const DECLINED: &str = "Store this for s in config/contexts once used:\n  1) for
 /// chosen one requires without asking, and asks for each credential
 /// nested under its origin and scheme on its own, a user name and password
 /// apart, never echoing one, and the kind's words on it first.
-#[cfg(unix)]
 #[test]
 fn a_nested_challenge_is_asked_for_value_by_value() {
     let d = Dir::new();
@@ -91,10 +87,17 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
             serde_json::json!({"https://api.test": ["basic"]})
         )
     );
+    // A Unix terminal shows what is typed at once. A console on Windows shows it
+    // when a program reads it, and ob has discarded this before that.
+    let early = if cfg!(windows) {
+        ""
+    } else {
+        "typed-before-the-prompt\n"
+    };
     assert_eq!(
         r.err,
         format!(
-            "using binding call\ncall needs more context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\ntyped-before-the-prompt\n  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic.\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
+            "using binding call\ncall needs more context; fixture.echo says: Supply the credentials of one of the operation's security alternatives for https://api.test.\n  1) api_key   2) basic\n> 2\n{early}  fixture.echo says of basic: A user name and password, sent in the Authorization header as HTTP Basic.\n  username (not echoed):\n  password (not echoed):\n{DECLINED}"
         )
     );
     // The context interface's oauth2 annotation, two members down, still
@@ -122,7 +125,6 @@ fn a_nested_challenge_is_asked_for_value_by_value() {
 /// the alternatives, is kept in the answer without asking; a choice of
 /// servers is a menu, each declared server by its URL beside a base URL of
 /// the caller's own, and so are a member's several allowed values.
-#[cfg(unix)]
 #[test]
 fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
     let d = Dir::new();
@@ -178,7 +180,6 @@ fn constants_beside_the_alternatives_are_kept_and_allowed_values_are_a_menu() {
 /// object is asked for, hidden, and any alternative can be given (I04).
 /// A constant object is the answer, and nothing is asked (I03), nor
 /// offered for storing, with or without a terminal.
-#[cfg(unix)]
 #[test]
 fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
     let d = Dir::new();
@@ -225,7 +226,6 @@ fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
 /// choice of it, so none is stored. A member the schema closes, a server, replaces whole what the
 /// operation carried, so a base URL of the caller's own never joins a
 /// stored declared server's URL.
-#[cfg(unix)]
 #[test]
 fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
     let d = Dir::new();
@@ -379,7 +379,6 @@ fn what_ob_holds_answers_a_challenge_without_asking() {
 /// cannot choose and a count, and the value it holds goes into the answer
 /// unasked. The alternative a person chose is stored where that person
 /// says, here for the operation alone.
-#[cfg(unix)]
 #[test]
 fn a_terminal_asks_only_for_what_ob_does_not_hold() {
     let d = Dir::new();
@@ -484,7 +483,6 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
     let stored = r#"{"note":"x","security":["basic"],"credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#;
     d.run(&["context", "set", "api", "s", "-"], stored)
         .exact(0, "", "stored context for api s\n");
-    #[cfg(unix)]
     {
         let only = |scheme: &str| {
             sent(
@@ -617,7 +615,6 @@ fn rejected_operation_choice_stops(operation: &str, offered: bool) {
     let result = d.run(&args, "");
     assert_eq!(requests(&d), [rejected]);
     check(result);
-    #[cfg(unix)]
     {
         let result = terminal(&d, &args, &[]);
         assert_eq!(requests(&d), [rejected, rejected]);
@@ -652,7 +649,6 @@ fn after_a_rejection_ob_asks_again_for_exactly_the_credentials_carried() {
         );
     }
     assert_eq!(requests(&d), ["https://api.test api_key 401"; 2]);
-    #[cfg(unix)]
     {
         let r = terminal(
             &d,
@@ -755,7 +751,6 @@ fn an_election_given_with_context_is_never_replaced() {
     assert!(requests(&d).is_empty());
 }
 
-#[cfg(unix)]
 #[test]
 fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
     let d = Dir::new();
@@ -844,7 +839,6 @@ fn token_prompts_name_the_provider_and_why_sign_in_is_unavailable() {
 /// nothing, since nobody chose there. An operation that asks for nothing is
 /// told nothing. ob context set replaces the source's object and keeps the
 /// choices, which ob context list names.
-#[cfg(unix)]
 #[test]
 fn a_choice_for_one_operation_does_not_serve_another() {
     let d = Dir::new();
@@ -929,7 +923,6 @@ fn a_choice_for_one_operation_does_not_serve_another() {
 /// Decision panel 2026-12-02, item 53 (r3-own30yaml F5): a server a person
 /// chooses for one operation is stored for it and given to no other
 /// operation, not even one that offers the same server.
-#[cfg(unix)]
 #[test]
 fn a_server_chosen_for_one_operation_stays_with_it() {
     let d = Dir::new();
@@ -994,7 +987,6 @@ fn one_stored_credential_does_not_choose_between_two_logins() {
         assert!(r.err.contains("(CONTEXT_REQUIRED)"), "{}", r.err);
     }
     assert!(requests(&d).is_empty());
-    #[cfg(unix)]
     {
         // The credential ob holds is not asked for again once it is chosen.
         let r = terminal(&d, &["invoke", "api", "read"], &[("> ", "1"), ("> ", "3")]);
@@ -1019,7 +1011,6 @@ fn a_partly_configured_login_never_becomes_an_anonymous_call() {
     assert_eq!(r.code, 3, "{}", r.err);
     assert!(r.err.contains("(CONTEXT_REQUIRED)"), "{}", r.err);
     assert!(requests(&d).is_empty());
-    #[cfg(unix)]
     {
         let r = terminal(
             &d,
@@ -1081,7 +1072,6 @@ fn a_stored_choice_outlives_its_credential() {
             r.err
         );
         assert!(requests(&d).is_empty());
-        #[cfg(unix)]
         {
             // The one login chosen is asked for, with no menu, and storing
             // its credential asks for no scope.
@@ -1101,7 +1091,6 @@ fn a_stored_choice_outlives_its_credential() {
 /// The one question that stores a choice says which operations it is for,
 /// and each answer stores exactly that: for every operation of the source,
 /// for this one, or nothing. No other answer is taken.
-#[cfg(unix)]
 #[test]
 fn the_stored_scope_is_what_the_person_picked() {
     for (picked, other, stored) in [
@@ -1163,7 +1152,6 @@ fn the_stored_scope_is_what_the_person_picked() {
 
 /// A server and then a login, chosen in one call, each keep the scope the
 /// person gave it, though the server's answer met a second challenge.
-#[cfg(unix)]
 #[test]
 fn two_choices_in_one_call_keep_their_own_scopes() {
     let d = Dir::new();
@@ -1204,7 +1192,6 @@ fn two_choices_in_one_call_keep_their_own_scopes() {
 /// stored under its new path, and at a terminal ob offers to move the
 /// record its old path left, the choices stored for its operations with
 /// it. Without a terminal it asks nothing and stops as before.
-#[cfg(unix)]
 #[test]
 fn a_moved_document_is_offered_the_context_it_left() {
     let d = Dir::new();
@@ -1246,8 +1233,10 @@ fn a_moved_document_is_offered_the_context_it_left() {
         ("using binding pick\n", &serde_json::json!(["bearer"]))
     );
     let listed = d.run(&["context", "list"], "");
+    // The list has the path as the system writes it.
+    let moved = PathBuf::from_iter(["moved", "api"]);
     assert!(
-        listed.out.contains("moved/api")
+        listed.out.contains(moved.to_str().unwrap())
             && listed.out.contains("; for operation pick: security ")
             && !listed.out.lines().any(|line| line.starts_with("api ")),
         "{}",
@@ -1259,7 +1248,6 @@ fn a_moved_document_is_offered_the_context_it_left() {
 /// still has its source, so its record stays where it is, and the copy is
 /// asked for context as any document with none stored. A person who says
 /// no to moving a record is asked for context the same way.
-#[cfg(unix)]
 #[test]
 fn a_copy_is_not_offered_the_context_of_its_original() {
     let d = Dir::new();
@@ -1297,13 +1285,8 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
     let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
     let documents: Vec<_> = (listed["contexts"].as_array().unwrap().iter())
         .map(|record| {
-            record["document"]
-                .as_str()
-                .unwrap()
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .to_owned()
+            let document = Path::new(record["document"].as_str().unwrap());
+            document.file_name().unwrap().to_owned()
         })
         .collect();
     assert_eq!(documents, ["api"]);

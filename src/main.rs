@@ -19,13 +19,13 @@ use openbindings_cli::{document_limits, kinds};
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;
-#[cfg(all(unix, test))]
+#[cfg(test)]
 #[path = "../tests/support/loopback.rs"]
 mod loopback;
 mod names;
 mod native;
 mod network;
-#[cfg(all(unix, test))]
+#[cfg(test)]
 #[path = "../tests/support/oauth_renewal.rs"]
 mod oauth_renewal;
 mod obi;
@@ -391,7 +391,7 @@ struct Asked {
     leaf: clap::ArgMatches,
     /// What a call read of the registration that it is of.
     taken: Option<Taken>,
-    #[cfg(all(unix, test))]
+    #[cfg(test)]
     words: Vec<OsString>,
 }
 impl Asked {
@@ -409,7 +409,7 @@ impl Asked {
         run.clone().within(|| ended(self.dispatch(&run), &run))
     }
     fn dispatch(self, run: &Run) -> io::Result<u8> {
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         loopback::entered(&self.words, run);
         let run = &run.clone().with(self.taken);
         let quiet = self.leaf.try_get_one::<bool>("quiet").ok().flatten();
@@ -544,8 +544,9 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     if let Err(message) = syntax::validate(id, &leaf, definition) {
         return Err(usage_error(syntax::refusal(&path, message), Some(&leaf)));
     }
-    let on_disk = |path: &str| std::path::Path::new(path).exists();
-    let a_file = |path: &str| std::path::Path::new(path).is_file();
+    // A device is there and no file. A look at it could use up what it gives.
+    let on_disk = |path: &str| obi::is_device(path) || std::path::Path::new(path).exists();
+    let a_file = |path: &str| !obi::is_device(path) && std::path::Path::new(path).is_file();
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return Err(usage_error(usage, Some(&leaf)));
     }
@@ -565,7 +566,7 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
         path,
         leaf,
         taken,
-        #[cfg(all(unix, test))]
+        #[cfg(test)]
         words: args,
     })
 }

@@ -1,5 +1,5 @@
 //! Source CLI sessions with test-only SDK role implementations.
-use crate::{command_id, commands, sources, syntax, task_fixture};
+use crate::{command_id, commands, loopback::programs, sources, syntax, task_fixture};
 #[path = "kinds.rs"]
 mod kinds;
 #[path = "../journeys/omitted_rename.rs"]
@@ -2183,7 +2183,6 @@ fn a_quiet_check_answers_through_the_exit_status() {
 }
 /// -q answers nothing for the user: a pull that executes still asks, saying
 /// what it runs, and so does one that needs context; nothing else prints.
-#[cfg(unix)]
 #[test]
 fn a_quiet_check_still_asks_what_it_must() {
     let s = Session::new();
@@ -2196,7 +2195,6 @@ fn a_quiet_check_still_asks_what_it_must() {
 }
 /// Context pasted for --context - at a terminal is not echoed, and one line
 /// says what is read (R10; choice 77, item 22).
-#[cfg(unix)]
 #[test]
 fn context_pasted_for_a_source_add_is_not_echoed() {
     let s = Session::new();
@@ -2215,11 +2213,11 @@ fn fixtures_expose_only_the_registered_sdk_roles() {
     assert!(r.get("empty@1").unwrap().invoker().is_none());
 }
 
-#[cfg(unix)]
 fn terminal(s: &Session, mode: &str) {
     let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/terminal.py");
-    let output = Command::new("python3")
+    let output = Command::new(programs::python())
         .arg(py)
+        .arg(programs::support(programs::TERMINAL))
         .arg(std::env::current_exe().unwrap())
         .arg(mode)
         .env(task_fixture::KIND_ENV, s.kind)
@@ -2233,7 +2231,6 @@ fn terminal(s: &Session, mode: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-#[cfg(unix)]
 #[test]
 fn terminal_add_chooses_kind_and_fills_schema() {
     let s = Session::new();
@@ -2244,7 +2241,6 @@ fn terminal_add_chooses_kind_and_fills_schema() {
         "Task Manager API 1.4.0"
     );
 }
-#[cfg(unix)]
 #[test]
 fn a_prompt_with_one_choice_takes_enter() {
     // e2e2-newcomer: Enter at a menu of one gave "choose a listed number".
@@ -2256,7 +2252,6 @@ fn a_prompt_with_one_choice_takes_enter() {
         json!({"kind":"split@1","data":null})
     );
 }
-#[cfg(unix)]
 #[test]
 fn add_keeps_a_concurrent_edit_made_during_confirmation() {
     let s = Session::new();
@@ -2268,7 +2263,6 @@ fn add_keeps_a_concurrent_edit_made_during_confirmation() {
     terminal(&s, "race");
     assert_eq!(s.doc(), changed);
 }
-#[cfg(unix)]
 fn context_record(dir: &Path) -> PathBuf {
     fs::read_dir(dir)
         .unwrap()
@@ -2276,23 +2270,20 @@ fn context_record(dir: &Path) -> PathBuf {
         .find(|path| path.file_name().unwrap() != ".lock")
         .unwrap()
 }
-#[cfg(unix)]
 #[test]
 fn terminal_context_keeps_exact_scope_and_private_permissions() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Session::new();
     s.put("doc", EMPTY);
     terminal(&s, "context");
     let dir = s.path("config/contexts");
     let record = context_record(&dir);
-    assert_eq!(
-        fs::metadata(dir).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(&record).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    // tests/install.rs has the like for Windows.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&record)), (0o700, 0o600));
+    }
     s.cmd(&["pull", "doc", "p", "--check"]).code(0);
     s.put("wrong", r#"{"token":"wrong"}"#);
     s.cmd(&["pull", "doc", "p", "--check", "--context", "@wrong"])
@@ -3987,14 +3978,17 @@ fn a_report_says_which_schemas_a_conflict_over_an_operation_differs_in() {
 
 // Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
 
-#[cfg(unix)]
 #[test]
 fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Session::new();
     let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"x@1"}},"bindings":{"b":{"operation":"op","source":"s"}}}).to_string();
     s.put("doc", &doc);
-    fs::set_permissions(s.path("doc"), fs::Permissions::from_mode(0o444)).unwrap();
+    let read_only = |yes| {
+        let mut permissions = fs::metadata(s.path("doc")).unwrap().permissions();
+        permissions.set_readonly(yes);
+        fs::set_permissions(s.path("doc"), permissions).unwrap();
+    };
+    read_only(true);
     if fs::OpenOptions::new()
         .write(true)
         .open(s.path("doc"))
@@ -4012,6 +4006,8 @@ fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
         "error: cannot write doc: it is read-only\nhint: make it writable or edit a writable copy\n"
     );
     assert_eq!(s.text("doc"), doc);
+    // Windows removes no file that is read-only.
+    read_only(false);
 }
 
 #[test]
@@ -4185,7 +4181,6 @@ fn add_reports_the_entry_as_written_and_where() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_dry_run_says_what_stored_context_the_edit_would_remove() {
     let s = Session::new();
@@ -6504,7 +6499,6 @@ fn a_source_key_that_breaks_the_name_grammar_is_refused_first() {
     assert!(s.doc()["sources"][""].is_object());
 }
 
-#[cfg(unix)]
 #[test]
 fn an_answer_an_add_cannot_use_is_asked_for_again() {
     // e2e9-writer 1 and 13, e2e9-migrator F9: untitled alternatives were a
@@ -6533,7 +6527,6 @@ fn an_answer_an_add_cannot_use_is_asked_for_again() {
     assert!(s.text("doc").contains("1.50"), "{}", s.text("doc"));
 }
 
-#[cfg(unix)]
 #[test]
 fn context_an_add_asks_for_is_asked_as_invoke_asks() {
     let s = Session::new();
