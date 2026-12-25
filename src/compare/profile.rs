@@ -717,7 +717,7 @@ fn external(
     let cause = format!(
         "{} references the external schema {} at {}, and ob does not fetch it",
         text::visible(&side.name),
-        text::visible(uri),
+        text::visible(&text::without_userinfo(uri)),
         text::at(&origin.pointer)
     );
     let hint = validate::embedding_command(&side.argument, side.placeholder, "it");

@@ -555,7 +555,10 @@ fn warn_about_external_schemas(
         ));
         for (uri, at) in &schema.references {
             let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-            warning.detail(format!("{} (at {pointer})", text::visible(uri)));
+            warning.detail(format!(
+                "{} (at {pointer})",
+                text::visible(&text::without_userinfo(uri))
+            ));
         }
         output.warnings.warn(warning);
     }

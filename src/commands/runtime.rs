@@ -234,11 +234,13 @@ It names each command by the operation's exact key. So a caller that has
 an older OBI reaches the same operation after others are added, or is told
 that there is no such command.
 
-Schemas are copied whole, so a note or an x- member inside one is told too.
-When a call fails, the caller sees what the command writes on standard
-error. That can name the address of the service, the binding and the
-application. Whoever has your account here could look these up. If you offer
-the commands to others in another way, that text goes to them as well.
+Schemas are copied whole, so an example, a note or an x- member inside one
+is told too. When a call fails, the caller sees what the command writes on
+standard error. That can name the address of the service, the binding and
+the application. Whoever has your account here could look these up. If you
+offer the commands to others in another way, that text goes to them as well.
+When a call succeeds or is stopped, ob does not show that text, warnings
+included.
 
 A warning names what callers are not told, such as an operation that ob
 cannot call, or a member that is not OpenBindings' own. Where an operation

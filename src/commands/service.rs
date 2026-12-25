@@ -279,10 +279,10 @@ identifies no operation, an operation with no binding to <source>, and a
 kind that names no such choice.
 
 Windows Credential Manager holds a record, the source's object and every
-operation's choices together, to 2,560 bytes: storing more is refused
-(exit 2) and leaves the record as it was. ob context remove --operation
-makes room, and OB_CONFIG_DIR keeps the store in files instead (ob context
---help).
+operation's choices together, to 2,560 bytes, and the Secret Service on
+Linux to 8,192: storing more is refused (exit 2) and leaves the record as it
+was. ob context remove --operation makes room, and OB_CONFIG_DIR keeps the
+store in files instead (ob context --help).
 
 The document is identified by its path, made absolute, or by its URL. ob
 reads it for the source's entry, its kind and its data, stores the object
@@ -331,8 +331,8 @@ Exit status:
        exist, or input that is not a JSON object; <obi> cannot be read, or
        has no source <source>; with --operation, a name that identifies no
        operation bound to <source>; with --operation or --all-operations,
-       an object with other members than its kind's choices; on Windows, a
-       record over 2,560 bytes; nothing was stored
+       an object with other members than its kind's choices; a record over
+       2,560 bytes on Windows or 8,192 on Linux; nothing was stored
   3    refused: <obi> declares a version outside the 0.2 line, or
        --operation names several operations (OBI-05); nothing was stored
   See 'ob help exit-codes'."####;

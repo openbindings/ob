@@ -2,7 +2,7 @@ use super::store::{Choices, Key, Store, Stored, document_name};
 use super::*;
 use crate::{
     json::Json,
-    kinds::{Provider, Registry},
+    kinds::{Provider, Registry, ShownChoice},
     values,
 };
 use openbindings::{JsonMember, JsonRef, JsonValue, RuleStatus};
@@ -259,7 +259,11 @@ fn changes(stored: &Stored, group: Option<(&str, usize, &str)>) -> Vec<String> {
 }
 
 fn change<'a>(verb: &str, noun: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let shown: Vec<_> = names.map(shown_path).collect();
+    let names: Vec<_> = names.collect();
+    let alike = text::Alike::of(names.iter().map(|name| (*name, shown_path(name))));
+    let shown: Vec<_> = (names.iter())
+        .map(|name| shown_path(name) + alike.mark(name))
+        .collect();
     let suffix = if shown.len() == 1 { "" } else { "s" };
     format!(
         "{verb} {} {noun}{suffix}: {}",
@@ -868,10 +872,10 @@ fn redact_choice(choice: JsonValue, removed_userinfo: &mut bool) -> Option<JsonV
     JsonValue::parse_owned_with_limits(shown.into_bytes(), limits).ok()
 }
 
-/// `kind` is the provider of the source that this is stored for, and the source.
+/// `choices` shows those of the kind, for the source that this is stored for.
 fn listed_context(
     object: JsonRef<'_>,
-    kind: Option<(&Provider, JsonRef<'_>)>,
+    choices: Option<&ShownChoice<'_>>,
     removed_userinfo: &mut bool,
 ) -> (String, Json) {
     let mut names = Vec::new();
@@ -887,8 +891,8 @@ fn listed_context(
             .or_else(|| member.name.as_str())
             .unwrap_or_else(|| member.name.text());
         let shown = text::visible(&name);
-        let choice = kind
-            .and_then(|(p, of)| p.public_choice(&member.name.as_str()?, member.value, Some(of)))
+        let choice = choices
+            .and_then(|public| public(&member.name.as_str()?, member.value))
             .and_then(|choice| redact_choice(choice, removed_userinfo));
         let (description, value) = if let Some(choice) = choice {
             let public = text::compact(&choice.text());
@@ -1107,11 +1111,12 @@ fn list(
         }
         let freshness = freshness(&record, &mut documents);
         let mut gone = Vec::new();
-        let mut provider = None;
+        let mut public = None;
         if let Freshness::Current { document, kind } = &freshness {
             let sources = document.value().get("sources");
             let source = sources.and_then(|all| all.get(&record.source));
-            provider = registry.get(kind).zip(source);
+            public = (registry.get(kind).zip(source))
+                .map(|(provider, source)| provider.public_choices(Some(source)));
             let ops = document.value().get("operations");
             gone.extend(
                 choices
@@ -1121,8 +1126,11 @@ fn list(
             );
         }
         let mut removed_userinfo = false;
-        let (mut names, context) =
-            listed_context(c.value().value().view(), provider, &mut removed_userinfo);
+        let (mut names, context) = listed_context(
+            c.value().value().view(),
+            public.as_ref(),
+            &mut removed_userinfo,
+        );
         let mut shown_choices = Vec::new();
         for (operation, choice) in choices {
             if !names.is_empty() {
@@ -1130,7 +1138,7 @@ fn list(
             }
             let (members, choice) = listed_context(
                 choice.value().value().view(),
-                provider,
+                public.as_ref(),
                 &mut removed_userinfo,
             );
             names.push_str(&format!(

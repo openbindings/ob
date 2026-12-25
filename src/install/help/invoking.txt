@@ -89,6 +89,8 @@ SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same,
 unless ignored when ob started. ob says that the call may have taken effect,
 also where a kind does not tell ob what it sent. Otherwise nothing was sent or
 run, or each attempt asked for no change or was rejected, and ob says which.
+On Windows, closing the console or Ctrl-Break ends ob at once, without a word
+on the call, also while a login is written to the system store.
 
 Without --timeout, ob sets no deadline for the whole call, except that a
 graph of operations ends after 24 hours. Reading a document by URL has a
@@ -100,8 +102,7 @@ a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND
 and CONTEXT_REQUIRED. A kind can give its own code. ob also defines codes
 such as ERR_DOCUMENT_UNREADABLE. See 'ob help interfaces' for the codes.
 When a request could not reach the service, ob can suggest other usable
-bindings. Argument errors may have no code. ob names the chosen binding
-on standard error.
+bindings. Argument errors may have no code. Standard error names the binding.
 
 With --frames, ob prints one frame per line as JSON on standard output.
 input_closed means the binding accepts no more input. Outputs can follow. Read
@@ -124,8 +125,7 @@ against a quota. A selected binding is named with its source. Problems describe
 binding selection failures. candidates lists the binding keys ob suggests, and
 suggestion gives a close name. The kind can add a diagnostic block labelled with
 its kind. These details stay on standard error with --frames. A success with a
-kind's note report also ends standard error with a JSON object. See
-'ob help output'.
+kind's note report also ends standard error with JSON. See 'ob help output'.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the

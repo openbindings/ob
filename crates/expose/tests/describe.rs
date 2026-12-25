@@ -415,10 +415,11 @@ const FULL: &str = r##"
             "examples":{"one":{"input":{"n":1.50}}}},
         "with\ttab":{},"-x":{},"offer":{},
         "far":{"input":{"$ref":"#/operations/add/output"}},
+        "away":{"output":{"$ref":"#/schemas/Away"}},
         "lent":{"$ref":"#/x-lent"}},
     "x-lent":{"description":"hidden"},
     "schemas":{"Item":{"x-note":"told","type":"object","properties":{"n":{"$ref":"#/schemas/a~1b"},"up":{"$ref":"#/schemas/Item"}}},
-        "a/b":{"minimum":1.50},"Unused":{"title":"hidden"}},
+        "a/b":{"minimum":1.50},"Away":{"$ref":"https://me:hidden@schemas.example/s"},"Unused":{"title":"hidden"}},
     "sources":{"s":{"kind":"x@1","data":{"location":"https://hidden.example"}}},
     "bindings":{"b":{"operation":"add","source":"s","data":{"hidden":1}}},
     "dependencies":{"d":{"operation":"add"}}"##;
@@ -448,7 +449,8 @@ fn a_description_tells_the_interface_and_nothing_of_its_supplier() {
         told.left_out,
         [
             "-x: a binding could not name this command",
-            "far: its schemas use #/operations/add/output, which a copy would lack",
+            "away: the reference at /schemas/Away/$ref leads to what a copy would lack",
+            "far: the reference at /operations/far/input/$ref leads to what a copy would lack",
             "lent: it is in the document by reference only",
             "offer: cannot be called: it is switched off",
             "with\ttab: a binding could not name this command",

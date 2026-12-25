@@ -926,7 +926,7 @@ fn write_checked(
                             ),
                         ]));
                 }
-                let scopes = scopes.iter().map(|scopes| Warning::new(scopes.said(key)));
+                let scopes = scopes.into_iter().map(Warning::new);
                 result.warnings.extend(scopes);
                 if goes_on.is_some() && renewal {
                     result.warnings.push(Warning::new(format!(
@@ -1385,8 +1385,8 @@ struct Kept {
     left: Vec<(Option<String>, String)>,
     /// Whether there was a renewal token, which stays behind in any case.
     renewal: bool,
-    /// Those that are kept and whose calls need other scopes.
-    scopes: Vec<crate::service::carry::Scopes>,
+    /// Of those that are kept, each whose calls need other scopes, in words.
+    scopes: Vec<String>,
 }
 
 /// What the replacement of a source by one of the same kind keeps of its stored
@@ -1444,6 +1444,8 @@ fn kept(
         true => passage.scopes(going.map(|one| &*one.name)),
         false => vec![],
     };
+    let alike = text::Alike::logins(credentials.iter().map(|one| one.name.as_str()));
+    let scopes: Vec<_> = scopes.iter().map(|one| one.said(key, &alike)).collect();
     let left = left(passage.fate, Some(&stored), &credentials);
     let renewal = !stored.renews.is_empty();
     let Some(keep) = passage.keep(&stored) else {
