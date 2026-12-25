@@ -106,7 +106,7 @@ pub(super) fn plan(
             let copy = if inventory.has_external(&base) {
                 let Named { key: copy, note } = unique_key(&change.doc, &base);
                 embed(&mut change, &copy, schema)?;
-                change.fetched.push((copy.clone(), base.clone()));
+                (change.fetched).push((copy.clone(), text::uncredentialed(&base).into_owned()));
                 added.push(copy.clone());
                 format!("as schemas/{copy}{note}")
             } else {
@@ -115,7 +115,7 @@ pub(super) fn plan(
             summaries.push(format!(
                 "{} as schemas/{key}{note} (served from {}, {copy})",
                 text::visible(&uri),
-                text::visible(&base)
+                text::public_url(&base)
             ));
             aliases.push((key, uri.clone(), base));
         }

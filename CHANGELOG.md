@@ -1370,11 +1370,20 @@ and is not kept.
   The lists of the logins that a call can use, of stored names that the
   operation does not declare, and `ob context list` leave out the same. Where
   two logins in one question or list would look the same, each gets a number,
-  such as `(1 of 2)`. An answer is stored under the exact name. In JSON
-  `remedy.target`, the challenge, `schemes`, `credentialOrigins` and
-  `credentialSchemes.declared` keep it, since a program looks it up or sets the
-  credential there. A chosen login named by a URI is no longer called one that
-  the description does not declare.
+  such as `(1 of 2)`, which it has in the list, the menu and the questions of a
+  call alike. An answer is stored under the exact name. In JSON `remedy.target`,
+  the challenge, `schemes`, `credentialOrigins` and `credentialSchemes.declared`
+  keep it, since a program looks it up or sets the credential there.
+  `credentialSchemes.undeclared` is text for a person that can be masked. A
+  chosen login named by a URI is no longer called one that the description does
+  not declare.
+- The Secret Service on Linux holds at most 8,192 bytes for one source of a
+  document, and `ob` refuses to store more, as it does on Windows from 2,560.
+  Before, `secret-tool` cut a longer record and `ob` said that it was stored.
+- `ob context list` reads the description of a source once, also where a choice
+  is stored for each of many operations.
+- `ob bundle` names the address that a redirect led to without its userinfo and
+  query, since it can be a signed one.
 - A form field that one body declares twice, by `properties` in two `allOf`
   entries, is read from both declarations. In rare cases its media type is
   another one now, or a request that was sent is refused.

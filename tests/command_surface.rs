@@ -1007,7 +1007,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ),
         (
             "openapi",
-            "credentialSchemes.undeclared lists stored names this operation does not declare.",
+            "credentialSchemes.undeclared lists stored names this operation does not declare, \
+             as text for a person that can be masked.",
         ),
         (
             "documents",

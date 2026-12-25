@@ -1088,6 +1088,39 @@ mod http {
         }
     }
 
+    /// The address that a redirect leads to can be a signed one, so ob names it
+    /// without its query.
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn an_address_that_served_a_redirected_schema_is_shown_without_its_query() {
+        let server = Open::new(|path| {
+            Some(match path {
+                "/x.json" => (
+                    301,
+                    "Location: /v2/x.json?sig=hidden-1\r\n".into(),
+                    String::new(),
+                ),
+                "/v2/x.json?sig=hidden-1" => (200, String::new(), r#"{"$ref":"y.json"}"#.into()),
+                "/v2/y.json" => (200, String::new(), r#"{"type":"integer"}"#.into()),
+                _ => (404, String::new(), String::new()),
+            })
+        });
+        let dir = dir();
+        let bundle = |uri: String, status| {
+            let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":uri}}}});
+            fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+            let (out, err) = output(ob(dir.path(), &["bundle", "d.obi.json"], ""), status);
+            assert!(!format!("{out}{err}").contains("hidden-1"), "{out}{err}");
+            err
+        };
+        let served = format!("{}/v2/x.json", server.url);
+        let done = bundle(format!("{}/x.json", server.url), 0);
+        assert!(
+            done.contains(&format!("(served from {served}, as ")),
+            "{done}"
+        );
+    }
+
     /// Choice 72: external means a schema neither the document nor ob holds,
     /// for validate's warning and for bundle alike. Beside the JSON Schema
     /// meta-schemas ob holds, validate names only the real external schema

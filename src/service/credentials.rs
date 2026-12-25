@@ -34,8 +34,10 @@ impl Backend {
             Self::Windows => Some(windows::RECORD_LIMIT as u64),
             #[cfg(test)]
             Self::Asks => Some(asks::LIMIT as u64),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            _ => None,
+            #[cfg(target_os = "linux")]
+            Self::SecretService => Some(SECRET_TOOL_LIMIT),
+            #[cfg(target_os = "macos")]
+            Self::Keychain => None,
         }
     }
     pub fn default_for_user() -> Self {
@@ -349,6 +351,11 @@ fn secret_service_available() -> bool {
 
 #[cfg(target_os = "linux")]
 const SECRET_TOOL: &str = "/usr/bin/secret-tool";
+/// secret-tool stores the first 8192 bytes of its input, in libsecret 0.21.7 as
+/// in 0.18.6. Of a longer one it says "password is too long" on standard error,
+/// and still ends with 0, so ob must not give it more.
+#[cfg(target_os = "linux")]
+const SECRET_TOOL_LIMIT: u64 = 8192;
 #[cfg(any(target_os = "linux", all(unix, test)))]
 fn secret_tool(
     program: &str,

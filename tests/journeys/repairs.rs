@@ -358,11 +358,9 @@ fn logins_that_look_the_same_are_told_apart() {
     let open = read(&json!({"credentials":credentials(&[&two])}), &[]);
     let line = (open.err.lines()).find(|line| line.contains("possible logins"));
     let line = line.unwrap_or_else(|| panic!("{}", open.err));
-    assert!(line.contains(&format!("{first} (no credential)")), "{line}");
-    assert!(
-        line.contains(&format!("{second} (has a credential)")),
-        "{line}"
-    );
+    // The numbers follow the exact names, and the list follows the description.
+    let logins = format!("{second} (no credential), {first} (has a credential)");
+    assert!(line.ends_with(&logins), "{line}");
     // The one that is chosen stands alone, so it needs no number.
     let chosen = json!({"security":[(&two)],"credentials":credentials(&[&one])});
     read(&chosen, &[]).says(&[&format!(
@@ -376,11 +374,12 @@ fn logins_that_look_the_same_are_told_apart() {
     ]);
 
     // What only the store has is never exact, and what the description declares is.
+    // A number is for a person's question, so a value in JSON has none.
     let unknown = json!({"credentials":credentials(&[&three, &four])});
     let origin = "that this operation does not declare: ";
     read(&unknown, &[]).says(&[&format!("{origin}{quoted}, {other}")]);
     let report = diagnostic(&read(&unknown, &["-Fjson"]));
-    let schemes = json!({"undeclared":[first, second],"declared":[two, one]});
+    let schemes = json!({"undeclared":[shown, shown],"declared":[two, one]});
     assert_eq!(report["diagnostic"]["credentialSchemes"], schemes);
     let set = |context: &Value| {
         let set = ["context", "set", DOC, "kiln", "-"];
@@ -411,7 +410,7 @@ fn logins_that_look_the_same_are_told_apart() {
         &[("> ", "2"), (" (not echoed):", "typed-key"), ("> ", "3")],
         0,
     );
-    typed.says(&[&format!("1) {first}   2) {second}")]);
+    typed.says(&[&format!("1) {second}   2) {first}")]);
     hides_the_uri(&typed);
     let mut replace = |security: Value| {
         spec["security"] = security;
@@ -422,7 +421,7 @@ fn logins_that_look_the_same_are_told_apart() {
     replace(json!([{(&one):[]},{(&two):[]},{}]));
     host.expect(Wire::new("GET", "/read", "*/*"), Reply::new(401, ""));
     let anonymous = json!({"security":[],"credentials":credentials(&[&one, &two])});
-    read(&anonymous, &[]).says(&[&format!("set security to [{quoted}] or [{other}]"), exact]);
+    read(&anonymous, &[]).says(&[&format!("set security to [{other}] or [{quoted}]"), exact]);
     replace(json!([{(&one):[],(&two):[]}]));
     host.expect(
         Wire::new("GET", "/read", "*/*")
@@ -438,6 +437,26 @@ fn logins_that_look_the_same_are_told_apart() {
         0,
     );
     hides_the_uri(&typed);
+
+    // One number is one login in the list, in the menu and in the question after it,
+    // also where an alternative has another login of the same look.
+    replace(json!([{(&one):[]},{(&one):[],(&two):[]}]));
+    read(&json!({}), &[]).says(&[&format!(
+        "{second} (no credential), {first} and {second} (no credential)"
+    )]);
+    let menu = format!("1) {second}   2) {first} and {second}");
+    let wire = || Wire::new("GET", "/read", "*/*").field("x-one", "key-one");
+    let [first, second] = [(&*ask, "key-two"), (&*ask_other, "key-one")];
+    for (pick, asked, wire) in [
+        ("1", &[second][..], wire()),
+        ("2", &[first, second], wire().field("x-two", "key-two")),
+    ] {
+        host.expect(wire, Reply::new(204, ""));
+        let answers = [&[("> ", pick)], asked, &[("> ", "3")]].concat();
+        let typed = j.terminal(&["invoke", DOC, "read"], &answers, 0);
+        typed.says(&[&menu]);
+        hides_the_uri(&typed);
+    }
     j.finish();
 }
 

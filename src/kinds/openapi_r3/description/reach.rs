@@ -82,7 +82,9 @@ pub(in crate::kinds::openapi_r3) fn held(
                         .collect();
                     held.login = Some(logins);
                     match &shown[..] {
-                        [_, ..] if !super::super::are_declared(value, data) => UNDECLARED.into(),
+                        [_, ..] if !super::super::DeclaredLogins::of(data).include(value) => {
+                            UNDECLARED.into()
+                        }
                         [] => "no login, as you chose".into(),
                         [login] => format!("the login {login} that you chose"),
                         logins => {

@@ -499,7 +499,9 @@ fn undeclared_credential_schemes(
         return;
     };
     let mut declared = BTreeSet::new();
-    if super::collect_scheme_names(&operation, &mut declared).is_none() {
+    // Those that the operation inherits are among them.
+    let security = operation.inspect().security;
+    if security.is_some_and(|it| super::collect_scheme_names(&it, &mut declared).is_none()) {
         return;
     }
     let undeclared: BTreeSet<_> = stored
@@ -537,7 +539,7 @@ fn undeclared_credential_schemes(
     // place or an address with a password, so they are what a person reads.
     let declared: BTreeSet<_> = declared.iter().map(|name| mask.words(name)).collect();
     let undeclared: Vec<_> = (undeclared.iter())
-        .map(|name| marked_scheme(name, &alike, mask))
+        .map(|name| super::said_scheme(name, mask))
         .collect();
     explanation.diagnostic.get_or_insert_with(Map::new).insert(
         "credentialSchemes".into(),
@@ -560,6 +562,12 @@ pub(super) fn protect_security(
         }
         _ => return None,
     };
+    let schema = challenge.schema();
+    let offered: Vec<_> = (offered_names(&schema).into_iter())
+        .chain(elected)
+        .map(Cow::into_owned)
+        .collect();
+    let with = Box::new(move |choice: &JsonValue| with(choice, &offered));
     Some(ProtectedChoice { reask, with })
 }
 
@@ -580,10 +588,12 @@ fn said_choice(hints: Option<&dyn CallHints>, mask: &MessageMask) -> Option<Stri
     // wrong place, so it is not shown.
     let source = hints.binding()?.source().data()?;
     let names = || choice.iter().map(|name| &**name);
-    Some(match super::declares(source.view(), &choice) {
-        true => election_names(names(), &Alike::logins(names()), mask),
-        false => "it names a login the API description does not declare".into(),
-    })
+    Some(
+        match super::DeclaredLogins::of(Some(source.view())).include_all(&choice) {
+            true => election_names(names(), &Alike::logins(names()), mask),
+            false => "it names a login the API description does not declare".into(),
+        },
+    )
 }
 /// That the operation has no such login as the context chooses, where that is so.
 fn unknown_choice(
@@ -616,8 +626,7 @@ fn filling_logins(
     mask: &MessageMask,
 ) -> Option<String> {
     let awaited = super::keys::awaited(operation, data);
-    let mut logins = super::description::logins_of(operation)?;
-    logins.retain(|login| awaited.iter().flatten().any(|name| login.contains(name)));
+    let logins = super::description::logins_of(operation)?;
     let alike = Alike::logins(logins.iter().flatten().map(String::as_str));
     let said = |login: &BTreeSet<String>| {
         let names: Vec<_> = (login.iter())
@@ -631,7 +640,8 @@ fn filling_logins(
         }
     };
     let offers = "the API description offers several logins, and a call uses only one of them";
-    let all: Vec<_> = logins.iter().map(said).collect();
+    let fills = |login: &&BTreeSet<_>| (awaited.iter().flatten()).any(|name| login.contains(name));
+    let all: Vec<_> = logins.iter().filter(fills).map(said).collect();
     match &all[..] {
         [] | [_] => None,
         [rest @ .., last] if all.len() <= 10 => {
@@ -641,11 +651,12 @@ fn filling_logins(
     }
 }
 
-/// How a call carries the security alternative `context` elects.
-fn with(context: &JsonValue) -> String {
+/// How a call carries the security alternative `context` elects, of the logins
+/// `offered`.
+fn with(context: &JsonValue, offered: &[String]) -> String {
     match elected(context) {
         Some(names) if !names.is_empty() => {
-            let alike = Alike::logins(names.iter().map(|name| &**name));
+            let alike = Alike::logins(offered.iter().map(String::as_str));
             let shown = |name: &Cow<'_, str>| {
                 format!("{}{}", crate::text::login_name(name), alike.mark(name))
             };
@@ -1043,7 +1054,8 @@ fn challenge_reason(
     } else {
         let mut lines = Vec::new();
         let mut origins = Vec::new();
-        let alike = Alike::logins(missing_schemes.iter().map(|(_, name)| &**name));
+        let all = offered_names(&schema);
+        let alike = Alike::logins(all.iter().map(|name| &**name));
         for (needed, scheme) in &missing_schemes {
             let given: BTreeSet<_> = credentials
                 .and_then(JsonRef::members)
@@ -2167,7 +2179,7 @@ mod tests {
                 "with https://docs.test/a?key=<masked>#one",
             ),
         ] {
-            assert_eq!(with(&JsonValue::parse(context).unwrap()), carried);
+            assert_eq!(with(&JsonValue::parse(context).unwrap(), &[]), carried);
         }
     }
 

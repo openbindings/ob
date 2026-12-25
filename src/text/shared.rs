@@ -166,18 +166,16 @@ pub fn login_name(name: &str) -> Cow<'_, str> {
 
 /// A mark for each of several names that a person would read as the same one,
 /// such as two logins whose URIs differ only in the values of a query. It says
-/// nothing of what differs: " (1 of 2)" counts the exact names in the order in
-/// which the question or list has them. All of them are given at once.
+/// nothing of what differs: " (1 of 2)" counts the exact names in their own order,
+/// so that a menu, a list and a question about the same names give one name one
+/// number. All of them are given at once.
 pub struct Alike<T>(std::collections::BTreeMap<T, String>);
 impl<T: Ord + Copy> Alike<T> {
     /// Each exact name with how it is shown.
     pub fn of(names: impl IntoIterator<Item = (T, String)>) -> Self {
-        let mut groups = std::collections::BTreeMap::<_, Vec<T>>::new();
-        let mut met = std::collections::BTreeSet::new();
+        let mut groups = std::collections::BTreeMap::<_, std::collections::BTreeSet<T>>::new();
         for (name, shown) in names {
-            if met.insert(name) {
-                groups.entry(shown).or_default().push(name);
-            }
+            groups.entry(shown).or_default().insert(name);
         }
         let marks = groups.values().filter(|group| group.len() > 1);
         let marks = marks.flat_map(|group| {
@@ -209,10 +207,10 @@ fn logins_that_look_the_same_are_told_apart() {
         "https://u:pw@docs.test/a?key=2#k",
         "https://docs.test/a?key=1#other",
     ];
-    // One that is named twice is one, and the order given is that of the list.
+    // One that is named twice is one, and the order given does not count.
     let alike = Alike::logins([two, one, other, user, two]);
     let marks = [one, two, user, other].map(|name| alike.mark(name));
-    assert_eq!(marks, [" (2 of 3)", " (1 of 3)", " (3 of 3)", ""]);
+    assert_eq!(marks, [" (1 of 3)", " (2 of 3)", " (3 of 3)", ""]);
     // A name that is shown whole can look like one that is not.
     let alike = Alike::logins(["https://docs.test/a", "https://u:pw@docs.test/a"]);
     assert_eq!(alike.mark("https://docs.test/a"), " (1 of 2)");
