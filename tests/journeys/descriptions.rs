@@ -167,10 +167,7 @@ fn failed_description_reads_offer_the_next_step() {
         Reply::new(503, "").field("Retry-After", secret),
     );
     args(&url).says(&["answered HTTP 503, Retry-After: <masked>"]);
-    let unused = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let unused = "127.0.0.1:9";
     args(&format!("http://{unused}/desc")).says(&[&format!("check that the service at {unused} is running, or give a file with --from FILE --location URL")]);
     j.finish();
 }

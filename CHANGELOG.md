@@ -47,8 +47,9 @@ and is not kept.
   not take it the next call stops.
   `ob runtime restore` brings back an application that comes inside `ob`,
   without a network. There is one, as an example: `documents`. `app:runtime`, an OBI that is part of `ob`, has
-  operations that register, list, remove and restore applications and check a
-  document, for `ob invoke` to call. `ob` asks before it runs a program that a
+  operations that register, list, remove and restore applications, give and
+  take their commands and check a document, for `ob invoke` to call. `ob runtime
+  list`, `show`, `remove` and `unexpose` call the same operations. `ob` asks before it runs a program that a
   document registered by such a call names. Each registration has an `id` there
   that an update leaves alone and that the same name registered again does not
   get. A file whose name starts with `app:`

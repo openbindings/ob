@@ -384,12 +384,11 @@ fn url_read_errors_do_not_echo_a_redirect_targets_query() {
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_refused_connection_reads_in_plain_words() {
     let dir = scratch();
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    };
+    // A fixed port that nothing listens on. One that was just opened and closed
+    // can still be open for a moment.
+    let closed = "http://127.0.0.1:9";
     for (command, url) in [
-        ("show", closed.clone()),
+        ("show", closed.to_owned()),
         ("show", format!("{closed}/x.json")),
     ] {
         let out = ob(dir.path()).args([command, &url]).output().unwrap();

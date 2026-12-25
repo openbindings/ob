@@ -4,16 +4,24 @@
 //! The OBI is part of ob. No file of ob's holds it, so none can damage it.
 use super::{
     Origin, Store, bundled,
-    commands::{Reason, Restored, Stopped, free, keep, mistaken, removed, restored},
+    commands::{
+        Reason, Restored, Stopped, exposed, finished, free, keep, mistaken, removed, restored,
+        unexposed,
+    },
     exposure::Exposure,
     names,
     paths::Path,
+    repairs,
     store::Facts,
-    trouble,
+    trouble, unreadable,
 };
 use crate::{
     exit::Status,
-    install::{Answer, Result, arg, uncoded},
+    install::{
+        Answer, Result, arg,
+        folder::{self, Unreadable},
+        uncoded,
+    },
     json::{self, Json},
     obi::{self, Loaded, Problem, Versioned},
     output::Warning,
@@ -28,18 +36,22 @@ type Operation = fn(&Input) -> Answered;
 
 /// Each operation that `ob runtime call` answers. The last one of the OBI,
 /// `validateDocument`, has a command of its own, which ob can also run in memory.
-const OPERATIONS: [(&str, Operation); 6] = [
+const OPERATIONS: [(&str, Operation); 9] = [
     ("listApplications", list),
+    ("getApplication", get),
     ("registerApplication", register),
     ("removeApplication", remove),
+    ("exposeApplication", expose),
+    ("removeExposure", unexpose),
     ("listBundledApplications", list_bundled),
     ("getBundledApplication", get_bundled),
     ("restoreBundledApplication", restore),
 ];
 
 /// Those that change nothing.
-const READS: [&str; 3] = [
+const READS: [&str; 4] = [
     "listApplications",
+    "getApplication",
     "listBundledApplications",
     "getBundledApplication",
 ];
@@ -111,22 +123,50 @@ impl Input {
 }
 
 fn list(_: &Input) -> Answered {
-    let (mut applications, mut unreadable) = (vec![], vec![]);
+    let (mut applications, mut unreadable, mut warnings) = (vec![], vec![], vec![]);
     if let Some(store) = Store::read()? {
-        for (name, facts) in store.all(|_| ())? {
+        let all = store.all(|path| {
+            warnings.push(
+                Warning::new(format!(
+                    "ignored {}: its name is not an application's, so ob did not write it",
+                    folder::shown(&path)
+                ))
+                .hints(vec!["move that file out of the directory".into()]),
+            );
+        })?;
+        for (name, facts) in all {
             match facts {
                 Ok(facts) => applications.push(application(&facts)),
-                Err(why) => unreadable.push(Json::Object(vec![
-                    ("name", Json::string(&name)),
-                    ("message", Json::string(why.reason(&store.path(&name)))),
-                ])),
+                Err(why) => {
+                    let mut members = vec![
+                        ("name", Json::string(&name)),
+                        ("message", Json::string(why.reason(&store.path(&name)))),
+                    ];
+                    members.extend(hints(&repairs(&store, &name, why)));
+                    unreadable.push(Json::Object(members));
+                }
             }
         }
     }
     Ok(Json::Object(vec![
         ("applications", Json::Array(applications)),
         ("unreadable", Json::Array(unreadable)),
+        ("warnings", said(&warnings)),
     ]))
+}
+
+fn get(input: &Input) -> Answered {
+    let name = input.text("name");
+    let none = || Json::Exact(JsonValue::parse("null").expect("null is JSON"));
+    let store = Store::read()?.filter(|_| names::shaped(&name));
+    let Some(store) = store else {
+        return Ok(none());
+    };
+    match store.document(&name) {
+        Ok((facts, _)) => Ok(Json::Object(vec![("application", application(&facts))])),
+        Err(Unreadable::Missing) => Ok(none()),
+        Err(unread) => Err(unreadable(&store, &name, unread).into()),
+    }
 }
 
 fn register(input: &Input) -> Answered {
@@ -184,13 +224,49 @@ fn accepted(text: String) -> std::result::Result<(ConformantDocument, Loaded), S
 }
 
 fn remove(input: &Input) -> Answered {
-    Ok(Json::Object(match removed(&input.text("name"))? {
-        None => vec![("outcome", Json::string("absent"))],
-        Some((_, warnings)) => vec![
-            ("outcome", Json::string("removed")),
-            ("warnings", said(&warnings)),
-        ],
-    }))
+    let (outcome, too, warnings) = match removed(&input.text("name"))? {
+        None => {
+            let (too, warning) = finished();
+            ("absent", too, warning.into_iter().collect())
+        }
+        Some((forgotten, warnings)) => ("removed", forgotten > 0, warnings),
+    };
+    Ok(Json::Object(vec![
+        ("outcome", Json::string(outcome)),
+        ("contextRemoved", Json::Bool(too)),
+        ("warnings", said(&warnings)),
+    ]))
+}
+
+fn expose(input: &Input) -> Answered {
+    let exposure = input.0.as_ref().and_then(|input| input.get("exposure"));
+    let part = |member| {
+        let part = exposure.as_ref()?.get(member)?;
+        Some(part.as_str()?.into_owned())
+    };
+    let address: String = part("address").expect("the schema requires it");
+    let operation = part("operation");
+    let (facts, already, warnings) =
+        exposed(&input.text("name"), &address, operation.as_deref(), &|_| {
+            false
+        })?;
+    Ok(Json::Object(vec![
+        ("outcome", Json::string("exposed")),
+        ("already", Json::Bool(already)),
+        ("application", application(&facts)),
+        ("warnings", said(&warnings)),
+    ]))
+}
+
+fn unexpose(input: &Input) -> Answered {
+    let (outcome, warnings) = match unexposed(&input.text("name"), &input.text("address"))? {
+        None => ("absent", vec![]),
+        Some(warnings) => ("removed", warnings),
+    };
+    Ok(Json::Object(vec![
+        ("outcome", Json::string(outcome)),
+        ("warnings", said(&warnings)),
+    ]))
 }
 
 fn list_bundled(_: &Input) -> Answered {
@@ -236,7 +312,7 @@ fn restore(input: &Input) -> Answered {
     }
 }
 
-fn application(facts: &Facts) -> Json {
+pub(super) fn application(facts: &Facts) -> Json {
     let registration = &facts.registration;
     let mut members = vec![
         ("name", Json::string(&registration.name)),
@@ -248,16 +324,32 @@ fn application(facts: &Facts) -> Json {
     }
     members.push(("digest", Json::string(&registration.digest)));
     members.push(("registered", Json::string(&registration.registered)));
+    let updated = registration.updated.as_ref();
+    members.extend(updated.map(|updated| ("updated", Json::string(updated))));
     match &registration.origin {
         Origin::File { location } | Origin::Url { location, .. } => {
-            let origin = vec![
+            let mut origin = vec![
                 ("location", Json::string(location)),
                 ("fetched", Json::Bool(registration.origin.fetched())),
             ];
+            if let Origin::Url {
+                served_by,
+                shortened,
+                ..
+            } = &registration.origin
+            {
+                let served_by = served_by.as_ref();
+                origin.extend(served_by.map(|served_by| ("servedBy", Json::string(served_by))));
+                origin.extend(shortened.then_some(("shortened", Json::Bool(true))));
+            }
             members.push(("origin", Json::Object(origin)));
         }
-        Origin::Bundled { name, .. } => members.push(("bundled", Json::string(name))),
-        Origin::Piped | Origin::Supplied => {}
+        Origin::Bundled { name, distribution } => members.extend([
+            ("bundled", Json::string(name)),
+            ("distribution", Json::string(distribution)),
+        ]),
+        Origin::Piped => members.push(("suppliedBy", Json::string("person"))),
+        Origin::Supplied => members.push(("suppliedBy", Json::string("call"))),
     }
     members.push(("exposures", exposures(&facts.exposures)));
     Json::Object(members)
@@ -281,10 +373,16 @@ fn exposures(all: &[Exposure<Path>]) -> Json {
 }
 fn said(warnings: &[Warning]) -> Json {
     let warning = |warning: &Warning| {
-        let message = Json::string(warning.message());
-        Json::Object(vec![("message", message)])
+        let mut members = vec![("message", Json::string(warning.message()))];
+        members.extend(hints(warning.own_hints()));
+        Json::Object(members)
     };
     Json::Array(warnings.iter().map(warning).collect())
+}
+/// What a person can do about it, where there is something.
+fn hints(all: &[String]) -> Option<(&'static str, Json)> {
+    let hints = || Json::Array(all.iter().map(Json::string).collect());
+    (!all.is_empty()).then(|| ("hints", hints()))
 }
 fn problem(reason: Reason) -> Json {
     let mut members = vec![
@@ -297,6 +395,7 @@ fn problem(reason: Reason) -> Json {
     ] {
         members.extend(value.map(|value| (member, Json::string(value))));
     }
+    members.extend(hints(&reason.problem.hints));
     Json::Object(members)
 }
 

@@ -999,9 +999,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(report["mayHaveTakenEffect"], false);
 
     // An unused loopback port exercises the native client and ob's reachability decision.
-    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let offline = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    let offline = "http://127.0.0.1:9";
     let mut doc = j.obi();
     doc["sources"]["kiln"]["data"]["document"]["servers"] = json!([{"url":offline}]);
     doc["sources"]["kiln"]["data"]["document"]["security"] = json!([]);

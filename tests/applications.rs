@@ -2555,7 +2555,8 @@ fn the_runtimes_own_obi_is_always_there() {
 fn a_program_registers_and_removes_through_the_runtime() {
     let work = Work::new();
     let empty = answer(&work, "listApplications", json!(null));
-    assert_eq!(empty, json!({"applications": [], "unreadable": []}));
+    let nothing = json!({"applications": [], "unreadable": [], "warnings": []});
+    assert_eq!(empty, nothing);
     let text = document(NOWHERE);
     let given = json!({"name": "tasks", "document": text});
     let registered = answer(&work, "registerApplication", given.clone());
@@ -2567,6 +2568,7 @@ fn a_program_registers_and_removes_through_the_runtime() {
     // It has no command, and nothing says where it came from.
     assert_eq!(application["exposures"], json!([]));
     assert_eq!(application.get("origin"), None);
+    assert_eq!(application["suppliedBy"], "call");
     let shown = work.json(&["runtime", "show", "tasks"]);
     assert_eq!(shown["application"]["origin"], json!({"type": "supplied"}));
     assert_eq!(work.run(&["show", "app:tasks", "-F", "json"], 0).out, text);
@@ -2605,10 +2607,112 @@ fn a_program_registers_and_removes_through_the_runtime() {
     work.run(&["context", "set", "app:tasks", "api", "@key.json"], 0);
     let name = json!({"name": "tasks"});
     let removed = answer(&work, "removeApplication", name.clone());
-    assert_eq!(removed, json!({"outcome": "removed", "warnings": []}));
+    let done = |outcome: &str, too: bool| json!({"outcome": outcome, "contextRemoved": too, "warnings": []});
+    assert_eq!(removed, done("removed", true));
     assert!(work.stored().is_empty());
     let absent = answer(&work, "removeApplication", name);
-    assert_eq!(absent, json!({"outcome": "absent"}));
+    assert_eq!(absent, done("absent", false));
+}
+
+#[test]
+fn a_program_reads_one_application_and_changes_its_commands() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let name = json!({"name": "tasks"});
+    for none in [&name, &json!({"name": "No Name"})] {
+        assert_eq!(answer(&work, "getApplication", none.clone()), json!(null));
+        let given = json!({"name": none["name"], "exposure": {"address": "tasks"}});
+        let taken = json!({"name": none["name"], "address": "tasks"});
+        for (operation, input) in [("exposeApplication", given), ("removeExposure", taken)] {
+            let refused = answer(&work, operation, input);
+            let one = ("unknown-application", none["name"].as_str(), None);
+            assert_eq!(problems(&refused), [one]);
+        }
+    }
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    let one = answer(&work, "getApplication", name.clone());
+    let list = answer(&work, "listApplications", json!(null));
+    assert_eq!(one, json!({"application": list["applications"][0]}));
+
+    let expose = |address: &str, operation: Option<&str>| {
+        let mut exposure = json!({"address": address});
+        if let Some(operation) = operation {
+            exposure["operation"] = json!(operation);
+        }
+        let input = json!({"name": "tasks", "exposure": exposure});
+        answer(&work, "exposeApplication", input)
+    };
+    let all = json!([{"address": "tasks"}]);
+    for already in [false, true] {
+        let exposed = expose("tasks", None);
+        assert_eq!(exposed["outcome"], "exposed", "{exposed}");
+        assert_eq!(exposed["already"], already);
+        assert_eq!(exposed["application"]["exposures"], all);
+    }
+    // Each is refused as the command refuses it, and changes nothing.
+    let before = kept(&work);
+    for (address, operation, code) in [
+        ("Tasks", None, "address-not-valid"),
+        ("runtime now", None, "address-not-allowed"),
+        ("login", None, "address-not-allowed"),
+        ("tasks more", None, "address-taken"),
+        ("other", Some("nothing"), "unknown-operation"),
+    ] {
+        let refused = expose(address, operation);
+        assert_eq!(problems(&refused)[0].0, code, "{refused}");
+        let mut command = vec!["runtime", "expose", "tasks", "--at", address];
+        command.extend(operation);
+        let same = work.ob(&command).output().unwrap();
+        let said = String::from_utf8(same.stderr).unwrap();
+        let message = refused["problems"][0]["message"].as_str().unwrap();
+        assert!(said.starts_with(&format!("error: {message}")), "{said}");
+        assert_eq!(kept(&work), before);
+    }
+    let take = |address: &str| {
+        let input = json!({"name": "tasks", "address": address});
+        answer(&work, "removeExposure", input)
+    };
+    assert_eq!(problems(&take("Tasks"))[0].0, "address-not-valid");
+    let took = |outcome: &str| json!({"outcome": outcome, "warnings": []});
+    assert_eq!(take("other"), took("absent"));
+    assert_eq!(kept(&work), before);
+    assert_eq!(take("tasks"), took("removed"));
+    let one = answer(&work, "getApplication", name);
+    assert_eq!(one["application"]["exposures"], json!([]));
+}
+
+/// The commands ask for less than they give, so nothing tells a person less
+/// than it tells a program.
+#[test]
+fn a_program_gets_the_advice_that_a_person_gets() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    fs::write(work.path("config/applications/Not Mine.obi"), "x").unwrap();
+    beside(&work, "tasks", "broken", "no record");
+    let person = work.run(&["runtime", "list"], 0);
+    let list = answer(&work, "listApplications", json!(null));
+    let (stray, broken) = (&list["warnings"][0], &list["unreadable"][0]);
+    assert_eq!(broken["name"], "broken");
+    for of in [stray, broken] {
+        let message = of["message"].as_str().unwrap();
+        assert!(person.err.contains(message), "{message}: {person:?}");
+        for hint in of["hints"].as_array().unwrap() {
+            let hint = hint.as_str().unwrap();
+            assert!(person.err.contains(hint), "{hint}: {person:?}");
+        }
+    }
+    // What the operation fails with, the command says too, once.
+    let failed = work.piped(
+        &["runtime", "call", "getApplication"],
+        r#"{"name":"broken"}"#,
+        2,
+    );
+    assert!(failed.err.contains("ERR_DOCUMENT_UNREADABLE"), "{failed:?}");
+    for json in [&[][..], &["-F", "json"]] {
+        let shown = work.run(&[&["runtime", "show", "broken"], json].concat(), 2);
+        assert_eq!((&*shown.out, &shown.err), ("", &failed.err));
+    }
 }
 
 #[test]
@@ -3069,7 +3173,7 @@ fn an_update_keeps_when_it_was_registered() {
     let listed = answer(&work, "listApplications", json!({}));
     let listed = &listed["applications"][0];
     assert_eq!(listed["registered"], first);
-    assert_eq!(listed["updated"], Value::Null);
+    assert_eq!(listed["updated"], time);
 }
 
 /// Two registrations of the same bytes are two interfaces, each with the
@@ -4481,7 +4585,8 @@ fn a_program_can_tell_one_registration_from_another() {
     let list = answer(&work, "listApplications", json!(null));
     assert_eq!(list["applications"].as_array().unwrap().len(), 1);
     let unreadable = list["unreadable"][0].as_object().unwrap();
-    assert_eq!(unreadable.keys().collect::<Vec<_>>(), ["message", "name"]);
+    let members: Vec<_> = unreadable.keys().collect();
+    assert_eq!(members, ["hints", "message", "name"]);
 }
 
 /// The file of a program in a folder of the test.
@@ -4599,7 +4704,17 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
             let answer: Value = serde_json::from_str(&restored.out).unwrap();
             assert_eq!(answer["application"]["id"], now);
             assert_eq!(answer["sameRegistration"], false);
-            assert_eq!(answer["warnings"], json!([{"message": notice}]));
+            let warnings = answer["warnings"].as_array().unwrap();
+            assert_eq!(
+                (warnings.len(), &warnings[0]["message"]),
+                (1, &json!(notice))
+            );
+            // The advice too that a person gets.
+            let hints = [
+                "ob context set app:documents <source> - stores one",
+                "ob context list shows what is stored, also for a registration that is gone",
+            ];
+            assert_eq!(warnings[0]["hints"], json!(hints));
         }
         assert_eq!(ids(), [now, mine, other]);
         assert!(!signed_in());
@@ -5927,6 +6042,14 @@ fn each_way_to_give_a_path_looks_for_old_ones() {
     );
     assert!(!refused.err.contains("app:one"), "{refused:?}");
     work.run(&[&register[..], &["--reuse"]].concat(), 0);
+    work.run(&["runtime", "unexpose", "two", "--at", "docs"], 0);
+    work.run(&["runtime", "register", "one", "one.obi"], 0);
+    let before = kept(&work);
+    let given = json!({"name": "one", "exposure": {"address": "docs"}});
+    let refused = answer(&work, "exposeApplication", given);
+    let used = ("address-used-before", None, Some("docs"));
+    assert_eq!(problems(&refused), [used]);
+    assert_eq!(kept(&work), before);
 }
 
 /// The record of old paths is no part of a registration. Without it nothing

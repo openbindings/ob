@@ -4,7 +4,7 @@ use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, bundled,
     exposure::{Address, Conflict, Exposure, conflicts},
     former::{self, Former, New},
-    names, origin,
+    names, origin, own,
     paths::Path,
     registration::{Claims, fingerprint},
     repairs, run,
@@ -85,6 +85,8 @@ impl From<Stopped> for Problem {
     }
 }
 type Change<T> = std::result::Result<T, Stopped>;
+/// What a command says that calls the runtime's own operation.
+type Called = std::result::Result<Answer, own::Unanswered>;
 
 const REGISTER: &str = "runtime register";
 /// Its argument, as usage names it.
@@ -416,35 +418,67 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> C
 fn changing(
     name: &str,
     read: impl Fn(&Store, &str) -> Record<(Facts, Vec<u8>)>,
-) -> Result<(super::store::Writing, Facts, Vec<u8>)> {
+) -> Change<(super::store::Writing, Facts, Vec<u8>)> {
+    let missing = || Stopped::by("unknown-application", name, absent(&argument(name)));
     if !names::shaped(name) || Store::read()?.is_none() {
-        return Err(absent(&argument(name)));
+        return Err(missing());
     }
     let store = Store::write()?;
-    let (facts, document) =
-        read(&store, name).map_err(|unread| unreadable(&store, name, unread))?;
+    let (facts, document) = read(&store, name).map_err(|unread| match unread {
+        Unreadable::Missing => missing(),
+        unread => Stopped::unusable(&store, name, unread),
+    })?;
     Ok((store, facts, document))
+}
+/// The path that a call of the runtime gives.
+fn given(path: &str) -> Change<Path> {
+    let refused = |why| Stopped::Refused(vec![Reason::of("address-not-valid", uncoded(why))]);
+    Path::read(path).map_err(refused)
 }
 
 pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer> {
-    Ok(asking(args, |agreed| exposed(args, json, agreed))?)
+    let (name, path) = (arg(args, "name")?, path(args, "runtime expose")?);
+    let operation = args.get_one::<String>("operation").map(String::as_str);
+    let at = path.to_string();
+    let (facts, already, warnings) = asking(args, |agreed| exposed(name, &at, operation, agreed))?;
+    let command = format!("ob {path}");
+    let at = |exposure: &&Exposure<Path>| exposure.address == path;
+    let operation = facts.exposures.iter().find(at);
+    let leads = leads(operation.and_then(|it| it.operation.as_deref()), name);
+    let answer = if json {
+        Answer::report("application", report(&facts))
+    } else {
+        Answer::text(format!("{command}\n"))
+    };
+    let now = if already { "already" } else { "now" };
+    Ok(answer
+        .summary(format!("{command} {now} leads to {leads}"))
+        .done(format!("{command} was added"))
+        .warnings(warnings))
 }
-fn exposed(args: &ArgMatches, json: bool, agreed: Agreed<'_>) -> Change<Answer> {
-    let name = arg(args, "name")?;
-    let path = path(args, "runtime expose")?;
+/// Gives an application a command: what it has then, whether it had this one
+/// already, and what a person should know.
+pub(super) fn exposed(
+    name: &str,
+    path: &str,
+    operation: Option<&str>,
+    agreed: Agreed<'_>,
+) -> Change<(Facts, bool, Vec<Warning>)> {
+    let path = given(path)?;
     let (store, mut facts, bytes) = changing(name, Store::document)?;
     let mut warnings = Vec::new();
-    let operation = match args.get_one::<String>("operation") {
+    let operation = match operation {
         None => None,
         Some(wanted) => {
             let (key, unavailable) = run::operation(&facts.registration, &bytes, wanted)
                 .ok_or_else(|| {
-                    uncoded(format!(
+                    let unknown = uncoded(format!(
                         "{} has no operation {}",
                         argument(name),
                         text::visible(&crate::json::quoted(wanted))
                     ))
-                    .hint(format!("ob show {} lists them", argument(name)))
+                    .hint(format!("ob show {} lists them", argument(name)));
+                    Stopped::by("unknown-operation", name, unknown)
                 })?;
             if let Some(reason) = unavailable {
                 warnings.push(Warning::new(format!(
@@ -465,49 +499,61 @@ fn exposed(args: &ArgMatches, json: bool, agreed: Agreed<'_>) -> Change<Answer> 
         let proposed = std::slice::from_ref(&exposure);
         warnings.extend(accepted(&store, proposed, None)?);
         warnings.extend(mistaken(&facts.registration, proposed));
-        let document =
-            run::conformant(&bytes).ok_or_else(|| unreadable(&store, name, Unreadable::Invalid))?;
+        let document = run::conformant(&bytes)
+            .ok_or_else(|| Stopped::unusable(&store, name, Unreadable::Invalid))?;
         let new = New {
             registration: &facts.registration,
             document: &document,
         };
         let former = settled(&store, &new, proposed, agreed)?;
-        facts.exposures.push(exposure.clone());
+        facts.exposures.push(exposure);
         store.save(&facts, &bytes)?;
         forget(&store, former);
     }
-    let command = format!("ob {}", exposure.address);
-    let leads = leads(exposure.operation.as_deref(), name);
-    let answer = if json {
-        Answer::report("application", report(&facts))
-    } else {
-        Answer::text(format!("{command}\n"))
-    };
-    let now = if already { "already" } else { "now" };
-    Ok(answer
-        .summary(format!("{command} {now} leads to {leads}"))
-        .done(format!("{command} was added"))
-        .warnings(warnings))
+    Ok((facts, already, warnings))
 }
 
-pub(in crate::install) fn unexpose(args: &ArgMatches) -> Result<Answer> {
-    let name = arg(args, "name")?;
-    let path = path(args, "runtime unexpose")?;
+pub(in crate::install) fn unexpose(args: &ArgMatches) -> Called {
+    let (name, path) = (arg(args, "name")?, arg(args, "at")?);
+    let input = vec![
+        ("name", Json::string(name)),
+        ("address", Json::string(path)),
+    ];
+    let removed = own::call("removeExposure", Some(Json::Object(input)))?;
+    if let Some(problem) = own::refusal(&removed) {
+        return Err(syntax(problem, &removed, "runtime unexpose").into());
+    }
+    let summary = if removed["outcome"] == "absent" {
+        format!("already absent: ob {path} of {}", argument(name))
+    } else {
+        format!("removed ob {path}; {} stays registered", argument(name))
+    };
+    Ok(Answer::text(String::new())
+        .summary(summary)
+        .warnings(own::warnings(&removed)))
+}
+/// A path that is none is for the command's own page to explain.
+fn syntax(problem: Problem, answer: &serde_json::Value, command: &str) -> Problem {
+    if answer["problems"][0]["code"] == "address-not-valid" {
+        return problem.hint(format!("ob {command} --help shows the syntax"));
+    }
+    problem
+}
+/// Takes a command of an application away: what a person should know. None
+/// where it did not have it.
+pub(super) fn unexposed(name: &str, path: &str) -> Change<Option<Vec<Warning>>> {
+    let path = given(path)?;
     // A damaged document keeps no path from another application.
     let (store, mut facts, bytes) = changing(name, Store::whatever_follows)?;
     let (gone, stay): (Vec<_>, _) =
         (facts.exposures.drain(..)).partition(|exposure| exposure.address == path);
     facts.exposures = stay;
+    if gone.is_empty() {
+        return Ok(None);
+    }
     let warning = give_up(&store, &facts, &gone, &bytes);
-    let summary = if gone.is_empty() {
-        format!("already absent: ob {path} of {}", argument(name))
-    } else {
-        store.save(&facts, &bytes)?;
-        format!("removed ob {path}; {} stays registered", argument(name))
-    };
-    Ok(Answer::text(String::new())
-        .summary(summary)
-        .warnings(warning.into_iter().collect()))
+    store.save(&facts, &bytes)?;
+    Ok(Some(warning.into_iter().collect()))
 }
 
 /// Brings back an application that comes with ob, and the commands it starts
@@ -847,43 +893,33 @@ fn commands(exposures: &[Exposure<Path>]) -> String {
         .collect();
     paths.join(", ")
 }
-pub(in crate::install) fn list(json: bool) -> Result<Answer> {
+pub(in crate::install) fn list(json: bool) -> Called {
+    let listed = own::call("listApplications", None)?;
     let mut rows = vec![
         ["NAME", "CALLS ITSELF", "COMMANDS", "ORIGIN", "REGISTERED"]
             .map(String::from)
             .to_vec(),
     ];
     let mut entries = Vec::new();
-    let mut warnings = Vec::new();
-    if let Some(store) = Store::read()? {
-        let all = store.all(|path| {
-            warnings.push(
-                Warning::new(format!(
-                    "ignored {}: its name is not an application's, so ob did not write it",
-                    folder::shown(&path)
-                ))
-                .hints(vec!["move that file out of the directory".into()]),
-            );
-        })?;
-        for (name, facts) in all {
-            match facts {
-                Ok(facts) if json => entries.push(report(&facts)),
-                Ok(facts) => rows.push(vec![
-                    name,
-                    title(&facts.registration).unwrap_or_else(|| "(unnamed)".into()),
-                    commands(&facts.exposures),
-                    shown(&facts.registration),
-                    facts.registration.registered,
-                ]),
-                Err(unread) => warnings.push(
-                    Warning::new(format!(
-                        "skipped application {name}: {}",
-                        unread.reason(&store.path(&name))
-                    ))
-                    .hints(repairs(&store, &name, unread)),
-                ),
-            }
+    for application in listed["applications"].as_array().into_iter().flatten() {
+        let facts = own::facts(application)?;
+        if json {
+            entries.push(report(&facts));
+            continue;
         }
+        rows.push(vec![
+            facts.registration.name.clone(),
+            title(&facts.registration).unwrap_or_else(|| "(unnamed)".into()),
+            commands(&facts.exposures),
+            shown(&facts.registration),
+            facts.registration.registered,
+        ]);
+    }
+    let mut warnings = own::warnings(&listed);
+    for unread in listed["unreadable"].as_array().into_iter().flatten() {
+        let part = |member: &str| unread[member].as_str().unwrap_or_default();
+        let skipped = format!("skipped application {}: {}", part("name"), part("message"));
+        warnings.push(Warning::new(skipped).hints(own::hints(unread)));
     }
     let answer = if json {
         Answer::report("applications", Json::Array(entries))
@@ -935,8 +971,14 @@ pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Re
     Ok(Answer::text(text + "\n").warnings(left_out.collect()))
 }
 
-pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> {
-    let (facts, _) = saved(arg(args, "name")?)?;
+pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Called {
+    let name = arg(args, "name")?;
+    let input = Json::Object(vec![("name", Json::string(name))]);
+    let found = own::call("getApplication", Some(input))?;
+    if found.is_null() {
+        return Err(absent(&argument(name)).into());
+    }
+    let facts = own::facts(&found["application"])?;
     if json {
         return Ok(Answer::report("application", report(&facts)));
     }
@@ -968,28 +1010,34 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Result<Answer> 
     Ok(Answer::text(table(&rows, &[3])))
 }
 
-pub(in crate::install) fn remove(args: &ArgMatches) -> Result<Answer> {
+pub(in crate::install) fn remove(args: &ArgMatches) -> Called {
     let name = arg(args, "name")?;
-    let Some((forgotten, warnings)) = removed(name)? else {
-        return Ok(already_absent(name));
-    };
-    let mut summary = format!("removed application {name}");
-    if forgotten > 0 {
-        summary.push_str(" and the context stored for it");
+    let input = Json::Object(vec![("name", Json::string(name))]);
+    let removed = own::call("removeApplication", Some(input))?;
+    if let Some(problem) = own::refusal(&removed) {
+        return Err(problem.into());
     }
+    let too = removed["contextRemoved"] == true;
+    let mut summary = if removed["outcome"] == "absent" {
+        format!("already absent: application {}", text::visible(name))
+    } else {
+        format!("removed application {name}")
+    };
+    summary.push_str(match (too, removed["outcome"] == "absent") {
+        (false, _) => "",
+        (true, false) => " and the context stored for it",
+        (true, true) => ". The context that a stopped removal had left is removed",
+    });
     Ok(Answer::text(String::new())
         .summary(summary)
-        .warnings(warnings))
+        .warnings(own::warnings(&removed)))
 }
-/// The answer where there is no such application. An earlier removal can have
-/// been stopped, or its file deleted by hand, so this finishes the one, and
-/// names what is left of the other: nothing says any more which name it had.
-fn already_absent(name: &str) -> Answer {
+/// Finishes what is left where there is no such application: whether context
+/// went, and what stays. An earlier removal can have been stopped, or its file
+/// deleted by hand, so this finishes the one, and names what is left of the
+/// other: nothing says any more which name it had.
+pub(super) fn finished() -> (bool, Option<Warning>) {
     let (finished, left) = crate::service::store::finish_removals(super::gone);
-    let mut summary = format!("already absent: application {}", text::visible(name));
-    if finished {
-        summary.push_str(". The context that a stopped removal had left is removed");
-    }
     let removes = |key: crate::service::store::Key| {
         let (document, source) = (text::shell(&key.document), text::shell(&key.source));
         format!("ob context remove {document} {source} removes it")
@@ -997,9 +1045,7 @@ fn already_absent(name: &str) -> Answer {
     let hints: Vec<_> = left.into_iter().flatten().map(removes).collect();
     let said = "context is stored for a registration that is gone. No call uses it";
     let warning = (!hints.is_empty()).then(|| Warning::new(said.to_owned()).hints(hints));
-    Answer::text(String::new())
-        .summary(summary)
-        .warnings(warning.into_iter().collect())
+    (finished, warning)
 }
 /// Removes an application and what is stored for it: how many entries that
 /// were, and what a person should know. None where there is no application.

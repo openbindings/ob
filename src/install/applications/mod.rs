@@ -7,6 +7,7 @@ mod differences;
 mod exposure;
 mod former;
 mod names;
+pub(super) mod own;
 pub(crate) mod paths;
 mod registration;
 mod review;
