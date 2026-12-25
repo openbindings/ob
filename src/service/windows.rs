@@ -98,16 +98,21 @@ pub(crate) fn hidden(hide: bool) -> Result<Echo> {
 
 /// The reads of the console that are open, each in a thread that nobody can stop.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
-/// `read`, which reads the console, counted from now until its end.
-pub(super) fn counted<T>(read: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
+/// `read`, counted from now until its end if it reads the console.
+pub(super) fn counted<T>(
+    console: bool,
+    read: impl FnOnce() -> T + Send,
+) -> impl FnOnce() -> T + Send {
     struct Open;
     impl Drop for Open {
         fn drop(&mut self) {
             OPEN.fetch_sub(1, Ordering::SeqCst);
         }
     }
-    OPEN.fetch_add(1, Ordering::SeqCst);
-    let open = Open;
+    let open = console.then(|| {
+        OPEN.fetch_add(1, Ordering::SeqCst);
+        Open
+    });
     move || {
         let _open = open;
         read()
@@ -152,14 +157,14 @@ pub(super) fn end_reads() -> bool {
         return false;
     }
     let began = Instant::now();
-    while OPEN.load(Ordering::SeqCst) != 0 {
-        if began.elapsed() > Duration::from_secs(1) {
-            return false;
-        }
+    let open = || OPEN.load(Ordering::SeqCst) != 0;
+    while open() && began.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    // SAFETY: as above. This drops the key that no read needed.
-    unsafe { FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE)) != 0 }
+    // A key that no read took must not reach the shell.
+    // SAFETY: as above.
+    unsafe { FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE)) };
+    !open()
 }
 
 impl Drop for Echo {

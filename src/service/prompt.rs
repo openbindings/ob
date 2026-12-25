@@ -98,7 +98,7 @@ impl TerminalInput {
                 Ok(bytes)
             };
             #[cfg(windows)]
-            let read = super::windows::counted(read);
+            let read = super::windows::counted(true, read);
             self.pending = Some(reader_job(read)?);
         }
         let next = self
