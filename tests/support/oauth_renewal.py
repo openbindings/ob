@@ -565,6 +565,23 @@ def exercise(binary, stack, scenario):
         state.saw("Bearer access-one", "refresh")
         listed(False)
         return
+    if scenario == "oversized_sign_in":
+        # One that no store of this size can keep is used, and ob says so
+        # instead of the question whether to store it.
+        before, room = record(), len(record())
+        env["OB_TEST_RECORD_LIMIT"] = str(room)
+        state.initial_access = "access-one" + "a" * room
+        protected.append(state.initial_access.encode())
+        state.accepted = state.initial_access
+        state.expected = state.first
+        Path("empty.json").write_text("{}")
+        _, err = ob(*invoke, "--context", "@empty.json",
+                    steps=[("for login? [y/N] ", "y"), ("): ", "public-client")])
+        assert "the answer for source api serves this call alone: the context for" in err
+        assert f"the context store holds at most {room} in one" in err and "Store this" not in err
+        state.saw("authorize", "code", "Bearer " + state.initial_access)
+        assert record() == before
+        return
     if scenario == "oversized_rotation":
         env["OB_TEST_RECORD_LIMIT"] = "2560"
         state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated * 64})

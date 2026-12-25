@@ -1849,6 +1849,43 @@ fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
     }
 }
 
+/// A login of several long tokens can be larger than what the store of Windows
+/// holds in one record. It is stored whole or refused, also in a preview, and
+/// what was there stays.
+#[test]
+fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
+    let shop = Shop::new(true);
+    let desk = &shop.desk;
+    let record = shop.asks();
+    let text = || fs::read_to_string(&record).unwrap();
+    let set = |letters: usize, rest: &[&str], code: i32| {
+        let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+        // As an access, a refresh and an identity token would share the room.
+        let long = "t".repeat(letters - 1600);
+        let tokens = json!({"key": long, "other": "u".repeat(800), "third": "v".repeat(800)});
+        let value = desk.context(&json!({"credentials": {at: tokens}}));
+        let words = [&["context", "set", "app:shop", "api", &value], rest].concat();
+        desk.beside(&words, code)
+    };
+    set(1700, &[], 0);
+    let room = 1700 + 2560 - text().len();
+    set(room, &["--dry-run"], 0);
+    set(room, &[], 0);
+    let full = text();
+    assert_eq!(full.len(), 2560);
+    for rest in [&["--dry-run"][..], &[]] {
+        let err = set(room + 1, rest, 2);
+        let says = "with it the record would take 2561 bytes, and the store that asks holds at most 2560 in one";
+        assert!(err.contains(says), "{err}");
+        assert!(
+            err.contains("hint: give it to each call with --context @FILE"),
+            "{err}"
+        );
+        assert_eq!(text(), full);
+    }
+    assert_eq!(shop.orders().0, Some(0));
+}
+
 /// A record that waits for a version is 33 bytes longer. An update for which
 /// a system's store has no room is refused, and changes nothing.
 #[test]
@@ -1883,7 +1920,7 @@ fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
             }]
         );
         if !fits {
-            assert!(left.err.contains("2560-byte limit"), "{left:?}");
+            assert!(left.err.contains("holds at most 2560"), "{left:?}");
             assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
         }
     }

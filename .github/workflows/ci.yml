@@ -90,15 +90,43 @@ jobs:
       # with the build the step above made. A new one in any target or crate
       # joins by itself. Only these are left out, by name:
       # - known_failure_*, the prefix for a test expected to fail. None today.
-      # - native_credential_store_writes_replaces_and_removes_a_disposable_record,
-      #   which needs a disposable account with an unlocked native credential
-      #   store. Run it by hand.
+      # - native_credential_store_*, which use the system's real store. The next
+      #   step runs them.
       - name: Run every opt-in test on loopback
         run: >-
           cargo test --locked --workspace --no-fail-fast --
           --ignored --test-threads=4 --nocapture
           --skip known_failure_
-          --skip native_credential_store_writes_replaces_and_removes_a_disposable_record
+          --skip native_credential_store_
+      # With random names and dummy values, on this machine alone. On macOS the
+      # step has a keychain of its own, unlocked, so that no window asks, and
+      # puts the machine's back. Linux has no Secret Service here: it would need
+      # a session bus, secret-tool, and a keyring service with an open collection.
+      # A filter that matches no test passes, so the two are counted.
+      - name: Store a login in the system's credential store
+        if: runner.os != 'Linux'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            keychain="$RUNNER_TEMP/ob-test.keychain-db"
+            password="$(openssl rand -hex 16)"
+            before="$(security default-keychain -d user | sed 's/^ *"//; s/"$//')"
+            back() {
+              security default-keychain -d user -s "$before"
+              security list-keychains -d user -s "$before"
+              security delete-keychain "$keychain"
+            }
+            security create-keychain -p "$password" "$keychain"
+            trap back EXIT
+            security set-keychain-settings -lut 3600 "$keychain"
+            security unlock-keychain -p "$password" "$keychain"
+            security list-keychains -d user -s "$keychain"
+            security default-keychain -d user -s "$keychain"
+          fi
+          cargo test --locked --workspace -- --ignored --test-threads=1 \
+            native_credential_store_ | tee "$RUNNER_TEMP/native-store.txt"
+          grep -q 'test result: ok. 2 passed; 0 failed' "$RUNNER_TEMP/native-store.txt"
       - run: cargo build --locked --release
       # Rust's output also depends on the host, and the module was built on this one.
       - name: Rebuild the Usage reader's module from its lock file and compare

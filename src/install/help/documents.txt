@@ -69,6 +69,8 @@ files under ob's per-user config directory, readable only by you. That
 directory holds all of ob's per-user state (context, delegates and
 applications): %APPDATA%\ob on Windows; elsewhere, macOS included,
 $XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
+Windows Credential Manager holds at most 2,560 bytes for one source of a
+document. ob refuses to store more, and then stores no part of it.
 OB_CONFIG_DIR points ob at another directory for all of it, kept there
 as plain files.
 

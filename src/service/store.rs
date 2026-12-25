@@ -73,6 +73,10 @@ impl RecordWrite {
     fn save(&self, store: &Store) -> Result<()> {
         store.write_record(&self.record, self.backend, self.has_marker)
     }
+    /// Whether the store it goes to has room for it.
+    fn check(&self) -> Result<()> {
+        check_record_size(&self.record, self.record.bytes()?.len(), self.backend)
+    }
 }
 impl Record {
     fn fits(&self, limit: u64) -> Result<bool> {
@@ -783,16 +787,24 @@ pub(super) fn record_limit() -> u64 {
     openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536
 }
 
-fn check_record_size(record: &Record, bytes: usize, limit: u64) -> Result<()> {
-    if bytes as u64 > limit {
-        return Err(Error::usage(format!(
-            "the context record for {} {} exceeds the file store's size limit of {limit} bytes",
-            obi::label(&record.document),
-            text::visible(&record.source)
-        ))
-        .hint("remove unused members or per-operation choices"));
+fn check_record_size(record: &Record, bytes: usize, backend: Backend) -> Result<()> {
+    match backend.record_limit() {
+        Some(limit) if bytes as u64 > limit => Err(over_limit(record, bytes, limit, backend)),
+        _ => Ok(()),
     }
-    Ok(())
+}
+fn over_limit(record: &Record, bytes: usize, limit: u64, backend: Backend) -> Error {
+    let error = Error::usage(format!(
+        "the context for {} {} is not stored: with it the record would take {bytes} bytes, and {} holds at most {limit} in one",
+        obi::label(&record.document),
+        text::visible(&record.source),
+        backend.name()
+    ))
+    .hint("remove unused members or per-operation choices");
+    match backend {
+        Backend::Files => error,
+        _ => error.hint("give it to each call with --context @FILE, or set OB_CONFIG_DIR, which keeps all of ob's state in private files in another directory"),
+    }
 }
 fn credential_digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -1510,6 +1522,31 @@ impl Store {
         }
         Ok(stored)
     }
+    /// Refuses a preview of what would not fit. Another look at the record is
+    /// taken only where its store has a limit, which none that asks a person has.
+    fn check_room(&self, key: &Key, value: &Context, choices: &Choices) -> Result<()> {
+        if self.destination_and_limit(key)?.1.is_none() {
+            return Ok(());
+        }
+        (self.prepare_record(key, value, Some(choices), |_| {})?).map_or(Ok(()), |it| it.check())
+    }
+    /// Why an answer cannot be stored, asked before a person is.
+    pub(super) fn no_room(
+        &self,
+        key: &Key,
+        value: &Context,
+        open: &[String],
+        choice: Option<(&str, &Context)>,
+        limit: Option<u64>,
+    ) -> Result<Option<Error>> {
+        if limit.is_none() {
+            return Ok(None);
+        }
+        let _lock = self.lock(false)?;
+        let none = AcquiredRenewals::new();
+        let (_, write) = self.prepare_store(key, value, Some(open), choice, &none, false)?;
+        Ok(write.and_then(|write| write.check().err()))
+    }
     /// Store `value` as the whole choice object for `operation`, in place
     /// of what is stored for it (ob context set --operation), keeping the
     /// context stored for the source and for its other operations
@@ -1562,8 +1599,10 @@ impl Store {
         }
         stored.changed = chosen.changed;
         stored.choice = Some((operation.to_owned(), Box::new(chosen)));
-        if !dry_run {
-            choices.insert(operation.to_owned(), value.clone());
+        choices.insert(operation.to_owned(), value.clone());
+        if dry_run {
+            self.check_room(key, &context, &choices)?;
+        } else {
             stored.changed = self.set_locked(key, &context, Some(&choices), |_| {})?;
         }
         Ok(stored)
@@ -1738,6 +1777,7 @@ impl Store {
                 .collect();
         }
         if dry_run {
+            self.check_room(key, &next, &choices)?;
             stored.changed |= base.as_ref().is_none_or(|old| {
                 old.value().value().semantic_eq(next.value().value()) != Some(true)
             });
@@ -1894,12 +1934,9 @@ impl Store {
     fn write_record(&self, record: &Record, backend: Backend, has_marker: bool) -> Result<()> {
         let id = record_id(&record.document, &record.source);
         let bytes = record.bytes()?;
-
+        check_record_size(record, bytes.len(), backend)?;
         match backend.marker() {
-            None => {
-                check_record_size(record, bytes.len(), record_limit())?;
-                self.persist(&id, &bytes)?;
-            }
+            None => self.persist(&id, &bytes)?,
             Some(marker) => {
                 // Publish the index under the lock first. A missing native
                 // record reads as absent, including after an interrupted create.
@@ -2743,6 +2780,60 @@ mod records {
     use super::*;
     use openbindings::{Document, JsonValue};
 
+    /// A login of several long tokens can be larger than what a system's store
+    /// holds in one record. It is stored whole or refused, and a refusal leaves
+    /// what was there, or nothing.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    #[ignore = "requires a disposable account with an unlocked native credential store"]
+    fn native_credential_store_keeps_a_whole_record_or_refuses_it() {
+        struct Cleanup<'a>(&'a Store, String);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.remove(&self.1, "s");
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let store = Store {
+            forced_files: false,
+            ..store(root.path())
+        };
+        let backend = store.default_backend();
+        assert!(backend != Backend::Files, "no native credential store");
+        let document = format!("https://{:016x}.test/doc", getrandom::u64().unwrap());
+        let _cleanup = Cleanup(&store, document.clone());
+        let key = Key::new(&document, "s", "k", None).ok().unwrap();
+        let id = record_id(&key.document, "s");
+        let of = |letters: usize| {
+            context(&serde_json::json!({"token": "t".repeat(letters)}).to_string())
+        };
+        let set = |letters: usize, dry: bool| match store.set(&key, &of(letters), dry) {
+            Ok(_) => String::new(),
+            Err(error) => error.message,
+        };
+        let held = || backend.read(&id).ok().flatten();
+        assert_eq!(set(1, false), "");
+        let limit = backend.record_limit().unwrap_or(20_000) as usize;
+        let room = limit + 1 - held().unwrap().len();
+        assert_eq!((set(room, true), set(room, false)), Default::default());
+        let full = held().unwrap();
+        assert_eq!(full.len(), limit);
+        assert!(
+            String::from_utf8(full.clone())
+                .unwrap()
+                .contains(&"t".repeat(room))
+        );
+        if backend.record_limit().is_some() {
+            let says = format!("holds at most {limit} in one");
+            for dry in [true, false] {
+                assert!(set(room + 1, dry).contains(&says));
+                assert!(held().unwrap() == full);
+            }
+            assert!(store.remove(&document, "s").ok().unwrap());
+            assert!(set(room + 1, false).contains(&says));
+            assert!(!store.dir.join(&id).exists());
+        }
+    }
     fn store(root: &Path) -> Store {
         Store {
             dir: root.join("contexts"),
@@ -3425,11 +3516,10 @@ fn oversized_context_identifies_the_record_and_what_to_remove() {
     )
     .unwrap();
     let size = record.bytes().ok().unwrap().len();
-    assert!(check_record_size(&record, size, size as u64).is_ok());
-    let limit = size as u64 - 1;
-    let error = check_record_size(&record, size, limit).err().unwrap();
+    assert!(check_record_size(&record, size, Backend::Files).is_ok());
+    let error = over_limit(&record, size, 7, Backend::Files);
     assert!(error.message.contains(&format!(
-        "https://fixture.example/doc src exceeds the file store's size limit of {limit} bytes"
+        "the context for https://fixture.example/doc src is not stored: with it the record would take {size} bytes, and the context store holds at most 7 in one"
     )));
     assert!(!error.message.contains("secret"));
     assert!(

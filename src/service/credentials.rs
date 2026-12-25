@@ -95,7 +95,7 @@ impl Backend {
         }
     }
     /// What a person calls it.
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Files => "the context store",
             #[cfg(target_os = "macos")]
@@ -287,7 +287,7 @@ mod asks {
     }
     pub fn write(id: &str, bytes: &[u8]) -> Result<()> {
         let path = used("write", id)?;
-        windows_failure::check_size(bytes.len(), LIMIT)?;
+        assert!(bytes.len() <= LIMIT, "more than such a store holds");
         Ok(fs::write(path, bytes)?)
     }
     pub fn remove(id: &str) -> Result<()> {
@@ -445,16 +445,6 @@ pub(super) mod windows_failure {
             .hint("replace it with ob context set")
     }
 
-    pub(crate) fn check_size(size: usize, limit: usize) -> Result<()> {
-        if size > limit {
-            return Err(Error::usage(format!(
-                "the context record exceeds Windows Credential Manager's {limit}-byte limit"
-            ))
-            .hint("use OB_CONFIG_DIR for an owner-only file store"));
-        }
-        Ok(())
-    }
-
     pub(crate) fn console(action: &str, cause: std::io::Error) -> Error {
         Error::usage(format!("{action} ({cause})"))
             .hint("give the context from a private file with --context @FILE")
@@ -471,16 +461,11 @@ pub(super) mod windows_failure {
         }
     }
     #[test]
-    fn missing_or_oversized_blobs_offer_the_appropriate_store() {
+    fn an_empty_blob_is_to_be_replaced() {
         let error = empty();
         assert!(
             error.message.contains("empty context record")
                 && error.hints[0].contains("ob context set")
-        );
-        assert!(check_size(2560, 2560).is_ok());
-        let error = check_size(2561, 2560).unwrap_err();
-        assert!(
-            error.message.contains("2560-byte limit") && error.hints[0].contains("OB_CONFIG_DIR")
         );
     }
     #[test]

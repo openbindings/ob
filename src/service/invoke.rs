@@ -4227,6 +4227,17 @@ impl Call<'_> {
                 ""
             };
             let source = text::visible(&key.source);
+            // Asked first, a person would be told only after the call.
+            let own = choice.as_ref().map(|c| (self.operation.as_str(), c));
+            if let Some(why) = store.no_room(&key, &rest, &answer.open, own, limit)? {
+                let warning = format!(
+                    "the answer for source {source} serves this call alone: {}",
+                    why.message
+                );
+                self.warnings.warn(Warning::new(warning).hints(why.hints));
+                held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
+                return held.answered(ch, answer, login);
+            }
             // One question, whose answer also says which operations a choice
             // is for. Where the operation has a choice of the same thing, it
             // would win over the source's, so the new one replaces it.
