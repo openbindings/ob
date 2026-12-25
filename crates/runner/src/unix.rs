@@ -540,24 +540,18 @@ mod tests {
             environment: None,
             mark: None,
         };
-        let ready = folder.path().join("ready");
-        // The system may end one before the kill looks. Then all has ended in
-        // truth, and the next one is tried.
-        for _ in 0..50 {
-            let (mut running, mut pipes) = Process::start(&program).unwrap();
-            while !ready.exists() {
-                thread::sleep(LOOK);
-            }
-            assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, 1));
-            let gone = running.kill(&mut pipes, Duration::ZERO);
-            assert!(!gone || has_ended(&running.child));
-            assert!(running.kill(&mut pipes, Duration::from_secs(20)));
-            if !gone {
-                return;
-            }
-            std::fs::remove_file(&ready).unwrap();
+        let (mut running, mut pipes) = Process::start(&program).unwrap();
+        while !folder.path().join("ready").exists() {
+            thread::sleep(LOOK);
         }
-        panic!("each of 50 programs had ended when the kill looked");
+        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, 1));
+        // On Linux a kill is this with another signal. The program does not end for
+        // this one, so somebody is left for certain.
+        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, Duration::ZERO, KILLS));
+        // A kill can end the program before it looks, and then says so in truth.
+        let gone = running.kill(&mut pipes, Duration::ZERO);
+        assert!(!gone || has_ended(&running.child));
+        assert!(running.kill(&mut pipes, Duration::from_secs(20)));
     }
 
     /// A sandbox can hide the list. Then only the signal's answers decide, and the
