@@ -1,5 +1,5 @@
 //! Service sessions using test-only transports and kind roles.
-use crate::{command_id, commands, service, syntax, task_fixture};
+use crate::{command_id, commands, loopback::programs, service, syntax, task_fixture};
 #[path = "service_context.rs"]
 mod context;
 #[path = "service_kind.rs"]
@@ -732,15 +732,12 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
     assert_eq!(timed.code, 1, "{}", timed.err);
     assert!(timed.out.contains("ERR_CANCELLED"));
 }
-#[cfg(unix)]
 fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
     terminal_answering_after(d, 0.0, args, steps)
 }
 /// A person who takes `pause` seconds to answer each prompt.
-#[cfg(unix)]
 fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, &str)]) -> Run {
-    let out = Command::new("python3")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/service_terminal.py"))
+    let out = programs::at_a_terminal()
         .arg(std::env::current_exe().unwrap())
         .current_dir(d.dir.path())
         .env(
@@ -759,9 +756,11 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
         .env("OB_SERVICE_FIXTURE_HTTP", "1")
         .output()
         .unwrap();
-    Run::from_output(out)
+    let mut run = Run::from_output(out);
+    // The one path that a question names.
+    run.err = run.err.replace(r"config\contexts", "config/contexts");
+    run
 }
-#[cfg(unix)]
 #[test]
 fn j18_j21_terminal_challenge_never_echoes_the_answer() {
     let d = Dir::with_kind(task_fixture::RECORDED_KIND);
@@ -779,7 +778,6 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
         .exact(0, LIST, "using binding listTasks.http\n");
 }
 /// Both the outer schema and the selected branch declare the same leaf.
-#[cfg(unix)]
 #[test]
 fn a_branch_can_make_a_shared_field_private() {
     let d = Dir::new();
@@ -809,7 +807,6 @@ fn a_constant_root_challenge_needs_no_input() {
         "using binding b\n",
     );
 }
-#[cfg(unix)]
 #[test]
 fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
     let d = Dir::new();
@@ -835,7 +832,6 @@ fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
 /// attempt alone. --preflight, whose JSON and exit stay as documented, and
 /// a call say so alike, with the command that stores it; that command
 /// names what the store holds, since ob context set replaces it.
-#[cfg(unix)]
 #[test]
 fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     let d = Dir::new();
@@ -1185,7 +1181,6 @@ fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_late_challenge_replays_input_without_consuming_the_terminal_answer() {
     let d = Dir::new();
@@ -2207,7 +2202,6 @@ fn a_schema_without_a_verdict_does_not_affect_delivery() {
     assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
 }
 
-#[cfg(unix)]
 #[test]
 fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     let d = Dir::new();
@@ -2262,7 +2256,6 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
 /// supplied, context or the confirmation of a call that executes, is
 /// refused as where standard input is not a terminal, and --yes still
 /// confirms (choice 79). Without it, the same call waits for an answer.
-#[cfg(unix)]
 #[test]
 fn no_input_asks_nothing_at_a_terminal() {
     let d = Dir::new();
@@ -2291,7 +2284,6 @@ fn no_input_asks_nothing_at_a_terminal() {
     assert_eq!((confirmed.code, confirmed.out.as_str()), (0, "1\n"));
 }
 
-#[cfg(unix)]
 #[test]
 fn an_execution_prompt_requires_an_affirmative_answer() {
     let d = Dir::new();
@@ -2354,7 +2346,6 @@ fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
     assert_eq!(frame["error"]["code"], "ERR_CONTEXT_LOCKED");
 }
 
-#[cfg(unix)]
 #[test]
 fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
     let d = Dir::with_kind(task_fixture::RECORDED_KIND);
@@ -2375,7 +2366,6 @@ fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
     r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs more context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts once used? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
 }
 
-#[cfg(unix)]
 #[test]
 fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
     let d = Dir::new();
@@ -2386,7 +2376,9 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
         &[("<paste until EOF>", secret)],
     );
     // A wait for what a person types says what it reads (choice 77).
-    let reading = "reading the context object from the terminal, not echoed; end with Ctrl-D\n";
+    let end = programs::END;
+    let reading =
+        format!("reading the context object from the terminal, not echoed; end with {end}\n");
     let stored_line = "stored context for tasks.obi.json httpApi\n";
     stored.exact(0, "", &format!("{reading}\n{stored_line}"));
     d.invoke(&["listTasks"])
@@ -2404,15 +2396,15 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
     // Input values are echoed as they are typed; piped ones print no line.
     d.echo("echo", "fixture.echo", "");
     let args = ["invoke", "echo", "echo", "--input", "-"];
-    let said = "reading input values from the terminal; end with Ctrl-D\n";
-    let typed = terminal(&d, &args, &[("Ctrl-D", "1"), ("using binding b", "\u{4}")]);
+    let said = format!("reading input values from the terminal; end with {end}\n");
+    let typed = terminal(&d, &args, &[(end, "1"), ("using binding b", "<Ctrl-D>")]);
     assert_eq!(
         (typed.code, typed.out.as_str()),
         (0, "1\n"),
         "{}",
         typed.err
     );
-    assert!(typed.err.starts_with(said), "{}", typed.err);
+    assert!(typed.err.starts_with(&said), "{}", typed.err);
     assert_eq!(typed.err.matches("reading ").count(), 1, "{}", typed.err);
     d.run(&args, "1").exact(0, "1\n", "using binding b\n");
     d.run(&["context", "set", "echo", "s", "-"], "{}")
@@ -2584,7 +2576,6 @@ fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
     assert_eq!(preflight.code, 3);
     assert!(preflight.out.contains(CHALLENGE.trim_end()));
 }
-#[cfg(unix)]
 #[test]
 fn only_a_write_only_value_is_typed_without_echo() {
     let d = Dir::new();
@@ -2604,7 +2595,6 @@ fn only_a_write_only_value_is_typed_without_echo() {
 /// the title of an object that has only that member, as the built-in kind's
 /// challenge has, with the member's name beside it. The producer's word on
 /// the value's form (no Bearer prefix) is shown before it, as the kind's.
-#[cfg(unix)]
 #[test]
 fn a_prompt_names_a_member_by_its_schema_title() {
     let d = Dir::new();
@@ -2638,7 +2628,6 @@ fn a_prompt_names_a_member_by_its_schema_title() {
 /// An answer that fails the schema its challenge gives it, here an empty or
 /// short value under minLength reached through a reference, or a count that
 /// is not JSON or under its minimum, is asked for again and never stored.
-#[cfg(unix)]
 #[test]
 fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     let d = Dir::new();
@@ -2689,7 +2678,6 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
 /// an earlier entry of the source is replaced whole. ob context set stores
 /// the whole object it is given and says which members that added and
 /// removed.
-#[cfg(unix)]
 #[test]
 fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     let d = Dir::new();
@@ -3057,24 +3045,24 @@ fn the_first_streamed_value_is_parsed_before_the_call_opens() {
 /// A pipe or a device given as @FILE is read as - is, its first value before
 /// the call opens; a stream that ends with no value leaves the first value to
 /// the next one.
-#[cfg(unix)]
 #[test]
 fn a_pipe_given_as_a_file_has_its_first_value_parsed_before_the_call_opens() {
     let d = Dir::new();
     d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
-    assert!(
-        Command::new("mkfifo")
-            .arg(d.path("pipe"))
-            .status()
-            .unwrap()
-            .success()
-    );
-    let piped = |extra: &[&str], text: &'static str| {
-        let path = d.path("pipe");
-        let writer = std::thread::spawn(move || fs::write(path, text).unwrap());
+    let mut pipes = 0;
+    let mut piped = |extra: &[&str], text: &'static str| {
+        pipes += 1;
+        let pipe = programs::Pipe::new(&d.path(""), &format!("pipe-{pipes}"));
+        let name = pipe.name.clone();
+        let writer = std::thread::spawn(move || pipe.gives(text, || {}));
+        let given = format!("@{name}");
         let mut args = vec!["invoke", "echo", "echo"];
-        args.extend(extra);
-        let run = d.run(&args, "");
+        args.extend(extra.iter().map(|word| match *word {
+            "@pipe" => given.as_str(),
+            word => word,
+        }));
+        let mut run = d.run(&args, "");
+        run.err = run.err.replace(&name, "pipe");
         writer.join().unwrap();
         run
     };
@@ -3144,7 +3132,6 @@ fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
             &refused("--input file empty holds"),
         );
     }
-    #[cfg(unix)]
     terminal(&d, &["invoke", "echo", "echo", "--input", "@empty"], &[]).exact(
         2,
         "",
@@ -3606,7 +3593,6 @@ fn a_queue_explains_its_failure_and_sets_aside_an_expired_lease() {
     );
 }
 /// At a terminal, the rejection is said before ob asks again.
-#[cfg(unix)]
 #[test]
 fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
     let d = Dir::new();
@@ -3628,7 +3614,6 @@ fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
 }
 /// The first request was sent and rejected, and the second could not be sent.
 /// That is no end where nothing was sent, and nothing took effect.
-#[cfg(unix)]
 #[test]
 fn a_retry_that_could_not_be_sent_does_not_end_as_if_nothing_was_sent() {
     let d = Dir::new();
@@ -3654,7 +3639,6 @@ fn a_retry_that_could_not_be_sent_does_not_end_as_if_nothing_was_sent() {
 /// A service that rejects every answer is asked at most three times in one
 /// call: then ob stops with the challenge and how to store what it asks
 /// for, rather than send a request for every answer without end.
-#[cfg(unix)]
 #[test]
 fn a_service_that_rejects_every_answer_is_asked_three_times() {
     let d = Dir::new();
@@ -3675,7 +3659,6 @@ fn a_service_that_rejects_every_answer_is_asked_three_times() {
 /// An empty answer is no value, a credential least of all: asked again
 /// once, a second ends the call with the challenge, and nothing is sent or
 /// stored.
-#[cfg(unix)]
 #[test]
 fn an_empty_answer_is_asked_again_once_and_never_sent() {
     let d = Dir::new();
@@ -4055,7 +4038,6 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
             .exact(0, LIST, "using binding listTasks.http\n");
     }
 }
-#[cfg(unix)]
 #[test]
 fn the_deadline_stops_while_a_person_answers() {
     let d = Dir::new();

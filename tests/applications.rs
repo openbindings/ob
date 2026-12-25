@@ -97,62 +97,6 @@ fn icacls(path: &Path, what: &str, rights: &str) {
     assert!(done.status.success(), "{done:?}");
 }
 
-/// A file that has a text only once somebody reads it, and only once.
-struct Pipe {
-    /// What a command calls it.
-    name: String,
-    #[cfg(windows)]
-    runtime: tokio::runtime::Runtime,
-    #[cfg(windows)]
-    server: tokio::net::windows::named_pipe::NamedPipeServer,
-    #[cfg(unix)]
-    path: PathBuf,
-}
-impl Pipe {
-    #[cfg(unix)]
-    fn new(work: &Work, name: &str) -> Self {
-        let path = work.path(name);
-        let made = Command::new("mkfifo").arg(&path).status().unwrap();
-        assert!(made.success());
-        let name = name.to_owned();
-        Self { name, path }
-    }
-    #[cfg(windows)]
-    fn new(_work: &Work, name: &str) -> Self {
-        let name = format!(r"\\.\pipe\ob-test-{}-{name}", std::process::id());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let server = {
-            let _entered = runtime.enter();
-            let options = tokio::net::windows::named_pipe::ServerOptions::new();
-            options.create(&name).unwrap()
-        };
-        Self {
-            name,
-            runtime,
-            server,
-        }
-    }
-    /// Waits until somebody has opened it, does this, and gives the text.
-    #[cfg(unix)]
-    fn gives(self, text: &str, first: impl FnOnce()) {
-        let mut file = fs::OpenOptions::new().write(true).open(self.path).unwrap();
-        first();
-        file.write_all(text.as_bytes()).unwrap();
-    }
-    #[cfg(windows)]
-    fn gives(self, text: &str, first: impl FnOnce()) {
-        use tokio::io::AsyncWriteExt;
-        let mut server = self.server;
-        self.runtime.block_on(server.connect()).unwrap();
-        first();
-        let given = server.write_all(text.as_bytes());
-        self.runtime.block_on(given).unwrap();
-    }
-}
-
 struct Work(tempfile::TempDir);
 impl Work {
     fn new() -> Self {
@@ -3438,7 +3382,7 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let new = document(NOWHERE).replace("\"4\"", "\"5\"");
-    let pipe = Pipe::new(&work, "new.obi");
+    let pipe = programs::Pipe::new(&work.path(""), "new.obi");
     let (name, text) = (pipe.name.clone(), new.clone());
     thread::spawn(move || pipe.gives(&text, || {}));
     let updated = answered(&work, &name, &json!("y"));
@@ -4614,7 +4558,7 @@ fn nothing_is_stored_for_a_registration_that_is_gone() {
     work.file("tasks.obi", document(NOWHERE));
     let register = ["runtime", "register", "acme", "tasks.obi"];
     work.run(&register, 0);
-    let pipe = Pipe::new(&work, "value.json");
+    let pipe = programs::Pipe::new(&work.path(""), "value.json");
     let value = format!("@{}", pipe.name);
     let mut set = work.ob(&["context", "set", "app:acme", "api", &value]);
     set.stdin(Stdio::null())

@@ -7,7 +7,7 @@
 //! (tests/program/tool.rs).
 #[path = "programs.rs"]
 #[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
-mod programs;
+pub(crate) mod programs;
 
 use crate::run::Run;
 use programs::{press_ctrl_c, python, support};
@@ -2380,27 +2380,7 @@ fn values_come_one_at_a_time_either_way() {
 fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
     let desk = Desk::new();
     // A pipe that nobody writes to.
-    #[cfg(unix)]
-    let pipe = {
-        let pipe = std::ffi::CString::new(desk.at("pipe").to_str().unwrap()).unwrap();
-        // SAFETY: a path that ends in a zero byte.
-        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-        "pipe"
-    };
-    #[cfg(windows)]
-    let pipe = &format!(r"\\.\pipe\ob-test-{}", std::process::id());
-    #[cfg(windows)]
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    #[cfg(windows)]
-    let _pipe = {
-        let _entered = runtime.enter();
-        tokio::net::windows::named_pipe::ServerOptions::new()
-            .create(pipe)
-            .unwrap()
-    };
+    let pipe = programs::Pipe::new(&desk.at(""), "pipe");
     let files = |files: &str| json!({"files": [files], "document": GOOD}).to_string();
     let limited = |input: &str| {
         let rest = ["files", "--input", input, "--timeout", "3s"];
@@ -2418,7 +2398,7 @@ fn a_run_that_opens_something_can_be_stopped_and_reads_its_own_input() {
         drop(open);
         desk.left(call)
     };
-    let ended = limited(&files(pipe));
+    let ended = limited(&files(&pipe.name));
     assert_eq!(
         (ended.code, ended.by()),
         (Some(1), vec!["process"]),

@@ -2,6 +2,7 @@
 //! tool is a script that records each start beside itself. Windows starts no
 //! script, so there it is a program that does the same (tests/program/tool.rs).
 #[path = "support/programs.rs"]
+#[allow(dead_code, reason = "the other tests need more of it")]
 mod programs;
 
 use programs::{press_ctrl_c, python, runs, support, with_ctrl_c};

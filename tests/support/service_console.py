@@ -20,7 +20,8 @@ import traceback
 from ctypes import wintypes
 
 RESULT = "OB_SERVICE_CONSOLE_RESULT"
-COLUMNS = int(os.environ.get("OB_SERVICE_TTY_COLUMNS", "80"))
+# A pseudo-terminal of no given size says that it has none, so nothing wraps there.
+COLUMNS = int(os.environ.get("OB_SERVICE_TTY_COLUMNS", "1000"))
 # Nothing scrolls away: the screen has more rows than any test fills.
 ROWS = 400
 # What the screen holds where nothing was written, so that a space at the end of

@@ -1,4 +1,4 @@
-use super::http::Origin;
+use super::{http::Origin, programs};
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -103,11 +103,9 @@ impl<S: LocalService> Journey<S> {
         });
         self.execute(command, args, code, input, |_| ())
     }
-    #[cfg(unix)]
     pub fn terminal(&self, args: &[&str], steps: &[(&str, &str)], code: i32) -> Report {
         self.terminal_with_env(args, steps, code, &[])
     }
-    #[cfg(unix)]
     pub fn terminal_with_env(
         &self,
         args: &[&str],
@@ -115,12 +113,8 @@ impl<S: LocalService> Journey<S> {
         code: i32,
         env: &[(&str, &str)],
     ) -> Report {
-        let mut command = Command::new("python3");
+        let mut command = programs::at_a_terminal();
         command
-            .arg(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/support/service_terminal.py"),
-            )
             .arg(&self.binary)
             .args(args)
             .envs(env.iter().copied())
