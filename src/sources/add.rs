@@ -1419,7 +1419,7 @@ fn kept(
         Err(e) if flagged => return Err(e),
         Err(_) => return Ok(None),
     };
-    let stored = Stored::read(Some(provider), &record);
+    let stored = Stored::read(Some(provider), &record, old.get("data"));
     // An operation's own choice stays with it while a binding of it is here.
     let bindings = doc.value().get("bindings").and_then(|v| v.members());
     let text_of =

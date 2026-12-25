@@ -96,7 +96,7 @@ pub(super) fn providers() -> Vec<Provider> {
                         credentials: Some(Default::default()),
                         ..Default::default()
                     }))
-                    .with_held(|context| {
+                    .with_held(|context, _| {
                         context.get("saved")?;
                         Some(crate::kinds::Held {
                             choices: vec!["/saved".into()],

@@ -2718,6 +2718,14 @@ fn warnings(
                 format!("{key}: {binding_count}: {message} ({code})"),
                 items.into_iter().map(|(binding, _)| binding).collect(),
             )
+        } else if let Some(shared) = explained.shared_loss {
+            // Each is about a place that many bindings use, so it is said once.
+            let mut told = BTreeSet::new();
+            let messages = items.into_iter().map(|(_, message)| message);
+            alike(
+                format!("{key}: {binding_count} {shared} ({code})"),
+                messages.filter(|it| told.insert(it.clone())).collect(),
+            )
         } else {
             let heading = match explained.sentence {
                 Some(s) if n > 1 => format!("{key}: {binding_count} {s} ({code})"),

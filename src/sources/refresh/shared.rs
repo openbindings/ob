@@ -137,7 +137,7 @@ fn choices(provider: &Provider, schema: &JsonObject) -> Vec<(&'static str, Strin
                 }
                 let object = format!("{{{}:{}}}", json::quoted(&member), json::quoted(&value));
                 let candidate = JsonValue::parse(&object).ok()?;
-                let public = provider.public_choice(name, candidate.view())?;
+                let public = provider.public_choice(name, candidate.view(), None)?;
                 (public.semantic_eq(&candidate) == Some(true)).then_some(object)
             };
             if let Some(value) = fixed() {

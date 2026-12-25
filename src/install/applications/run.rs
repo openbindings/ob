@@ -715,7 +715,7 @@ pub(super) fn stored(document: &str, source: &openbindings::Source) -> Option<Op
     let found = contexts::stored(document, source)?;
     let builtins = installed_kinds::builtins();
     let provider = builtins.for_invoke(&source.kind());
-    Some(found.map(|found| Stored::read(provider, &found)))
+    Some(found.map(|found| Stored::read(provider, &found, source.value().get("data"))))
 }
 
 /// Whether something can be stored for a source of the document with this key,

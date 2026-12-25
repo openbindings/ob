@@ -12,7 +12,7 @@ use crate::{
 };
 use dynamic_openapi_client::{
     Cancellation, Operation, ParameterLocation,
-    inspect::{SecurityScheme, ServerDescription},
+    inspect::{SecurityRequirement, SecurityScheme, ServerDescription},
 };
 use openbindings::JsonRef;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,10 +54,16 @@ pub(in crate::kinds::openapi_r3) fn reach(
     }
 }
 
+/// A chosen login whose name is not shown.
+const UNDECLARED: &str = "a login that you chose and the API description does not declare";
+
 /// The credentials in a stored context, by origin and scheme name, and which
 /// login and server it chooses. Where one of these choices is not in the kind's
 /// form, that is told. A call refuses such a context.
-pub(in crate::kinds::openapi_r3) fn held(context: JsonRef<'_>) -> Option<Held> {
+pub(in crate::kinds::openapi_r3) fn held(
+    context: JsonRef<'_>,
+    data: Option<JsonRef<'_>>,
+) -> Option<Held> {
     let mut held = Held::default();
     for member in context.members()? {
         let (name, value) = (member.name.as_str(), member.value);
@@ -66,7 +72,11 @@ pub(in crate::kinds::openapi_r3) fn held(context: JsonRef<'_>) -> Option<Held> {
                 Some(logins) => {
                     let shown: Vec<_> = logins.iter().map(|login| text::excerpt(login)).collect();
                     held.login = Some(logins);
+                    let declared = || data.and_then(super::super::declared_schemes);
                     match &shown[..] {
+                        [_, ..] if !super::super::are_declared(value, declared()) => {
+                            UNDECLARED.into()
+                        }
                         [] => "no login, as you chose".into(),
                         [login] => format!("the login {login} that you chose"),
                         logins => {
@@ -246,7 +256,7 @@ fn credentials(
         for needed in read.security.iter().flat_map(|it| &it.requirements) {
             let sent = found
                 .entry(needed.name.clone())
-                .or_insert_with(|| sent(&needed.scheme, base));
+                .or_insert_with(|| sent(needed, base));
             sent.to = match (sent.to.take(), &to) {
                 (Some(found), Some(to)) => Some(&found | to),
                 _ => None,
@@ -256,7 +266,8 @@ fn credentials(
     }
     (Some(found), partial)
 }
-fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
+fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
+    let scheme = &needed.scheme;
     let (form, how, in_address) = match scheme {
         SecurityScheme::ApiKey { name, location } => {
             let name = text::quoted(name);
@@ -286,7 +297,7 @@ fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
         ),
     };
     let places: Vec<&String> = match scheme {
-        SecurityScheme::OAuth2 { flows } => (flows.iter())
+        SecurityScheme::OAuth2 { flows, .. } => (flows.iter())
             .flat_map(|flow| {
                 [
                     &flow.authorization_url,
@@ -300,6 +311,16 @@ fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
         SecurityScheme::OpenIdConnect { url } => vec![url],
         _ => vec![],
     };
+    let unread = match scheme {
+        SecurityScheme::OAuth2 { unreadable, .. } => &unreadable[..],
+        _ => &[],
+    };
+    // What the login says as a whole tells whether two such places are the same.
+    let written = std::cell::LazyCell::new(|| {
+        let raw = needed.declaration.target.raw();
+        serde_json::from_str(raw)
+            .map_or_else(|_| raw.into(), |it: serde_json::Value| it.to_string())
+    });
     Sent {
         how,
         form,
@@ -307,6 +328,15 @@ fn sent(scheme: &SecurityScheme, base: Option<&reqwest::Url>) -> Sent {
         to: Some(BTreeSet::new()),
         signs_in_at: (places.into_iter())
             .map(|place| place_of(place, base))
+            .collect(),
+        unread_sign_ins: (unread.iter())
+            .map(|flow| {
+                let place = flow.location().map_or("", |at| &at.pointer);
+                Address {
+                    exact: format!("{place} {}", *written),
+                    shown: text::excerpt(place),
+                }
+            })
             .collect(),
         scopes: BTreeSet::new(),
     }
@@ -377,6 +407,7 @@ mod tests {
             in_address,
             to: (!to.is_empty()).then(|| to.iter().map(|to| (*to).to_owned()).collect()),
             signs_in_at: BTreeSet::new(),
+            unread_sign_ins: BTreeSet::new(),
             scopes: BTreeSet::new(),
         };
         let both = ["https://a.test", "https://docs.test"];
@@ -501,11 +532,70 @@ mod tests {
         assert_ne!(other["id"].signs_in_at, credentials["id"].signs_in_at);
     }
 
+    /// A login with a flow that cannot be read never looks complete.
+    #[test]
+    fn a_sign_in_that_cannot_be_read_is_told() {
+        let of = |version: &str, login: serde_json::Value| {
+            let ok = json!({"200": {"description": "ok"}});
+            let mut document = json!({
+                "info": {"title": "t", "version": "1"}, "security": [{"login": []}],
+                "paths": {"/a": {"get": {"responses": ok}}}
+            });
+            if version == "2.0" {
+                document["swagger"] = json!(version);
+                document["host"] = json!("a.test");
+                document["securityDefinitions"] = json!({"login": login});
+            } else {
+                document["openapi"] = json!(version);
+                document["servers"] = json!([{"url": "https://a.test"}]);
+                document["components"] = json!({"securitySchemes": {"login": login}});
+            }
+            let told = told(json!({"document": document}), &["/a"]);
+            told.credentials.unwrap().remove("login").unwrap()
+        };
+        let shown = |places: &BTreeSet<Address>| -> Vec<String> {
+            places.iter().map(|it| it.shown.clone()).collect()
+        };
+        let sound = json!({"tokenUrl": "https://login.test/t", "scopes": {}});
+        let both = |url: &str| {
+            json!({"type": "oauth2", "flows": {
+                "clientCredentials": sound, "implicit": {"authorizationUrl": url}}})
+        };
+        let at = "/components/securitySchemes/login";
+        for version in ["3.0.4", "3.1.2", "3.2.0"] {
+            let one = of(version, both("https://login.test/a"));
+            assert_eq!(shown(&one.signs_in_at), [r#""https://login.test/t""#]);
+            let place = format!("{:?}", format!("{at}/flows/implicit"));
+            assert_eq!(shown(&one.unread_sign_ins), [place], "{version}");
+            let none = of(version, json!({"type": "oauth2"}));
+            assert!(none.signs_in_at.is_empty());
+            assert_eq!(shown(&none.unread_sign_ins), [format!("{at:?}")]);
+            // The same words are the same place, and others need not be.
+            assert_eq!(one, of(version, both("https://login.test/a")));
+            let other = of(version, both("https://other.test/a"));
+            assert_ne!(one.unread_sign_ins, other.unread_sign_ins);
+            assert_eq!(shown(&one.unread_sign_ins), shown(&other.unread_sign_ins));
+            let whole = json!({"type": "oauth2", "flows": {"clientCredentials": sound}});
+            assert!(of(version, whole).unread_sign_ins.is_empty());
+        }
+        // As a published Swagger 2.0 description has it, without `scopes`.
+        let implicit = json!({"type": "oauth2", "flow": "implicit",
+            "authorizationUrl": "https://login.test/a"});
+        let one = of("2.0", implicit);
+        assert!(one.signs_in_at.is_empty());
+        let place = r#""/securityDefinitions/login""#;
+        assert_eq!(shown(&one.unread_sign_ins), [place]);
+    }
+
     /// Names and origins, and nothing of a credential.
     #[test]
     fn stored_credentials_are_told_by_name() {
         let held = |context: serde_json::Value| {
-            held(JsonValue::from_serializable(&context).unwrap().view())
+            let named = json!({"a": {}, "admin": {}, "b": {}});
+            let document = json!({"openapi": "3.1.1", "components": {"securitySchemes": named}});
+            let data = JsonValue::from_serializable(&json!({"document": document})).unwrap();
+            let context = JsonValue::from_serializable(&context).unwrap();
+            held(context.view(), Some(data.view()))
         };
         let told = held(json!({"credentials": {
             "https://a.test": {"key": "s-1"}, "https://b.test": {"key": "s-2", "other": "s-3"},
@@ -558,6 +648,10 @@ mod tests {
         assert_eq!(chosen(json!({"security": []})), ["no login, as you chose"]);
         let both = ["the logins \"a\" and \"b\" that you chose"];
         assert_eq!(chosen(json!({"security": ["a", "b"]})), both);
+        // A name that the description does not have can be a key in the wrong place.
+        for login in [json!(["sk-1"]), json!(["a", "sk-1"])] {
+            assert_eq!(chosen(json!({"security": login})), [UNDECLARED]);
+        }
         // The variables of a server choose among what it offers.
         let variables = |of: serde_json::Value| held(json!({"server": {"variables": of}})).unwrap();
         let one = variables(json!({"port": "8080"}));

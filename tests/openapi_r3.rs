@@ -6361,18 +6361,19 @@ fn a_swagger_pull_offers_no_content_type_header_and_checks_keep_an_authored_one(
     );
 }
 
-/// On a loopback service, a `Content-Type` the caller supplies while
-/// leaving the optional body out is refused before any request, whatever
-/// its case or value: in the native request, or through the author's map,
-/// including a mapped null, empty array or empty object. Through the pulled
-/// binding it is refused as a native header if pull wrote no map; if pull
-/// wrote one, a `Content-Type` member it maps nowhere is no header data, and
-/// the call goes out without it (OA31-044). After each refusal, an ordinary
-/// omission through the pulled binding is the next request, a POST with no
-/// Content-Type and no body, as is one through the native binding.
+/// On a loopback service, a `Content-Type` the caller supplies while leaving
+/// the optional body out goes out once as it was given, with no body
+/// (OA20-031): in the native request, whatever the case of its name, or through
+/// the author's map. A mapped null, empty array or empty object is no header
+/// value and is refused before any request. Through the pulled binding it is a
+/// native header if pull wrote no map; if pull wrote one, a `Content-Type`
+/// member it maps nowhere is no header data, and the call goes out without it
+/// (OA31-044). After each of them, an ordinary omission through the pulled
+/// binding is the next request, a POST with no Content-Type and no body, as is
+/// one through the native binding.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn a_swagger_content_type_header_on_an_omitted_body_is_refused_unsent() {
+fn a_swagger_content_type_header_on_an_omitted_body_is_sent_as_given() {
     let server = Server::start(|_| (204, None));
     let host = server.origin.strip_prefix("http://").unwrap();
     let work = Work::new();
@@ -6398,53 +6399,52 @@ fn a_swagger_content_type_header_on_an_omitted_body_is_refused_unsent() {
         .output()
         .unwrap()
     };
-    let omitted_with = |binding: &str, input: &str| {
+    let sent_with = |binding: &str, input: &str, media: Option<&str>| {
         expect(&call(binding, input), 0);
         let sent = server.request();
         assert_eq!(sent.line, "POST /notes HTTP/1.1", "{binding} {input}");
         assert_eq!(
             sent.field("content-type"),
-            None,
+            media,
             "{binding} {input}: {sent:?}"
         );
         assert!(sent.body.is_empty(), "{binding} {input}: {sent:?}");
+        server.empty();
     };
-    let omitted = |binding: &str| omitted_with(binding, "{}");
+    let omitted = |binding: &str| sent_with(binding, "{}", None);
     omitted(key.as_str());
     omitted(NATIVE_NOTE);
     server.empty();
     // Whether pull wrote an input map decides what explicit header data
     // through the pulled binding is: with no map it takes the native request.
     let pulled_map = written(&work, NOTES_DOC)["bindings"][&key]["data"]["input"].is_object();
-    let mut refused = vec![
-        (NATIVE_NOTE, json!({"header":{"Content-Type":TAR}})),
-        (NATIVE_NOTE, json!({"header":{"content-type":TAR}})),
+    let mut typed = vec![
+        (NATIVE_NOTE, json!({"header":{"Content-Type":TAR}}), TAR),
+        (NATIVE_NOTE, json!({"header":{"content-type":TAR}}), TAR),
         (
             NATIVE_NOTE,
             json!({"header":{"Content-Type":"application/json"}}),
+            "application/json",
         ),
-        (MAPPED_NOTE, json!({"contentType":TAR})),
-        (MAPPED_NOTE, json!({"contentType":null})),
-        (MAPPED_NOTE, json!({"contentType":[]})),
-        (MAPPED_NOTE, json!({"contentType":{}})),
+        (MAPPED_NOTE, json!({"contentType":TAR}), TAR),
     ];
     if !pulled_map {
-        refused.push((key.as_str(), json!({"header":{"Content-Type":TAR}})));
+        typed.push((&key, json!({"header":{"Content-Type":TAR}}), TAR));
     }
-    for (binding, input) in refused {
-        let input = input.to_string();
-        let output = call(binding, input.as_str());
-        notes_refused_unsent(&output, binding, &input);
+    for (binding, input, media) in typed {
+        sent_with(binding, &input.to_string(), Some(media));
+        omitted(&key);
+    }
+    for value in [json!(null), json!([]), json!({})] {
+        let input = json!({"contentType":value}).to_string();
+        notes_refused_unsent(&call(MAPPED_NOTE, &input), MAPPED_NOTE, &input);
         server.empty();
-        omitted(key.as_str());
-        server.empty();
+        omitted(&key);
     }
     // A member the pulled map places nowhere is no header data. It is never
     // sent, and the call goes out as it does without it.
     if pulled_map {
-        let input = json!({"Content-Type":TAR}).to_string();
-        omitted_with(key.as_str(), &input);
-        server.empty();
+        sent_with(&key, &json!({"Content-Type":TAR}).to_string(), None);
     }
 }
 

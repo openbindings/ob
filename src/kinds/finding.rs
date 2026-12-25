@@ -47,6 +47,9 @@ pub trait SourceHints {
 #[derive(Default)]
 pub struct FindingExplanation {
     pub sentence: Option<String>,
+    /// What bindings have in common whose losses are of places in the source that
+    /// they share, after their number, so that each such loss is told once.
+    pub shared_loss: Option<String>,
     /// Binding notice codes to count separately per source in the text check report.
     pub counted_binding_notices: &'static [&'static str],
     /// Notices about the previous binding that become obsolete on apply.

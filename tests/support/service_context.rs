@@ -748,7 +748,7 @@ fn an_election_given_with_context_is_never_replaced() {
         3,
         "",
         &format!(
-            "using binding token\nerror: token needs different context for s: The supplied security set names none of the operation's usable security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  this call cannot take the login choice in the context, and ob does not choose another in its place\nhint: ob invoke api token --context {} --preflight prints what to supply; correct the object in a.json\n",
+            "using binding token\nerror: token needs different context for s: The supplied security set holds 1 name this operation has no usable login for, and names no usable security alternative for https://api.test. (CONTEXT_REQUIRED)\n  this call cannot take the login choice in the context, and ob does not choose another in its place\nhint: ob invoke api token --context {} --preflight prints what to supply; correct the object in a.json\n",
             super::at("a.json")
         ),
     );
@@ -1313,6 +1313,15 @@ fn a_copy_is_not_offered_the_context_of_its_original() {
 fn context_list_shows_server_variables_and_masks_credentials_named_after_choices() {
     let d = Dir::new();
     d.api_of_kind(openbindings_openapi::KIND_30, &[("read", "")]);
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("api")).unwrap()).unwrap();
+    let login = serde_json::json!({"type":"http","scheme":"bearer"});
+    document["sources"]["s"]["data"] = serde_json::json!({"document":{"openapi":"3.0.4",
+        "info":{"title":"t","version":"1"},
+        "components":{"securitySchemes":{"key":login,"security":login,"server":login}},
+        "paths":{"/read":{"get":{"responses":{"204":{"description":"Done"}},
+            "security":[{"key":[]},{"security":[]},{"server":[]}]}}}}});
+    fs::write(d.path("api"), document.to_string()).unwrap();
     let server = serde_json::json!({"url":"https://{stage}.test", "variables":{"stage":"demo"}});
     let source = serde_json::json!({"server":server, "security":["key"],
         "credentials":{"https://demo.test":{"security":["hidden-token"],"server":{"url":"private-url"}}}});
@@ -1332,6 +1341,24 @@ fn context_list_shows_server_variables_and_masks_credentials_named_after_choices
     let listed = d.run(&["context", "list", "api", "s"], "").out;
     assert!(listed.contains("demo") && listed.contains(r#"security ["key"]"#));
     assert!(!listed.contains("hidden-token") && !listed.contains("private-url"));
+    // A name that the description lacks can be a key, also where nothing describes the source.
+    for data in [
+        document["sources"]["s"]["data"].clone(),
+        serde_json::json!({}),
+    ] {
+        document["sources"]["s"]["data"] = data;
+        fs::write(d.path("api"), document.to_string()).unwrap();
+        d.run(
+            &["context", "set", "api", "s", "-"],
+            r#"{"security":["sk-1"],"server":{"baseUrl":"https://own.test"}}"#,
+        );
+        let listed = d.run(&["context", "list", "api", "s"], "").out;
+        assert!(
+            listed.contains("security") && listed.contains("https://own.test"),
+            "{listed}"
+        );
+        assert!(!listed.contains("sk-1"), "{listed}");
+    }
 }
 
 #[test]

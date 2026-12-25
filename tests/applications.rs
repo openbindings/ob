@@ -4218,6 +4218,60 @@ fn another_query_is_another_place_to_sign_in() {
     assert_eq!(work.stored()[0].1, json!(false));
 }
 
+/// Where the description does not say as it should where people sign in, ob cannot tell
+/// that it is the same place. An update says so and does not use what was given before.
+/// The same description of it in both versions changes nothing.
+#[test]
+fn a_sign_in_that_cannot_be_read_is_told_and_keeps_a_credential_back() {
+    let work = Work::new();
+    let of = |url: &str, title: &str| {
+        let mut document: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
+        let api = document.pointer_mut("/sources/api/data/document").unwrap();
+        api["info"]["title"] = json!(title);
+        api["components"]["securitySchemes"]["key"] = json!({"type": "oauth2", "flows":
+            {"clientCredentials": {"tokenUrl": url, "scopes": {}},
+             "implicit": {"scopes": {}}}});
+        document.to_string()
+    };
+    let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let whole = of("https://id.test/token", "a").replace(r#","implicit":{"scopes":{}}"#, "");
+    assert!(!whole.contains("implicit"));
+    let place = r#""/components/securitySchemes/key/flows/implicit""#;
+    let untold = format!(
+        "  ob cannot tell every place to sign in for the source \"api\": it cannot read the sign-in at {place} of the description\n"
+    );
+    let back = "  the sign-in for the source \"api\" is not used: ob cannot tell whether people sign in for it at the same place\n";
+    let stays = "  the sign-in for the source \"api\" stays in use\n";
+    let broken = of("https://id.test/token", "a");
+    for (name, was, is, all, none) in [
+        ("breaks", &whole, &broken, vec![&*untold, back], stays),
+        ("mended", &broken, &whole, vec![back], &*untold),
+        // What the unread flow says is the same, and so is all that ob reads.
+        (
+            "same",
+            &broken,
+            &of("https://id.test/token", "b"),
+            vec![stays],
+            &*untold,
+        ),
+    ] {
+        work.file("was.obi", was);
+        work.run(&["runtime", "register", name, "was.obi"], 0);
+        let app = format!("app:{name}");
+        work.run(&["context", "set", &app, "api", "@key.json"], 0);
+        work.file("new.obi", is);
+        let said = work.run(&["runtime", "update", name, "new.obi"], 3).err;
+        for part in all {
+            assert!(said.contains(part), "{name} {part}: {said}");
+        }
+        assert!(
+            !said.contains(none) && !said.contains("k-1"),
+            "{name}: {said}"
+        );
+    }
+}
+
 /// Other spacing alone is said to be that, whatever is stored.
 #[test]
 fn an_update_says_when_only_the_spacing_differs() {

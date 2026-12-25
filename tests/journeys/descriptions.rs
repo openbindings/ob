@@ -514,6 +514,63 @@ fn swagger_calls_follow_host_base_path_and_schemes() {
     j.finish();
 }
 
+/// A Swagger 2.0 operation can require a `Content-Type` header. The type that a body is
+/// sent with is that header, once. Another one next to a body, or none without a body, is
+/// refused and not sent.
+#[test]
+#[ignore = "requires loopback sockets for Swagger 2.0 calls"]
+fn a_required_swagger_content_type_is_that_of_the_body() {
+    let j = Journey::new("call a Swagger 2.0 operation that requires Content-Type", 1);
+    let host = &j.servers[0];
+    let spec = json!({"swagger":"2.0","info":{"title":"Kiln ledger","version":"1"},
+        "host":host.url.strip_prefix("http://").unwrap(),"schemes":["http"],
+        "consumes":[JSON],
+        "paths":{"/jars":{"post":{"operationId":"fill",
+            "parameters":[
+                {"name":"Content-Type","in":"header","type":"string","required":true},
+                {"name":"jar","in":"body","schema":{"type":"object"}}],
+            "responses":{"204":{"description":"Filled"}}}}}});
+    j.file("swagger.json", spec.to_string());
+    let add = ["source", "add", DOC, "kiln", "--from", "swagger.json"];
+    j.run(&[&add[..], &["--pull"]].concat(), 0);
+    validate(&j);
+    // The author's own binding can give the header as well.
+    let mut obi = j.obi();
+    obi["operations"]["tag"] = json!({});
+    obi["bindings"]["tag.author"] = json!({"operation":"tag","source":"kiln","data":{
+        "path":"/jars","method":"post",
+        "input":{"header":{"Content-Type":"type"},"body":"jar"}}});
+    j.file(DOC, obi.to_string());
+    let jar = json!({"size":3});
+    let sent = || Wire::new("POST", "/jars", "*/*").body(JSON, jar.to_string());
+    let fill = |operation: &str, input: &Value, code| {
+        call(
+            &j,
+            operation,
+            &["--input", &input.to_string(), "-Fjson"],
+            code,
+        )
+    };
+    for (operation, input) in [
+        ("fill", json!({"payload":jar})),
+        ("tag", json!({"jar":jar})),
+        ("tag", json!({"jar":jar,"type":JSON})),
+    ] {
+        host.expect(sent(), Reply::new(204, ""));
+        fill(operation, &input, 0);
+    }
+    for (operation, input, said) in [
+        ("fill", json!({}), "Content-Type"),
+        ("tag", json!({}), "Content-Type"),
+        ("tag", json!({"jar":jar,"type":"text/csv"}), JSON),
+    ] {
+        let refused = fill(operation, &input, 3);
+        refused.says(&["ERR_REFUSED", said, "\"mayHaveTakenEffect\":false"]);
+        assert!(!host.has_received(), "{operation} {input}");
+    }
+    j.finish();
+}
+
 /// Context kept across a Swagger 2.0 refresh is judged by the host the
 /// operations now have, not by a servers member 2.0 does not read.
 #[test]

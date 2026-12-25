@@ -22,9 +22,10 @@ pub(crate) struct Stored {
     pub renews: Vec<String>,
 }
 impl Stored {
-    pub fn read(provider: Option<&Provider>, found: &Found) -> Self {
+    /// What was found for a source with this data.
+    pub fn read(provider: Option<&Provider>, found: &Found, data: Option<JsonRef<'_>>) -> Self {
         let held = |context: &openbindings_context::Context| {
-            provider.and_then(|kind| kind.held(context.value().value().view()))
+            provider.and_then(|kind| kind.held(context.value().value().view(), data))
         };
         Self {
             held: held(&found.context),
@@ -79,6 +80,9 @@ pub(crate) enum Why {
     InAddress,
     /// A person signs in for it at another place.
     OtherSignIn,
+    /// The description says it in a place that cannot be read, so that ob cannot
+    /// tell whether it is the same.
+    UntoldSignIn,
     /// It is another form of credential now, such as a token.
     OtherForm(&'static str),
     /// No call asks for one with this name.
@@ -102,6 +106,9 @@ impl Why {
                 "it would be sent in an address, which services often keep".to_owned()
             }
             Self::OtherSignIn => "people sign in for it at another place now".into(),
+            Self::UntoldSignIn => {
+                "ob cannot tell whether people sign in for it at the same place".into()
+            }
             Self::OtherForm(form) => format!("the source asks for {form} there now"),
             Self::Unasked => "no call asks for it now".into(),
             Self::Uncalled => "calls go to other servers now".into(),
@@ -311,8 +318,12 @@ impl Passage {
         let Some(was) = was else {
             return Some(Why::Unknown);
         };
-        if was.signs_in_at != is.signs_in_at {
-            return Some(Why::OtherSignIn);
+        if was.signs_in_at != is.signs_in_at || was.unread_sign_ins != is.unread_sign_ins {
+            let told = was.unread_sign_ins.is_empty() && is.unread_sign_ins.is_empty();
+            return Some(match told {
+                true => Why::OtherSignIn,
+                false => Why::UntoldSignIn,
+            });
         }
         if was.form != is.form {
             return Some(Why::OtherForm(is.form));

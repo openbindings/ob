@@ -69,7 +69,7 @@ pub(super) fn registry() -> Registry {
                 }))
                 .with_choices(&["security", "server"])
                 .with_login_choice("security")
-                .with_choice_display(|_, value| Some(value.to_owned()));
+                .with_choice_display(|_, value, _| Some(value.to_owned()));
         }
         if kind == REPORTING_KIND {
             provider = provider.marked_reporting();
@@ -765,8 +765,7 @@ const DECLARED: [&str; 2] = ["https://a.test", "https://b.test"];
 /// The kinds' challenge messages, each followed by the destination origin.
 const MISSING: &str = "Supply the credentials of one of the operation's security alternatives for ";
 const SELECT: &str = "The operation offers several security alternatives; choose one for ";
-const UNMATCHED: &str =
-    "The supplied security set names none of the operation's usable security alternatives for ";
+const UNMATCHED: &str = "The supplied security set holds 1 name this operation has no usable login for, and names no usable security alternative for ";
 const CHOSEN: &str = "Supply the credentials of the chosen security alternative for ";
 const REJECTED: &str = "The request was not authorized; supply the credentials of one of the operation's security alternatives for ";
 impl Secured {

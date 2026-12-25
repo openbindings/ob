@@ -501,8 +501,10 @@ pub(crate) fn follow(
         let mut changes = vec![];
         for (was, is, passage) in passed {
             let provider = builtins.for_invoke(&was.kind());
-            let rule =
-                move |found: &store::Found| passage.keep(&carry::Stored::read(provider, found));
+            let rule = move |found: &store::Found| {
+                let data = was.value().get("data");
+                passage.keep(&carry::Stored::read(provider, found, data))
+            };
             let was = Key::from_source(document, was)?;
             let is = Key::from_source(document, is)?;
             changes.push((is, Next::Checked(was, Box::new(rule))));

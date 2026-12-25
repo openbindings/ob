@@ -778,9 +778,13 @@ fn destinations(
 ) -> Vec<Destinations> {
     let all = |reach: &Reach| {
         let sent = reach.credentials.iter().flat_map(BTreeMap::values);
-        let sign_in = sent.flat_map(|sent| sent.signs_in_at.iter().cloned());
+        let sign_in = sent.flat_map(|sent| {
+            let places = sent.signs_in_at.iter().cloned();
+            let unread = sent.unread_sign_ins.iter().cloned();
+            (places.map(Destination::SignIn)).chain(unread.map(Destination::UnreadSignIn))
+        });
         let calls = reach.to.iter().flatten().cloned();
-        (calls.chain(sign_in.map(Destination::SignIn))).collect::<BTreeSet<_>>()
+        calls.chain(sign_in).collect::<BTreeSet<_>>()
     };
     let known: BTreeSet<_> = old.reach.values().flat_map(all).collect();
     (new.reach.iter())
@@ -836,6 +840,7 @@ mod tests {
                 in_address: *in_address,
                 to: Some(set(to)),
                 signs_in_at: BTreeSet::new(),
+                unread_sign_ins: BTreeSet::new(),
                 scopes: BTreeSet::new(),
             };
             ((*name).to_owned(), sent)
@@ -1263,6 +1268,8 @@ mod tests {
         assert_eq!(not(sent(true)), Some(Why::InAddress));
         let place = |sent: &mut Sent| sent.signs_in_at = [place("https://login.test")].into();
         assert_eq!(not(now(place)), Some(Why::OtherSignIn));
+        let unread = |sent: &mut Sent| sent.unread_sign_ins = [self::place("/login")].into();
+        assert_eq!(not(now(unread)), Some(Why::UntoldSignIn));
         let form = |sent: &mut Sent| sent.form = "a token";
         assert_eq!(not(now(form)), Some(Why::OtherForm("a token")));
         // It is sent to the same place in another way.

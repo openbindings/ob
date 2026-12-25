@@ -860,9 +860,10 @@ fn redact_choice(choice: JsonValue, removed_userinfo: &mut bool) -> Option<JsonV
     JsonValue::parse_owned_with_limits(shown.into_bytes(), limits).ok()
 }
 
+/// `kind` is the provider of the source that this is stored for, and the source.
 fn listed_context(
     object: JsonRef<'_>,
-    provider: Option<&Provider>,
+    kind: Option<(&Provider, JsonRef<'_>)>,
     removed_userinfo: &mut bool,
 ) -> (String, Json) {
     let mut names = Vec::new();
@@ -878,8 +879,8 @@ fn listed_context(
             .or_else(|| member.name.as_str())
             .unwrap_or_else(|| member.name.text());
         let shown = text::visible(&name);
-        let choice = provider
-            .and_then(|p| p.public_choice(&member.name.as_str()?, member.value))
+        let choice = kind
+            .and_then(|(p, of)| p.public_choice(&member.name.as_str()?, member.value, Some(of)))
             .and_then(|choice| redact_choice(choice, removed_userinfo));
         let (description, value) = if let Some(choice) = choice {
             let public = text::compact(&choice.text());
@@ -1100,7 +1101,9 @@ fn list(
         let mut gone = Vec::new();
         let mut provider = None;
         if let Freshness::Current { document, kind } = &freshness {
-            provider = registry.get(kind);
+            let sources = document.value().get("sources");
+            let source = sources.and_then(|all| all.get(&record.source));
+            provider = registry.get(kind).zip(source);
             let ops = document.value().get("operations");
             gone.extend(
                 choices

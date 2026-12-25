@@ -135,16 +135,17 @@ fn removed_login(asked: KeptContext<'_>, [was, is]: [Side<'_>; 2]) -> Option<Not
             text::series(&names, "and")
         }
     };
+    // Another name can be a key stored in the wrong place, so it is not shown.
+    let kept = match chosen.is_subset(&super::super::schemes_of(&was.0.0)) {
+        true => login(&chosen),
+        false => "one that the API description does not declare".into(),
+    };
     let others = match offered.is_empty() {
         true => "no login".into(),
         false => some_of(offered.iter().map(login)),
     };
     Some(NotOffered {
-        said: format!(
-            "the kept login is {}, but the new description offers {}",
-            login(&chosen),
-            others
-        ),
+        said: format!("the kept login is {kept}, but the new description offers {others}"),
         before,
         then: now,
     })
@@ -918,6 +919,10 @@ fn a_kept_login_that_is_not_offered_is_told() {
     // One that was not offered before is the person's own, and stops as well.
     let own = note(&admin, &admin, "user", false).unwrap();
     assert_eq!((own.before, own.then), (false, Then::Stops));
+    // A name that the description does not have can be a key in the wrong place.
+    let stray = note(&user, &admin, "sk-1", false).unwrap();
+    let said = "the kept login is one that the API description does not declare, but the new description offers \"admin\"";
+    assert_eq!(stray.said, said);
 }
 
 /// What a call does without the login that a person chose, in each case: with
