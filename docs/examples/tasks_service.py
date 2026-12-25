@@ -1,12 +1,17 @@
 """A small task service for trying ob, described by tasks.openapi.json. Python 3.9 or later.
 
-It listens on 127.0.0.1:4010, keeps tasks in memory and stops with Ctrl+C.
+It listens on this computer alone, at the port that tasks.openapi.json beside it names,
+keeps tasks in memory and stops with Ctrl+C.
 GET /me accepts the made-up bearer token example-token.
 """
 import errno
 import json
+import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
 
 tasks = [{"id": "t_1", "title": "Fix the gate"}]
 created = 1
@@ -62,14 +67,34 @@ class Tasks(BaseHTTPRequestHandler):
         self.answer(404, {"error": "no such task"})
 
 
+class Server(HTTPServer):
+    # On Windows this setting would let two programs have the same port.
+    allow_reuse_address = os.name != "nt"
+
+
+def answers(port):
+    """Whether a program listens there already. macOS lets this one start beside a program that
+    listens at the port on every address, and would then hand it that program's local calls."""
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 if __name__ == "__main__":
+    description = json.loads(Path(__file__).with_name("tasks.openapi.json").read_text(encoding="utf-8"))
+    port = urlsplit(description["servers"][0]["url"]).port
     try:
-        server = HTTPServer(("127.0.0.1", 4010), Tasks)
+        if answers(port):
+            raise OSError(errno.EADDRINUSE, "in use")
+        server = Server(("127.0.0.1", port), Tasks)
     except OSError as error:
-        if error.errno != errno.EADDRINUSE:
+        if error.errno not in (errno.EADDRINUSE, errno.EACCES):
             raise
-        sys.exit("Port 4010 is in use. Stop the program that is using it, then try again.")
-    print("Task service on http://127.0.0.1:4010. Press Ctrl+C to stop.", flush=True)
+        sys.exit(
+            f"Port {port} is in use by another program. Leave that program running. In tasks.openapi.json, "
+            f"change {port} to another number, such as {port + 1}, and start this again."
+        )
+    print(f"Task service on http://127.0.0.1:{port}. Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -99,8 +99,10 @@ ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)
 
 The rest of this page uses the practice service from [Getting
 started](getting-started.md#from-an-openapi-description-to-a-call), so you can
-try every step before touching your own project. With `tasks.openapi.json` in
-an empty folder and the service running, these commands make a 0.1 project.
+try every step before touching your own project. Start the service as that page
+says, and wait for its line. If you changed its port there, use your number
+wherever this page shows 4010. Then copy `tasks.openapi.json` from the service's
+folder into an empty one. There these commands make a 0.1 project.
 Without `--yes`, `create` asks several questions first.
 
 ```sh

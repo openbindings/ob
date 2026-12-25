@@ -31,6 +31,11 @@ Windows does not replace a program while it runs. If a later build or copy ends
 with `Access is denied`, end each `ob` that is still running, for example a call
 that waits in another window, and try again. Task Manager lists them as `ob.exe`.
 
+If you were given `ob` in a folder with an `INSTALL.md` instead, install it as
+that file says. Its practice files are in `examples/cli`. Wherever these guides
+copy from `docs/examples`, copy from there, and leave out the first line of the
+next block.
+
 Now make a practice folder beside the checkout. Its `OB_CONFIG_DIR` keeps
 anything `ob` stores inside that folder, away from your own settings.
 
@@ -112,14 +117,21 @@ of each.
 ## From an OpenAPI description to a call
 
 In a second terminal, go to the `ob-practice` folder and start the practice
-service. It listens only on your own machine, at port 4010.
+service. It listens only on your own machine.
 
 ```sh
 python3 tasks_service.py
 ```
 
-If it says that port 4010 is in use, stop the program that is using it. An
-earlier copy of the service is the usual cause.
+Wait for this line before you go on:
+
+```text
+Task service on http://127.0.0.1:4010. Press Ctrl+C to stop.
+```
+
+If it says that the port is in use, leave the other program running. Change
+`4010` in `tasks.openapi.json` to another number, such as `4011`, and start the
+service again. Use your number wherever this page shows 4010.
 
 Back in the first terminal, start a document and add the service's
 description to it.
@@ -295,8 +307,9 @@ hint: supply it with ob context set tasks.obi.json api - (an object the schema a
 ```
 
 The JSON names the service, `http://127.0.0.1:4010`, and the credential,
-`bearerAuth`. Put the answer in a file named `context.json`. The practice
-service accepts the made-up token `example-token`.
+`bearerAuth`. Put the answer in a file named `context.json`. Use the address that
+the message above names. The practice service accepts the made-up token
+`example-token`.
 
 ```json
 {
