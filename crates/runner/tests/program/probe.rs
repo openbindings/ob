@@ -81,11 +81,12 @@ fn main() {
                 keep_streams();
                 drop(this(value).stdout(Stdio::null()).spawn().unwrap());
             }
-            // Start this again and end, until that time in milliseconds.
+            // Start this again and end, until the test says that the stop is over.
+            // Without that, end at that time in milliseconds.
             #[cfg(windows)]
             "hop" => {
-                while now() < value.parse().unwrap() {
-                    if apart(&word).spawn().is_ok() {
+                while !fs::exists("stopped").unwrap() {
+                    if now() > value.parse().unwrap() || apart(&word).spawn().is_ok() {
                         exit(0);
                     }
                 }
