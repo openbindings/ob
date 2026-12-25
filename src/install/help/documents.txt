@@ -105,32 +105,27 @@ only, and ob init writes a new one. A readable draft that declares a
 supported version may break any other rule and still be changed. ob merge
 and ob source pull require conformant documents, including the pull that
 ob source add --pull runs.
-They warn, without refusing, when they make an example fail that passed
-before, or add one that fails. They refuse a file that changed after ob
-read it (exit 3, ERR_DOCUMENT_CHANGED), which is the last thing they
-check before they replace it; the same command run again starts from the
-file as it is now. On Windows, or where a file system cannot swap two files
-in one step, a save made between that check and the replacement is lost:
-a moment about as long as renaming a file takes.
-On a network share, two ob wait for each other only if both run on Windows
-and both reach the document through the share. One on macOS or Linux, or on
-the computer that has the folder, does not wait for one that uses the share
-from Windows, nor that one for it, so of two changes at once to a document
-one can be lost.
-They never replace a read-only file in place (exit 2);
---force on ob init does, except on Windows on a FAT32 or exFAT volume or a
-network share. All but ob init take --dry-run and -F json: --dry-run
-prints the change instead of writing it, a unified diff, or with -F json
-a report holding the RFC 6902 patch. An applied change prints nothing on
-standard output in text; with -F json it prints that report after
-writing, holding the patch it applied, and refuses -F json when it reads
-- (exit 2), since standard output then carries the document. ob fmt's
-report holds no patch, since formatting changes no value. Each also
-prints a one-line summary of what changed on standard error, or no
-change; with --dry-run, of what would change (would add operation
-acme.tasks.deleteTask). An interrupted change removes the temporary file
-(.ob- and a suffix) it was writing beside the document; a killed one can
-leave it.
+They warn, without refusing, when they make an example fail that passed before,
+or add one that fails. They refuse a file that changed after ob read it (exit
+3, ERR_DOCUMENT_CHANGED), which is the last thing they check before they
+replace it; the same command run again starts from the file as it is now. On
+Windows, or where a file system cannot swap two files in one step, a save made
+between that check and the replacement, about the time that renaming a file
+takes, is lost. On a network share, two ob wait for each other only if both run
+on Windows and both use the share. One on macOS or Linux, or on the computer
+that has the folder, does not wait, so of two changes at once one can be lost.
+They never replace a read-only file in place (exit 2); --force on ob init does,
+except on Windows on a FAT32 or exFAT volume or a network share. All but ob
+init take --dry-run and -F json: --dry-run prints the change instead of writing
+it, a unified diff, or with -F json a report holding the RFC 6902 patch. An
+applied change prints nothing on standard output in text; with -F json it
+prints that report after writing, holding the patch it applied, and refuses -F
+json when it reads - (exit 2), since standard output then carries the document.
+ob fmt's report holds no patch, since formatting changes no value. Each also
+prints a one-line summary of what changed on standard error, or no change; with
+--dry-run, of what would change (would add operation acme.tasks.deleteTask). An
+interrupted change removes the temporary file (.ob- and a suffix) it was
+writing beside the document; a killed one can leave it.
 
 Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).

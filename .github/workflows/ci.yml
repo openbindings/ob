@@ -145,7 +145,7 @@ jobs:
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         run: >-
           cargo test --locked --test windows --
-          --ignored --nocapture a_volume_without_the_newer_rename_
+          --ignored --test-threads=1 --nocapture a_volume_without_the_newer_rename_
       - name: Remove the volumes and the share
         if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
