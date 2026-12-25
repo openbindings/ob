@@ -10,7 +10,7 @@ use crate::{
 use clap::ArgMatches;
 use openbindings::{
     Conformance, SourceLocation,
-    native_draft::{self as nd, Entry, Limits, Resource, Resources},
+    native_references::{self as nd, Entry, Limits, NativeResource, NativeResources},
 };
 use std::io::Read;
 
@@ -23,7 +23,7 @@ fn configuration(message: String) -> Problem {
 }
 
 // Read once per command and side. The SDK consumes an owned vector per assessment.
-pub(crate) struct Inputs(Resources);
+pub(crate) struct Inputs(NativeResources);
 
 impl Inputs {
     pub(crate) fn read(args: &ArgMatches, other: bool, run: &Run) -> Result<Self, Problem> {
@@ -40,14 +40,14 @@ impl Inputs {
         run: &Run,
     ) -> Result<openbindings::ExternalSchemas, Problem> {
         let error = |message| Problem::new(Status::Trouble, "ERR_SCHEMA_CONFIG", message);
-        let Resources::Supplied(items) = Self::load(args, "schema-file", None, run)? else {
+        let NativeResources::Supplied(items) = Self::load(args, "schema-file", None, run)? else {
             return Err(error(
                 "external schema registrations exceed 256 files or 32 MiB".into(),
             ));
         };
         let mut schemas = Vec::new();
         for item in items {
-            let Resource::Present { uri, bytes } = item else {
+            let NativeResource::Present { uri, bytes } = item else {
                 unreachable!()
             };
             let document = openbindings::JsonValue::parse(bytes)
@@ -62,7 +62,7 @@ impl Inputs {
         file: &str,
         absent: Option<&str>,
         run: &Run,
-    ) -> Result<Resources, Problem> {
+    ) -> Result<NativeResources, Problem> {
         let files = args
             .get_occurrences::<String>(file)
             .into_iter()
@@ -75,7 +75,7 @@ impl Inputs {
             .flatten()
             .collect::<Vec<_>>();
         let limits = Limits::default();
-        let limited = || Ok(Resources::Limited);
+        let limited = || Ok(NativeResources::Limited);
         if files.len() + absent.len() > limits.max_resources {
             return limited();
         }
@@ -115,7 +115,7 @@ impl Inputs {
                 return limited();
             };
             remaining = left;
-            resources.push(Resource::Present {
+            resources.push(NativeResource::Present {
                 uri: uri.clone(),
                 bytes,
             });
@@ -123,7 +123,7 @@ impl Inputs {
         resources.extend(
             absent
                 .into_iter()
-                .map(|uri| Resource::Absent { uri: uri.clone() }),
+                .map(|uri| NativeResource::Absent { uri: uri.clone() }),
         );
         Ok(resources.into())
     }
@@ -141,16 +141,18 @@ impl Inputs {
         }
         let (bytes, origin) = obi::local_bytes(path, run)?;
         let resources = match &self.0 {
-            Resources::Limited => Resources::Limited,
-            Resources::Supplied(items) => Resources::Supplied(
+            NativeResources::Limited => NativeResources::Limited,
+            NativeResources::Supplied(items) => NativeResources::Supplied(
                 items
                     .iter()
                     .map(|item| match item {
-                        Resource::Present { uri, bytes } => Resource::Present {
+                        NativeResource::Present { uri, bytes } => NativeResource::Present {
                             uri: uri.clone(),
                             bytes: bytes.clone(),
                         },
-                        Resource::Absent { uri } => Resource::Absent { uri: uri.clone() },
+                        NativeResource::Absent { uri } => {
+                            NativeResource::Absent { uri: uri.clone() }
+                        }
                     })
                     .collect(),
             ),
@@ -197,7 +199,7 @@ pub(crate) fn finding(f: &nd::Finding) -> String {
     format!(
         "{} [{}] {place} {}",
         f.rule.unwrap_or(match f.status {
-            openbindings::Evidence::Inconclusive => "incomplete",
+            openbindings::RuleStatus::Inconclusive => "incomplete",
             _ => "contradiction",
         }),
         f.code,

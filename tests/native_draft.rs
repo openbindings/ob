@@ -39,10 +39,7 @@ impl Case {
         );
         let mut report = serde_json::from_slice::<Value>(&out.stdout).unwrap();
         assert_eq!(report["authority"], "native-draft");
-        assert_eq!(
-            report["revision"],
-            openbindings::native_draft::SPEC_REVISION
-        );
+        assert_eq!(report["revision"], openbindings::APPLIED_SPEC_REVISION);
         assert!(report.get("formatVersion").is_none());
         report["documents"][0].take()
     }

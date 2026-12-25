@@ -34,7 +34,7 @@ use crate::{
     text,
 };
 use clap::ArgMatches;
-use openbindings::{Conformance, DocumentValidation, Evidence};
+use openbindings::{Conformance, DocumentValidation, RuleStatus};
 use std::io::{self, Write};
 
 /// Context values live in ordinary memory while ob uses them, and a core
@@ -422,8 +422,8 @@ fn admit(name: &str, loaded: Loaded) -> Result<Loaded> {
 }
 fn rules(validation: &DocumentValidation) -> String {
     let evidence = match validation.report().conclusion {
-        Conformance::NonConformant => Evidence::Violated,
-        _ => Evidence::Inconclusive,
+        Conformance::NonConformant => RuleStatus::Violated,
+        _ => RuleStatus::Inconclusive,
     };
     crate::findings::reasons(validation.report(), evidence)
 }

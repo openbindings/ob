@@ -278,7 +278,7 @@ fn native_header() -> &'static str {
     HEADER.get_or_init(|| {
         format!(
             "{{\n  \"authority\": \"native-draft\",\n  \"revision\": \"{}\"",
-            openbindings::native_draft::SPEC_REVISION
+            openbindings::APPLIED_SPEC_REVISION
         )
     })
 }

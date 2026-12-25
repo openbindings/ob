@@ -78,9 +78,11 @@ fn diagnosis(input: &Loaded, path: &str) -> Option<String> {
         Conformance::Undetermined => "has undetermined conformance",
     };
     let rules: Vec<_> = report
-        .evidence
+        .rules
         .iter()
-        .filter_map(|(r, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive).then_some(*r))
+        .filter_map(|(r, e)| {
+            matches!(e, RuleStatus::Violated | RuleStatus::Inconclusive).then_some(*r)
+        })
         .collect();
     Some(format!(
         "{} {state} ({}); {}",

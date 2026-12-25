@@ -8,7 +8,7 @@ The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` 
 
 A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/5b0cc94379e7ba2b3f56903b64bdcfb0397d710f/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/5b0cc94379e7ba2b3f56903b64bdcfb0397d710f/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/5b0cc94379e7ba2b3f56903b64bdcfb0397d710f/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
 
@@ -27,7 +27,7 @@ Keep the OBI and request file unchanged between steps. Inspect the validation re
 `ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
 
 Ordinary validation and `--native-draft` use the same
-[0.2 rules](https://github.com/openbindings/spec/tree/fb14d9f6d3464ad6b910a1fa493f456f8f3298ad).
+[0.2 rules](https://github.com/openbindings/spec/tree/424df1ab89a2092d27be92c62ec532baa7e278ae).
 Names can be any nonempty string. An identifier can repeat on one operation.
 Local reference fragments need no flags. Use `ob validate file.json --native-draft -F json`
 for completeness, contradictions and reference chains or to register external

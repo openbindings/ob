@@ -94,9 +94,9 @@ impl<'a> Guard<'a> {
         // rule it did not meet, including one not applicable behind OBI-01,
         // may gain findings, each written with a warning.
         let broken: Vec<_> = new
-            .evidence
+            .rules
             .iter()
-            .filter(|&(&rule, &e)| old.evidence.get(rule) == Some(&Evidence::Met) && unmet(e))
+            .filter(|&(&rule, &e)| old.rules.get(rule) == Some(&RuleStatus::Met) && unmet(e))
             .map(|(&rule, &e)| (rule, e))
             .collect();
         let shown = findings::shown(after);
@@ -147,10 +147,10 @@ impl<'a> Guard<'a> {
         &self,
         before: &Loaded,
         after: &Loaded,
-        broken: &[(&str, Evidence)],
+        broken: &[(&str, RuleStatus)],
         shown: &[findings::Shown<'_>],
     ) -> Error {
-        let named = |evidence: Evidence| {
+        let named = |evidence: RuleStatus| {
             broken
                 .iter()
                 .filter(move |(_, e)| *e == evidence)
@@ -158,12 +158,12 @@ impl<'a> Guard<'a> {
                 .collect::<Vec<_>>()
         };
         let mut effects = Vec::new();
-        match named(Evidence::Violated).as_slice() {
+        match named(RuleStatus::Violated).as_slice() {
             [] => {}
             [rule] => effects.push(format!("introduces a violation of {rule}")),
             rules => effects.push(format!("introduces violations of {}", rules.join(", "))),
         }
-        let undecided = named(Evidence::Inconclusive);
+        let undecided = named(RuleStatus::Inconclusive);
         if !undecided.is_empty() {
             effects.push(format!("leaves {} undecided", undecided.join(", ")));
         }
@@ -397,8 +397,8 @@ fn failing(
 }
 
 /// Evidence that a rule does not hold, or could not be shown to.
-fn unmet(evidence: Evidence) -> bool {
-    matches!(evidence, Evidence::Violated | Evidence::Inconclusive)
+fn unmet(evidence: RuleStatus) -> bool {
+    matches!(evidence, RuleStatus::Violated | RuleStatus::Inconclusive)
 }
 
 /// The hints a guard's findings take, each given once, after the first

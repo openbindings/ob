@@ -9,7 +9,7 @@ use crate::{
     text,
 };
 use openbindings::{
-    Document, Edit, Evidence, Finding, JsonKind, JsonValue, Pointer, SourceLocation,
+    Document, Edit, Finding, JsonKind, JsonValue, Pointer, RuleStatus, SourceLocation,
     ValueProblemDetails,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -131,14 +131,14 @@ impl Within {
 
 /// A joint contradiction can prove nonconformance even when no single
 /// rule can be selected as the one that must fail.
-pub(crate) fn reasons(report: &openbindings::ValidationReport, evidence: Evidence) -> String {
+pub(crate) fn reasons(report: &openbindings::ValidationReport, evidence: RuleStatus) -> String {
     let mut rules: Vec<_> = report
-        .evidence
+        .rules
         .iter()
         .filter(|(_, state)| **state == evidence)
         .map(|(rule, _)| *rule)
         .collect();
-    if evidence == Evidence::Violated && report.contradiction {
+    if evidence == RuleStatus::Violated && report.contradiction {
         rules.push("joint contradiction");
     }
     rules.join(", ")
@@ -500,7 +500,7 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
     let report = judged.as_ref().map(|validation| validation.report());
     // A judgement that stopped short says nothing of the findings it left out.
     let report = report.filter(|report| {
-        let met = |rule| report.evidence.get(rule) == Some(&Evidence::Met);
+        let met = |rule| report.rules.get(rule) == Some(&RuleStatus::Met);
         !report.findings_truncated || REFERENCE.into_iter().all(met)
     });
     for index in references {

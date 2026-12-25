@@ -185,7 +185,7 @@ pub(super) fn run(
 /// meets OBI-04. One that already breaks the rule may take another such key,
 /// written with the guard's warning (R3).
 fn grammar(loaded: &Loaded, key: &str) -> Result<()> {
-    let met = loaded.validation.report().evidence.get("OBI-04") == Some(&Evidence::Met);
+    let met = loaded.validation.report().rules.get("OBI-04") == Some(&RuleStatus::Met);
     if !met || openbindings::is_valid_name(key) {
         return Ok(());
     }

@@ -5,7 +5,7 @@ use crate::{
     json::{self, Json},
     native::{self, Chains},
 };
-use openbindings::native_draft::Entry;
+use openbindings::native_references::Entry;
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");

@@ -933,7 +933,7 @@ impl Merge<'_> {
             return Ok(false);
         }
         // Schema comparison cannot decide between two different descriptions.
-        if self.from.doc.is_native_draft() && descriptions_differ(incoming, local) {
+        if self.from.doc.retains_native_chains() && descriptions_differ(incoming, local) {
             return Ok(false);
         }
         let has_bindings = self.bindings && !incoming.bindings().is_empty();
@@ -1114,7 +1114,7 @@ impl Merge<'_> {
                     .map(NotCompared::line)
                     .chain(row.lines(self.from, self.ours))
                     .collect();
-                if self.from.doc.is_native_draft() && descriptions_differ(incoming, local) {
+                if self.from.doc.retains_native_chains() && descriptions_differ(incoming, local) {
                     conflict.details.push("the descriptions differ. Check that both operations describe the same capability".into());
                 }
                 conflict.hints = row
@@ -1401,9 +1401,9 @@ fn attached(binding: &Binding, key: &str) -> Result<JsonValue> {
     edit::with_field(binding.value(), "operation", crate::json::quoted(key))
 }
 fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocument> {
-    if incoming.doc.is_native_draft() {
+    if incoming.doc.retains_native_chains() {
         return doc
-            .assess_native_draft(Vec::new(), Default::default())
+            .assess(Vec::new(), Default::default())
             .ok()
             .and_then(|a| a.conformant())
             .filter(|proof| !proof.uses_native_references())
@@ -1425,21 +1425,21 @@ fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocume
     // Both documents conform, so any rule the result does not meet is one
     // the merge broke: the guard's sentence (STYLE S4), without a code.
     let report = loaded.validation.report();
-    let rules = |evidence: Evidence| {
+    let rules = |evidence: RuleStatus| {
         report
-            .evidence
+            .rules
             .iter()
             .filter(move |(_, e)| **e == evidence)
             .map(|(rule, _)| *rule)
             .collect::<Vec<_>>()
     };
     let mut effects = Vec::new();
-    match rules(Evidence::Violated).as_slice() {
+    match rules(RuleStatus::Violated).as_slice() {
         [] => {}
         [rule] => effects.push(format!("introduces a violation of {rule}")),
         many => effects.push(format!("introduces violations of {}", many.join(", "))),
     }
-    let undecided = rules(Evidence::Inconclusive);
+    let undecided = rules(RuleStatus::Inconclusive);
     if !undecided.is_empty() {
         effects.push(format!("leaves {} undecided", undecided.join(", ")));
     }

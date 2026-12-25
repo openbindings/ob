@@ -14,7 +14,7 @@ use crate::{
     text, validate,
 };
 use clap::ArgMatches;
-use openbindings::{Conformance, ConformantDocument, Document, Evidence, Operation};
+use openbindings::{Conformance, ConformantDocument, Document, Operation, RuleStatus};
 use std::{
     collections::BTreeSet,
     io::{self, Write},
@@ -110,7 +110,7 @@ impl From<crate::error::Error> for Error {
     }
 }
 
-fn rules(loaded: &obi::Loaded, evidence: Evidence) -> String {
+fn rules(loaded: &obi::Loaded, evidence: RuleStatus) -> String {
     findings::reasons(loaded.validation.report(), evidence)
 }
 /// How a command names one of its document arguments: the placeholder a
@@ -138,7 +138,7 @@ fn proof(
             "ERR_DOCUMENT_NON_CONFORMANT",
             format!(
                 "{name} is non-conformant ({}), so {consequence}",
-                rules(loaded, Evidence::Violated)
+                rules(loaded, RuleStatus::Violated)
             ),
         ),
         _ => (
@@ -150,7 +150,7 @@ fn proof(
             "ERR_DOCUMENT_UNDETERMINED",
             format!(
                 "{name} is undetermined ({}), so {consequence}",
-                rules(loaded, Evidence::Inconclusive)
+                rules(loaded, RuleStatus::Inconclusive)
             ),
         ),
     };

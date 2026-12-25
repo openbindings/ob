@@ -12,7 +12,7 @@ pub(crate) use inventory::reached;
 use crate::{exit::Status, findings, json::quoted, network, obi, output::Warnings, text};
 use clap::ArgMatches;
 use obi::Loaded;
-use openbindings::{Document, Evidence, JsonMember, Reference, ReferenceReport};
+use openbindings::{Document, JsonMember, Reference, ReferenceReport, RuleStatus};
 use std::io::{self, IsTerminal};
 
 #[derive(Debug)]
@@ -289,7 +289,7 @@ fn embed(args: &ArgMatches, warnings: &Warnings) -> Result<()> {
 fn readable<'a>(loaded: &'a Loaded, path: &str) -> Result<&'a Document> {
     let v = &loaded.validation;
     if let Some(doc) = v.document()
-        && v.report().evidence.get("OBI-01") == Some(&Evidence::Met)
+        && v.report().rules.get("OBI-01") == Some(&RuleStatus::Met)
         && doc.value().view().members().is_some()
     {
         return Ok(doc);

@@ -1206,7 +1206,7 @@ fn pull_request(doc: &ConformantDocument, key: &str, prefix: Option<&str>) -> Re
 }
 pub(super) fn draft_value(doc: &Document) -> Result<ConformantDocument> {
     let proof = doc
-        .assess_native_draft(Vec::new(), Default::default())
+        .assess(Vec::new(), Default::default())
         .ok()
         .and_then(|a| a.conformant())
         .ok_or_else(|| Error::refuse("source pull requires a conformant by-value draft"))?;
@@ -1571,15 +1571,15 @@ fn refused_result(
     m: &ArgMatches,
 ) -> Skip {
     let report = after.report();
-    let named = |evidence: Evidence| {
+    let named = |evidence: RuleStatus| {
         report
-            .evidence
+            .rules
             .iter()
             .filter(|(_, e)| **e == evidence)
             .map(|(rule, _)| *rule)
             .collect::<Vec<_>>()
     };
-    let (violated, undecided) = (named(Evidence::Violated), named(Evidence::Inconclusive));
+    let (violated, undecided) = (named(RuleStatus::Violated), named(RuleStatus::Inconclusive));
     let mut effects = Vec::new();
     match violated.as_slice() {
         [] => {}

@@ -460,7 +460,7 @@ pub(super) fn dependency_interface(
 
 /// A comparison that compared no operation.
 fn failure(e: &sdk::ComparisonFailure, required: &Side, provided: &Side) -> Error {
-    if (required.doc.is_native_draft() || provided.doc.is_native_draft())
+    if (required.doc.retains_native_chains() || provided.doc.retains_native_chains())
         && e.kind() == sdk::ComparisonFailureKind::UnsupportedCapability
     {
         let (side, doc) = if e.side() == Some(sdk::ComparisonSide::Required) {

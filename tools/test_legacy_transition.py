@@ -353,7 +353,7 @@ class Fake:
         ('old', 'init'): (0, ''),
         ('old', 'create', 'api.json', '-o', 'old.json'): (0, ''),
         ('old', *t.VALIDATE_LEGACY): (0, 'old.json is valid OpenBindings 0.1.0\n'),
-        ('new', '--version'): (0, 'ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)\n'),
+        ('new', '--version'): (0, 'ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 424df1a)\n'),
         ('new', 'validate', 'old.json'): (3, 'error ERR_UNSUPPORTED_VERSION 0.1.0\n'),
         ('new', 'fmt', 'old.json'): (3, 'error ERR_UNSUPPORTED_VERSION\n'),
         ('new', 'init', 'new.json', '--name', 'Stock'): (0, ''),

@@ -308,11 +308,12 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
             })
             .flatten()
             .collect(),
-        SecurityScheme::OpenIdConnect { url } => vec![url],
+        SecurityScheme::OpenIdConnect { url } => url.iter().collect(),
         _ => vec![],
     };
     let unread = match scheme {
         SecurityScheme::OAuth2 { unreadable, .. } => &unreadable[..],
+        SecurityScheme::OpenIdConnect { url: Err(error) } => std::slice::from_ref(error),
         _ => &[],
     };
     // What the login says as a whole tells whether two such places are the same.
@@ -575,6 +576,9 @@ mod tests {
             let other = of(version, both("https://other.test/a"));
             assert_ne!(one.unread_sign_ins, other.unread_sign_ins);
             assert_eq!(shown(&one.unread_sign_ins), shown(&other.unread_sign_ins));
+            let unnamed = of(version, json!({"type": "openIdConnect"}));
+            assert!(unnamed.signs_in_at.is_empty());
+            assert_eq!(shown(&unnamed.unread_sign_ins), [format!("{at:?}")]);
             let whole = json!({"type": "oauth2", "flows": {"clientCredentials": sound}});
             assert!(of(version, whole).unread_sign_ins.is_empty());
         }

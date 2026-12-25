@@ -740,6 +740,11 @@ and is not kept.
 - `ob source pull --apply=<entry>` and `--prune` leave offered additions
   for a plain pull or an explicit `--add`. An applied proposal still brings
   what it needs, including referenced schemas.
+- `ob` applies the specification at revision `424df1a`. Its text, its schema and
+  its rules are the same as at `fb14d9f`; only test cases are new. The new
+  revision is what `ob --version`, `ob validate` and their JSON reports show.
+- A refusal that names a place in the description, the binding or the input
+  quotes it, as in `the item at "/q/0"`.
 
 ### Fixed
 
@@ -811,7 +816,8 @@ and is not kept.
   be bound and called with a token from elsewhere. `ob source pull` and the
   question for the token name the place and what is wrong there. Without a token
   nothing is sent. The review of an update says that `ob` cannot tell every place
-  to sign in, and does not use a stored token where that part changed.
+  to sign in, and does not use a stored token where that part changed. The same
+  holds for an OpenID Connect login without its address.
 - A `Content-Type` header parameter of a Swagger 2.0 operation is filled from the
   type of the body, also where it is required. Another value for it beside a body
   is refused. Without a body it is sent as given.
@@ -1284,6 +1290,10 @@ and is not kept.
 - The built-in OpenAPI kinds can again send bearer tokens over plain HTTP
   to localhost, 127.0.0.0/8 and ::1. Requests to these hosts always go
   directly, including document reads and redirect hops.
+- A malformed security scheme in an OpenAPI description, or a reference to one
+  that cannot be resolved, disables only the sign-ins that name it. An operation
+  with another sign-in can be bound and called. In OpenAPI 3.2 a reference that
+  lacks a base address or has more than one target still stops the whole call.
 
 ### Removed
 

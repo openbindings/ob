@@ -5,7 +5,7 @@ use crate::{
     names,
     obi::{Loaded, Problem},
 };
-use openbindings::{Document, Evidence, JsonKind, ValidationLimits, ValidationReport};
+use openbindings::{Document, JsonKind, RuleStatus, ValidationLimits, ValidationReport};
 use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
@@ -31,7 +31,7 @@ impl<'a> Parts<'a> {
             .validation
             .document()
             .filter(|d| {
-                report.evidence.get("OBI-01") != Some(&Evidence::Violated)
+                report.rules.get("OBI-01") != Some(&RuleStatus::Violated)
                     && d.value().kind() == JsonKind::Object
             })
             .ok_or_else(|| findings::unreadable(loaded, &text::hint_document(argument)))?;
@@ -323,7 +323,7 @@ struct Malformed {
 impl Malformed {
     fn new(doc: &Document, loaded: &Loaded) -> Self {
         let report = loaded.validation.report();
-        if report.evidence.get("OBI-02") != Some(&Evidence::Violated) {
+        if report.rules.get("OBI-02") != Some(&RuleStatus::Violated) {
             return Self {
                 units: RefCell::default(),
                 checked: None,

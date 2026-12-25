@@ -6,7 +6,7 @@ each one comes from, for anyone who writes a delegate, reads a JSON
 report closely, or checks ob against the specification.
 
 This ob reads the OpenBindings 0.2 line and applies draft 0.2.0,
-revision fb14d9f (ob --version prints both). It follows HTTP Discovery
+revision 424df1a (ob --version prints both). It follows HTTP Discovery
 0.1.0, the Operation Invoker 0.1, the Binding Invoker 0.1, the
 Source Puller 0.1, the Kind Descriptor 0.1, the context document 0.1
 and the Delegate Manager 0.1, and claims the comparison profile
