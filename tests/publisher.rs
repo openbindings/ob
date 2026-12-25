@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     net::TcpListener,
+    process::Stdio,
     sync::{Arc, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
 #[path = "support/desk.rs"]
@@ -331,4 +333,83 @@ fn a_successor_does_not_lend_its_sign_in_to_a_run() {
     std::fs::remove_file(desk.path("meanwhile")).unwrap();
     assert_eq!(deploy(&desk, "harbor").code, Some(0));
     assert_eq!(asked(&harbor), ALL);
+}
+
+/// The steps of one graph share the lock of the login store with each other and with
+/// everybody else. Whoever has it, a step waits its turn, and all of them end.
+#[test]
+fn steps_at_the_same_time_wait_for_the_login_store_in_turn() {
+    let (origin, harbor) = service("k-1");
+    let desk = desk(&origin);
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ob"), desk.path("ob")).unwrap();
+    let mut document = obi(&origin);
+    document["operations"]["twice"] = json!({});
+    document["operations"]["signIn"] = json!({});
+    document["sources"]["ob"] = json!({"kind": "local.usage-7.7.r1", "data": {"document":
+        "bin \"ob\"\ncmd \"context\" { cmd \"set\" { arg \"<file>\"; arg \"<source>\"; arg \"<value>\"; } }"}});
+    document["bindings"]["signIn.ob"] = json!({"operation": "signIn", "source": "ob", "data": {
+        "command": "context set",
+        "input": {"args": {"file": {"const": "app:dock"}, "source": {"const": "api"}, "value": {"const": "@key.json"}}}
+    }});
+    document["bindings"]["twice.graph"] = json!({"operation": "twice", "source": "graphs", "data": {
+        "nodes": {"wait": "approve", "one": "writeRelease", "two": "writeRelease", "keep": "signIn"},
+        "edges": [
+            ["$input", "wait"], ["wait", "one"], ["wait", "two"], ["wait", "keep"],
+            ["one", "$output"], ["two", "$output"]
+        ]
+    }});
+    desk.write("harbor.obi.json", &document.to_string());
+    install(&desk, "harbor", &origin, "k-1");
+    install(&desk, "dock", &origin, "k-1");
+    desk.done(&["context", "remove", "app:dock", "api"]);
+    assert_eq!(deploy(&desk, "dock").code, Some(3));
+    let before = desk.log().len();
+
+    desk.write(
+        "meanwhile",
+        "while [ ! -f \"$here/go\" ]; do sleep 0.02; done\n",
+    );
+    let words = [
+        "harbor",
+        "twice",
+        "--input",
+        r#"{"service":"web","digest":"d","current":"c"}"#,
+    ];
+    let mut command = desk.ob(&words);
+    let mut run = (command.stdout(Stdio::piped()).stderr(Stdio::piped()))
+        .spawn()
+        .unwrap();
+    until(|| desk.log().len() > before);
+    let lock = std::fs::File::open(desk.path("config/contexts/.lock")).unwrap();
+    lock.lock().unwrap();
+    desk.write("go", "");
+    thread::sleep(Duration::from_millis(1500));
+    assert!(run.try_wait().unwrap().is_none(), "a step did not wait");
+    assert!(asked(&harbor).is_empty());
+    drop(lock);
+    let mut ended = false;
+    let end = Instant::now() + Duration::from_secs(20);
+    while !ended && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+        ended = run.try_wait().unwrap().is_some();
+    }
+    if !ended {
+        run.kill().unwrap();
+    }
+    let run = End::of(run.wait_with_output().unwrap());
+    assert!(ended, "the steps wait for each other: {run:?}");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(run.out.lines().count(), 2, "{run:?}");
+    assert_eq!(asked(&harbor), ["PUT web release"; 2]);
+    // The login that a step stored is there.
+    std::fs::remove_file(desk.path("meanwhile")).unwrap();
+    assert_eq!(deploy(&desk, "dock").code, Some(0));
+}
+
+fn until(mut holds: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !holds() {
+        assert!(Instant::now() < end, "the first step did not begin");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
