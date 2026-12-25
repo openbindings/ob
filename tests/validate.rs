@@ -2866,10 +2866,7 @@ fn an_unreadable_document_says_why_in_json() {
         r#"{"openbindings":"9.0.0","operations":{}}"#,
     );
     let (absent, gated, failing) = (serve(404, ""), serve(403, ""), serve(503, ""));
-    let refused = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}/x.json", listener.local_addr().unwrap())
-    };
+    let refused = "http://127.0.0.1:9/x.json";
     let file = |origin: &str| format!("{origin}/x.json");
     let (absent_file, gated_file) = (file(&absent), file(&gated));
     let (failing_file, moved) = (file(&failing), file(&serve(302, "")));
@@ -2882,7 +2879,7 @@ fn an_unreadable_document_says_why_in_json() {
         (&failing_file, Some("http-status"), Some(503)),
         (&failing, Some("http-status"), Some(503)),
         (&moved, Some("redirect"), Some(302)),
-        (&refused, Some("unreachable"), None),
+        (refused, Some("unreachable"), None),
         ("https://u:p@example.com/x", Some("not-a-url"), None),
         (&absent, None, None),
         ("future.obi.json", None, None),

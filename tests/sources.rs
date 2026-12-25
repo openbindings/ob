@@ -272,10 +272,7 @@ fn a_source_that_cannot_be_read_says_why() {
 fn a_refused_description_read_names_the_service_and_local_file_route() {
     let s = Session::new();
     s.put("missing.json", BASE);
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let closed = "127.0.0.1:9";
     let url = format!("http://{closed}/openapi.json");
     let r = s
         .ob(&["source", "add", "missing.json", "other", "--from", &url])

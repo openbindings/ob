@@ -1721,9 +1721,7 @@ fn proxy_routes_before_connecting_and_sends_the_native_user_agent() {
 
     // A proxy that cannot be reached is named, and no base URL is offered:
     // the service's address was never the trouble.
-    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = reserved.local_addr().unwrap();
-    drop(reserved);
+    let closed = "127.0.0.1:9";
     write_call(&work, KIND_30, "3.0.4", remote, get(), "get");
     let unreached = work
         .ob(INVOKE)
@@ -1796,9 +1794,7 @@ fn loopback_bearer_calls_send_the_token_even_with_a_proxy_configured() {
         "GET /final HTTP/1.1" => (204, None),
         _ => (404, None),
     });
-    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-    let unreachable = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    let unreachable = "http://127.0.0.1:9";
     for (kind, version) in [(KIND_30, "3.0.4"), (KIND_31, "3.1.0")] {
         for origin in [
             &server.origin,
@@ -1809,8 +1805,8 @@ fn loopback_bearer_calls_send_the_token_even_with_a_proxy_configured() {
                 let mut call = work.ob(INVOKE);
                 call.args(["--context", "@context.json"]);
                 if proxied {
-                    call.env("HTTP_PROXY", &unreachable)
-                        .env("ALL_PROXY", &unreachable);
+                    call.env("HTTP_PROXY", unreachable)
+                        .env("ALL_PROXY", unreachable);
                 }
                 expect(&call.output().unwrap(), 0);
                 for path in ["/read", "/final"] {
@@ -1912,13 +1908,11 @@ fn a_body_changing_origins_requires_terminal_consent_even_with_yes() {
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn only_a_first_connection_failure_says_nothing_was_sent() {
     let work = Work::new();
-    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = format!("http://{}", reserved.local_addr().unwrap());
-    drop(reserved);
+    let closed = "http://127.0.0.1:9";
     let good = Server::start(|_| (204, None));
     let redirected = format!("{closed}/next");
     let first = Server::start(move |_| (307, Some(redirected.clone())));
-    for (origin, code) in [(&closed, 2), (&first.origin, 1)] {
+    for (origin, code) in [(closed, 2), (first.origin.as_str(), 1)] {
         let mut doc = document(
             KIND_31,
             json!({"document":api(
