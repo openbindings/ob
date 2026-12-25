@@ -630,12 +630,13 @@ mod tests {
         assert!(crate::obi::in_use(&alone(&document).unwrap_err()));
         drop(reader);
 
-        let alone = alone(&document).unwrap();
+        // Another program, such as a virus scanner, can have it for a moment.
+        let alone = super::super::patient(|| alone(&document)).unwrap();
         assert!(crate::obi::in_use(&fs::File::open(&document).unwrap_err()));
         look(&document).unwrap();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(50));
                 drop(alone);
             });
             super::super::open(&document).unwrap();

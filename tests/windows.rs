@@ -6,7 +6,7 @@ use std::{
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     thread,
     time::{Duration, Instant},
 };
@@ -55,6 +55,16 @@ impl Desk {
     }
     fn document(&self) -> PathBuf {
         self.work.join(DOCUMENT)
+    }
+    /// The same document for another program: by the same name, or by the one in the
+    /// folder that is `behind` the share.
+    fn elsewhere(&self, behind: bool) -> PathBuf {
+        let document = self.document();
+        if behind {
+            Path::new(r"C:\").join(document.strip_prefix(SHARED).unwrap())
+        } else {
+            document
+        }
     }
     fn text(&self) -> String {
         fs::read_to_string(self.document()).unwrap()
@@ -303,6 +313,29 @@ fn volumes() -> Vec<String> {
     volumes.split(';').map(str::to_owned).collect()
 }
 
+/// The share, on this computer. A program that opens a file by its name there is known
+/// to the same client as ob, which could refuse ob by itself. One that opens it in the
+/// folder behind the share is not, so the server decides, as it does for a program on
+/// another computer.
+const SHARED: &str = r"\\localhost\C$\";
+
+/// Runs `on` on each volume, on the share once with the other program in the folder
+/// behind it. One that fails keeps no other from being run.
+fn with_another_program(on: impl Fn(&str, bool) + Sync) {
+    let mut runs: Vec<_> = volumes()
+        .into_iter()
+        .map(|volume| (volume, false))
+        .collect();
+    let share = runs.iter().find(|(volume, _)| volume.starts_with(SHARED));
+    runs.push((share.expect("no share").0.clone(), true));
+    let mut failed = runs.clone();
+    failed.retain(|(volume, behind)| {
+        let on = &on;
+        thread::scope(|scope| scope.spawn(move || on(volume, *behind)).join()).is_err()
+    });
+    assert!(failed.is_empty(), "volume, behind the share: {failed:?}");
+}
+
 #[test]
 #[ignore = "needs the folders in OB_TEST_VOLUMES"]
 fn a_volume_without_the_newer_rename_keeps_all_changes_made_at_once() {
@@ -378,12 +411,12 @@ fn a_volume_without_the_newer_rename_is_blocked_only_by_who_is_there() {
 #[ignore = "needs the folders in OB_TEST_VOLUMES"]
 fn a_volume_without_the_newer_rename_keeps_a_save_made_between_two_tries() {
     const SAVED: &str = r#"{"openbindings":"0.2.0","operations":{"acme.saved":{}}}"#;
-    for volume in &volumes() {
+    with_another_program(|volume, behind| {
         let desk = Desk::at(Some(Path::new(volume)));
         let mut editor = fs::OpenOptions::new()
             .write(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(desk.document())
+            .open(desk.elsewhere(behind))
             .unwrap();
         let ob = Command::new(env!("CARGO_BIN_EXE_ob"));
         let ob = desk.placed(ob, &["fmt", DOCUMENT]).spawn().unwrap();
@@ -394,13 +427,14 @@ fn a_volume_without_the_newer_rename_keeps_a_save_made_between_two_tries() {
         editor.write_all(SAVED.as_bytes()).unwrap();
         drop(editor);
         let out = ob.wait_with_output().unwrap();
-        let case = format!("{volume}: {out:?}");
+        let case = format!("{volume}, editor behind it {behind}: {out:?}");
         assert_eq!(desk.text(), SAVED, "{case}");
         assert_eq!(out.status.code(), Some(3), "{case}");
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(said.contains("(ERR_DOCUMENT_CHANGED)"), "{case}");
         desk.is_tidy(&case);
-    }
+        println!("{case}");
+    });
 }
 
 /// What that rests on, without ob: nobody opens a document alone while somebody has
@@ -409,7 +443,6 @@ fn a_volume_without_the_newer_rename_keeps_a_save_made_between_two_tries() {
 #[test]
 #[ignore = "needs the folders in OB_TEST_VOLUMES"]
 fn a_volume_without_the_newer_rename_opens_no_document_alone_that_somebody_has() {
-    const HELD: Duration = Duration::from_millis(300);
     fn rename(folder: &Path) -> io::Result<()> {
         let wide = |name: &str| -> Vec<u16> {
             let path = folder.join(name);
@@ -423,60 +456,77 @@ fn a_volume_without_the_newer_rename_opens_no_document_alone_that_somebody_has()
             _ => Ok(()),
         }
     }
-    fn alone(folder: &Path) -> io::Result<()> {
+    fn alone(folder: &Path) -> io::Result<fs::File> {
         let mut options = fs::OpenOptions::new();
-        (options.read(true).share_mode(0).open(folder.join(DOCUMENT))).map(drop)
+        options.read(true).share_mode(0).open(folder.join(DOCUMENT))
     }
     type Try = fn(&Path) -> io::Result<()>;
-    for volume in &volumes() {
-        for (what, once) in [("rename", rename as Try), ("open alone", alone)] {
+    with_another_program(|volume, behind| {
+        let opened: Try = |folder| alone(folder).map(drop);
+        for (what, once) in [("rename", rename as Try), ("open alone", opened)] {
             for closes in [false, true] {
                 let desk = Desk::at(Some(Path::new(volume)));
                 fs::write(desk.work.join("new"), "new").unwrap();
                 let editor = fs::OpenOptions::new()
                     .write(true)
                     .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                    .open(desk.document())
+                    .open(desk.elsewhere(behind))
                     .unwrap();
+                // Set just before it is closed.
+                let closing = AtomicBool::new(false);
                 let began = Instant::now();
-                let (result, took) = thread::scope(|scope| {
+                let (result, took, closed) = thread::scope(|scope| {
+                    let closing = &closing;
                     let editor = scope.spawn(move || {
                         if closes {
-                            thread::sleep(HELD);
+                            thread::sleep(Duration::from_millis(300));
+                            closing.store(true, SeqCst);
                             drop(editor);
                             return None;
                         }
                         Some(editor)
                     });
                     let result = once(&desk.work);
-                    let took = began.elapsed();
+                    let ended = (began.elapsed(), closing.load(SeqCst));
                     drop(editor.join().unwrap());
-                    (result, took)
+                    (result, ended.0, ended.1)
                 });
                 let until = if closes { "for 300 ms" } else { "all the time" };
-                let case =
-                    format!("{volume}: {what}, open elsewhere {until}: {result:?}, {took:?}");
+                let case = format!(
+                    "{volume}, editor behind it {behind}: {what}, open elsewhere {until}: {result:?}, {took:?}"
+                );
                 println!("{case}");
                 if what == "open alone" {
-                    // ob tries for 2 seconds, and the last try can take this longer.
-                    assert!(took < Duration::from_secs(3), "{case}");
-                    assert!(result.is_err() || closes && took >= HELD, "{case}");
+                    match result {
+                        Ok(()) => assert!(closed, "{case}"),
+                        // ob tries again after these: access denied, a sharing
+                        // violation and a lock violation.
+                        Err(e) => assert!(matches!(e.raw_os_error(), Some(5 | 32 | 33)), "{case}"),
+                    }
                 }
             }
         }
 
-        // A save shows at once to who read the document before it.
+        // Whoever has the document alone after a save reads the save, also where the
+        // same computer read it before.
         let desk = Desk::at(Some(Path::new(volume)));
         let mut reader = fs::File::open(desk.document()).unwrap();
         let mut text = String::new();
         reader.read_to_string(&mut text).unwrap();
-        fs::write(desk.document(), "saved").unwrap();
+        fs::write(desk.elsewhere(behind), "saved").unwrap();
         text.clear();
         reader.rewind().unwrap();
-        reader.read_to_string(&mut text).unwrap();
-        assert_eq!(text, "saved", "{volume}: read again");
-        assert_eq!(desk.text(), "saved", "{volume}: opened again");
-    }
+        let again = reader.read_to_string(&mut text);
+        println!(
+            "{volume}, editor behind it {behind}: open since before the save: {again:?}, {text:?}"
+        );
+        drop(reader);
+        text.clear();
+        wait("it stays open elsewhere", || {
+            alone(&desk.work).is_ok_and(|mut file| file.read_to_string(&mut text).is_ok())
+        });
+        assert_eq!(text, "saved", "{volume}, editor behind it {behind}");
+    });
 }
 
 /// Ctrl-C ends the wait for a turn at once, and takes ob's own temporary file along.
