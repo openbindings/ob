@@ -1,5 +1,5 @@
-//! What tests/usage_kind.rs and loopback.rs need of the system: a tool's file,
-//! whether a process runs, Ctrl-C and a terminal.
+//! What the tests need of the system: a tool's file, whether a process runs,
+//! Ctrl-C and a terminal.
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -126,6 +126,89 @@ pub fn python() -> PathBuf {
         .map(|folder| folder.join(PYTHON))
         .find(|file| file.exists())
         .unwrap()
+}
+
+/// A file that has a text only once somebody reads it, and only once.
+pub struct Pipe {
+    /// What a command calls it.
+    pub name: String,
+    #[cfg(windows)]
+    runtime: tokio::runtime::Runtime,
+    /// Each opening takes one of them, also one that only looks what it is.
+    #[cfg(windows)]
+    servers: Vec<tokio::net::windows::named_pipe::NamedPipeServer>,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+impl Pipe {
+    #[cfg(unix)]
+    pub fn new(folder: &Path, name: &str) -> Self {
+        let path = folder.join(name);
+        let made = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success());
+        let name = name.to_owned();
+        Self { name, path }
+    }
+    /// Windows has these for the whole computer, so the folder is in the name.
+    #[cfg(windows)]
+    pub fn new(folder: &Path, name: &str) -> Self {
+        let folder = folder.file_name().unwrap().to_str().unwrap();
+        let name = format!(r"\\.\pipe\ob-test-{}-{folder}-{name}", std::process::id());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let servers = {
+            let _entered = runtime.enter();
+            let options = tokio::net::windows::named_pipe::ServerOptions::new();
+            (0..8).map(|_| options.create(&name).unwrap()).collect()
+        };
+        Self {
+            name,
+            runtime,
+            servers,
+        }
+    }
+    /// Waits until somebody has opened it, does this, and gives the text.
+    #[cfg(unix)]
+    pub fn gives(self, text: &str, first: impl FnOnce()) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(self.path)
+            .unwrap();
+        first();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+    #[cfg(windows)]
+    pub fn gives(self, text: &str, first: impl FnOnce()) {
+        use std::os::windows::io::AsRawHandle;
+        use tokio::io::AsyncWriteExt;
+        use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+        let mut first = Some(first);
+        self.runtime.block_on(async {
+            let mut opened = tokio::task::JoinSet::new();
+            for server in self.servers {
+                opened.spawn(async move { server.connect().await.map(|()| server) });
+            }
+            while let Some(server) = opened.join_next().await {
+                // One that only looked may have left already.
+                let Ok(mut server) = server.unwrap() else {
+                    continue;
+                };
+                if let Some(first) = first.take() {
+                    first();
+                }
+                let given = server.write_all(text.as_bytes()).await;
+                // SAFETY: the handle is open. This waits until all was read, and
+                // fails if the other end is closed before that.
+                if given.is_ok() && unsafe { FlushFileBuffers(server.as_raw_handle()) } != 0 {
+                    return;
+                }
+            }
+            panic!("nobody read what {} gives", self.name);
+        });
+    }
 }
 
 /// A file in tests/support.
