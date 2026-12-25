@@ -1073,11 +1073,18 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
             "fixture-key",
             "Location uses the <masked> scheme",
         ),
+        // From here on only the masking of credentials can hide the key.
         (
-            "userinfo",
-            "http://name@example.test",
+            "ordinary",
+            "http://name@userinfo.test",
             "userinfo",
             "Location contains userinfo",
+        ),
+        (
+            "ordinary",
+            "scheme://example.test",
+            "scheme",
+            "Location uses the <masked> scheme",
         ),
         (
             "ordinary",
@@ -1092,7 +1099,9 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
         );
         host.expect(
             Wire::new("GET", format!("/r?to={value}"), "*/*").field("x-key", key),
-            Reply::new(302, value).field("Location", location),
+            Reply::new(302, format!("{value} {key}"))
+                .field("Location", location)
+                .field("Retry-After", key),
         );
         let report = call(
             &j,
@@ -1114,7 +1123,8 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
         assert!(!report.err.contains("echoscheme"), "{}", report.err);
         let error: serde_json::Value =
             serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-        assert_eq!(error["diagnostic"]["content"], "<masked>");
+        assert_eq!(error["diagnostic"]["content"], "<masked> <masked>");
+        assert_eq!(error["diagnostic"]["retryAfter"], "<masked>");
     }
     let value = "connection";
     host.expect(

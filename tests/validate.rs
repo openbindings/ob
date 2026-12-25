@@ -3397,8 +3397,8 @@ fn json_keeps_the_number_of_failing_example_values_from_the_warning() {
 }
 
 /// One limit covers the work of all the values a check judges. A list of 10,000
-/// items is judged alone. Beside 50,000 other values its part of the work is
-/// too small, and it gets no verdict, never one that it satisfies its schema.
+/// items is judged alone. Beside 50,000 values of the other side its part of
+/// the work is too small, and it gets no verdict, never that it satisfies.
 #[test]
 fn the_values_of_a_document_share_one_limit_on_the_work() {
     const MANY: usize = 50_000;
@@ -3407,14 +3407,15 @@ fn the_values_of_a_document_share_one_limit_on_the_work() {
         .map(|id| serde_json::json!({"id": id}))
         .collect();
     let mut examples: serde_json::Map<_, _> = (0..MANY)
-        .map(|i| (format!("e{i}"), serde_json::json!({"input": []})))
+        .map(|i| (format!("e{i}"), serde_json::json!({"output": []})))
         .collect();
     examples.insert("heavy".into(), serde_json::json!({"input": items}));
     let item = serde_json::json!({
         "type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}},
     });
+    let list = serde_json::json!({"type": "array", "items": item});
     let document = serde_json::json!({"openbindings": "0.2.0", "operations":
-        {"op": {"input": {"type": "array", "items": item}, "examples": examples}}});
+        {"op": {"input": list, "output": list, "examples": examples}}});
     dir.write("heavy", document.to_string());
 
     let run = dir.run(&["validate", "heavy", "-F", "json"]);
@@ -3452,15 +3453,14 @@ fn the_values_of_a_document_share_one_limit_on_the_work() {
     assert_eq!(heavy["example"], "heavy");
 
     // Values that are given share the limit too.
-    let heavy = serde_json::json!(items).to_string();
-    dir.write("alone.json", &heavy);
-    dir.write("all.json", format!("{heavy}{}", "\n[]".repeat(MANY)));
-    let given = |file| {
+    dir.write("list.json", serde_json::json!(items).to_string());
+    dir.write("small.json", "[]\n".repeat(MANY));
+    let given = |more: &[&str]| {
         let named = ["validate", "heavy", "--operation", "op", "-F", "json"];
-        dir.run(&[&named[..], &["--input", file]].concat())
+        dir.run(&[&named[..], &["--input", "@list.json"], more].concat())
     };
-    only_the_heavy_one(&given("@all.json"), "results");
-    let run = given("@alone.json");
+    only_the_heavy_one(&given(&["--output", "@small.json"]), "results");
+    let run = given(&[]);
     assert_eq!(run.code, 0, "{}", run.stdout);
 }
 
