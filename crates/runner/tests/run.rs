@@ -711,13 +711,15 @@ fn what_has_a_group_of_its_own_outlives_the_stop() {
 }
 
 /// A program that starts so many processes and then sleeps. Each of them starts
-/// the next and ends, for at most three seconds, all in the group or job of the
-/// program, and one that got to the end of that adds to `survived`.
+/// the next and ends, again and again, all in the group or job of the program. One
+/// that still runs once [look_for_survivors] was called adds to `survived`. So none
+/// is counted that ended by itself before the stop did, however slow the computer.
+/// Without that they end after a minute.
 #[cfg(unix)]
 async fn hopping(folder: &Folder, count: usize, limits: &Limits) -> Result<Ended, Failure> {
     let hop =
-        br#"$SIG{TERM} = "IGNORE"; $end = time + 3; open(F, ">>starts"); print F "$$\n"; close F;
-        while (time < $end) { my $next = fork; next unless defined $next; exit 0 if $next; }
+        br#"$SIG{TERM} = "IGNORE"; $end = time + 60; open(F, ">>starts"); print F "$$\n"; close F;
+        while (!-e "stopped") { exit 0 if time > $end; my $next = fork; next unless defined $next; exit 0 if $next; }
         open(F, ">>survived"); print F "x";"#;
     fs::write(folder.path().join("hop.pl"), hop).unwrap();
     let one = "perl hop.pl >/dev/null 2>&1 </dev/null &\n";
@@ -726,11 +728,14 @@ async fn hopping(folder: &Folder, count: usize, limits: &Limits) -> Result<Ended
 #[cfg(windows)]
 async fn hopping(folder: &Folder, count: usize, limits: &Limits) -> Result<Ended, Failure> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let end = since.unwrap().as_millis() + 3000;
+    let end = since.unwrap().as_millis() + 60_000;
     let one = format!("child-apart=hop={end}");
     let mut steps = vec![one.as_str(); count];
     steps.push("sleep");
     probe(folder, &steps, b"", *limits).await
+}
+fn look_for_survivors(folder: &Folder) {
+    fs::write(folder.path().join("stopped"), "").unwrap();
 }
 fn survived(folder: &Folder) -> usize {
     let survived = fs::metadata(folder.path().join("survived"));
@@ -749,6 +754,7 @@ fn many_processes_that_keep_starting_others_are_stopped() {
             () = wait_for(&folder, 20) => {}
         }
         drop(call);
+        look_for_survivors(&folder);
         tokio::time::sleep(Duration::from_millis(4500)).await;
         assert_eq!(survived(&folder), 0);
     });
@@ -757,11 +763,13 @@ fn many_processes_that_keep_starting_others_are_stopped() {
 #[test]
 fn a_process_that_keeps_starting_another_is_stopped() {
     test(|| async {
-        // It would get to its end if nobody stopped it.
+        // It would be found if nobody stopped it.
         let left = Folder::new();
         let limits = Limits::default();
         let mut left_alone = Box::pin(hopping(&left, 1, &limits));
         let get_there = async {
+            wait_for(&left, if cfg!(windows) { 2 } else { 1 }).await;
+            look_for_survivors(&left);
             while survived(&left) == 0 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -783,6 +791,7 @@ fn a_process_that_keeps_starting_another_is_stopped() {
                 () = midway => {}
             }
             drop(call);
+            look_for_survivors(folder);
         }
         tokio::time::sleep(Duration::from_millis(4500)).await;
         let survived: usize = folders.iter().map(survived).sum();
