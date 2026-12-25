@@ -9,33 +9,60 @@ graph can be replaced by another binding of the same operation.
 
 ## Try it
 
-`docs/examples/folder.obi.json` describes two programs that macOS and Linux
-have, `du` and `sort`, and an operation made of both:
+`docs/examples` has two OBIs whose main operation is a graph. They use `sort` and
+`du`, which macOS and Linux have. [Install](getting-started.md#install) puts `ob`
+on your `PATH`. Then, from the checkout:
+
+```sh
+mkdir ../ob-graphs
+cp docs/examples/outline.obi.json docs/examples/folder.obi.json ../ob-graphs/
+cd ../ob-graphs
+```
+
+`outline.obi.json` is a macro for one person. Its operation `outline` asks `ob`
+itself for the operations of an OBI, and then `sort` puts them in order:
 
 ```json
-"largest.graph": {
-  "operation": "largest",
+"outline.graph": {
+  "operation": "outline",
   "source": "graphs",
   "data": {
-    "nodes": { "sizes": "sizes", "rank": "rank" },
-    "edges": [["$input", "sizes"], ["sizes", "rank"], ["rank", "$output"]]
+    "nodes": { "read": "operationsOf", "sort": "inOrder" },
+    "edges": [["$input", "read"], ["read", "sort"], ["sort", "$output"]]
   }
 }
 ```
 
-```sh
-ob invoke folder.obi.json largest --input '{"folder":"."}'
+```console
+$ ob invoke outline.obi.json outline --input '{"file":"folder.obi.json"}'
+using binding outline.graph
+["largest","rank","sizes"]
 ```
 
 Registered, it is a command like any other:
 
-```sh
-ob runtime register folder folder.obi.json --at folder
-ob folder largest --input '{"folder":"."}'
+```console
+$ ob runtime register macros outline.obi.json --at my
+app:macros
+registered macros from /home/sam/ob-graphs/outline.obi.json; it calls itself "My macros"; its commands are below ob my
+$ ob my outline --file folder.obi.json
+using binding outline.graph
+["largest","rank","sizes"]
 ```
 
-`docs/examples/outline.obi.json` is a macro for one person: it asks `ob` for the
-operations of an OBI and sorts them.
+`folder.obi.json` gives the ten largest files and folders in a folder. `--preflight`
+shows what a call would run, and runs nothing:
+
+```console
+$ ob invoke folder.obi.json largest --input '{"folder":"."}' --preflight
+{"binding":"largest.graph","source":"graphs","challenge":null,"programs":["/usr/bin/du for \"sizes\"","/usr/bin/sort for \"rank\""]}
+```
+
+Without it, the call gives what you have there:
+
+```sh
+ob invoke folder.obi.json largest --input '{"folder":"."}'
+```
 
 ## Write a graph
 
@@ -138,9 +165,12 @@ had completed. Look at the list before you repeat it.
 
 A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs
 inside one another. At most 16 steps are at work at a time, those of the graphs
-inside it included. A graph that needs more at once is refused before its first
-step. `ob` cannot choose yet who carries out a dependency, so a step that
-names one is refused.
+inside it included. If a step starts an `ob` of its own and that one runs a graph,
+that graph has half as many, but never fewer than 2. These numbers are fixed. A
+graph that needs more at once is refused before its first step.
+
+`ob` cannot choose yet who carries out a dependency, so a step that names one is
+refused.
 
 A graph may run for 24 hours. Then `ob` ends it, also if it only hands on a feed
 that never ends, such as a live log. `--timeout` sets another limit for the whole

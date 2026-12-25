@@ -1133,6 +1133,49 @@ fn a_command_of_an_application_is_the_call_it_stands_for() {
     assert!(arrived(&seen)[0].0.starts_with(line));
 }
 
+/// A graph of requests, for the systems on which the scripts of tests/graph.rs
+/// are no programs.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_graph_of_requests_works_on_every_system() {
+    let work = Work::new();
+    let (origin, seen) = service();
+    let mut obi: Value = serde_json::from_str(&document(&origin)).unwrap();
+    obi["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    for (name, last) in [("twice", "open"), ("fails", "broken"), ("closed", "secret")] {
+        obi["operations"][name] = json!({});
+        obi["bindings"][format!("{name}.graph")] = json!({
+            "operation": name, "source": "graphs",
+            "data": {"nodes": {"first": "open", "last": last},
+                "edges": [["$input", "first"], ["first", "last"], ["last", "$output"]]}
+        });
+    }
+    work.file("tasks.obi", obi.to_string());
+    work.run(
+        &["runtime", "register", "tasks", "tasks.obi", "--at", "tasks"],
+        0,
+    );
+    let paths = || -> Vec<_> {
+        let lines = arrived(&seen).into_iter().map(|(line, _)| line);
+        lines
+            .map(|line| line.split(' ').nth(1).unwrap().to_owned())
+            .collect()
+    };
+    for call in [&["invoke", "app:tasks", "twice"][..], &["tasks", "twice"]] {
+        assert_eq!(work.run(call, 0).out, "[1]\n");
+        assert_eq!(paths(), ["/open", "/open"]);
+    }
+    // The missing key is found before the first request.
+    work.run(&["--no-input", "tasks", "closed"], 3);
+    assert!(paths().is_empty());
+    let failed = work.run(&["-F", "json", "tasks", "fails"], 1);
+    let error: Value = serde_json::from_str(failed.err.lines().last().unwrap()).unwrap();
+    assert_eq!(error["graph"]["node"], "last", "{error}");
+    let calls = json!({"first": {"completed": 1}, "last": {"mayHaveActed": 1}});
+    assert_eq!(error["graph"]["calls"], calls, "{error}");
+    assert_eq!(paths(), ["/open", "/broken"]);
+}
+
 /// One operation at two paths. Each goes alone, and the application stays
 /// callable with none. Removing it takes what is left, and a later one of
 /// the name gets nothing back.
