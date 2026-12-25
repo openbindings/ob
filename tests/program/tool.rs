@@ -41,7 +41,8 @@ fn main() {
     let mut alive = fs::OpenOptions::new();
     let alive = alive.create(true).append(true).share_mode(0);
     let _alive = alive.open(tool.at(&format!("alive-{}", id()))).unwrap();
-    if tool.has("notes.calls") {
+    // Only notes does. A tool of the ob that it calls has work of its own.
+    if tool.name == "notes" && tool.has("notes.calls") {
         tool.add("starts", &depth());
         tool.calls("notes.calls");
     }

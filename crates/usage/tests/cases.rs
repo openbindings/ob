@@ -515,7 +515,16 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
         runs: RefCell::default(),
     };
     let end = call(case, context(case, dir).as_ref(), &delivery).await;
-    check_end(case, &end)?;
+    match told("/run/start").and_then(JsonRef::as_str) {
+        // The case has the words of one system. This one has its own.
+        Some(why) => {
+            let missing = std::io::Error::from_raw_os_error(2).to_string();
+            let missing = missing.replace(" (os error 2)", "");
+            let case = case.text().replace(&*why, &missing);
+            check_end(&JsonValue::parse(case).unwrap(), &end)?;
+        }
+        None => check_end(case, &end)?,
+    }
     let starts = fs::read(here("starts")).unwrap_or_default().len();
     let Some(run) = delivery.runs.take().pop() else {
         return Err("no run".into());

@@ -930,8 +930,33 @@ fn no_row_of_the_question_starts_with_somebody_elses_text() {
     }
     assert!(input.contains("\\u2060yyy"), "{question}");
     // Nothing is lost: the text is there in all its rows.
-    let whole: String = input.lines().map(|row| &row[4..]).collect();
-    assert_eq!(whole, body.replace('\n', "").replace('\u{2060}', "\\u2060"));
+    let whole = body.replace('\n', "").replace('\u{2060}', "\\u2060");
+    let mut rest = &*whole;
+    for row in input.lines() {
+        let is_row = |text: &str| at_a_terminal(&format!("  | {text}")) == row;
+        let mut ends = (0..=rest.len()).rev();
+        let end = ends.find(|&end| rest.get(..end).is_some_and(is_row));
+        let end = end.unwrap_or_else(|| panic!("{row:?} does not go on with {rest:?}"));
+        rest = &rest[end..];
+    }
+    assert_eq!(rest, "", "{question}");
+}
+
+/// A row as the test reads it back from a terminal. A console on Windows keeps no
+/// tab. It leaves room up to the next column that 8 divides, and at the end of a
+/// row that cannot be seen.
+fn at_a_terminal(row: &str) -> String {
+    if !cfg!(windows) {
+        return row.into();
+    }
+    let mut shown = String::new();
+    for c in row.chars() {
+        match c {
+            '\t' => shown.push_str(&" ".repeat(8 - shown.len() % 8)),
+            c => shown.push(c),
+        }
+    }
+    shown.trim_end_matches(' ').into()
 }
 
 /// The query of an address can hold a signature or a key.
@@ -1481,13 +1506,22 @@ fn a_program_of_an_ob_inside_another_ends_with_the_outer_one() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        until("the program starts", || desk.path("stubborn.id").exists());
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !desk.path("stubborn.id").exists() && Instant::now() < limit {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let started = desk.path("stubborn.id").exists();
         match how {
             "Ctrl-C" => press_ctrl_c(&desk.path(""), ob.id()),
             "a kill" => ob.kill().unwrap(),
             _ => {}
         }
         let end = End::of(ob.wait_with_output().unwrap());
+        let (said, depths) = (desk.read("said"), desk.read("starts"));
+        assert!(
+            started,
+            "{how}: the program did not start. The outer ob: {end:?}. The inner: {said:?}. The depths of notes: {depths:?}"
+        );
         let code = if how == "Ctrl-C" { 130 } else { 1 };
         assert_eq!((end.code, &*end.out), (Some(code), ""), "{how}: {end:?}");
         assert_notes_stopped(&desk);
