@@ -150,13 +150,17 @@ impl Desk {
         self.terminal_of(5000, args, answers)
     }
     fn terminal_of(&self, columns: u16, args: &[&str], answers: &[(&str, &str)]) -> End {
+        self.steps(columns, args, &json!(answers))
+    }
+    /// The same, where a step can also run something before its answer.
+    fn steps(&self, columns: u16, args: &[&str], steps: &Value) -> End {
         let mut command = self.here(Command::new(python()));
         command
             .arg(support(programs::TERMINAL))
             .arg(env!("CARGO_BIN_EXE_ob"))
             .args(args)
             .env("OB_SERVICE_TTY_COLUMNS", columns.to_string())
-            .env("OB_SERVICE_TTY_STEPS", json!(answers).to_string());
+            .env("OB_SERVICE_TTY_STEPS", steps.to_string());
         End::of(command.output().unwrap())
     }
 }
@@ -1983,4 +1987,237 @@ fn a_slow_reader_makes_the_tool_wait_and_one_that_leaves_ends_it() {
     until("ob ends", || ob.try_wait().unwrap().is_some());
     assert_feed_gone(&desk);
     assert!(count() < 20_000);
+}
+
+/// A tool with one operation that needs a value of each sort, registered with
+/// a command. The tool gets the whole input as JSON.
+fn asking() -> Desk {
+    let desk = Desk::new();
+    let mut obi = obi();
+    obi["operations"] = json!({
+        "addNote": {"input": {
+            "type": "object",
+            "required": ["title", "key", "tags", "urgent", "level", "payload"],
+            "properties": {
+                "title": {"type": "string", "description": "What to \u{1b}[2Jdo\nand why"},
+                "key": {"type": "string", "format": "password"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "urgent": {"type": "boolean"},
+                "level": {"type": ["string", "number"]},
+                "payload": {"type": "object", "required": ["state"], "properties": {
+                    "state": {"type": "string", "enum": ["open", "done"]}
+                }},
+                "body": {"type": "string"}
+            }
+        }},
+        "elsewhere": {"input": {
+            "type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}
+        }},
+        "look": {"input": {"type": "object", "properties": {"a": {"type": "string"}}}}
+    });
+    obi["bindings"] = json!({
+        "addNote.notes": {"operation": "addNote", "source": "cli", "data": {
+            "command": "add",
+            "input": "{\"args\": {\"title\": title}, \"stdin\": $string($)}"
+        }},
+        "look.notes": {"operation": "look", "source": "cli", "data": {"command": "wait"}}
+    });
+    desk.write("notes.obi.json", &obi.to_string());
+    let register = [
+        "runtime",
+        "register",
+        "notes",
+        "notes.obi.json",
+        "--at",
+        "notes",
+    ];
+    assert_eq!(desk.run(&register).code, Some(0));
+    desk
+}
+const ADD: [&str; 2] = ["notes", "add-note"];
+const LACKS: &str = "error: ob notes add-note: missing --title, --key, --tags, --urgent, --level, --payload.state. --input gives an input without this check\nhint: ob notes add-note --help shows its options\n";
+
+/// Every required option that the words leave out is asked for, one by one, and
+/// read as a typed word is. What does not fit is asked for again.
+#[test]
+fn a_command_asks_at_a_terminal_for_what_it_lacks() {
+    let desk = asking();
+    let added = desk.terminal(
+        &ADD,
+        &[
+            ("  --title: ", "404"),
+            ("  --key (not echoed):", "s3cret"),
+            ("  --tags (Enter ends the list): ", ""),
+            ("  --tags (Enter ends the list): ", "-a"),
+            ("  --tags (Enter ends the list): ", "b c"),
+            ("  --tags (Enter ends the list): ", ""),
+            ("  --urgent: ", "yes"),
+            ("  --urgent: ", "false"),
+            ("  --level: ", "7"),
+            ("  --level: ", "\"7\""),
+            ("  --payload.state: ", "open"),
+        ],
+    );
+    assert_eq!(
+        (added.code, &*added.out),
+        (Some(0), "\"added\"\n"),
+        "{added:?}"
+    );
+    let input: Value = serde_json::from_str(&desk.read("input")).unwrap();
+    let expected = json!({
+        "title": "404", "key": "s3cret", "tags": ["-a", "b c"], "urgent": false,
+        "level": "7", "payload": {"state": "open"}
+    });
+    assert_eq!(input, expected);
+    assert_eq!(desk.starts(), 1);
+    let from = desk.path("notes.obi.json");
+    let from = from.display();
+    let start = format!(
+        "ob notes add-note lacks --title, --key, --tags, --urgent, --level and --payload.state. app:notes was registered from {from}\n  --title <text>  What to \\u001b[2Jdo (required)\n  --title: 404\n"
+    );
+    assert!(added.err.starts_with(&start), "{}", added.err);
+    for said in [
+        "\n  --tags needs a value; enter it, or press Enter again to stop\n",
+        "\n  the value of --urgent is not true or false; enter it again\n",
+        "\n  text that could be a number goes in double quotes here; enter it again\n",
+        "\n  --payload.state <text>  (required; such as open, done)\n",
+    ] {
+        assert!(added.err.contains(said), "{said:?} in {}", added.err);
+    }
+    assert!(!added.err.contains("s3cret"), "{}", added.err);
+}
+
+/// Only what is missing is asked for, and ob's own options go on to the call. A
+/// command that requires nothing asks nothing: without options it has no input.
+#[test]
+fn a_command_asks_for_nothing_that_it_has() {
+    let desk = asking();
+    let rest =
+        r#"{"title":"a","key":"k","tags":[],"urgent":true,"level":1,"payload":{"state":"done"}}"#;
+    let given = [
+        "--preflight",
+        "notes",
+        "add-note",
+        "--title=a",
+        "--key=k",
+        "--tags=b",
+        "--urgent",
+        "--payload.state=done",
+        "--level",
+    ];
+    let whole = [&given[..], &["x"]].concat();
+    for words in [
+        &whole[..],
+        &["--preflight", "notes", "add-note", "--input", rest],
+        &["--preflight", "notes", "look"],
+        &["notes", "add-note", "--help"],
+        &["help", "notes", "add-note"],
+    ] {
+        let end = desk.terminal(words, &[]);
+        assert_eq!(end.code, Some(0), "{words:?} {end:?}");
+        assert!(!end.err.contains("lacks"), "{end:?}");
+    }
+    let mut lacks = given[..given.len() - 1].to_vec();
+    for name in ["add-note", "addNote"] {
+        let one = desk.terminal(&lacks, &[("  --level: ", "x")]);
+        assert_eq!(one.code, Some(0), "{one:?}");
+        let start = format!("ob notes {name} lacks --level. ");
+        assert!(one.err.starts_with(&start), "{one:?}");
+        // The same by the exact key.
+        lacks.splice(2..3, ["--exact", "addNote"]);
+    }
+    assert_eq!(desk.starts(), 0);
+}
+
+/// Without a person nothing is asked, and nothing changes from what a script
+/// gets: the refusal, its status, and no call.
+#[test]
+fn a_command_asks_nobody_without_a_terminal_or_with_no_input() {
+    let desk = asking();
+    desk.run(&ADD).is(2, "", LACKS);
+    let quiet = [&["--no-input"][..], &ADD].concat();
+    desk.terminal(&quiet, &[]).is(2, "", LACKS);
+    // It could not be called with any value.
+    let elsewhere = desk.terminal(&["notes", "elsewhere"], &[]);
+    assert_eq!(elsewhere.code, Some(2), "{elsewhere:?}");
+    assert!(!elsewhere.err.contains("lacks"), "{elsewhere:?}");
+    assert_eq!(desk.starts(), 0);
+}
+
+/// Whoever gives no value gets the refusal of a script, after any answers, and
+/// nothing is called with a part of the input.
+#[test]
+fn a_command_that_gets_no_answer_calls_nothing() {
+    let desk = asking();
+    for (answers, said) in [
+        (&[("  --title: ", "<Ctrl-D>")][..], "terminal input ended"),
+        (
+            &[
+                ("  --title: ", "a"),
+                ("  --key (not echoed):", ""),
+                ("  --key (not echoed):", ""),
+            ],
+            "--key needs a value",
+        ),
+    ] {
+        let end = desk.terminal(&ADD, answers);
+        assert_eq!((end.code, &*end.out), (Some(2), ""), "{end:?}");
+        assert!(end.err.contains(said), "{end:?}");
+        assert!(end.err.ends_with(LACKS), "{end:?}");
+    }
+    let json = [&["-Fjson"][..], &ADD].concat();
+    let end = desk.terminal(&json, &[("  --title: ", "<Ctrl-D>")]);
+    let report: Value = serde_json::from_str(end.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false, "{end:?}");
+    assert_eq!(desk.starts(), 0);
+}
+
+/// An update that is accepted while ob asks may have changed what the values
+/// are for. ob asks again, by the new version, and calls that one once.
+#[test]
+fn an_answer_is_for_the_version_that_asked() {
+    let desk = asking();
+    let one = json!({"addNote": {"input": {
+        "type": "object", "required": ["title"],
+        "properties": {"title": {"type": "string", "description": "The first"}}
+    }}});
+    let mut obi: Value = serde_json::from_str(&desk.read("notes.obi.json")).unwrap();
+    obi["operations"] = one;
+    obi["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("look.notes");
+    desk.write("notes.obi.json", &obi.to_string());
+    let update = |more: &[&str]| {
+        let words = [&["runtime", "update", "notes", "notes.obi.json"], more].concat();
+        desk.run(&words)
+    };
+    let accept = |end: &End| {
+        let (_, digest) = end.err.split_once("--accept ").unwrap();
+        digest.split_whitespace().next().unwrap().to_owned()
+    };
+    let digest = accept(&update(&[]));
+    assert_eq!(update(&["--accept", &digest]).code, Some(0));
+    obi["operations"]["addNote"]["input"]["properties"]["title"]["description"] =
+        json!("The second");
+    desk.write("notes.obi.json", &obi.to_string());
+    let digest = accept(&update(&[]));
+    let ob = env!("CARGO_BIN_EXE_ob");
+    let run = [
+        ob,
+        "runtime",
+        "update",
+        "notes",
+        "notes.obi.json",
+        "--accept",
+        &digest,
+    ];
+    let steps = json!([
+        ["The first (required)\r\n  --title: ", {"run": run, "reply": "old"}],
+        ["The second (required)\r\n  --title: ", "new"]
+    ]);
+    let end = desk.steps(5000, &ADD, &steps);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(desk.read("input"), r#"{"title":"new"}"#);
+    assert_eq!(desk.starts(), 1);
 }
