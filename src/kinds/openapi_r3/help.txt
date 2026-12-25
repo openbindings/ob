@@ -71,8 +71,10 @@ POST and PUT, and in Swagger 2.0 all but PATCH, default to JSON for objects
 under a sole */*. Set media in the binding to choose another type or settle
 ambiguous text or bytes, several types or a range in a PATCH, 3.2 QUERY or
 additional method, a patch document type beside another, or a Swagger 2.0 form
-that can go two ways. partMedia sends a range-only part. Pull --check shows
-these choices, and can omit an optional part if another is sendable.
+that can go two ways. partMedia sends a range-only part, and
+querystringPartMedia a range-only member of a 3.2 whole query. Pull --check
+shows these choices, and can omit an optional part if another is sendable.
+URL-encoded text without a style sends line breaks as CR LF, in 3.2 as given.
 To send a file's own name, add a text member such as fileName to the input, and
 "filename":{"<form member>":"fileName"} beside "body" or "formData" in its map.
 
@@ -99,18 +101,16 @@ with its text in data. "output":"$json(data)" gives the JSON in that text, and
 "output":"data = '[DONE]' ? () : $json(data)" also skips a last [DONE].
 A malformed record or mapping error ends the call, and earlier values remain.
 The failure member sees a non-2xx response whole.
-Pull leaves responseMedia unset if every possible success has the same
-schema and is read the same way, counting default if it covers an unlisted
-2xx. If the only possible success offers JPEG and PNG, both can yield Base64.
-An authored responseMedia can be broader than a declared type. The declaration
-must cover its type and subtype, and parameters present in both must agree.
-For example, application/json can match a declaration of application/json;
-profile=v1. Pull proposes an output change if broadening the selector admits
-a different schema. If only the received parameters differ, the error suggests
-a selector that keeps the constraints the response met.
-By default, a 2xx response supplies its content as output. The binding's failure
-member can accept other statuses. A 401 can lead to a challenge for new
-credentials. An unmapped status can end the call with
+Pull leaves responseMedia unset if every possible success has the same schema
+and is read the same way, counting default if it covers an unlisted 2xx. If the
+only possible success offers JPEG and PNG, both can yield Base64. An authored
+responseMedia can be broader than a declared type. The declaration must cover
+its type and subtype, and parameters present in both must agree. Pull proposes
+an output change if broadening the selector admits a different schema. If only
+the received parameters differ, the error suggests a selector that keeps the
+constraints the response met. By default, a 2xx response supplies its content as
+output. The binding's failure member can accept other statuses. A 401 can lead
+to a challenge for new credentials. An unmapped status can end the call with
 openbindings.openapi.status. When a 403 carries a Bearer challenge with
 error="insufficient_scope", ob names the scopes declared for the selected
 alternative. The JSON diagnostic gives bearerError and scopes. On failure, ob
