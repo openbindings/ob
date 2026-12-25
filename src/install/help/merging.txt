@@ -29,7 +29,7 @@ that the incoming operation's key or one of its aliases identifies):
     with the incoming one's, checked as ob compat checks them (one with
     neither bindings nor dependencies both ways), and that states each
     schema the incoming one states, is skipped as already compatible
-    unless --native-draft is selected and both descriptions are present
+    unless --native is selected and both descriptions are present
     and differ. In that case, review the match and choose --ours or --theirs;
   - anything else, an indeterminate comparison and a schema only <from>
     states included, is a conflict.

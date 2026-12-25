@@ -8,5 +8,5 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "aa7bffa25ac9e4bf04134110f615536666403b97" }
-openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "aa7bffa25ac9e4bf04134110f615536666403b97" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }

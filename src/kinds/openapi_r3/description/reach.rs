@@ -229,7 +229,7 @@ fn origin(url: &str, base: Option<&reqwest::Url>) -> Option<String> {
 }
 
 /// The credentials of these operations, and whether some operation is left out.
-/// One that cannot be read, such as for a scheme in a file that is not here,
+/// One that cannot be read, such as for a scheme at a URI that ob was not given,
 /// leaves all of it untold, or with `in_part` only its own.
 fn credentials(
     description: &OpenApi,
@@ -266,6 +266,10 @@ fn credentials(
     }
     (Some(found), partial)
 }
+/// The forms of a login whose use ob does not know.
+const INCOMPLETE: &str = "an incompletely described login";
+const UNKNOWN: &str = "something ob does not know";
+
 fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
     let scheme = &needed.scheme;
     let (form, how, in_address) = match scheme {
@@ -289,12 +293,13 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
         | SecurityScheme::OAuth2 { .. }
         | SecurityScheme::OpenIdConnect { .. } => ("a token", "as a bearer token".into(), false),
         SecurityScheme::MutualTls => ("a certificate", "as a client certificate".into(), false),
-        // What ob does not know may be anything.
-        _ => (
-            "something ob does not know",
-            "in a way ob does not know".into(),
-            true,
-        ),
+        // It lacks what a request needs, or is a reference that leads nowhere, so
+        // no call sends a credential for it. No sound login has its form, so that
+        // what is stored for it does not go on to one either.
+        SecurityScheme::Malformed { .. } => (INCOMPLETE, "in no request".into(), false),
+        // What ob does not know may be anything, such as a type of login that a
+        // later edition defines.
+        _ => (UNKNOWN, "in a way ob does not know".into(), true),
     };
     let places: Vec<&String> = match scheme {
         SecurityScheme::OAuth2 { flows, .. } => (flows.iter())
@@ -308,11 +313,12 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
             })
             .flatten()
             .collect(),
-        SecurityScheme::OpenIdConnect { url } => vec![url],
+        SecurityScheme::OpenIdConnect { url } => url.iter().collect(),
         _ => vec![],
     };
     let unread = match scheme {
         SecurityScheme::OAuth2 { unreadable, .. } => &unreadable[..],
+        SecurityScheme::OpenIdConnect { url: Err(error) } => std::slice::from_ref(error),
         _ => &[],
     };
     // What the login says as a whole tells whether two such places are the same.
@@ -324,6 +330,7 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
     Sent {
         how,
         form,
+        known: !matches!(form, INCOMPLETE | UNKNOWN),
         in_address,
         to: Some(BTreeSet::new()),
         signs_in_at: (places.into_iter())
@@ -404,6 +411,7 @@ mod tests {
         let sent = |how: &str, form, in_address, to: &[&str]| Sent {
             how: how.into(),
             form,
+            known: true,
             in_address,
             to: (!to.is_empty()).then(|| to.iter().map(|to| (*to).to_owned()).collect()),
             signs_in_at: BTreeSet::new(),
@@ -575,6 +583,9 @@ mod tests {
             let other = of(version, both("https://other.test/a"));
             assert_ne!(one.unread_sign_ins, other.unread_sign_ins);
             assert_eq!(shown(&one.unread_sign_ins), shown(&other.unread_sign_ins));
+            let unnamed = of(version, json!({"type": "openIdConnect"}));
+            assert!(unnamed.signs_in_at.is_empty());
+            assert_eq!(shown(&unnamed.unread_sign_ins), [format!("{at:?}")]);
             let whole = json!({"type": "oauth2", "flows": {"clientCredentials": sound}});
             assert!(of(version, whole).unread_sign_ins.is_empty());
         }

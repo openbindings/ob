@@ -71,7 +71,7 @@ a macOS or Linux shell. Check that you are running 0.2:
 
 ```console
 $ ob --version
-ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision fb14d9f)
+ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 424df1a)
 $ ob kind
 KIND                   SUPPORTS               PROVIDER
 local.openapi-3.2.r4   check, pull, invoke    built in (preview)
@@ -115,7 +115,7 @@ Then check the file and look at the operation.
 
 ```console
 $ ob validate notes.obi.json
-notes.obi.json: conformant (OpenBindings 0.2.0, revision fb14d9f)
+notes.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
 $ ob show notes.obi.json addNote
 addNote
 
@@ -186,7 +186,7 @@ a whole:
 
 ```console
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision fb14d9f)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 424df1a)
 $ ob show tasks.obi.json
 Tasks, declares OpenBindings 0.2.0
 
@@ -266,7 +266,7 @@ Without `payload`, the call is refused and nothing is sent.
 $ ob invoke tasks.obi.json createTask --input '{"title":"Water the beds"}'
 using binding createTask.api
 warning: binding createTask.api does not use the input member "title"
-error: createTask.api refused the call: body-required-absent: The request body is required, and the request gives none (OA31-055). Correct the invocation input at /payload. (ERR_REFUSED)
+error: createTask.api refused the call: body-required-absent: The request body is required, and the request gives none (OA31-055). Correct the invocation input at "/payload". (ERR_REFUSED)
   refusal class: cannotBeSent
 hint: correct /payload in the call input supplied with --input
 $ echo $?

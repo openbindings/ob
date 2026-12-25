@@ -273,34 +273,38 @@ fn indent(text: &mut String, depth: usize) {
 }
 
 const FORMAT_ONE: &str = "{\n  \"formatVersion\": 1";
+/// A report of `--native` has no format version, since its fields are
+/// experimental. It names the specification that ob applied, as format 1 does,
+/// and not what the documents declare.
 fn native_header() -> &'static str {
     static HEADER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HEADER.get_or_init(|| {
-        format!(
-            "{{\n  \"authority\": \"native-draft\",\n  \"revision\": \"{}\"",
-            openbindings::native_draft::SPEC_REVISION
-        )
+        let applied = crate::validate::specification(
+            openbindings::APPLIED_SPEC_RELEASE,
+            openbindings::APPLIED_SPEC_REVISION,
+        );
+        format!("{{\n  \"specification\": {}", member_text(&applied, 1))
     })
 }
 
 /// One report on stdout, keeping only the current document entry.
 #[derive(Default)]
 pub(crate) struct Documents {
-    draft: bool,
+    native: bool,
     started: bool,
     disconnected: bool,
 }
 
 impl Documents {
-    pub(crate) fn new(draft: bool) -> Self {
+    pub(crate) fn new(native: bool) -> Self {
         Self {
-            draft,
+            native,
             ..Self::default()
         }
     }
 
     fn header(&self) -> &'static str {
-        if self.draft {
+        if self.native {
             native_header()
         } else {
             FORMAT_ONE
@@ -402,8 +406,8 @@ pub(crate) fn report(
     write_report(out, FORMAT_ONE, members, warnings)
 }
 
-/// Draft-only fields do not belong to the closed format-1 report schemas.
-pub(crate) fn draft_report(members: Members, warnings: &Warnings) -> io::Result<()> {
+/// The fields of --native do not belong to the closed format-1 report schemas.
+pub(crate) fn native_report(members: Members, warnings: &Warnings) -> io::Result<()> {
     write_report(&mut stdout(), native_header(), members, warnings)
 }
 

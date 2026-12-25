@@ -55,7 +55,7 @@ impl Side {
         let arg = arg(args, side);
         let (doc, name, origin) = if crate::native::enabled(args) {
             let (doc, origin) = crate::native::proof(args, arg, side != "obi")
-                .map_err(|e| Error::Draft(side, Box::new(e)))?;
+                .map_err(|e| Error::Native(side, Box::new(e)))?;
             (doc, obi::name(arg).into(), origin)
         } else {
             let loaded = read(reader, arg)?;
@@ -63,7 +63,7 @@ impl Side {
             (doc, loaded.name, loaded.origin)
         };
         if edit && doc.uses_native_references() {
-            return Err(Error::Draft(
+            return Err(Error::Native(
                 side,
                 Box::new(crate::native::unsupported(format!(
                     "merge cannot preserve the native reference owners of {}, nothing written",
@@ -460,7 +460,7 @@ pub(super) fn dependency_interface(
 
 /// A comparison that compared no operation.
 fn failure(e: &sdk::ComparisonFailure, required: &Side, provided: &Side) -> Error {
-    if (required.doc.is_native_draft() || provided.doc.is_native_draft())
+    if (required.doc.retains_native_chains() || provided.doc.retains_native_chains())
         && e.kind() == sdk::ComparisonFailureKind::UnsupportedCapability
     {
         let (side, doc) = if e.side() == Some(sdk::ComparisonSide::Required) {
@@ -468,7 +468,7 @@ fn failure(e: &sdk::ComparisonFailure, required: &Side, provided: &Side) -> Erro
         } else {
             ("obi", provided)
         };
-        return Error::Draft(
+        return Error::Native(
             side,
             Box::new(crate::native::unsupported(format!(
                 "compat cannot compare multiple operation schema environments in {}",
@@ -628,7 +628,7 @@ pub(crate) fn replaced(
     let rows = interface(old, new, &BTreeSet::new(), &roles).map_err(|error| match error {
         Error::Diagnostic(_, message) => message,
         Error::Io(error) => obi::reason(&error),
-        Error::Draft(_, problem) => problem.message.clone(),
+        Error::Native(_, problem) => problem.message.clone(),
     })?;
     Ok((rows.into_iter())
         .filter_map(|row| {

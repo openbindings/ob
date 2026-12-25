@@ -143,7 +143,7 @@ fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
     j.file(DOC, native.to_string());
     let report = call(&j, "write", &["--input", r#"{"body":{"name":"x"}}"#], 3);
     report.says(&[
-        "The operation's input schema excludes a string here. Correct the OBI document at /operations/write/input.",
+        r#"The operation's input schema excludes a string here. Correct the OBI document at "/operations/write/input"."#,
     ]);
     assert!(!report.err.contains("--apply"));
     j.finish();

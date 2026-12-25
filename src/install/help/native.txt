@@ -1,13 +1,13 @@
-Native references at fb14d9f6d3464ad6b910a1fa493f456f8f3298ad
+Native references at 424df1ab89a2092d27be92c62ec532baa7e278ae
 
 All validation uses the same 0.2 rules (OBI-01 through OBI-16).
-Use --native-draft on a local file or standard input for detailed evidence
+Use --native on a local file or standard input for detailed evidence
 or to register resources. A fragment needs no file. External references are
 unavailable unless you register their exact absolute URI without a fragment.
 
-  ob validate tasks.json --native-draft
-  ob validate tasks.json --native-draft --native-file 'urn:ops?v=1' ops.json
-  ob validate tasks.json --native-draft --native-absent 'urn:ops?v=1'
+  ob validate tasks.json --native
+  ob validate tasks.json --native --native-file 'urn:ops?v=1' ops.json
+  ob validate tasks.json --native --native-absent 'urn:ops?v=1'
 
 Repeat the options for other addresses. Use two separate words for URI
 and file. The URI is a public identifier included in reports. Keep secrets
@@ -21,12 +21,13 @@ A missing registration or processing limit can leave a check undetermined
 (4). A proven violation wins (1), even with gaps. A valid document gives
 0. A version outside this line is refused (3). Use -F json for the rule
 evidence, findings and chains. Locations count UTF-8 bytes.
-Draft validation, effective selection and comparison reports identify
-their authority as "native-draft" and include its revision. Their fields
-are experimental and outside the published format-1 report schemas.
+With --native, the JSON reports of validate, compat and show --effective
+give under "specification" the one ob applied, not what the documents
+declare. They have no formatVersion: their fields are experimental and
+outside the published format-1 report schemas.
 
-Draft validation accepts --examples or --operation with supplied values.
-It does not support --at or --kinds.
+Validation with --native accepts --examples or --operation with supplied
+values. It does not support --at or --kinds.
 For values and examples only, repeat --schema-file URI FILE to supply
 JSON Schema resources independently (up to 256 files and 32 MiB).
 
@@ -41,17 +42,17 @@ Use operations/<key> for a name containing a slash. The entire suffix
 is literal. --part-json reads the selector as one JSON string, allowing
 control characters that cannot be passed as process arguments.
 
-  ob show tasks.json operations/a/input --native-draft
-  ob show tasks.json '"operations/a\u0000b"' --native-draft --part-json
+  ob show tasks.json operations/a/input --native
+  ob show tasks.json '"operations/a\u0000b"' --native --part-json
 
-  ob show tasks.json run --native-draft --native-file urn:ops ops.json
-  ob show tasks.json run --native-draft --effective -F json
+  ob show tasks.json run --native --native-file urn:ops ops.json
+  ob show tasks.json run --native --effective -F json
 
 compat and merge have independent registrations for their second document.
 Use --other-native-file URI FILE or --other-native-absent URI. Both sides
-use draft rules. Neither inherits the other's registrations.
+use the same rules. Neither inherits the other's registrations.
 
-  ob compat new.json old.json --native-draft --native-file urn:s new-s.json \
+  ob compat new.json old.json --native --native-file urn:s new-s.json \
     --other-native-file urn:s old-s.json
 
 compat refuses operation references because its comparison context holds

@@ -28,7 +28,7 @@ Arguments:
   <from>    The document to copy from: a path, -, or a URL
 
 Options:
-      --native-draft         Resources and reports (see 'ob help native')
+      --native               Native references in detail (see 'ob help native')
       --native-file <uri> <file>  Register exact bytes (repeatable)
       --native-absent <uri>  Confirm absence (repeatable)
       --other-native-file <uri> <file>  Register for operand two

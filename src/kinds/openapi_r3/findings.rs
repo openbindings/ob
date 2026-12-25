@@ -151,7 +151,9 @@ pub(super) fn explain(
             }
         }
         SourceFinding::Loss {
-            code: "openbindings.openapi.oauth-flow-unreadable",
+            code:
+                "openbindings.openapi.oauth-flow-unreadable"
+                | "openbindings.openapi.openid-url-unreadable",
             ..
         } => {
             explained.shared_loss =

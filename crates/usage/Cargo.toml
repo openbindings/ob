@@ -10,8 +10,8 @@ publish = false
 [dependencies]
 ob-tool = { version = "=0.0.0", path = "../tool" }
 ob-usage-reader = { version = "=0.0.0", path = "../usage-reader" }
-openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "aa7bffa25ac9e4bf04134110f615536666403b97" }
-openbindings-jsonata = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/openapi", rev = "f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe" }
+openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d" }
+openbindings-jsonata = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/openapi", rev = "5b0cc94379e7ba2b3f56903b64bdcfb0397d710f" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

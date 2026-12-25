@@ -1,8 +1,8 @@
 //! `ob validate` (help/documents.md): each document against the rules, values
 //! against an operation's schemas, or a document's examples.
 mod at;
-mod draft;
 mod kind_checks;
+mod native;
 use crate::{
     exit::Status,
     findings::{self, Place, Shown},
@@ -17,7 +17,7 @@ use clap::ArgMatches;
 pub(crate) use externals::external;
 pub(crate) use kind_checks::rejected;
 use ob_validate::externals;
-use openbindings::{Conformance, ConformantDocument, Evidence, Operation, ValidationReport};
+use openbindings::{Conformance, ConformantDocument, Operation, RuleStatus, ValidationReport};
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -36,7 +36,7 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     };
     let documents = strings(matches, "obi");
     if crate::native::enabled(matches) {
-        let status = draft::run(matches, &documents, &mut output)?;
+        let status = native::run(matches, &documents, &mut output)?;
         if let Some(report) = output.report {
             report.finish(warnings)?
         }
@@ -409,7 +409,7 @@ fn check_rules(
     }
     if !report.observations.is_empty() {
         for observation in &report.observations {
-            let status = if observation.status == Evidence::Inconclusive {
+            let status = if observation.status == RuleStatus::Inconclusive {
                 "incomplete"
             } else {
                 "contradiction"
@@ -432,7 +432,7 @@ fn check_rules(
         if loaded.within.is_none() && !obi::is_url(argument) {
             output.note(
                 "hint",
-                "use --native-draft -F json for reference chains and assessment details",
+                "use --native -F json for reference chains and assessment details",
             )?;
         }
     }
@@ -563,7 +563,7 @@ fn warn_about_external_schemas(
     if !schemas.is_empty()
         && loaded.validation.conformant().is_some_and(|doc| {
             doc.operations().iter().any(|op| {
-                doc.native_chain(openbindings::native_draft::Entry::Operation(op.key()))
+                doc.native_chain(openbindings::native_references::Entry::Operation(op.key()))
                     .is_some_and(|path| path.sites().len() > 1)
             })
         })
@@ -672,6 +672,14 @@ fn result(name: &str, report: &ValidationReport, count: usize, kinds: Option<&st
     format!("{name}: {state}{kinds} ({applied})")
 }
 
+/// The specification that ob applied.
+pub(crate) fn specification(release: &str, revision: &str) -> Json {
+    Json::Line(vec![
+        ("release", Json::string(release)),
+        ("revision", Json::string(short(revision))),
+    ])
+}
+
 fn short(revision: &str) -> &str {
     revision.get(..7).unwrap_or(revision)
 }
@@ -715,17 +723,14 @@ fn verdict(loaded: &Loaded, shown: &[Shown<'_>]) -> json::Members {
     vec![
         (
             "specification",
-            Json::Line(vec![
-                ("release", Json::string(report.release)),
-                ("revision", Json::string(short(report.revision))),
-            ]),
+            specification(report.release, report.revision),
         ),
         ("conclusion", Json::string(conclusion)),
         (
             "rules",
             Json::Object(
                 report
-                    .evidence
+                    .rules
                     .iter()
                     .map(|(rule, status)| (*rule, Json::string(evidence(*status))))
                     .collect(),
@@ -760,12 +765,12 @@ fn command(argument: &str, loaded: &Loaded) -> String {
     command
 }
 
-fn evidence(status: Evidence) -> &'static str {
+fn evidence(status: RuleStatus) -> &'static str {
     match status {
-        Evidence::Met => "met",
-        Evidence::Violated => "violated",
-        Evidence::Inconclusive => "inconclusive",
-        Evidence::NotApplicable => "not-applicable",
+        RuleStatus::Met => "met",
+        RuleStatus::Violated => "violated",
+        RuleStatus::Inconclusive => "inconclusive",
+        RuleStatus::NotApplicable => "not-applicable",
     }
 }
 
@@ -810,7 +815,7 @@ fn conformant(
 /// The keys of the operations `name` identifies, in document order, when a
 /// violation of OBI-05 gives it more than one.
 fn ambiguous_keys<'a>(loaded: &'a Loaded, name: &str) -> Option<Vec<&'a str>> {
-    if loaded.validation.report().evidence.get("OBI-05") != Some(&Evidence::Violated) {
+    if loaded.validation.report().rules.get("OBI-05") != Some(&RuleStatus::Violated) {
         return None;
     }
     let entries = loaded
@@ -847,13 +852,13 @@ fn require_conformant(
             Status::Refused,
             "ERR_DOCUMENT_NON_CONFORMANT",
             format!("{} is non-conformant", text::name(&loaded.name)),
-            Evidence::Violated,
+            RuleStatus::Violated,
         ),
         _ => (
             Status::NoVerdict,
             "ERR_DOCUMENT_UNDETERMINED",
             format!("{} is undetermined", text::name(&loaded.name)),
-            Evidence::Inconclusive,
+            RuleStatus::Inconclusive,
         ),
     };
     let rules = findings::reasons(report, named);

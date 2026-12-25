@@ -398,9 +398,9 @@ and is not kept.
   `?` or `#`.
 
 - Ordinary validation now uses the same 16 OpenBindings rules as
-  `--native-draft`. Nonempty names and repeated aliases for a single
+  `--native`. Nonempty names and repeated aliases for a single
   operation are valid. Local fragments work by default. Missing resources
-  can leave validation undetermined (exit 4). Use `--native-draft` for
+  can leave validation undetermined (exit 4). Use `--native` for
   explicit registrations and detailed reports. Format 1 keeps its shape.
 - HTTP discovery, source edits and merges refuse unsupported native
   references instead of treating the authored occurrences as direct values.
@@ -740,6 +740,8 @@ and is not kept.
 - `ob source pull --apply=<entry>` and `--prune` leave offered additions
   for a plain pull or an explicit `--add`. An applied proposal still brings
   what it needs, including referenced schemas.
+- A refusal that names a place in the description, the binding or the input
+  quotes it, as in `the item at "/q/0"`.
 
 ### Fixed
 
@@ -811,7 +813,8 @@ and is not kept.
   be bound and called with a token from elsewhere. `ob source pull` and the
   question for the token name the place and what is wrong there. Without a token
   nothing is sent. The review of an update says that `ob` cannot tell every place
-  to sign in, and does not use a stored token where that part changed.
+  to sign in, and does not use a stored token where that part changed. The same
+  holds for an OpenID Connect login without its address.
 - A `Content-Type` header parameter of a Swagger 2.0 operation is filled from the
   type of the body, also where it is required. Another value for it beside a body
   is refused. Without a body it is sent as given.
@@ -1284,6 +1287,12 @@ and is not kept.
 - The built-in OpenAPI kinds can again send bearer tokens over plain HTTP
   to localhost, 127.0.0.0/8 and ::1. Requests to these hosts always go
   directly, including document reads and redirect hops.
+- A malformed security scheme in an OpenAPI description, or a reference to one
+  that cannot be resolved, disables only the sign-ins that name it. An operation
+  with another sign-in can be bound and called. In OpenAPI 3.2 a reference that
+  lacks a base address or has more than one target still stops the whole call.
+  When a source entry changes, no stored credential goes on to a login that is
+  malformed or that `ob` does not know.
 
 ### Removed
 

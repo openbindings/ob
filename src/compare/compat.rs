@@ -137,7 +137,7 @@ impl Entry {
                     .collect();
                 result.serving = Some(candidate.serving());
             }
-        } else if !doc.doc.is_native_draft()
+        } else if !doc.doc.retains_native_chains()
             && result.row.provided.is_none()
             && arg(args, "obi") != "-"
             && !obi::read_only(arg(args, "obi"))
@@ -349,7 +349,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             answer,
         );
         if crate::native::enabled(args) {
-            crate::json::draft_report(members, warnings)
+            crate::json::native_report(members, warnings)
         } else {
             report::write(members, warnings)
         }

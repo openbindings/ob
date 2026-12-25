@@ -17,7 +17,7 @@ Document results:
 Findings share a line when only their rule differs, naming the rules
 (OBI-01 to OBI-16). The last line gives the result and the rules ob used:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, revision fb14d9f)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
 
 Use --kinds --examples together to check both. Use --operation with
 --examples for one operation's examples, or with --input or --output
@@ -31,7 +31,7 @@ Arguments:
               --operation, one document
 
 Options:
-      --native-draft         Resources and reports (see 'ob help native')
+      --native               Native references in detail (see 'ob help native')
       --native-file <uri> <file>  Register exact bytes (repeatable)
       --native-absent <uri>  Confirm absence (repeatable)
       --schema-file <uri> <file>  Supply an external JSON Schema for values

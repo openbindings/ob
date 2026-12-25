@@ -1,8 +1,8 @@
-//! Draft reports keep rule evidence separate from optional instance checks.
+//! Reports of --native keep rule evidence separate from optional instance checks.
 use super::*;
 use crate::native::{self, Chains, Inputs};
 use crate::run::Run;
-use openbindings::native_draft::{Assessment, Entry};
+use openbindings::native_references::{Assessment, Entry};
 
 pub(super) fn run(m: &ArgMatches, paths: &[String], output: &mut Output<'_>) -> io::Result<Status> {
     let from = output.warnings.run();
@@ -43,7 +43,7 @@ fn document(
         output.line("Additional diagnostics omitted")?;
     }
     output.line(&format!(
-        "{label}: {conclusion} (native draft{}{})",
+        "{label}: {conclusion} (native references{}{})",
         if report.complete { "" } else { ", incomplete" },
         if report.contradiction {
             ", contradiction"
@@ -77,7 +77,7 @@ fn document(
                 "rules",
                 Json::Object(
                     report
-                        .evidence
+                        .rules
                         .iter()
                         .map(|(k, v)| (*k, Json::string(evidence(*v))))
                         .collect(),

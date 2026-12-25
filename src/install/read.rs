@@ -1,7 +1,7 @@
 //! The shared reader handles files, stdin and URLs (R1).
 use super::{Problem, Result, uncoded};
 use crate::{exit::Status, obi, output::Warnings, text};
-use openbindings::{Conformance, ConformantDocument, Evidence};
+use openbindings::{Conformance, ConformantDocument, RuleStatus};
 use reqwest::Url;
 
 /// A delegate's OBI, which must be conformant to be registered, and what
@@ -21,18 +21,18 @@ pub(super) fn document(
             Conformance::Undetermined => (
                 "ERR_DOCUMENT_UNDETERMINED",
                 "undetermined",
-                Evidence::Inconclusive,
+                RuleStatus::Inconclusive,
             ),
             _ => (
                 "ERR_DOCUMENT_NON_CONFORMANT",
                 "non-conformant",
-                Evidence::Violated,
+                RuleStatus::Violated,
             ),
         };
         let rules = loaded
             .validation
             .report()
-            .evidence
+            .rules
             .iter()
             .filter_map(|(rule, e)| (*e == status).then_some(*rule))
             .collect::<Vec<_>>()

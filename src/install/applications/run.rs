@@ -986,7 +986,7 @@ fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) ->
     }
     let own: Vec<_> = (invoke.get_arguments())
         .filter_map(|option| option.get_long())
-        .filter(|option| *option != "input" && !option.starts_with("native-"))
+        .filter(|option| !matches!(*option, "input" | "native") && !option.starts_with("native-"))
         .map(|option| format!("--{option}"))
         .collect();
     page.push_str(&format!(

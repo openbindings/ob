@@ -147,8 +147,8 @@ pub(super) fn finish(
             // Explicit resource mode requires two conformant by-value snapshots.
             // Ordinary source add can also repair incomplete documents.
             let old =
-                super::pull::draft_value(loaded.validation.document().expect("admitted draft"))?;
-            let new = super::pull::draft_value(&plan.doc)?;
+                super::pull::by_value(loaded.validation.document().expect("admitted document"))?;
+            let new = super::pull::by_value(&plan.doc)?;
             let mut warnings = Vec::new();
             guard.examples(&old, (&new, &text::name(&loaded.name)), &mut warnings);
             (warnings, Some(new))

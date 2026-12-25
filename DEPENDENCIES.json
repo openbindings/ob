@@ -840,7 +840,7 @@
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=e2e503e2c062262ba180235ed5315494dc26c9e2#e2e503e2c062262ba180235ed5315494dc26c9e2",
+      "source": "git+https://github.com/openbindings/openapi-client?rev=c8d90e9b1d61183978fdd04a6166f22e48540776#c8d90e9b1d61183978fdd04a6166f22e48540776",
       "notices": [
         {
           "path": "LICENSE",
@@ -854,7 +854,7 @@
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=e2e503e2c062262ba180235ed5315494dc26c9e2#e2e503e2c062262ba180235ed5315494dc26c9e2",
+      "source": "git+https://github.com/openbindings/openapi-client?rev=c8d90e9b1d61183978fdd04a6166f22e48540776#c8d90e9b1d61183978fdd04a6166f22e48540776",
       "notices": [
         {
           "path": "GZIP-NOTICES.md",
@@ -862,7 +862,7 @@
           "retrieved_from": null
         },
         {
-          "path": "repository/LICENSE",
+          "path": "LICENSE",
           "sha256": "c488144839d0b195ac899d50139d84ae138d84500ff16427f7c1275ae874cc7b",
           "retrieved_from": null
         }
@@ -2243,7 +2243,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2252,7 +2252,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2262,7 +2262,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2271,7 +2271,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2281,7 +2281,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2290,7 +2290,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2300,7 +2300,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2309,7 +2309,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2319,7 +2319,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2328,7 +2328,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2338,7 +2338,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2347,7 +2347,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "060479517bd0e5d63697076436fa97d9e81de070f6afd33a2121108f0cf31993",
+          "sha256": "ce02ddf99b0175d1858076bc11f05df63df5ecfe267232a26881e53b3b2a16b5",
           "retrieved_from": null
         },
         {
@@ -2367,7 +2367,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2376,7 +2376,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2386,7 +2386,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2395,7 +2395,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         },
         {
@@ -2410,21 +2410,21 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe#f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe",
+      "source": "git+https://github.com/openbindings/openapi?rev=5b0cc94379e7ba2b3f56903b64bdcfb0397d710f#5b0cc94379e7ba2b3f56903b64bdcfb0397d710f",
       "notices": [
         {
-          "path": "THIRD-PARTY-NOTICES.txt",
-          "sha256": "7e3ac0f9e2cf270af2a34802b548a618b64c025f9e6511b3e46fbb093e999639",
-          "retrieved_from": null
-        },
-        {
-          "path": "repository/LICENSE",
+          "path": "LICENSE",
           "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
           "retrieved_from": null
         },
         {
-          "path": "repository/NOTICE",
-          "sha256": "1e9efc3f10331011a4783d810b613fd44d184565a2c0a655f78d5e3c4a90c594",
+          "path": "NOTICE",
+          "sha256": "3d382791a8e7caba94d3d1f040925a281981bc33b3863948a8a3d0fbd1c61927",
+          "retrieved_from": null
+        },
+        {
+          "path": "THIRD-PARTY-NOTICES.txt",
+          "sha256": "7e3ac0f9e2cf270af2a34802b548a618b64c025f9e6511b3e46fbb093e999639",
           "retrieved_from": null
         }
       ]
@@ -2434,7 +2434,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2443,7 +2443,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2453,16 +2453,16 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe#f17dd6623b26a3fe225ba06ca2c4cb2da08fa7fe",
+      "source": "git+https://github.com/openbindings/openapi?rev=5b0cc94379e7ba2b3f56903b64bdcfb0397d710f#5b0cc94379e7ba2b3f56903b64bdcfb0397d710f",
       "notices": [
         {
-          "path": "repository/LICENSE",
+          "path": "LICENSE",
           "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
           "retrieved_from": null
         },
         {
-          "path": "repository/NOTICE",
-          "sha256": "1e9efc3f10331011a4783d810b613fd44d184565a2c0a655f78d5e3c4a90c594",
+          "path": "NOTICE",
+          "sha256": "3d382791a8e7caba94d3d1f040925a281981bc33b3863948a8a3d0fbd1c61927",
           "retrieved_from": null
         }
       ]
@@ -2472,7 +2472,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2481,7 +2481,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
@@ -2491,7 +2491,7 @@
       "version": "0.2.0-alpha.1",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=aa7bffa25ac9e4bf04134110f615536666403b97#aa7bffa25ac9e4bf04134110f615536666403b97",
+      "source": "git+https://github.com/openbindings/sdk?rev=8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d#8ff289d1aafc5588f82e5004e8017ae0cc4d4d1d",
       "notices": [
         {
           "path": "LICENSE",
@@ -2500,7 +2500,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "bb587fef99774dff44f16b18ccb7d450c203fbfe982752772340f98af2b2d0b5",
+          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
           "retrieved_from": null
         }
       ]
