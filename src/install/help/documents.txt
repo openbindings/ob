@@ -111,8 +111,11 @@ read it (exit 3, ERR_DOCUMENT_CHANGED), which is the last thing they
 check before they replace it; the same command run again starts from the
 file as it is now. On Windows, or where a file system cannot swap two files
 in one step, a save made between that check and the replacement is lost.
+On a network share, ob on Windows and an ob on macOS or Linux do not wait
+for each other, so of two changes at once to a document one can be lost.
 They never replace a read-only file in place (exit 2);
---force on ob init does. All but ob init take --dry-run and -F json: --dry-run
+--force on ob init does, except on Windows on a FAT32 or exFAT volume or a
+network share. All but ob init take --dry-run and -F json: --dry-run
 prints the change instead of writing it, a unified diff, or with -F json
 a report holding the RFC 6902 patch. An applied change prints nothing on
 standard output in text; with -F json it prints that report after

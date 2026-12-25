@@ -566,6 +566,18 @@ fn other_scheme(argument: &str) -> Option<&str> {
     (named && !is_url(argument)).then_some(scheme)
 }
 
+/// Whether Windows refused a file because another program has it open and does
+/// not share it.
+pub(crate) fn in_use(error: &io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(SHARING_VIOLATION | LOCK_VIOLATION)
+        )
+}
+
 /// Why a file could not be read, in a few words (STYLE S4): the system's
 /// own description otherwise, without its "(os error N)", which would read
 /// as a code in the final parenthesis.
@@ -573,6 +585,7 @@ pub(crate) fn reason(error: &io::Error) -> String {
     match error.kind() {
         // Its own sentence, whatever the cause it gives.
         _ if crate::output::unwritten(error) => error.to_string(),
+        _ if in_use(error) => "another program has it open".to_owned(),
         io::ErrorKind::NotFound => "no such file".to_owned(),
         io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
         io::ErrorKind::IsADirectory => "it is a directory".to_owned(),

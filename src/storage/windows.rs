@@ -16,6 +16,7 @@ use std::{
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     ptr,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, LocalFree},
@@ -33,9 +34,9 @@ use windows_sys::Win32::{
         WinLocalSystemSid,
     },
     Storage::FileSystem::{
-        CreateDirectoryW, DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
-        FILE_RENAME_INFO_0, FileRenameInfoEx, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx,
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
+        CreateDirectoryW, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_RENAME_INFO, FILE_RENAME_INFO_0, FileRenameInfoEx, LOCKFILE_EXCLUSIVE_LOCK,
+        LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
         SetFileInformationByHandle,
     },
     System::{
@@ -317,8 +318,7 @@ pub(crate) fn private(path: &Path) -> io::Result<()> {
 /// when its handle closes, however the process ends.
 pub(crate) fn scratch() -> io::Result<fs::File> {
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        WRITE_DAC, WRITE_OWNER,
+        FILE_ATTRIBUTE_TEMPORARY, FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC, WRITE_OWNER,
     };
     let dir = std::env::temp_dir();
     loop {
@@ -461,38 +461,93 @@ pub(super) fn lock(file: &fs::File) -> io::Result<()> {
 
 /// Give the file at `from` the name `to` in one step, replacing what is
 /// there, read-only or not, as rename(2) does: with POSIX semantics, which
-/// the handles open on the file replaced, ob's lock among them, do not stop,
-/// and where the file system has none, by MoveFileExW.
+/// the handles open on the file replaced, ob's lock among them, do not stop.
+/// [io::ErrorKind::Unsupported] where the file system has none, such as FAT32.
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let target = verbatim(to)?;
-    let renamed = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .access_mode(DELETE | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(from)
-        .and_then(|file| renamed(&file, &target));
-    match renamed {
-        Err(e)
-            if [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED]
-                .map(|code| Some(code as i32))
-                .contains(&e.raw_os_error()) =>
-        {
-            let source = wide(from);
-            let mut target = target;
-            target.push(0);
-            // SAFETY: both names are nul-terminated and live until it returns.
-            let moved = unsafe {
-                MoveFileExW(
-                    source.as_ptr(),
-                    target.as_ptr(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            };
-            if moved == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+        .open(from)?;
+    renamed(&file, &target).map_err(|e| match e.raw_os_error() {
+        Some(code) if NO_POSIX_RENAME.contains(&code.cast_unsigned()) => {
+            io::ErrorKind::Unsupported.into()
         }
-        result => result,
+        _ => e,
+    })
+}
+const NO_POSIX_RENAME: [u32; 2] = [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED];
+
+/// The same by MoveFileExW, which an open handle on the file at `to` stops. ob
+/// itself has one only as long as it takes to read or compare the file.
+pub(super) fn rename_closed(from: &Path, to: &Path) -> io::Result<()> {
+    let (source, mut target) = (wide(from), verbatim(to)?);
+    target.push(0);
+    patiently(Duration::from_secs(2), || {
+        // SAFETY: both names are nul-terminated and live until it returns.
+        let moved = unsafe {
+            MoveFileExW(
+                source.as_ptr(),
+                target.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if moved == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+/// Have the file at `path`, one of ob's own, no longer read-only, as it is once it
+/// has the access rules of such a document. Only some volumes delete it otherwise.
+#[allow(clippy::permissions_set_readonly_false, reason = "Windows has one bit")]
+pub(super) fn deletable(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut mode = meta.permissions();
+        mode.set_readonly(false);
+        let _ = fs::set_permissions(path, mode);
+    }
+}
+
+/// The turn to compare a document and replace it, where ob cannot hold the
+/// document meanwhile. It is `file`, in the same folder, which only one can have
+/// open, on this computer or on another that shares the folder, and which goes
+/// when it is closed, however ob ends. One that was left there all the same, as
+/// after a power cut, is open nowhere, and so is as good as a new one.
+pub(super) fn turn(file: &Path) -> io::Result<fs::File> {
+    // One that is read-only, or no file, stays so: no use to wait.
+    if let Ok(there) = fs::symlink_metadata(file) {
+        super::regular(&there)?;
+        if there.permissions().readonly() {
+            return Err(io::Error::other("it is read-only"));
+        }
+    }
+    patiently(Duration::from_secs(20), || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(file)
+    })
+}
+
+/// `act`, again and again for a time where a file is open elsewhere, or about to
+/// go, which Windows calls denied.
+fn patiently<T>(time: Duration, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let began = Instant::now();
+    loop {
+        match act() {
+            Err(e)
+                if began.elapsed() < time
+                    && (e.kind() == io::ErrorKind::PermissionDenied || crate::obi::in_use(&e)) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
     }
 }
 

@@ -201,6 +201,8 @@ files under ob's per-user config directory, with the directory mode 0700,
 files 0600 and no access list. ob refuses the store, or a file in it, that
 another user owns or that its mode or an access list opens to others,
 with the chmod that repairs it; the directories above it are not checked.
+Windows has no modes: there an access list gives each to the user alone, and
+the repair is an icacls command for PowerShell.
 OB_CONFIG_DIR points ob at another directory for all its per-user state
 (stored context, delegate registrations and client IDs a kind's sign-in
 remembers), so a CI job can use a throwaway store.

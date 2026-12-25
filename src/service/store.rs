@@ -336,7 +336,7 @@ impl Unreadable {
             (false, false) => "rm",
             (true, false) => "rm -r",
             (false, true) => "del",
-            (true, true) => "rmdir /s",
+            (true, true) => "Remove-Item -Recurse",
         };
         format!(
             "{command} {} removes it",
