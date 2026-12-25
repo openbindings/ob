@@ -1671,6 +1671,7 @@ async fn select<'a, 'ctx: 'a>(
         other_entry: Default::default(),
         stored: Default::default(),
         stored_answer: Cell::new(false),
+        unsaved: RefCell::default(),
         choices: Default::default(),
         renewal_places: RefCell::default(),
         asked: Default::default(),
@@ -1759,20 +1760,21 @@ async fn execute(
                         match (&result, pending.save(call)) {
                             (Ok((None, _)), saved) => saved?,
                             // How the call failed counts for more.
-                            (_, Err(error)) => call.warnings.warn(
-                                Warning::new(format!(
-                                    "the answer for source {} was not stored: {}",
-                                    text::visible(&call.binding.source_key()),
-                                    error.message
-                                ))
-                                .hints(error.hints),
-                            ),
+                            (_, Err(error)) => call.say_unsaved(&error),
                             (_, Ok(())) => {}
                         }
                     } else if matches!(&result, Ok((Some(e), _)) if e.code() == "ERR_REFUSED") {
                         call.warnings.warn(Warning::new(
                             "the answer was not stored because no request carried it",
                         ));
+                    }
+                }
+                // Of an answer that could not be stored while the call went on.
+                if let Some((error, said)) = call.unsaved.take() {
+                    match &result {
+                        Ok((None, _)) => return Err(error),
+                        _ if !said => call.say_unsaved(&error),
+                        _ => {}
                     }
                 }
                 let (outcome, outputs) = result?;
@@ -2692,6 +2694,10 @@ struct Call<'a> {
     stored: std::cell::OnceCell<Context>,
     /// The call stored an answer for this entry.
     stored_answer: Cell<bool>,
+    /// Why ob could not store one while the service still sends, and whether ob
+    /// has said so. Storing is no part of the operation, so the call goes on,
+    /// and ends as where storing fails after it.
+    unsaved: RefCell<Option<(Error, bool)>>,
     /// The choices stored for the source's operations, each used for its
     /// own operation alone.
     choices: std::cell::OnceCell<store::Choices>,
@@ -2799,6 +2805,26 @@ impl SaveContext {
             )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
         }
         Ok(())
+    }
+}
+
+impl Call<'_> {
+    fn say_unsaved(&self, error: &Error) {
+        self.warnings.warn(
+            Warning::new(format!(
+                "the answer for source {} was not stored: {}",
+                text::visible(&self.binding.source_key()),
+                error.message
+            ))
+            .hints(error.hints.clone()),
+        );
+    }
+    /// Says it once. A call that is over by then says it as its own end.
+    fn still_unsaved(&self) {
+        if let Some((error, said @ false)) = &mut *self.unsaved.borrow_mut() {
+            self.say_unsaved(error);
+            *said = true;
+        }
     }
 }
 
@@ -4927,7 +4953,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         kinds::Exchange::capture_key_input(&advice.call.binding);
     }
     let mut sending = std::pin::pin!(input::feed(inputs, input));
-    let mut done = false;
+    let (mut done, mut untold) = (false, false);
     let mut outputs = 0;
     let mut out = crate::output::stdout();
     let protect_key_input = || {
@@ -4965,7 +4991,17 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 done = true;
                 continue;
             }
+            () = tokio::time::sleep(store::LOCK_NOTICE), if untold => {
+                advice.call.still_unsaved();
+                untold = false;
+                continue;
+            }
         };
+        if untold && !matches!(&event, Some(frame) if matches!(frame.event, OutputEvent::Complete))
+        {
+            advice.call.still_unsaved();
+            untold = false;
+        }
         if matches!(&event, Some(frame) if matches!(frame.event, OutputEvent::Output(_))) {
             advice.call.deadline.dispatches.output_arrived();
         }
@@ -4985,11 +5021,15 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     value + "\n"
                 };
                 let written = display(&mut out, line, advice.call.warnings);
-                let saved = match pending.take() {
-                    Some(answer) if answer.was_used() => answer.save(advice.call),
-                    _ => Ok(()),
-                };
-                saved?;
+                if let Some(answer) = pending.take()
+                    && answer.was_used()
+                    && let Err(error) = answer.save(advice.call)
+                {
+                    // A stop that ended a wait for the store ends the call.
+                    advice.call.deadline.checkpoint().await;
+                    advice.call.unsaved.replace(Some((error, false)));
+                    untold = true;
+                }
                 written.map_err(Error::undelivered)?;
             }
             Some(OutputEvent::Complete) => {

@@ -1236,6 +1236,9 @@ and is not kept.
   is so while the Keychain does not know the ob that asks. ob context list shows
   what is stored.
 
+- An answer that ob cannot store no longer ends a call that still gives values.
+  ob says so, and fails with the same message once the call is complete.
+
 - Context store readers and writers report a contended lock after 250 ms, and
   a system store that takes as long, since it may be asking a person.
   Invoke bounds the wait by its call deadline (`ERR_CONTEXT_LOCKED`).

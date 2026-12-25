@@ -312,7 +312,11 @@ impl BindingInvoker for Fixture {
                 assert!(r.context.is_none(), "delegate received host context");
             }
             match mode.as_str() {
-                "region" | "region-unstored" | "region-unstored-fail" => {
+                "region"
+                | "region-unstored"
+                | "region-unstored-fail"
+                | "region-unstored-more"
+                | "region-unstored-more-fail" => {
                     let Some(region) = r
                         .context
                         .as_ref()
@@ -335,6 +339,16 @@ impl BindingInvoker for Fixture {
                         return Err(InvocationError::execution_failed());
                     }
                     io.send(region).await?;
+                    // The service goes on for longer than ob keeps quiet.
+                    if mode.starts_with("region-unstored-more") {
+                        for value in ["2", "3"] {
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            io.send(output(value)).await?;
+                        }
+                    }
+                    if mode == "region-unstored-more-fail" {
+                        return Err(InvocationError::execution_failed());
+                    }
                 }
                 "pin" => {
                     let Some(count) = counted(&r) else {

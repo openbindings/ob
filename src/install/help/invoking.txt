@@ -110,7 +110,8 @@ nor complete proves the service received the entire request.
 A failure before completion ends in an error frame even if no call opened.
 The frame carries the code and any data, such as a CONTEXT_REQUIRED
 challenge. Standard error describes the failure,
-including a context store failure after completion.
+including a context store failure after completion. An answer that ob cannot
+store does not end a call: ob says so, and fails once the call is complete.
 
 With -F json, a failure ends standard error with one JSON error object.
 It gives the call's code, or ob's own code for an error such as malformed

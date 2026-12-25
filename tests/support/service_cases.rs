@@ -575,7 +575,8 @@ fn nothing_was_sent_is_said_only_where_it_is_known() {
 }
 
 /// The request was sent, and then ob cannot store what a person answered. That
-/// is no end where nothing was sent, and the call's own failure is not lost.
+/// is no end where nothing was sent, and the call's own failure is not lost. A
+/// call that still gives values goes on, and ob says it once in between.
 #[cfg(unix)]
 #[test]
 fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
@@ -584,6 +585,8 @@ fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
     for (mode, out) in [
         ("region-unstored", "\"eu-west\"\n"),
         ("region-unstored-fail", ""),
+        ("region-unstored-more", "\"eu-west\"\n2\n3\n"),
+        ("region-unstored-more-fail", "\"eu-west\"\n2\n3\n"),
     ] {
         for json in [&[][..], &["-Fjson"]] {
             let d = Dir::new();
@@ -598,13 +601,13 @@ fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
             assert_eq!((r.code, r.out.as_str()), (1, out), "{mode}: {}", r.err);
             let unstored = "cannot write config/contexts: permission denied";
             let ends = match mode {
-                "region-unstored" => format!("{unstored}; {MAY}"),
+                "region-unstored" | "region-unstored-more" => format!("{unstored}; {MAY}"),
                 _ => format!("b did not complete; {MAY}"),
             };
             assert!(r.err.contains(&ends), "{mode}: {}", r.err);
             let warned = format!("warning: the answer for source s was not stored: {unstored}\n");
-            let fails = mode == "region-unstored-fail";
-            assert_eq!(r.err.contains(&warned), fails, "{mode}: {}", r.err);
+            let warns = usize::from(mode != "region-unstored");
+            assert_eq!(r.err.matches(&warned).count(), warns, "{mode}: {}", r.err);
             if !json.is_empty() {
                 let report: serde_json::Value =
                     serde_json::from_str(r.err.lines().last().unwrap()).unwrap();
@@ -612,6 +615,27 @@ fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
             }
         }
     }
+    // The call was complete, and only what ob did beside it failed.
+    let d = Dir::new();
+    d.echo("region-unstored-more", kinds::REPORTING_KIND, "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo", "--frames"],
+        &[("  region: ", "eu-west"), ("[Y/n] ", "y")],
+    );
+    let store = d.path("config").join("contexts");
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let frames: Vec<serde_json::Value> = (r.out.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let kinds: Vec<_> = frames.iter().map(|frame| &frame["kind"]).collect();
+    assert_eq!(
+        kinds,
+        ["output", "output", "output", "complete"],
+        "{}",
+        r.err
+    );
+    assert_eq!(r.code, 1, "{}", r.err);
 }
 
 /// A delegate call ends before any frame came back. What the kind carrying
