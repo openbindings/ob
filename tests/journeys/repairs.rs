@@ -149,6 +149,68 @@ fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
     j.finish();
 }
 
+/// An OpenAPI 3.2 requirement can name a login by a URI (OA32-022). A person reads it without its
+/// userinfo and query. A program sets the credential at the target in the JSON report, which is
+/// exact.
+#[test]
+#[ignore = "requires loopback to send the corrected credential"]
+fn a_login_named_by_a_uri_is_exact_only_for_a_program() {
+    let j = Journey::new("correct the credential of a login named by a URI", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let own = "https://reader:hidden-word@docs.example/api.json?key=hidden-key";
+    let scheme = format!("{own}#/components/securitySchemes/apiKey");
+    spec["$self"] = json!(own);
+    spec["components"] =
+        json!({"securitySchemes":{"apiKey":{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{(&scheme):[]}]);
+    add(&j, &spec);
+    let mut context = json!({"credentials":{(&host.url):{(&scheme):5}}});
+    let origin = host.url.replace('/', "~1");
+    let shown = format!(
+        "/credentials/{origin}/https:~1~1docs.example~1api.json?key=<masked>#~1components~1securitySchemes~1apiKey"
+    );
+    let is_hidden = |report: &Report| {
+        for text in [&report.out, &report.err] {
+            assert!(
+                !text.contains("reader") && !text.contains("hidden-"),
+                "{text}"
+            );
+        }
+    };
+
+    j.file("ctx.json", context.to_string());
+    let given = call(&j, "read", &["--context", "@ctx.json"], 3);
+    given.says(&[
+        &format!("hint: supply context member {shown} with --context @FILE, or store it with ob context set. The login's name is a URI"),
+        "remedy.target with -F json",
+    ]);
+    is_hidden(&given);
+
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+    let stored = call(&j, "read", &[], 3);
+    stored.says(&[
+        &format!("hint: correct {shown} in the replacement. ob "),
+        "removes the stored object. The login's name is a URI",
+    ]);
+    is_hidden(&stored);
+
+    let error = diagnostic(&call(&j, "read", &["-Fjson"], 3));
+    let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();
+    *context.pointer_mut(pointer).unwrap() = json!("corrected-fixture-credential");
+    j.file("ctx.json", context.to_string());
+    host.expect(
+        Wire::new("GET", "/read", "*/*").field("x-key", "corrected-fixture-credential"),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &["--context", "@ctx.json"], 0);
+    j.finish();
+}
+
 #[test]
 #[ignore = "requires loopback to check which requests carry the credential"]
 fn a_return_to_origin_reports_the_hop_that_dropped_the_credential() {

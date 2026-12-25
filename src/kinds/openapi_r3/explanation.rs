@@ -1580,12 +1580,14 @@ fn describe(
     }
     let remedy = diagnostic.remedy();
     let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
-    let target = mask.words(remedy.target());
+    // For the program that reads the report. It sets a value at a target in the
+    // context, so that one is exact, also where it names a login by a URI with
+    // userinfo. What a person reads has [context_target].
     fields.insert(
         "remedy".into(),
         json!({
             "kind": remedy.kind(),
-            "target": target,
+            "target": mask.words(remedy.target()),
         }),
     );
     let omit_optional_body = code == "body-unsendable"
@@ -1810,7 +1812,13 @@ fn call_remedy(
         "resource" => mask.words(&crate::text::resource_url(remedy.target())),
         // The names of ob's settings and of the rules.
         "implementationLimit" | "ruledLimit" => remedy.target().to_owned(),
+        "context" => mask.words(&context_target(remedy.target())),
         _ => mask.words(remedy.target()),
+    };
+    let left_out = if kind == "context" {
+        context_note(remedy.target())
+    } else {
+        ""
     };
     let binding = hints.and_then(CallHints::binding);
     let show = |part: &str| hints.and_then(|hints| hints.show(part));
@@ -1838,7 +1846,7 @@ fn call_remedy(
         && let Some(repair) =
             hints.and_then(|h| h.stored_credential_repair(remedy.target(), &target))
     {
-        return Some(repair);
+        return Some(repair + left_out);
     }
     Some(match kind {
         "description" => description_remedy(&target, show_source().as_deref()),
@@ -1900,7 +1908,9 @@ fn call_remedy(
                 "" => "the context object".into(),
                 _ => format!("context member {target}"),
             };
-            format!("supply {member} with --context @FILE, or store it with ob context set")
+            format!(
+                "supply {member} with --context @FILE, or store it with ob context set{left_out}"
+            )
         }
         "input" if code == "second-input" => "supply at most one value with --input".into(),
         "input" => format!(
@@ -1939,6 +1949,46 @@ fn call_remedy(
         "service" => return None,
         _ => return None,
     })
+}
+
+/// A pointer into the context, for a person to read. The name of a login in it can
+/// be a URI in OpenAPI 3.2 (OA32-022). It is shown without its userinfo and with
+/// the values of its query masked, as the adapter's messages show it.
+pub(super) fn context_target(target: &str) -> Cow<'_, str> {
+    let parts = target
+        .strip_prefix("/credentials/")
+        .and_then(|rest| rest.split_once('/'));
+    let Some((origin, name)) = parts else {
+        return target.into();
+    };
+    let decoded = name.replace("~1", "/").replace("~0", "~");
+    let (address, fragment) = match decoded.split_once('#') {
+        Some((address, fragment)) => (address, Some(fragment)),
+        None => (&*decoded, None),
+    };
+    let mut shown = crate::text::resource_url(address).into_owned();
+    // An authority that a browser reads and this does not find is left out whole.
+    if let Some(origin) = crate::text::member_without_userinfo(&shown) {
+        shown = origin;
+    }
+    if shown == crate::text::visible(address) {
+        return target.into();
+    }
+    if let Some(fragment) = fragment {
+        shown.push('#');
+        shown.push_str(fragment);
+    }
+    format!("/credentials/{origin}/{}", pointer_key(&shown)).into()
+}
+
+/// What to add to a sentence with [context_target], where that left something out.
+pub(super) fn context_note(target: &str) -> &'static str {
+    match context_target(target) {
+        Cow::Borrowed(_) => "",
+        Cow::Owned(_) => {
+            ". The login's name is a URI, shown here without its userinfo and the values of its query. The description has the exact name, and so has remedy.target with -F json"
+        }
+    }
 }
 
 pub(super) fn target_path(target: &str) -> &str {
@@ -2079,6 +2129,36 @@ mod tests {
             assert_eq!(shown.text, "/payload/name <masked>");
         })
         .await;
+    }
+
+    #[test]
+    fn a_login_named_by_a_uri_is_shown_without_what_can_hold_a_secret() {
+        let at = "/credentials/https:~1~1api.test/";
+        for (name, shown) in [
+            (
+                "https:~1~1u:pw@docs.test~1a.json?key=pw&b=#~1c~1k",
+                "https:~1~1docs.test~1a.json?key=<masked>&b=#~1c~1k",
+            ),
+            ("~1~1u:pw@docs.test~1a.json", "~1~1docs.test~1a.json"),
+            ("a.json?pw#k", "a.json?<masked>#k"),
+            // Browsers read an authority here too.
+            ("https:~1u:pw@docs.test~1a#k", "https:~1~1docs.test#k"),
+        ] {
+            let target = format!("{at}{name}");
+            assert_eq!(context_target(&target), format!("{at}{shown}"));
+            assert!(context_note(&target).contains("exact name"), "{name}");
+        }
+        for target in [
+            "/credentials/https:~1~1api.test/Key~1~0",
+            "/credentials/https:~1~1api.test/me@home",
+            "/credentials/https:~1~1api.test/https:~1~1docs.test~1a.json#~1c~1k",
+            "/server/baseUrl",
+            "/security",
+            "",
+        ] {
+            assert_eq!(context_target(target), target);
+            assert_eq!(context_note(target), "");
+        }
     }
 
     /// A user name of one letter is hidden where a value repeats it, and does
