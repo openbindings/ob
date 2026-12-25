@@ -161,10 +161,19 @@ fn the_program_has_a_console_of_its_own() {
     });
 }
 
+/// Where a test that started itself again finds its folder.
+const HERE: &str = "OB_RUNNER_TEST_FOLDER";
+/// This test program again, for the test `name` alone.
+fn again(name: &str, folder: &Folder) -> std::process::Command {
+    let mut host = std::process::Command::new(std::env::current_exe().unwrap());
+    host.args(["--exact", &format!("windows::{name}"), "--nocapture"]);
+    host.env(HERE, folder.path());
+    host
+}
+
 /// This test starts itself again to have a process that it can kill.
 #[test]
 fn what_runs_ends_with_the_process_that_ran_it() {
-    const HERE: &str = "OB_RUNNER_TEST_FOLDER";
     const STEPS: [&str; 2] = ["child-apart=sleep", "sleep"];
     if let Some(folder) = std::env::var_os(HERE) {
         test(|| async move {
@@ -197,5 +206,73 @@ fn what_runs_ends_with_the_process_that_ran_it() {
         host.wait().unwrap();
         assert_eq!(ran, 2);
         folder.assert_gone(2);
+    });
+}
+
+/// Some terminals and build machines run everything in a job of their own that
+/// lets nothing out. This test starts itself again to be in one.
+#[test]
+fn a_program_starts_from_inside_another_job() {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{
+        JobObjects::{AssignProcessToJobObject, CreateJobObjectW},
+        Threading::GetCurrentProcess,
+    };
+    if std::env::var_os(HERE).is_none() {
+        let folder = Folder::new();
+        let mut host = again("a_program_starts_from_inside_another_job", &folder);
+        let host = host.output().unwrap();
+        assert!(host.status.success(), "{host:?}");
+        return folder.assert_gone(3);
+    }
+    // SAFETY: the job is new and has no name, and the process is this one.
+    let _job = unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert!(!job.is_null(), "{}", io::Error::last_os_error());
+        let put = AssignProcessToJobObject(job, GetCurrentProcess());
+        assert_ne!(put, 0, "{}", io::Error::last_os_error());
+        OwnedHandle::from_raw_handle(job)
+    };
+    test(|| async {
+        let folder = Folder::given(std::env::var_os(HERE).unwrap().into());
+        let ended = probe(&folder, &["say=ran"], b"", Limits::default()).await;
+        assert_eq!(ended.unwrap().stdout, b"ran");
+        // A stop still ends all of it, and not this process.
+        drop_midway(&folder, &["child-apart=sleep", "sleep"], b"", PATIENT, 3).await;
+        folder.assert_gone(3);
+    });
+}
+
+#[test]
+fn a_path_that_is_too_long_is_said_to_be() {
+    test(|| async {
+        let folder = Folder::new();
+        let part = "x".repeat(100);
+        let deep = folder.path().join(&part).join(&part).join(&part);
+        fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("probe.exe");
+        fs::copy(PROBE, &file).unwrap();
+        for (what, file, here) in [
+            ("file", &*file, folder.path()),
+            ("folder", Path::new(PROBE), &deep),
+        ] {
+            let program = Program {
+                file,
+                words: &words(&["say=ran"]),
+                stdin: None,
+                folder: here,
+                environment: None,
+                mark: None,
+            };
+            let result = run(&program, &Limits::default()).await;
+            let says = format!("the path of the {what} is longer than Windows allows");
+            match &result {
+                Err(Failure::NotStarted(NotStarted::File(why) | NotStarted::Folder(why))) => {
+                    assert!(why.to_string().starts_with(&says), "{result:?}");
+                }
+                _ => panic!("{what}: {result:?}"),
+            }
+        }
+        folder.assert_gone(0);
     });
 }

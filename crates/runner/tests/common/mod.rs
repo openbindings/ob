@@ -1,19 +1,33 @@
 //! A folder in which the probe runs, and the processes that it noted there.
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
 /// A folder for one test's program to run in.
-pub struct Folder(tempfile::TempDir);
+pub struct Folder {
+    path: PathBuf,
+    /// Removes it in the end, if this made it.
+    _made: Option<tempfile::TempDir>,
+}
 impl Folder {
     pub fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
+        let made = tempfile::tempdir().unwrap();
+        Self {
+            path: made.path().to_owned(),
+            _made: Some(made),
+        }
+    }
+    /// The folder of the process that started this one.
+    #[cfg(windows)]
+    #[allow(dead_code, reason = "tests/stream.rs starts no other process")]
+    pub fn given(path: PathBuf) -> Self {
+        Self { path, _made: None }
     }
     pub fn path(&self) -> &Path {
-        self.0.path()
+        &self.path
     }
     /// The process each start recorded, in order.
     pub fn started(&self) -> Vec<u32> {

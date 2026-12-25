@@ -1,7 +1,9 @@
 //! The program is in a job object from its first moment, and so is everything it
 //! starts. The job lets nothing out, and it ends whatever is in it once its last
 //! handle is closed. Only this process has one, so that holds however this
-//! process ends.
+//! process ends. A job inside another one, as some terminals and build machines
+//! have, is the same. Only if that one limits what is done with windows does the
+//! system refuse, and then nothing starts.
 //!
 //! The program has a console of its own without a window. So nothing that it
 //! starts opens one, and it can neither read what is typed at the terminal of ob
@@ -67,6 +69,9 @@ const KILLED: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(5);
 /// What the line that a program gets may hold, with the zero at its end.
 const LINE: usize = 32_767;
+/// What the path of a program or its folder may hold, with the zero at its end,
+/// where Windows was not told to take longer ones.
+const PATH: usize = 260;
 
 pub type Writer = NamedPipeServer;
 
@@ -112,7 +117,7 @@ impl Process {
         thread.spawn(wait).map_err(NotStarted::Setup)?;
 
         let program = image.start(&job, [&input, &output, &messages]);
-        let program = Arc::new(program.map_err(not_started)?);
+        let program = Arc::new(program.map_err(|why| image.not_started(why))?);
         let _ = started.send(program.clone());
         let pipes = Pipes {
             stdin,
@@ -299,6 +304,27 @@ impl Image {
         };
         Ok(program)
     }
+
+    /// The reason. For a path that is too long the system says something else.
+    fn not_started(&self, why: io::Error) -> NotStarted {
+        let too_long = |what| {
+            let why = format!("the path of the {what} is longer than Windows allows for a program");
+            io::Error::new(io::ErrorKind::InvalidFilename, why)
+        };
+        match why.raw_os_error().map(i32::cast_unsigned) {
+            Some(
+                ERROR_BAD_EXE_FORMAT
+                | ERROR_EXE_MACHINE_TYPE_MISMATCH
+                | ERROR_EXE_MARKED_INVALID
+                | ERROR_FILE_INVALID
+                | ERROR_INVALID_EXE_SIGNATURE,
+            ) => NotStarted::NotAProgram,
+            _ if self.file.len() > PATH => NotStarted::File(too_long("file")),
+            _ if self.folder.len() > PATH => NotStarted::Folder(too_long("folder")),
+            Some(ERROR_DIRECTORY) => NotStarted::Folder(why),
+            _ => NotStarted::File(why),
+        }
+    }
 }
 
 /// What a start is told beside its usual arguments.
@@ -391,20 +417,6 @@ fn done(result: i32) -> io::Result<()> {
     match result {
         0 => Err(io::Error::last_os_error()),
         _ => Ok(()),
-    }
-}
-
-fn not_started(why: io::Error) -> NotStarted {
-    match why.raw_os_error().map(i32::cast_unsigned) {
-        Some(
-            ERROR_BAD_EXE_FORMAT
-            | ERROR_EXE_MACHINE_TYPE_MISMATCH
-            | ERROR_EXE_MARKED_INVALID
-            | ERROR_FILE_INVALID
-            | ERROR_INVALID_EXE_SIGNATURE,
-        ) => NotStarted::NotAProgram,
-        Some(ERROR_DIRECTORY) => NotStarted::Folder(why),
-        _ => NotStarted::File(why),
     }
 }
 
