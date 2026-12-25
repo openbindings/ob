@@ -581,7 +581,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual([name for name, _ in builds], ['release', 'predecessor'])
         (_, release), (_, predecessor) = builds
         for body in (release, predecessor):
-            self.assertIn('        timeout-minutes: 20\n', body)
+            self.assertIn('        timeout-minutes: 35\n', body)
         self.assertIn('        run: cargo build --locked --release --target "$TARGET"\n', release)
         self.assertIn('        working-directory: predecessor\n', predecessor)
         self.assertIn('          RUST_TOOLCHAIN: ${{ steps.rust-version.outputs.version }}\n', predecessor)
