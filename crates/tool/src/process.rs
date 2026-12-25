@@ -19,6 +19,8 @@ pub struct Process<A> {
     /// Asked once for each run, when everything else is settled and just before
     /// the start. An error says why the program may not run, and nothing starts.
     pub allow: A,
+    /// Called when a run was stopped and some of it may still go on.
+    pub outlived: fn(),
 }
 
 /// The program that a run is about to start, exactly.
@@ -125,7 +127,9 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
         start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
     ) -> Result<Outcome, NotStarted> {
         let settled = self.settle(&run).await?;
-        settled.start(&run, limits, start_program).await
+        settled
+            .start(&run, limits, self.outlived, start_program)
+            .await
     }
 
     /// Everything before the start: how deep it would be, the program, and
@@ -154,6 +158,7 @@ impl Settled {
         self,
         run: &Run,
         limits: &Limits,
+        outlived: fn(),
         start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
     ) -> Result<Outcome, NotStarted> {
         let (file, folder) = (&self.file, &self.folder);
@@ -171,6 +176,7 @@ impl Settled {
             stdout: limits.output,
             stderr: limits.messages,
             stop: time_to_end(usual.stop, self.depth),
+            outlived,
             ..usual
         };
         match start_program(&program, &limits).await {

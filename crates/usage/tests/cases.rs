@@ -611,6 +611,7 @@ impl Real<'_> {
         }
         let delivery = ob_tool::Process {
             path: self.folder.into(),
+            outlived: || {},
             allow: async |_: &ob_tool::Start<'_>| Ok(()),
         };
         (run, delivery)

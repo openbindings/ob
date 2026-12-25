@@ -17,6 +17,7 @@ const LIMITS: Limits = Limits {
     stderr: 64 << 10,
     stop: Duration::from_secs(5),
     linger: Duration::from_millis(500),
+    outlived: || {},
 };
 
 async fn call(

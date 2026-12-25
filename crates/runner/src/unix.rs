@@ -16,6 +16,8 @@ use rustix::{
     io::Errno,
     process::{self, Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus},
 };
+#[cfg(target_vendor = "apple")]
+use std::collections::HashMap;
 use std::{
     env,
     ffi::{CString, OsString, c_char},
@@ -39,15 +41,12 @@ use tokio::{
 const KILLED: Duration = Duration::from_secs(1);
 /// How often a program being stopped is looked at.
 const LOOK: Duration = Duration::from_millis(5);
-/// How often the group is killed at least, and on macOS how often in a row with
-/// nobody left to kill. A process can start another while the signal goes round
-/// there, and that one is missed.
+/// How often the group is killed at least. On macOS that holds where the system
+/// does not list its processes, and then for kills in a row that found nobody.
 const KILLS: usize = 5;
-/// Whether a signal to a group can miss a process that another starts meanwhile,
-/// and the answer tells whether anybody was there. Linux does one before the
-/// other, so none is missed, and it counts the ended program until that is
-/// collected, so the answer tells nothing.
-const MISSES: bool = cfg!(target_vendor = "apple");
+/// How long a group on macOS is killed whose processes go on starting others.
+#[cfg(target_vendor = "apple")]
+const CHASED: Duration = Duration::from_secs(5);
 /// How long the end of the program goes unseen at most if this process was
 /// started with its signal blocked.
 const UNSEEN: Duration = Duration::from_millis(250);
@@ -118,26 +117,99 @@ impl Process {
     }
 
     /// Ask everything in the group to end and, after a while, kill what is
-    /// left. This blocks the thread, as a dropped call can await nothing.
-    pub fn stop(&mut self, limit: Duration, pipes: &mut Pipes) {
+    /// left. This blocks the thread, as a dropped call can await nothing. It is
+    /// false if some of the group may still run.
+    pub fn stop(&mut self, limit: Duration, pipes: &mut Pipes) -> bool {
         self.signal_until_quiet(pipes, Signal::TERM, limit, 1);
-        self.signal_until_quiet(pipes, Signal::KILL, KILLED, KILLS);
+        let gone = self.kill(pipes, KILLED);
         // Not a wait: a program that could not be killed is left to the system,
         // which collects it once ob has ended.
         let _ = self.child.try_wait();
+        gone
+    }
+
+    /// End the program and collect it behind this one's back.
+    #[cfg(test)]
+    pub fn lose(&self) {
+        process::kill_process(pid(&self.child), Signal::KILL).unwrap();
+        process::waitpid(Some(pid(&self.child)), process::WaitOptions::empty()).unwrap();
+    }
+
+    /// Linux starts no process while a signal goes round its group, so none is
+    /// missed.
+    #[cfg(not(target_vendor = "apple"))]
+    fn kill(&mut self, pipes: &mut Pipes, limit: Duration) -> bool {
+        self.signal_until_quiet(pipes, Signal::KILL, limit, KILLS)
+    }
+
+    /// On macOS a process can start another while the signal goes round, and
+    /// that one is missed. So the group is killed until a list of it names nobody
+    /// but processes that were seen dead before the list was made. The system
+    /// makes the list at one instant, and one that is being started has a parent
+    /// that is still in it, so then nobody is left who could start another.
+    ///
+    /// It gives up on what is still there so long after its first kill, and then
+    /// this is false.
+    #[cfg(target_vendor = "apple")]
+    fn kill(&mut self, pipes: &mut Pipes, limit: Duration) -> bool {
+        let group = pid(&self.child);
+        let begun = Instant::now();
+        let mut scrap = vec![0; CHUNK];
+        // When each was first listed, or nothing once it was seen dead.
+        let mut listed = HashMap::new();
+        let mut unfound = 0;
+        // Something else in this process may collect the program, so that its ID
+        // can be another's.
+        while !matches!(look(&self.child), Err(Errno::CHILD)) {
+            let found = process::kill_process_group(group, Signal::KILL).is_ok();
+            // Both are read, so that a program held by a full pipe goes on.
+            closed(&mut pipes.stdout, &mut scrap);
+            closed(&mut pipes.stderr, &mut scrap);
+            let now = Instant::now();
+            let before = listed.len();
+            let (mut left, mut hopeful, mut fresh) = (false, false, found);
+            if let Some(members) = members(group) {
+                for process in members {
+                    let since = listed.entry(process).or_insert(Some(now));
+                    if let Some(first) = *since {
+                        left = true;
+                        hopeful |= now - first < limit;
+                        *since = lives(process).then_some(first);
+                    }
+                }
+                fresh = listed.len() > before;
+            } else {
+                // Only the signal's answer tells whether anybody was there.
+                unfound = if found { 0 } else { unfound + 1 };
+                left = unfound < KILLS;
+                hopeful = true;
+            }
+            // A program that ends is described no more shortly before it can be
+            // collected.
+            if !left && has_ended(&self.child) {
+                return true;
+            }
+            if left && !hopeful || now - begun >= CHASED {
+                return false;
+            }
+            // One that was there before has the signal and starts no other.
+            if !fresh {
+                thread::sleep(LOOK);
+            }
+        }
+        false
     }
 
     /// Send the signal `times` times at least and, if that is more than once,
     /// until all is quiet or the limit passes: the outputs are closed, and the
-    /// whole group has ended. Where a signal can miss one, all is quiet when it
-    /// found nobody that many times in a row.
+    /// whole group has ended. The last alone decides what this returns.
     fn signal_until_quiet(
         &mut self,
         pipes: &mut Pipes,
         signal: Signal,
         limit: Duration,
         times: usize,
-    ) {
+    ) -> bool {
         let limit = Instant::now() + limit;
         let mut scrap = vec![0; CHUNK];
         let mut sent = 0;
@@ -145,22 +217,24 @@ impl Process {
             // Something else in this process collected the program, so its ID
             // can be another's by now.
             if matches!(look(&self.child), Err(Errno::CHILD)) {
-                return;
+                return false;
             }
             if sent == 0 || times > 1 {
                 // An error means that nothing is left to signal, or nothing
                 // this user may signal.
-                let found = process::kill_process_group(pid(&self.child), signal).is_ok();
-                let again = MISSES && found && times > 1;
-                sent = if again { 0 } else { sent + 1 };
+                let _ = process::kill_process_group(pid(&self.child), signal);
+                sent += 1;
             }
             // Both are read, so that a program held by a full pipe goes on.
             let closed =
                 closed(&mut pipes.stdout, &mut scrap) & closed(&mut pipes.stderr, &mut scrap);
-            let ended = sent >= times && closed && has_ended(&self.child);
-            let quiet = ended && !inhabited(Path::new("/proc"), pid(&self.child));
-            if quiet || Instant::now() >= limit {
-                return;
+            let late = Instant::now() >= limit;
+            if late || sent >= times && closed {
+                let gone =
+                    has_ended(&self.child) && !inhabited(Path::new("/proc"), pid(&self.child));
+                if gone || late {
+                    return gone;
+                }
             }
             thread::sleep(LOOK);
         }
@@ -271,7 +345,7 @@ fn has_ended(child: &Child) -> bool {
 /// Whether somebody in the group of a program that has ended still runs. It is
 /// also no if that cannot be told.
 fn inhabited(processes: &Path, group: Pid) -> bool {
-    if MISSES {
+    if cfg!(target_vendor = "apple") {
         return process::test_kill_process_group(group).is_ok();
     }
     listed(processes, group)
@@ -293,6 +367,48 @@ fn listed(processes: &Path, group: Pid) -> bool {
         |process: &fs::DirEntry| process.file_name().as_encoded_bytes()[0].is_ascii_digit();
     fs::read_dir(processes)
         .is_ok_and(|all| (all.flatten().filter(listed)).any(|process| runs(process) == Some(true)))
+}
+
+/// The processes in the group of a program that is not collected yet, as macOS
+/// lists them at one instant. Ended ones are among them until they are collected,
+/// the program too, so a list without it is none. A sandbox can forbid the list.
+#[cfg(target_vendor = "apple")]
+fn members(group: Pid) -> Option<Vec<libc::pid_t>> {
+    /// `PROC_PGRP_ONLY` in macOS's `sys/proc_info.h`.
+    const OF_GROUP: u32 = 2;
+    const EACH: usize = size_of::<libc::pid_t>();
+    let group = group.as_raw_nonzero().get();
+    let mut all: Vec<libc::pid_t> = vec![0; 1024];
+    loop {
+        let size = libc::c_int::try_from(all.len() * EACH).ok()?;
+        // SAFETY: the system writes at most `size` bytes, which is what `all` has.
+        let written = unsafe {
+            libc::proc_listpids(
+                OF_GROUP,
+                group.cast_unsigned(),
+                all.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        let count = usize::try_from(written).ok()? / EACH;
+        if count < all.len() {
+            all.truncate(count);
+            return all.contains(&group).then_some(all);
+        }
+        all.resize(all.len() * 2, 0);
+    }
+}
+
+/// Whether a listed process has not ended. macOS describes none that has. One
+/// that it does not let this process see counts as living.
+#[cfg(target_vendor = "apple")]
+fn lives(process: libc::pid_t) -> bool {
+    /// `PROC_PIDT_SHORTBSDINFO` in macOS's `sys/proc_info.h`, and room for it.
+    const SHORT: libc::c_int = 13;
+    let mut into = [0_u8; 256];
+    // SAFETY: the system writes at most as many bytes as `into` has.
+    let written = unsafe { libc::proc_pidinfo(process, SHORT, 0, into.as_mut_ptr().cast(), 256) };
+    written > 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// Read some of an open pipe. Nothing read means that it has ended.
@@ -383,14 +499,41 @@ mod tests {
             environment: None,
             mark: None,
         };
-        for (signal, times) in [(Signal::TERM, 1), (Signal::KILL, KILLS)] {
+        for ask in [true, false] {
             let (mut running, mut pipes) = Process::start(&program).unwrap();
             let begun = Instant::now();
-            running.signal_until_quiet(&mut pipes, signal, much, times);
+            let gone = match ask {
+                true => running.signal_until_quiet(&mut pipes, Signal::TERM, much, 1),
+                false => running.kill(&mut pipes, much),
+            };
             let took = begun.elapsed();
-            assert!(has_ended(&running.child), "{signal:?}");
-            assert!(took < much / 2, "{signal:?}: {took:?}");
+            assert!(gone, "asked: {ask}");
+            assert!(has_ended(&running.child), "asked: {ask}");
+            assert!(took < much / 2, "asked: {ask}: {took:?}");
         }
+    }
+
+    /// So that nobody hears that all has ended while it may not have.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_kill_that_has_no_time_left_says_that_somebody_may_still_run() {
+        let folder = tempfile::tempdir().unwrap();
+        // It hears the request to end and does not end for it.
+        let script = "trap : TERM; echo > ready; while :; do sleep 0.05; done";
+        let program = Program {
+            file: Path::new("/bin/sh"),
+            words: &["-c".into(), script.into()],
+            stdin: None,
+            folder: folder.path(),
+            environment: None,
+            mark: None,
+        };
+        let (mut running, mut pipes) = Process::start(&program).unwrap();
+        while !folder.path().join("ready").exists() {
+            thread::sleep(LOOK);
+        }
+        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, 1));
+        assert!(!running.kill(&mut pipes, Duration::ZERO));
+        assert!(running.kill(&mut pipes, Duration::from_secs(20)));
     }
 
     /// The system may have given the program's number to another by then.
@@ -408,7 +551,7 @@ mod tests {
         };
         let (mut running, mut pipes) = Process::start(&program).unwrap();
         process::waitpid(Some(pid(&running.child)), process::WaitOptions::empty()).unwrap();
-        running.stop(Limits::default().stop, &mut pipes);
+        assert!(!running.stop(Limits::default().stop, &mut pipes));
         let left = std::fs::read_to_string(folder.path().join("left")).unwrap();
         let left = Pid::from_raw(left.trim().parse().unwrap()).unwrap();
         // One that was signalled may take a moment to go.

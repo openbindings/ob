@@ -317,6 +317,9 @@ pub(super) fn run(
             } }
         })
         .map_err(|mut error| {
+            if crate::programs::outlived() {
+                error.details.push(OUTLIVED.into());
+            }
             opts.report_changes(&mut error.report.diagnostic);
             if let Some(how) = &*deadline.delivery.borrow() {
                 let inside = how.as_ref().map_err(String::as_str);
@@ -358,6 +361,11 @@ pub(super) fn run(
     runtime.shutdown_background();
     ended
 }
+
+/// Said of any failed call, since ob also stops a program that wrote too much.
+const OUTLIVED: &str =
+    "ob gave up before everything that it tried to stop had ended, so some of it may still run";
+
 async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     #[cfg(unix)]
     {
@@ -1157,9 +1165,10 @@ impl Deadline {
         }
     }
 
-    /// How far ob stopped a program that it had started.
+    /// How far ob stopped a program that it had started. Where it gave up, the
+    /// end of the call says so.
     fn describe_stop(&self, error: &mut Error) {
-        if self.runs.get() && self.dispatches.any() {
+        if self.runs.get() && self.dispatches.any() && !crate::programs::outlived() {
             let stopped = match *self.delivery.borrow() {
                 Some(Ok(true)) => "The command ran inside this ob and changes nothing",
                 Some(Ok(false)) => {

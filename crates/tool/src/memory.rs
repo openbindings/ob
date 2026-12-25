@@ -80,9 +80,17 @@ where
             let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
                 ob_runner::run(program, limits).await
             };
-            return settled.start(&run, limits, start).await;
+            let outlived = self.program.outlived;
+            return settled.start(&run, limits, outlived, start).await;
         };
-        let mut running = Running::start(run, settled, code, *limits, Mode::Kept)?;
+        let mut running = Running::start(
+            run,
+            settled,
+            code,
+            *limits,
+            Mode::Kept,
+            self.program.outlived,
+        )?;
         let status = tokio::select! {
             ended = &mut running.ended => ended.ok(),
             // There was too much.
@@ -111,9 +119,17 @@ where
             let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
                 ob_runner::stream(program, limits, take).await
             };
-            return settled.start(&run, limits, start).await;
+            let outlived = self.program.outlived;
+            return settled.start(&run, limits, outlived, start).await;
         };
-        let mut running = Running::start(run, settled, code, *limits, Mode::HandedOn)?;
+        let mut running = Running::start(
+            run,
+            settled,
+            code,
+            *limits,
+            Mode::HandedOn,
+            self.program.outlived,
+        )?;
         let mut status = None;
         loop {
             // What came before the end is there when the end is.
@@ -148,7 +164,7 @@ impl<A, L: Fn(&Start<'_>) -> Option<Code>> Memory<A, L> {
 
 /// How long a stop waits for code that does not end. A thread cannot be killed as
 /// a program is, so after this it is left behind. This is longer than such code
-/// needs to stop a program of its own, which takes two seconds at most.
+/// needs to stop a program of its own, unless that one goes on starting others.
 const STOP: Duration = Duration::from_secs(3);
 
 /// One run, which is [stopped](Running::stop) when this is dropped.
@@ -158,6 +174,7 @@ struct Running {
     ended: oneshot::Receiver<i32>,
     /// Closes once the thread is done, if somebody waits for that.
     thread: Option<mpsc::Receiver<()>>,
+    outlived: fn(),
 }
 impl Running {
     fn start(
@@ -166,6 +183,7 @@ impl Running {
         Code { enter, only_reads }: Code,
         limits: Limits,
         mode: Mode,
+        outlived: fn(),
     ) -> Result<Self, NotStarted> {
         let inside = INSIDE.get() + 1;
         let (stopped, stop) = watch::channel(None);
@@ -200,6 +218,7 @@ impl Running {
             shared,
             ended,
             thread: (!only_reads).then_some(thread),
+            outlived,
         })
     }
 
@@ -207,7 +226,10 @@ impl Running {
     /// to wait for, but no longer than [`STOP`].
     fn stop(&mut self) {
         self.shared.stop(&self.shared.lock(), Why::NotWanted);
-        let _ = self.thread.take().map(|gone| gone.recv_timeout(STOP));
+        let gone = self.thread.take().map(|gone| gone.recv_timeout(STOP));
+        if gone == Some(Err(mpsc::RecvTimeoutError::Timeout)) {
+            (self.outlived)();
+        }
     }
 
     /// What came of the run, given the number that its code gave, or of one that

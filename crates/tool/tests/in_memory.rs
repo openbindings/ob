@@ -28,6 +28,7 @@ fn asking<A>(allow: A, enter: Enter) -> Memory<A, impl Fn(&Start<'_>) -> Option<
     Memory {
         program: Process {
             path: PathBuf::from(WITNESS).parent().unwrap().into(),
+            outlived: || {},
             allow,
         },
         local: move |_: &Start<'_>| {
@@ -263,10 +264,13 @@ async fn code_that_does_not_end_is_left_behind() {
     let ended = end(deaf, run(&[]), limits).await.unwrap();
     assert_eq!(ended.output, Err(ob_tool::NotWhole::TooLong));
     let limits = Limits::default();
-    let delivery = delivery(deaf);
+    static OUTLIVED: AtomicBool = AtomicBool::new(false);
+    let mut delivery = delivery(deaf);
+    delivery.program.outlived = || OUTLIVED.store(true, Ordering::SeqCst);
     let call = delivery.deliver(run(&[]), &limits);
     let ended = tokio::time::timeout(Duration::from_millis(50), call).await;
     assert!(ended.is_err());
+    assert!(OUTLIVED.load(Ordering::SeqCst), "the host hears of it");
     assert!(begun.elapsed() < Duration::from_secs(10));
 }
 
