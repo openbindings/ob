@@ -188,3 +188,57 @@ impl Drop for Echo {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loopback::programs;
+
+    /// The read here never begins, so it never ends. This needs a console and a
+    /// process of its own: the test starts itself in one, and what is said there
+    /// shows that the second run got to its end.
+    #[test]
+    fn a_read_that_goes_on_leaves_no_key_in_the_console() {
+        const INSIDE: &str = "OB_TEST_CONSOLE_KEYS";
+        const SHOWN: &str = "no key was left in the console";
+        if std::env::var_os(INSIDE).is_none() {
+            let run = programs::at_a_terminal()
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::windows::tests::a_read_that_goes_on_leaves_no_key_in_the_console",
+                    "--nocapture",
+                ])
+                .env(INSIDE, "1")
+                .env("OB_SERVICE_TTY_STEPS", "[]")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&run.stdout);
+            let shown = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                run.status.success() && out.contains(SHOWN),
+                "{}\n{out}\n{shown}",
+                run.status
+            );
+            return;
+        }
+        let read = counted(true, || ());
+        let began = Instant::now();
+        assert!(!end_reads());
+        // At once would mean that the console did not take the keys.
+        let waited = began.elapsed();
+        assert!(waited >= Duration::from_secs(1), "{waited:?}");
+        let mut left = u32::MAX;
+        // SAFETY: the handle is this process's own, and the number this function's.
+        let asked =
+            unsafe { GetNumberOfConsoleInputEvents(GetStdHandle(STD_INPUT_HANDLE), &mut left) };
+        assert_ne!(asked, 0, "{}", io::Error::last_os_error());
+        assert_eq!(left, 0);
+        drop(read);
+        let began = Instant::now();
+        assert!(end_reads());
+        let waited = began.elapsed();
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
+        println!("{SHOWN}");
+    }
+}
