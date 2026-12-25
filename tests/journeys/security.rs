@@ -1352,12 +1352,13 @@ fn a_credential_of_one_letter_leaves_the_words_whole() {
         " rejected the credentials for p<masked>t, answering 401",
         "content: a q<masked>",
     ]);
-    // A refusal before any request, with the adapter's words and a command.
+    // A refusal before any request, in the adapter's words. It gives where the
+    // parameter goes as a value, so only that word is not whole.
     let refused = call(&j, "read", &[], 3);
     refused.says(&[
-        "parameter-required-absent: ",
-        "ob show ",
-        " shows the binding",
+        "parameter-required-absent: The ",
+        r#" parameter "limit" is required, and the request gives it no value"#,
+        "hint: correct /limit in the call input supplied with --input",
     ]);
     for report in [&failed, &rejected, &refused] {
         for word in ["stat<", "answ<", "req<", "th<", "<masked>s "] {

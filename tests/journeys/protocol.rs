@@ -1077,13 +1077,13 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
             "userinfo",
             "http://name@example.test",
             "userinfo",
-            "Location contains <masked>",
+            "Location contains userinfo",
         ),
         (
             "ordinary",
             "http://name@example.test",
             "answered",
-            "<masked> with status 302",
+            "answered with status 302",
         ),
     ] {
         j.file(
@@ -1107,7 +1107,10 @@ fn mask_sent_values_where_diagnostics_can_echo_them() {
             1,
         );
         report.says(&[expected, "GET /r?to=<masked>"]);
-        assert!(!report.err.contains(key), "{}", report.err);
+        // A credential that is a word of a fixed sentence shows there, once, and
+        // nowhere else.
+        let fixed = usize::from(expected.contains(key));
+        assert_eq!(report.err.matches(key).count(), fixed, "{}", report.err);
         assert!(!report.err.contains("echoscheme"), "{}", report.err);
         let error: serde_json::Value =
             serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
