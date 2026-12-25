@@ -12,6 +12,7 @@ use std::{
     ops::ControlFlow::{self, Break, Continue},
     time::Duration,
 };
+use tokio::time::Instant;
 
 /// The cases that this crate alone cannot play, in whole or in part, and why.
 const ELSEWHERE: [(&str, &str); 14] = [
@@ -51,9 +52,26 @@ fn elsewhere(case: &Value, run: &Value) -> Option<&'static str> {
     let (_, why) = ELSEWHERE.iter().find(|(name, _)| *name == id)?;
     (!in_part || for_a_node.is_some()).then_some(why)
 }
+/// The same for the second set.
+fn elsewhere_2(case: &Value, run: &Value) -> Option<&'static str> {
+    let mut suppliers = case["suppliers"].as_object().unwrap().values();
+    if run["host"]["wholeInput"] == true {
+        return Some("a host has no way to tell this runner that the whole input is there");
+    }
+    if run.get("goneAfterOutputs").is_some() {
+        return Some("there is no connection here that can be cut");
+    }
+    if run.get("during").is_some() {
+        return Some("nothing here can change");
+    }
+    let says = suppliers.any(|supplier| supplier["saysNoMore"] == true);
+    says.then_some("no supplier of ob says so before its end")
+}
 /// How many runs that leaves: of the cases that rest on no open question, on the
 /// first one, and on others.
 const RUNS: [usize; 3] = [110, 28, 12];
+/// Of the second set, whatever its cases rest on.
+const RUNS_2: usize = 44;
 const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
     ("each", include_str!("cases/each.json")),
@@ -65,6 +83,13 @@ const FILES: [(&str, &str); 10] = [
     ("suppliers", include_str!("cases/suppliers.json")),
     ("unread", include_str!("cases/unread.json")),
     ("values", include_str!("cases/values.json")),
+];
+const FILES_2: [(&str, &str); 5] = [
+    ("before", include_str!("cases-2/before.json")),
+    ("places", include_str!("cases-2/places.json")),
+    ("readers", include_str!("cases-2/readers.json")),
+    ("repaired", include_str!("cases-2/repaired.json")),
+    ("stopping", include_str!("cases-2/stopping.json")),
 ];
 fn parse(text: &str) -> Value {
     let text = text.replace("openbindings.operation-graph.failed", FAILED);
@@ -99,20 +124,53 @@ struct Lab<'a> {
     effects: RefCell<BTreeMap<String, usize>>,
     /// Whose calls were dropped before their end.
     cancelled: RefCell<Vec<String>>,
+    /// How many calls are open, and until when those stay so that were cancelled.
+    open: Cell<usize>,
+    lingering: RefCell<Vec<Instant>>,
+    /// The most that were open at a time.
+    most: Cell<usize>,
 }
-/// A call that is dropped before its end.
-struct Cut<'a>(&'a Lab<'a>, Option<&'a str>);
-impl Drop for Cut<'_> {
+/// An open call. The name is there until it has ended by itself.
+struct Open<'a>(&'a Lab<'a>, Option<&'a str>);
+impl<'a> Open<'a> {
+    fn new(lab: &'a Lab<'a>, name: &'a str) -> Self {
+        lab.open.set(lab.open.get() + 1);
+        let mut lingering = lab.lingering.borrow_mut();
+        lingering.retain(|until| *until > Instant::now());
+        let open = lab.open.get() + lingering.len();
+        lab.most.set(lab.most.get().max(open));
+        Self(lab, Some(name))
+    }
+}
+impl Drop for Open<'_> {
     fn drop(&mut self) {
-        let name = self.1.map(str::to_owned);
-        self.0.cancelled.borrow_mut().extend(name);
+        let Self(lab, name) = self;
+        lab.open.set(lab.open.get() - 1);
+        let Some(name) = name else { return };
+        lab.cancelled.borrow_mut().push((*name).to_owned());
+        if let Some(lingers) = lab.case["suppliers"][*name]["lingers"].as_u64() {
+            let until = Instant::now() + Duration::from_millis(lingers);
+            lab.lingering.borrow_mut().push(until);
+        }
     }
 }
 /// A document and the key of a binding in it.
 fn place(document: &str, binding: &str) -> String {
     format!("{document}/{binding}")
 }
-impl Lab<'_> {
+impl<'a> Lab<'a> {
+    fn new(case: &'a Value, run: &'a Value) -> Self {
+        Self {
+            case,
+            run,
+            calls: RefCell::default(),
+            effects: RefCell::default(),
+            cancelled: RefCell::default(),
+            open: Cell::default(),
+            lingering: RefCell::default(),
+            most: Cell::default(),
+        }
+    }
     fn binding(&self, place: &str) -> &Value {
         let (document, binding) = place.split_once('/').unwrap();
         &self.case["documents"][document]["bindings"][binding]
@@ -214,6 +272,10 @@ impl Suppliers for Lab<'_> {
             Some("none") => Takes::Nothing,
             _ => Takes::NotSaid,
         };
+        let takes = match supplier["usesInput"] == false {
+            true => Takes::Nothing,
+            false => takes,
+        };
         let gives = match fact("gives") {
             Some("one") => Gives::One,
             Some("each") => Gives::Each,
@@ -238,9 +300,9 @@ impl Calls for Lab<'_> {
             // A person was asked just now, and it does not begin.
             return Err(Stop::of(Cause::Host));
         }
-        let mut cut = Cut(self, Some(name));
+        let mut open = Open::new(self, name);
         let ended = self.play(name, supplier, input, &mut give).await;
-        cut.1 = None;
+        open.1 = None;
         ended
     }
 }
@@ -277,6 +339,10 @@ impl Lab<'_> {
         }
         if act == "close" {
             self.act(name, supplier, json!(got), give).await?;
+            let said = supplier["saysTaken"].as_u64();
+            if said.is_some_and(|said| said < got.len() as u64) {
+                return Err(Stop::of(Cause::NotTaken));
+            }
         }
         if supplier["saysTaken"] == true && act == "first" && taken > 0 {
             // The others are known only once they have come.
@@ -376,7 +442,9 @@ async fn play(lab: &Lab<'_>) -> Saw {
         }
     };
     let wait = lab.run["host"]["waitAfterStop"].as_u64().unwrap_or(10_000);
-    let time = lab.run["host"]["timeLimit"].as_u64();
+    // This runner has the limit that its host gives. Here, that is a short one.
+    let own = (lab.run["host"]["timeLimit"] == "own").then_some(3000);
+    let time = lab.run["host"]["timeLimit"].as_u64().or(own);
     let pace = Pace {
         at_once: lab.calls_at_once(),
         patience: Duration::from_millis(wait),
@@ -431,6 +499,12 @@ async fn play(lab: &Lab<'_>) -> Saw {
         Ok(()) = cancelled => Err((Ending::Cancelled, ledger.cancelled(&nest))),
         ended = run(&nest, lab, pace, &ledger, next, out) => ended,
     };
+    // A host says that a run has ended once what it cancelled has ended too.
+    let last = lab.lingering.borrow().iter().max().copied();
+    if let Some(last) = last {
+        let patient = Instant::now() + pace.patience;
+        tokio::time::sleep_until(last.min(patient)).await;
+    }
     let (end, report) = match ended {
         Ok(()) => ("success", None),
         Err((ending, report)) => {
@@ -528,6 +602,13 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
     if expect["effects"] != effects {
         return Some(format!("the effects were {effects}"));
     }
+    let most = lab.most.get();
+    if (expect["openAtMost"].as_u64()).is_some_and(|allowed| most as u64 > allowed) {
+        return Some(format!("{most} calls were open together"));
+    }
+    if lab.open.get() > 0 {
+        return Some("a call was still open after the end".into());
+    }
     let cancelled = lab.cancelled.borrow();
     if let Some(name) =
         names(&expect["cancelled"]).find(|name| !cancelled.iter().any(|it| it == name))
@@ -577,10 +658,16 @@ fn question(case: &Value) -> u64 {
         .first()
         .map_or(0, |it| it.as_u64().unwrap())
 }
-/// Plays the cases that rest on these questions, and expects that many runs.
-async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
+type Elsewhere = fn(&Value, &Value) -> Option<&'static str>;
+/// Plays the cases of these files that rest on these questions, and expects that
+/// many runs.
+async fn play_those(
+    (set, files, elsewhere): (&str, &[(&str, &str)], Elsewhere),
+    rests_on: impl Fn(u64) -> bool,
+    runs: usize,
+) {
     let (mut wrong, mut ran) = (Vec::new(), 0);
-    for (file, text) in FILES {
+    for (file, text) in files {
         let all = parse(text);
         for case in list(&all["cases"])
             .iter()
@@ -588,18 +675,12 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
         {
             for run in list(&case["runs"]) {
                 // One line for each run, which `--show-output` shows.
-                let line = format!("RUN | {} | {}", case["id"], run["name"]);
+                let line = format!("{set} | {} | {}", case["id"], run["name"]);
                 if let Some(why) = elsewhere(case, run) {
                     println!("{line} | not played | {why}");
                     continue;
                 }
-                let lab = Lab {
-                    case,
-                    run,
-                    calls: RefCell::default(),
-                    effects: RefCell::default(),
-                    cancelled: RefCell::default(),
-                };
+                let lab = Lab::new(case, run);
                 let name = format!("{file}: {} {}", case["id"], run["name"]);
                 ran += 1;
                 // The clock is not a real one, and a late script can take hundreds of steps.
@@ -632,18 +713,23 @@ async fn play_those(rests_on: impl Fn(u64) -> bool, runs: usize) {
     );
     assert_eq!(ran, runs);
 }
+const FIRST: (&str, &[(&str, &str)], Elsewhere) = ("RUN", &FILES, elsewhere);
+#[tokio::test(start_paused = true)]
+async fn every_case_of_the_second_set() {
+    play_those(("RUN 2", &FILES_2, elsewhere_2), |_| true, RUNS_2).await;
+}
 #[tokio::test(start_paused = true)]
 async fn every_case_that_rests_on_no_open_question() {
-    play_those(|question| question == 0, RUNS[0]).await;
+    play_those(FIRST, |question| question == 0, RUNS[0]).await;
 }
 /// When is a node called more than once?
 #[tokio::test(start_paused = true)]
 async fn every_case_that_depends_on_question_1() {
-    play_those(|question| question == 1, RUNS[1]).await;
+    play_those(FIRST, |question| question == 1, RUNS[1]).await;
 }
 #[tokio::test(start_paused = true)]
 async fn every_case_that_depends_on_questions_2_to_7() {
-    play_those(|question| question > 1, RUNS[2]).await;
+    play_those(FIRST, |question| question > 1, RUNS[2]).await;
 }
 
 #[tokio::test]
@@ -659,13 +745,7 @@ async fn every_graph_is_valid_or_not_as_its_author_wrote() {
                           "opB": {"takes": "one", "gives": "one"}},
         });
         let run = json!({});
-        let lab = Lab {
-            case: &case,
-            run: &run,
-            calls: RefCell::default(),
-            effects: RefCell::default(),
-            cancelled: RefCell::default(),
-        };
+        let lab = Lab::new(&case, &run);
         let cause = match lab.graph("main/main") {
             Err(stop) => Some(stop.cause),
             Ok(read) => (look("main/main", read, &lab, lab.limits()).await)

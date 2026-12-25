@@ -1,0 +1,100 @@
+# More cases for operation graphs
+
+25 December 2026, for the [fifth draft of the rules](../TEXT.md) (SHA-256 `28a91aae…`). 34 cases with 49 runs. They come after the [first ones](../cases/README.md), which stay as they are. Where a case and the text differ, the text governs. Every supplier is scripted: nothing reaches a network, and no program is needed.
+
+| File | About |
+| --- | --- |
+| [repaired.json](repaired.json) | Eight cases under their old names. **They take the place of the ones in the first folder** |
+| [places.json](places.json) | A host that can have only so many calls open together |
+| [readers.json](readers.json) | A caller who does not read, and a host for which the case sets no limit |
+| [stopping.json](stopping.json) | What is cancelled, what is left to end, and what does not begin any more |
+| [before.json](before.json) | What is found before the first call, facts about a binding, large numbers |
+
+[CHANGES.md](CHANGES.md) says what is new and why. What follows is the whole format. New members are marked. `open` lists the numbers of the undecided questions (TEXT.md, section 14) that the expected result depends on.
+
+## What a case holds
+
+| Member | Meaning |
+| --- | --- |
+| `id`, `about`, `rules` | The main rules it is about |
+| `documents` | One or more OpenBindings documents, by name. A graph's source has the kind `openbindings.operation-graph@1`. Put the private kind string of your runner in its place |
+| `suppliers` | The scripts. A binding of any other kind (`example.local@1`, `example.remote@1`) has the name of a script as its `data` |
+| `runs` | One or more runs. They do not depend on one another |
+
+### A script
+
+| Member | Meaning |
+| --- | --- |
+| `takes` | What the kind says of this binding. `"one"`: at most one value in a call. `"many"`: several. `"none"`: it uses no input. Absent: the kind does not say |
+| `usesInput` | **New.** `false`: the kind says that this binding uses no input, whatever `takes` says beside it |
+| `gives` | `"one"`: at most one value in a call. `"each"`: at most one for each value it takes. `"many"`: can give several, although it took at most one. Absent: the kind does not say |
+| `acts` | `"close"`: it waits until its input has closed, then answers once to all values together. `"each"`: it answers to each value as it comes, and ends in success after its input has closed. `"first"`: it answers to the first value at once and ends, without looking at the others. If its input closes without a value, it ends in success |
+| `answers` | The first entry that fits is used. If none fits, the runner has sent something wrong, and the case has failed |
+| `effect` | `true`: count one effect each time it answers, unless the answer has `noEffect` |
+| `needsContext` | Without context, the call ends in *context required* with this description, before it answers. The runner cannot learn it before the call |
+| `saysTaken` | `true`: when the call ends, the runner is told how many values it took. **New:** a number. Then it says that it took so many, whatever it was handed |
+| `saysNoMore` | `true`: as soon as the first value is handed to it, and before any step of its own, it says that it takes no more input |
+| `lingers` | **New.** Milliseconds for which the call stays open after it was cancelled. Then it ends, and says nothing about effects |
+
+An answer:
+
+| Member | Meaning |
+| --- | --- |
+| `to` | What it fits. For `"close"`, the list of all values, and with `anyOrder` in any order. Otherwise the one value. Absent: everything |
+| `give` | The values given, in order |
+| `giveNumbersTo` | In place of `give`: the numbers from 1 to this one |
+| `giveSame` | In place of `give`: `true` gives the value back that it was handed |
+| `asksFor` | In place of `give`: the script asks the same host for this binding, as a new request with the same values. If that request ends in success, so does the call, without a value. Otherwise the call fails |
+| `end` | How the call ends after that: `refused`, `contextRequired`, `failed`, or `never` (it stays open until it is cancelled). Absent: success, for `"each"` after the last value |
+| `reason`, `description`, `identifier`, `data` | What a refusal, a request for context or a failure carries. A refusal can have a `reason`, `data`, both or neither. Where they stand in the report, see OG-036 |
+| `saysNoEffect` | `true`: with this end, the supplier says that nothing was carried out |
+
+A script says nothing about effects when it is cancelled.
+
+### A run
+
+| Member | Meaning |
+| --- | --- |
+| `run` | The document and the binding that the caller asks for |
+| `input` | The caller's values, in order. Then the input closes. With `"inputEnd": "breaksOff"` it breaks off instead |
+| `choices` | What the host chose. `operations` name a binding of the document asked for, for all its nodes, also in graphs within. So do `nodes`, where a node of a graph within is written with the names that lead to it: `rest/draft`. `dependencies` name a document and a binding. A dependency of a document other than the one asked for is written `<document>/<key>` |
+| `context` | The context that the caller gives for the run (OG-042). A runner that takes no context from callers leaves these runs out |
+| `host` | What the host is like. `canActOn`: the only kinds besides graphs that the runner can act on. `levels`: how many graphs can be inside one another. `willNotCall`: scripts that the host will not call, for example because a consent was not given. `knownMissing`: context that is missing for a script, with its description. The last two are known before the first call. `facts`: what the host supplies about a script that does not say it (`takes`, `gives`). `waitAfterStop`: milliseconds after which calls that are still open are cut off. `requestsInside`: how many requests can be inside one another. `consentRefusedOnTheWay`: scripts for which the host asks for a consent just before the call, and the answer is no. `timeLimit`: milliseconds after which the host stops the run. **New:** `"own"`. The case sets no limit, and the host must have one by itself. Whoever plays the case asks the host how long it is, may ask for a short one, and waits a little longer than that. If the host cannot name one, the case has failed. `holds`: how many values the host can hold in one place. A runner without such a setting ignores it. `callsAtOnce`: how many calls of scripts can be open together. **New:** also numbers above 1. A runner that is never like that leaves these runs out. `wholeInput`: **new.** `true`: the whole input of the caller is there before the run begins, and the host knows it. Absent: the host cannot know that, and the caller counts as open until the input has closed |
+| `cancelAfterOutputs` | The caller cancels after so many values and takes no more |
+| `goneAfterOutputs` | After so many values the caller goes away without a word, and the host does not keep the run. Whoever plays the case cuts the connection and does not tell the runner that this is a cancelling. No rule sets a time in which the host must notice it (OG-039). Wait for the cancelling as long as the host says that it needs, and at least ten seconds. Without a connection that can be cut, leave the run out. If nobody can be told the ending any more, compare only `calls`, `effects` and `cancelled` |
+| `during` | While this script works, the host's document gets other data for one binding. Change it where the runner reads its documents, not in a copy that the runner was given at the start |
+| `afterwards` | **New.** After the run, the same host is asked for the same binding once more, with this `input` and nothing else. `expect` is the result of that second run alone. What was changed with `during` stays changed |
+| `caller` | How the caller reads: `pauseMs` between two values, `beginsAfterMs`, or `neverReads`: nobody takes the values from the runner itself. It is not enough to take them and put them aside. `waitsForAnswer`: the caller gives the next value, and ends the input, only after getting one more value |
+| `late` | These scripts take a step only when nothing else in the run can happen. Each value that a script gives, and its end, is a step of its own. If several of them could, the first in the list goes first. A pause of a few hundred milliseconds before each step does it, longer for each place in the list. It needs a runner that does not wait for one branch before it begins another |
+| `expect` | The result, or a list of results that are all allowed |
+
+### An expected result
+
+| Member | Meaning |
+| --- | --- |
+| `end` | `success`, `refused`, `contextRequired`, `failed` or `cancelled` |
+| `outputs` | The caller's values, in order, or `{"anyOrder": [...]}`. `{"numbersTo": n}`: the numbers from 1 to n. `{"beginningOfNumbersTo": n}`: any number of them from the start |
+| `calls` | For each script, one entry for each of its calls: the values it was handed. Also `{"anyOrder": [...]}`, or `{"begin": [...]}` if more values can follow. The calls of one script can come in any order. **A script that is not named was not called** |
+| `effects` | The counted effects. A script that is not named had none |
+| `report` | The report (OG-036), complete except for `message`, which is never compared. Absent: not compared |
+| `nodeMayBeNamed` | The report can also have a `node` |
+| `maybeCalls` | These scripts can have been called or not. Do not compare their calls |
+| `callsAtMost`, `effectsAtMost` | The largest numbers allowed. `calls` and `effects` are then absent |
+| `openAtMost` | **New.** At no moment were more calls of scripts open than this. A call is open from its beginning until it has ended, also while it lingers. A graph within is not counted |
+| `cancelled` | The calls of these scripts were cancelled. A script that is still at work after the run has ended is a mistake |
+| `varies` | Leave these nodes out when you compare the report's `calls` and `within`. If nothing is left in one of them, that is the same as its being absent |
+| `needs` | For `contextRequired`: the names of the nodes, from the outside in, and the description |
+| `gotContext` | For each script, the context that each of its calls got, `null` for none |
+
+Compare JSON values, not text. One case holds a number that does not fit into a double.
+
+## Where a runner can differ and still be right
+
+- `left-to-end-because-it-takes-no-more` shows what a runner SHOULD do (OG-033). One that cancels the payment differs, and has to say why.
+- With `callsAtOnce` of 2 or more, two hosts can judge differently whether the places are enough (OG-046). A more careful one may refuse beforehand with the cause `host` where a case expects that the run begins, however the run then ends. It has to say so. It may not begin and then stop on the way.
+- A runner that takes no context, or has no way to be told something that a run needs, leaves that run out and names it.
+
+## What these cases do not show
+
+- They were written by the author of the text, and played by a simulation of the same author: random orders, no clock, no connection. There a lingering call, a limit of time and a caller who goes away exist only in a simple form.
+- What a host does if it loses places while a run is at work (OG-032, last point) has no case. A host that counts its own places never gets there.
