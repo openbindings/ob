@@ -867,22 +867,24 @@ fn help_and_completion_of_a_hostile_schema_are_bounded() {
 #[test]
 fn a_usage_file_gives_both_spellings_and_no_impossible_alias() {
     let all = expose(
-        r#""operations":{"op":{},"listTasks":{"aliases":["list things","--input","ls"],
+        r#""operations":{"op":{},"listTasks":{"aliases":["list things","list\tthings","--input","ls"],
             "input":{"type":"object","properties":{"dueDate":{"type":"string"}}}}},
            "sources":{"s":{"kind":"x@1"}},
            "bindings":{"b":{"operation":"op","source":"s"},"c":{"operation":"listTasks","source":"s"}}"#,
     );
     let usage = all.usage("ob", &["acme"], 1);
-    assert!(
-        usage
-            .text
-            .contains("cmd \"listTasks\" {\nalias \"list-tasks\"\nalias \"ls\"\n")
-    );
-    assert!(usage.text.contains(r#"flag "--due-date --dueDate <text>""#));
+    let text = &usage.text;
+    // An alias with a space is one name, which a caller quotes.
+    let named = "cmd \"listTasks\" {\nalias \"list-tasks\"\nalias \"list things\"\nalias \"ls\"\n";
+    assert!(text.contains(named), "{text}");
+    let flag = r#"flag "--due-date --dueDate <text>""#;
+    assert!(text.contains(flag), "{text}");
+    let quoted = all.read(&["list things".to_owned()]).unwrap();
+    assert!(matches!(quoted, ob_expose::Read::Call(key, _) if key == "listTasks"));
     assert_eq!(
         usage.left_out,
         [
-            r#"listTasks: the alias "list things""#,
+            r#"listTasks: the alias "list\tthings""#,
             r#"listTasks: the alias "--input""#
         ]
     );
