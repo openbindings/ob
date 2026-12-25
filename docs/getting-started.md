@@ -310,7 +310,7 @@ it:
 $ ob invoke tasks.obi.json createTask --input '{"payload":{}}'
 using binding createTask.api
 sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
-error: POST /tasks: http://127.0.0.1:4010 answered with status 400, so the call did not succeed (OA31-117). The service's response content may explain the status (openbindings.openapi.status)
+error: POST /tasks: http://127.0.0.1:4010 answered with status 400, so the call did not succeed; the call may have taken effect (OA31-117). The service's response content may explain the status (openbindings.openapi.status)
   content: {"error": "send a JSON object with a title"}
 ```
 
@@ -502,7 +502,8 @@ A script gets an error that names the options instead, as does
 
 With the script that `ob completion` prints for your shell, the Tab key
 completes these commands, their options and the values a schema lists. The
-script stays the same when you register or remove an interface.
+script stays the same when you register or remove an interface. On Windows it is
+tested in PowerShell only, not in a bash such as Git Bash.
 
 In a script, put `--exact` before the name, as in `ob tasks --exact listTasks`.
 It takes the name only as an operation's exact key or alias. Without it, a new

@@ -1,0 +1,685 @@
+// The commands of ob, made from ob itself. After a change of a command, run
+// OB_WRITE_USAGE_FILE=1 cargo test --bin ob the_usage_file
+//
+// Left out are ob help, which has pages for people, and what only ob calls. Rules that depend on
+// a value are not here. These options need others in more than one way, and the file cannot say so:
+//   ob validate --schema-file: --native and --examples, or --native and --operation and --input, or --native and --operation and --output
+//   ob validate --operation: --input, or --output, or --examples
+name ob
+bin ob
+about "Work with OpenBindings interface documents"
+min_usage_version "7.7.0"
+unknown_flags error
+disable_help_subcommand #true
+args_override_self #false
+usage "Usage: ob <command> [options]"
+cmd init display_order=0 args_override_self=#false help="Create a new document" unknown_flags=error {
+    flag --name help="The document's name" {
+        arg <name>
+    }
+    flag --force help="Replace an existing file" default="false"
+    arg <obi> help="The file to create, or - for standard output"
+    exit_code 0 "the document was written"
+    exit_code 2 "bad arguments, such as a URL as <obi>, or a file ob cannot write"
+    exit_code 3 "refused: the file exists and --force was not given; nothing was written"
+    complete obi type=path
+    complete name type=none
+}
+cmd show display_order=1 args_override_self=#false help="Show what a document describes" unknown_flags=error {
+    flag --native help="Native references in detail (see 'ob help native')" default="false"
+    flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --part-json help="Read <part> as a JSON string" default="false" {
+        requires "--native" part
+    }
+    flag --effective help="Include selection and chain with -F json" default="false" {
+        requires "--native" part
+    }
+    flag "-F --format" help="Output format: text, or json for the document or the part as stored [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <obi> help="The document: a path, - for standard input, or a URL"
+    arg "[part]" help="An operation's key or alias, or <map>/<key>" required=#false
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 shown
+    exit_code 1 "no OBI is published at the origin given"
+    exit_code 2 "bad arguments, a part the document does not have, a file or URL that does not exist, input ob cannot read, or a network failure"
+    exit_code 3 "refused: the document declares a version outside the 0.2 line (unless -F json is given with no part), or a name identifies two operations"
+    complete uri type=none
+    complete obi type=path
+    complete part type=none
+    complete format type=none
+}
+cmd validate display_order=2 args_override_self=#false help="Check a document, values, or examples" unknown_flags=error {
+    flag --native help="Native references in detail (see 'ob help native')" default="false" {
+        conflicts "--kinds" "--at"
+    }
+    flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --schema-file help="Supply an external JSON Schema for values" var=#true {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --operation help="The operation whose values or examples to check, by key or alias" {
+        arg <name>
+    }
+    flag --input help="An input value to check: JSON, @FILE, or - (repeatable)" var=#true requires=--operation {
+        conflicts "--examples" "--kinds" "--at"
+        arg <value>
+    }
+    flag --output help="An output value to check: JSON, @FILE, or - (repeatable)" var=#true requires=--operation {
+        conflicts "--examples" "--kinds" "--at"
+        arg <value>
+    }
+    flag --examples help="Also check the examples" default="false"
+    flag --kinds help="Also check each source's and binding's data against its kind's schemas" default="false"
+    flag --at help="Check the OBI at this JSON Pointer in each file (repeatable)" var=#true {
+        arg <pointer>
+    }
+    flag "-q --quiet" help="Print nothing; answer through the exit status" default="false"
+    flag "-F --format" help="Output format: text or json [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <obi>… help="The documents: paths, - for standard input, or URLs; with --operation, one document" var=#true var_min=1
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "every document conforms, and every kind data entry, example and value checked satisfies its schema"
+    exit_code 1 "a document is non-conformant; some kind data or example value fails its kind's check or its schema; some value fails its schema; or no OBI is published at an origin given"
+    exit_code 2 "bad arguments, such as --input without --operation, or a value that is not JSON; a name, file or URL that does not exist, or an --at pointer that reaches no value; a network failure"
+    exit_code 3 "refused: a document declares a version outside the 0.2 line; for values, the document is non-conformant"
+    exit_code 4 "no verdict: a document is undetermined; or nothing fails, but a kind could not be asked, a result is undefined or no-verdict, or, for values, a side has no schema to check"
+    complete uri type=none
+    complete obi type=path
+    complete name type=none
+    complete value type=none
+    complete pointer type=none
+    complete format type=none
+}
+cmd compat display_order=3 args_override_self=#false help="Check a document against a shared contract" unknown_flags=error {
+    flag --native help="Native references in detail (see 'ob help native')" default="false"
+    flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --other-native-file help="Register for operand two" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --other-native-absent help="Confirm absence for operand two" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --operation help="Check only this operation of the shared contract, by key or alias (repeatable)" var=#true conflicts=--dependency {
+        arg <name>
+    }
+    flag --check-as help="Check an operation with neither bindings nor dependencies as realized, consumed, or both [default: both]" conflicts=--dependency default=both {
+        arg <check-as> {
+            choices realized consumed both
+        }
+    }
+    flag --dependency help="Check <obi> as a candidate for this dependency of <shared-contract>" {
+        arg <key>
+    }
+    flag "-q --quiet" help="Print nothing; answer through the exit status" default="false"
+    flag "-F --format" help="Output format: text or json [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <obi> help="The document to check: a path, -, or a URL; with --dependency, the candidate"
+    arg <shared-contract> help="The shared contract: a path, -, or a URL; with --dependency, the document that declares it"
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "compatible; with --dependency, some operation of <obi> serves the dependency: it corresponds, is compatible, and has a binding that meets the dependency's kinds"
+    exit_code 1 "incompatible, a missing operation included, even when another comparison is indeterminate or errored; with --dependency, no operation serves and none gives no verdict; or no OBI is published at an origin given"
+    exit_code 2 "bad arguments, such as --dependency with --operation; a name (such as a dependency key), file or URL that does not exist; input ob cannot read; a network failure"
+    exit_code 3 "refused: a document is non-conformant or declares a version outside the 0.2 line"
+    exit_code 4 "indeterminate, a comparison that errored included, and nothing is incompatible or missing; with --dependency, no operation serves and some gives no verdict; or a document's conformance is undetermined"
+    complete uri type=none
+    complete obi type=path
+    complete shared-contract type=path
+    complete name type=none
+    complete check-as type=none
+    complete key type=none
+    complete format type=none
+}
+cmd merge display_order=4 args_override_self=#false help="Bring operations in from another document" unknown_flags=error {
+    flag --native help="Native references in detail (see 'ob help native')" default="false"
+    flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --other-native-file help="Register for operand two" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --other-native-absent help="Confirm absence for operand two" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --operation help="Merge only this operation of <from>, named by key or alias (repeatable)" var=#true {
+        arg <name>
+    }
+    flag --no-bindings help="Bring in no bindings or sources" default="false"
+    flag --ours help="Where the documents conflict, keep what <obi> has" conflicts=--theirs default="false"
+    flag --theirs help="Where the documents conflict, take what <from> has" default="false"
+    flag --dry-run help="Write nothing; print the change" default="false"
+    flag "-F --format" help="Output format: text, or json for a report holding the patch that would apply (with --dry-run) or that was applied [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <obi> help="The document to change: a path, or - for standard input"
+    arg <from> help="The document to copy from: a path, -, or a URL"
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "merged, or \"no change\""
+    exit_code 1 "no document is published at the origin given as <from>"
+    exit_code 2 "bad arguments, a name that does not exist, or unreadable input"
+    exit_code 3 "refused, nothing written: a conflict, a reference that would change meaning, an unsafe schema change, or a document that does not conform or uses an unsupported version"
+    complete uri type=none
+    complete obi type=path
+    complete from type=path
+    complete name type=none
+    complete format type=none
+}
+cmd bundle display_order=5 args_override_self=#false help="Embed the external schemas the document references" unknown_flags=error {
+    flag --dry-run help="Write nothing; print the change" default="false"
+    flag "-F --format" help="Output format: text (with --dry-run, a unified diff) or json (a report holding the RFC 6902 patch that would apply, or that was applied) [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <obi> help="The document to change: a path, or - for standard input"
+    arg "[uri]…" help="Only these external schemas, by URI [default: every one]" required=#false var=#true var_min=1
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "bundled, or no change (no external schema is left to embed)"
+    exit_code 2 "the arguments are wrong, such as -F json without --dry-run when <obi> is -; <obi> is a URL or cannot be read; a <uri> is not a schema the document references; or a schema cannot be fetched or read"
+    exit_code 3 "refused: a fetched schema declares another $id or $schema, more than 100 schemas to fetch, a reference with a fragment to a URI that redirected, the result would break another rule, or the document declares no OpenBindings version, or one outside the 0.2 line; nothing was written"
+    exit_code 130 "cancelled; nothing was written"
+    complete obi type=path
+    complete uri type=none
+    complete format type=none
+}
+cmd fmt display_order=6 args_override_self=#false help="Format documents" unknown_flags=error {
+    flag --check help="Change nothing; exit 1 if any file would change" conflicts=--canonical default="false"
+    flag "-q --quiet" help="With --check, print nothing; answer through the exit status" requires=--check default="false"
+    flag --canonical help="Print the RFC 8785 form of one document" conflicts=--dry-run default="false"
+    flag --dry-run help="Write nothing; print the change" default="false"
+    flag "-F --format" help="Output format: text, or json for a report of each document [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <obi>… help="The documents to format: paths, or - for standard input" var=#true var_min=1
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "formatted, or already formatted; with --check, no file would change"
+    exit_code 1 "with --check, some file would change"
+    exit_code 2 "bad arguments, such as a URL, or --canonical with more than one document or with --check, --dry-run or -F json; a file that does not exist; input that is not JSON"
+    exit_code 3 "refused: --canonical on a document JCS cannot carry exactly; a document that declares no OpenBindings version, or one outside the 0.2 line; or a result past the admission limit"
+    complete obi type=path
+    complete format type=none
+}
+cmd source display_order=7 args_override_self=#false help="Add sources and pull what they offer" unknown_flags=error {
+    cmd add display_order=0 args_override_self=#false help="Add a source, as its kind describes it" unknown_flags=error {
+        flag --native help="Native references in detail (see 'ob help native')" default="false"
+        flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+            arg "<uri> <file>" var=#true var_min=2 var_max=2
+        }
+        flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+            arg <uri>
+        }
+        flag --kind help="Exact kind, prompted at a terminal if omitted" {
+            arg <kind>
+        }
+        flag --data help="The source's data, as the kind's schema describes it: JSON, @FILE, or -" conflicts=--from {
+            arg <value>
+        }
+        flag --from help="A description, or FILE#/sources/KEY to copy a stored source, in place of --data" {
+            arg <URL|FILE|->
+        }
+        flag --location help="The location to give the kind for a description read by --from" requires=--from {
+            arg <URI>
+        }
+        flag --resource help="Bundle an OpenAPI reference from a named local file (repeatable, with --from FILE and --location). No references are fetched." var=#true {
+            requires "--from" "--location"
+            arg "<URI=FILE>"
+        }
+        flag --replace help="Replace a source already under <key>" default="false"
+        flag --check help="With --replace, write nothing; exit 1 if the source would change. Conflicts with --dry-run and --pull" requires=--replace default="false" {
+            conflicts "--pull" "--dry-run"
+        }
+        flag "-q --quiet" help="With --check, return only the exit status" default="false" {
+            requires "--replace" "--check"
+        }
+        flag --keep-context help="Keep stored context that new data of the same kind uses as before, as with the built-in OpenAPI kinds" default="false"
+        flag --pull help="Pull the source's additions in the same write. Changes and removals wait for ob source pull." default="false"
+        flag --prefix help="With --pull, store the prefix for later pulls" requires=--pull {
+            arg <prefix>
+        }
+        flag --yes help="Approve running what the source or binding names, without asking" default="false"
+        flag --context help="Context for the kind's check, a JSON object, in place of the stored context" {
+            arg <@FILE|->
+        }
+        flag --dry-run help="Write nothing; print the change" default="false"
+        flag "-F --format" help="Output format: text (with --dry-run, a unified diff) or json (a report holding the RFC 6902 patch that would apply, or that was applied) [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <obi> help="The document to change: a path, or - for standard input"
+        arg <key> help="The source's key"
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "added, replaced, or already present; with --check, no change"
+        exit_code 1 "with --check, the source would change"
+        exit_code 2 "bad arguments (such as an invalid --location), an unreadable document or description, or a failed source check"
+        exit_code 3 "refused, nothing written: the source already exists, the kind cannot be used, context or confirmation is needed, or the edit cannot be applied to the document"
+        exit_code 4 "with --pull: added, but the pull reached a limit on comparing"
+        complete uri type=none
+        complete obi type=path
+        complete key type=none
+        complete kind type=none
+        complete value type=none
+        complete url|file|- type=path
+        complete "uri=file" type=none
+        complete prefix type=none
+        complete @file|- type=none
+        complete format type=none
+    }
+    cmd pull display_order=1 args_override_self=#false help="Pull what a source offers into the document" unknown_flags=error {
+        flag --native help="Native references in detail (see 'ob help native')" default="false"
+        flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+            arg "<uri> <file>" var=#true var_min=2 var_max=2
+        }
+        flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+            arg <uri>
+        }
+        flag --prefix help="Store the prefix for this and later pulls. A plain pull writes every addition. With --add it takes only the ones you name and what they need" conflicts=--check requires=key {
+            arg <prefix>
+        }
+        flag --add help="Apply only this addition, with what it needs (repeatable by added binding key)" var=#true conflicts=--check requires=key {
+            arg <binding>
+        }
+        flag --yes help="Approve running what the source or binding names, without asking" default="false"
+        flag --apply help="Apply the proposals, or the named one: bindings/<key>, schemas/<key> or sources/<key> (repeatable)" var=#true conflicts=--check require_equals=#true value_optional=#true {
+            arg <entry>
+        }
+        flag --prune help="Remove unmatched bindings after a full read with no unsupported omissions" conflicts=--check default="false"
+        flag --check help="Write nothing; exit 1 when the check fails" conflicts=--dry-run default="false"
+        flag "-q --quiet" help="With --check, print nothing; answer through the exit status" requires=--check default="false"
+        flag --context help="Context for this run, a JSON object, in place of the stored context" {
+            arg <@FILE|->
+        }
+        flag --dry-run help="Write nothing; print the change" default="false"
+        flag "-F --format" help="Output format: text (with --dry-run, a unified diff) or json (a report holding the RFC 6902 patch that would apply, or that was applied, and each source's report) [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <obi> help="The document to change: a path, or - for standard input"
+        arg "[key]…" help="A source to pull (repeatable); with none, every source" required=#false var=#true var_min=1
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "pulled or no change; with --check, the check passed"
+        exit_code 1 "with --check: a stale entry (for a schema, only if the source's bindings reach it), a confirmed missing target in an exhaustive pull, another unmatched entry in a complete pull, a binding through which the kind refuses every call, or a conflict over what the source's bindings reach"
+        exit_code 2 "bad arguments, an unknown source or entry, or unreadable input"
+        exit_code 3 "refused, nothing written: the document cannot be changed, a named source cannot be pulled, or pruning requires a more complete pull"
+        exit_code 4 "no failure, but a source was skipped, the pull reached a limit on comparing, or --check found an unassessed entry without a passing note or an unmatched entry in a partial pull"
+        complete uri type=none
+        complete obi type=path
+        complete key type=none
+        complete prefix type=none
+        complete binding type=none
+        complete entry type=none
+        complete @file|- type=none
+        complete format type=none
+    }
+}
+cmd invoke display_order=8 args_override_self=#false help="Call an operation" unknown_flags=error {
+    flag --native help="Native references in detail (see 'ob help native')" default="false"
+    flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
+        arg "<uri> <file>" var=#true var_min=2 var_max=2
+    }
+    flag --native-absent help="Confirm absence (repeatable)" var=#true requires=--native {
+        arg <uri>
+    }
+    flag --input help="A value to send: JSON, @FILE, or - for standard input (repeatable, in order)" var=#true allow_hyphen_values=#true {
+        arg <value>
+    }
+    flag --binding help="Use this binding, or the operation's binding through this source; repeat for an ordered list, read before the call (not failover)" var=#true {
+        arg <key>
+    }
+    flag --context help="Context for this call, a JSON object, in place of the stored context" {
+        arg <@FILE|->
+    }
+    flag --yes help="Approve running what the source or binding names, without asking" default="false"
+    flag --no-input help="Ask nothing, even at a terminal" default="false"
+    flag "-F --format" help="Failure or note report: text (default) or json" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    flag --frames help="Print every frame of the call" conflicts=--preflight default="false"
+    flag --preflight help="Print the binding's challenge and any program the call would run, acquire what is missing at a terminal, call nothing. A later call reads a URL again" default="false"
+    flag --timeout help="A deadline for the call, such as 30s" allow_hyphen_values=#true allow_negative_numbers=#true {
+        arg <timeout> allow_negative_numbers=#true
+    }
+    arg <obi> help="The document: a path, - for standard input, or a URL (ob help documents)"
+    arg "[operation]" help="The operation's key or one of its aliases; without it, ob lists the document's operations" required=#false
+    output values framing=jsonl default=#true
+    exit_code 0 "completed, or preflight found no known unmet requirement"
+    exit_code 1 "call failed and may have taken effect, or no document is published at the origin given"
+    exit_code 2 "nothing sent: bad arguments, an unreadable document or input, no usable binding, a service the binding could not reach, or a call that ended while ob knew that nothing was sent"
+    exit_code 3 "refused: the document failed a check, a binding choice or approval is needed, or the binding refused the call or needs context"
+    exit_code 4 "with --preflight, the binding could not answer"
+    exit_code 129 "cancelled by SIGHUP (Unix)"
+    exit_code 130 "cancelled (Ctrl-C)"
+    exit_code 131 "cancelled by SIGQUIT (Unix)"
+    exit_code 143 "cancelled by SIGTERM (Unix)"
+    complete uri type=none
+    complete obi type=path
+    complete operation type=none
+    complete value type=none
+    complete key type=none
+    complete @file|- type=none
+    complete format type=none
+    complete timeout type=none
+}
+cmd context display_order=9 args_override_self=#false help="Store what calls need beyond their input" unknown_flags=error {
+    cmd set display_order=0 args_override_self=#false help="Store the context for a source" unknown_flags=error {
+        flag --operation help="Store the choices for this operation alone" conflicts=--all-operations {
+            arg <name>
+        }
+        flag --all-operations help="Store the choices for every operation of the source, keeping its credentials" default="false"
+        flag --dry-run help="Print the replacement summary without storing" default="false"
+        arg <obi> help="The document: a path or a URL"
+        arg <source> help="The source's key in the document"
+        arg <value> help="The context object: - for standard input, or @FILE"
+        exit_code 0 "stored, or no change"
+        exit_code 1 "no OBI is published at the origin given as <obi>; nothing was stored"
+        exit_code 2 "bad arguments, such as inline JSON as <value>, a file that does not exist, or input that is not a JSON object; <obi> cannot be read, or has no source <source>; with --operation, a name that identifies no operation bound to <source>; with --operation or --all-operations, an object with other members than its kind's choices; on Windows, a record over 2,560 bytes; nothing was stored"
+        exit_code 3 "refused: <obi> declares a version outside the 0.2 line, or --operation names several operations (OBI-05); nothing was stored"
+        complete obi type=path
+        complete source type=none
+        complete value type=none
+        complete name type=none
+    }
+    cmd list display_order=1 args_override_self=#false help="List the sources that have stored context" unknown_flags=error {
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg "[obi]" help="Only this document: a path or a URL" required=#false
+        arg "[source]" help="Only this source's record" required=#false
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "listed, including when nothing is stored"
+        exit_code 1 "nothing is stored, and no OBI is published at the origin given as <obi>"
+        exit_code 2 "bad arguments; or nothing is stored, and <obi> cannot be read or has no source <source>"
+        exit_code 3 "refused: nothing is stored, and <obi> declares a version outside the 0.2 line"
+        complete obi type=path
+        complete source type=none
+        complete format type=none
+    }
+    cmd remove display_order=2 args_override_self=#false help="Remove the context stored for a source" unknown_flags=error {
+        flag --operation help="Remove only the choices stored for this operation, by key or alias" {
+            arg <name>
+        }
+        arg <obi> help="The document: a path or a URL, as ob context list shows it"
+        arg <source> help="The source's key in the document"
+        exit_code 0 "removed, or already absent"
+        exit_code 1 "nothing is stored, and no OBI is published at the origin given as <obi>"
+        exit_code 2 "bad arguments; or nothing is stored, and <obi> cannot be read or has no source <source>, or --operation names no operation bound to <source>"
+        exit_code 3 "refused: nothing is stored, and <obi> declares a version outside the 0.2 line, or --operation names several operations (OBI-05)"
+        complete obi type=path
+        complete source type=none
+        complete name type=none
+    }
+}
+cmd kind display_order=10 args_override_self=#false help="See which kinds this ob supports, or describe one" unknown_flags=error {
+    flag "-F --format" help="Output format: text or json [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg "[kind]" help="An exact kind, such as local.openapi-3.1.r3; without one, ob lists the kinds it supports" required=#false
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "listed, including when no kind is supported; or described"
+    exit_code 1 "nothing supports the kind given"
+    exit_code 2 "bad arguments"
+    exit_code 4 "no verdict: nothing that could be asked supports the kind, and a registered delegate could not be asked"
+    complete kind type=none
+    complete format type=none
+}
+cmd delegate display_order=11 args_override_self=#false help="Let other tools do jobs for ob" unknown_flags=error {
+    cmd add display_order=0 args_override_self=#false help="Register a delegate" unknown_flags=error {
+        flag --job help="A job to register it for: pull or invoke (required, repeatable)" required=#true var=#true {
+            arg <job> {
+                choices pull invoke
+            }
+        }
+        flag --preference help="Its preference for a job (repeatable)" var=#true {
+            arg "<JOB=NUMBER>"
+        }
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <delegate-obi> help="The delegate's OBI: a path, - for standard input, or a URL (ob help documents)"
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 registered
+        exit_code 1 "no OBI is published at the URL given"
+        exit_code 2 "bad arguments (no --job, a job requested twice, a preference for a job not requested, a preference that is not a finite number), a file that does not exist, or a document ob cannot read"
+        exit_code 3 "refused, nothing registered: the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an accepted interface of a requested job, or ob could not call it for one (ERR_DELEGATE): the job's operation, or listKinds, has no binding ob would call it through, which for invoke is every registration this ob is given"
+        complete delegate-obi type=path
+        complete job type=none
+        complete "job=number" type=none
+        complete format type=none
+    }
+    cmd list display_order=1 args_override_self=#false help="List registrations" unknown_flags=error {
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "listed, including when nothing is registered"
+        exit_code 2 "bad arguments"
+        complete format type=none
+    }
+    cmd remove display_order=2 args_override_self=#false help="Remove a registration" unknown_flags=error {
+        arg <id> help="The registration's ID, as ob delegate list shows it"
+        exit_code 0 "removed, or already absent"
+        exit_code 2 "bad arguments"
+        complete id type=none
+    }
+}
+cmd runtime display_order=12 args_override_self=#false help="Register applications by name (preview)" unknown_flags=error {
+    cmd register display_order=0 args_override_self=#false help="Register an application" unknown_flags=error {
+        flag --at help="Also give it commands below this path, as ob runtime expose does" {
+            arg <path>
+        }
+        flag --reuse help="Take a path that saved calls may still use for something else, without a question" default="false"
+        flag --no-input help="Ask nothing, even at a terminal" default="false"
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <name> help="The name to call the application by"
+        arg <obi> help="Its OBI: a path, - for standard input, a URL, or another registered application (ob help documents)"
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 registered
+        exit_code 1 "no OBI is published at the URL given"
+        exit_code 2 "bad arguments, a file that does not exist, or a document ob cannot read"
+        exit_code 3 "refused, nothing registered: the name or the path is taken, or a call saved for another application could now reach this one (ERR_APPLICATION), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
+        complete name type=none
+        complete obi type=path
+        complete path type=none
+        complete format type=none
+    }
+    cmd list display_order=1 args_override_self=#false help="List the registered applications" unknown_flags=error {
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "listed, including when nothing is registered"
+        exit_code 2 "bad arguments, or ob cannot read its directory of applications"
+        complete format type=none
+    }
+    cmd show display_order=2 args_override_self=#false help="Show what ob knows of an application" unknown_flags=error {
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <name> help="The application's name, as ob runtime list shows it"
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 shown
+        exit_code 2 "bad arguments, no such application, or a registration ob cannot read"
+        complete name type=none
+        complete format type=none
+    }
+    cmd describe display_order=3 args_override_self=#false help="Print an OBI of an application's commands" unknown_flags=error {
+        arg <name> help="The application's name, as ob runtime list shows it"
+        exit_code 0 printed
+        exit_code 2 "bad arguments, no such application, one without a command, or one whose commands ob cannot describe"
+        complete name type=none
+    }
+    cmd remove display_order=4 args_override_self=#false help="Remove an application and what is stored for it" unknown_flags=error {
+        arg <name> help="The application's name, as ob runtime list shows it"
+        exit_code 0 "removed, or already absent"
+        exit_code 2 "bad arguments, or something could not be read or removed"
+        complete name type=none
+    }
+    cmd expose display_order=5 args_override_self=#false help="Give an application a command" unknown_flags=error {
+        flag --at help="The words after ob, such as tasks or \"notes check\"" required=#true {
+            arg <path>
+        }
+        flag --reuse help="Take a path that saved calls may still use for something else, without a question" default="false"
+        flag --no-input help="Ask nothing, even at a terminal" default="false"
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <name> help="The application's name, as ob runtime list shows it"
+        arg "[operation]" help="The one operation to put at the path, by its key or an alias. Without it, all of them go below the path" required=#false
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "the command is there, also when it was before"
+        exit_code 2 "bad arguments, no such application or operation, or a registration ob cannot read"
+        exit_code 3 "refused, nothing changed: the path is ob's own or overlaps another, or a saved call could now reach something else (ERR_APPLICATION)"
+        complete name type=none
+        complete operation type=none
+        complete path type=none
+        complete format type=none
+    }
+    cmd unexpose display_order=6 args_override_self=#false help="Take a command of an application away" unknown_flags=error {
+        flag --at help="The path, as ob runtime show gives it" required=#true {
+            arg <path>
+        }
+        arg <name> help="The application's name, as ob runtime list shows it"
+        exit_code 0 "removed, or already absent"
+        exit_code 2 "bad arguments, no such application, or a registration ob cannot read"
+        complete name type=none
+        complete path type=none
+    }
+    cmd restore display_order=7 args_override_self=#false help="Bring back an application that comes with ob" unknown_flags=error {
+        flag --at help="Give it commands below this path, and not the ones it starts with" {
+            arg <path>
+        }
+        flag --yes help="Replace a whole document with another version" default="false"
+        flag --reuse help="Take a path that saved calls may still use for something else, without a question" default="false"
+        flag --no-input help="Ask nothing, even at a terminal" default="false"
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <name> help="The name of an application that comes with ob"
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 restored
+        exit_code 2 "bad arguments, no such application comes with ob, or ob cannot open or read a file it needs, and then nothing is changed"
+        exit_code 3 "refused, nothing changed: its name or a command it starts with belongs to another application, a call saved for another could now reach this one, or the saved document is whole and another version (ERR_APPLICATION)"
+        complete name type=none
+        complete path type=none
+        complete format type=none
+    }
+    cmd update display_order=8 args_override_self=#false help="Replace a registered interface's document after a review" unknown_flags=error {
+        flag --accept help="Make the change with this digest, without a question" {
+            arg <digest>
+        }
+        flag --no-input help="Ask nothing, even at a terminal" default="false"
+        flag "-F --format" help="Output format: text or json [default: text]" default=text {
+            arg <format> {
+                choices text json
+            }
+        }
+        arg <name> help="The registered interface's name, as ob runtime list shows it"
+        arg "[obi]" help="The new document: a path, - for standard input, a URL, or another registered interface (ob help documents). Without it, ob reads the place it was registered from" required=#false
+        output text default=#true
+        output json framing=json
+        select "--format"
+        exit_code 0 "updated, or nothing differs"
+        exit_code 1 "no OBI is published at the URL"
+        exit_code 2 "bad arguments, no such interface, a document ob cannot read, or no place to read it from again"
+        exit_code 3 "refused, nothing changed: nobody said yes, --accept is for another change, or the registration was changed meanwhile (ERR_APPLICATION), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
+        complete name type=none
+        complete obi type=path
+        complete digest type=none
+        complete format type=none
+    }
+}
+cmd completion display_order=13 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
+    arg <shell> help="bash, zsh, fish, or powershell" {
+        choices bash zsh fish powershell
+    }
+    exit_code 0 printed
+    exit_code 2 "the shell is not one of the four"
+    complete shell type=none
+}
+

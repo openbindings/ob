@@ -1,21 +1,22 @@
 //! What a run does when standard output cannot be written (R8, STYLE S4),
 //! and how it writes to standard error (STYLE S2).
-#![cfg(unix)]
 #[path = "support/job_contract.rs"]
 mod job_contract;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Write},
     net::TcpListener,
-    os::{fd::OwnedFd, unix::net::UnixDatagram},
     process::{Command, Stdio},
     thread,
     time::Duration,
 };
 use tempfile::TempDir;
 
+#[cfg(unix)]
 const UNWRITTEN: &str = "cannot write standard output: file too large";
+#[cfg(windows)]
+const UNWRITTEN: &str = "cannot write standard output: permission denied";
 /// A document in one line, with no final newline: what `ob show -F json`,
 /// `ob fmt --canonical` and a filter print of it is no whole line.
 const ONE_LINE: &str = r#"{"openbindings":"0.2.0","operations":{"one":{}}}"#;
@@ -43,23 +44,37 @@ impl Dir {
             .stderr(Stdio::piped());
         command
     }
-    /// The status and standard error of a run whose standard output is a
-    /// file already as long as a file may be, as a full volume's is, while
-    /// the run's own files are not.
-    fn run(&self, args: &[&str], stdin: &str) -> (i32, String) {
+    /// ob with a standard output that is a file already as long as a file
+    /// may be, as a full volume's is, while the run's own files are not. And
+    /// that file.
+    #[cfg(unix)]
+    fn unwritable(&self) -> (Command, File) {
+        use std::io::{Seek, SeekFrom};
         const LIMIT: u64 = 4 << 20;
         let mut full = File::create(self.0.path().join("full")).unwrap();
         full.seek(SeekFrom::Start(LIMIT)).unwrap();
         // A shell counts in blocks of 512 or 1,024 bytes.
         let limited = r#"trap "" XFSZ; ulimit -f 4096; exec "$@""#;
-        let mut child = self
-            .command("/bin/sh")
+        let mut command = self.command("/bin/sh");
+        command
             .args(["-c", limited, "sh", env!("CARGO_BIN_EXE_ob")])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(full.try_clone().unwrap())
-            .spawn()
-            .unwrap();
+            .stdout(full.try_clone().unwrap());
+        (command, full)
+    }
+    /// Windows has no such limit. There ob may only read the file.
+    #[cfg(windows)]
+    fn unwritable(&self) -> (Command, File) {
+        self.put("full", "");
+        let full = File::open(self.0.path().join("full")).unwrap();
+        let mut command = self.command(env!("CARGO_BIN_EXE_ob"));
+        command.stdout(full.try_clone().unwrap());
+        (command, full)
+    }
+    /// The status and standard error of a run whose standard output cannot
+    /// be written.
+    fn run(&self, args: &[&str], stdin: &str) -> (i32, String) {
+        let (mut command, full) = self.unwritable();
+        let mut child = command.args(args).stdin(Stdio::piped()).spawn().unwrap();
         // A run that stops first may read none of it.
         let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         let output = child.wait_with_output().unwrap();
@@ -175,6 +190,7 @@ fn output_with_no_final_newline_that_cannot_be_written_fails_the_run() {
     dir.fails(&["source", "pull", "-"], ONE_LINE, "");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dry_run_warns_about_terminal_escapes_before_its_hints() {
     let dir = Dir::new();
@@ -333,27 +349,7 @@ fn a_bundle_that_wrote_its_file_says_so() {
 #[test]
 fn a_registration_made_is_said_when_its_id_cannot_be_written() {
     let dir = Dir::new();
-    let mut obi: Value = serde_json::from_str(job_contract::pull()).unwrap();
-    let any = json!({"content": {"application/json": {"schema": {}}}});
-    let mut paths = json!({});
-    for key in obi["operations"].as_object().unwrap().clone().keys() {
-        let name = key.rsplit('.').next().unwrap();
-        let mut post = json!({"responses": {"200": any}});
-        post["responses"]["200"]["description"] = "ok".into();
-        if name != "listKinds" {
-            post["requestBody"] = any.clone();
-        }
-        paths[format!("/{name}")] = json!({ "post": post });
-        let mut data = json!({"path": format!("/{name}"), "method": "post"});
-        if name != "listKinds" {
-            data["input"] = json!({"body": "*"});
-        }
-        obi["bindings"][name] = json!({"operation": key, "source": "http", "data": data});
-    }
-    obi["sources"] = json!({"http": {"kind": "local.openapi-3.1.r3", "data": {"document": {
-        "openapi": "3.1.0", "info": {"title": "Puller", "version": "1"},
-        "servers": [{"url": "http://127.0.0.1:9"}], "paths": paths}}}});
-    dir.put("delegate.obi.json", &obi.to_string());
+    dir.put("delegate.obi.json", &job_contract::callable_pull());
     let add = ["delegate", "add", "--job", "pull", "delegate.obi.json"];
     dir.fails(&add, "", "; delegate d_0001 was registered");
     let json = [&add[..], &["-F", "json"]].concat();
@@ -624,7 +620,9 @@ fn an_error_output_no_one_reads_leaves_the_status_and_the_result() {
 
 /// Each write to standard error of a run, whose standard error is a socket
 /// that keeps them apart.
+#[cfg(unix)]
 fn writes(dir: &Dir, args: &[&str]) -> Vec<String> {
+    use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
     let (reader, writer) = UnixDatagram::pair().unwrap();
     let mut command = dir.command(env!("CARGO_BIN_EXE_ob"));
     command.args(args).stderr(OwnedFd::from(writer));
@@ -644,6 +642,7 @@ fn writes(dir: &Dir, args: &[&str]) -> Vec<String> {
 
 /// Runs that share a standard error never tear a message: its line, its
 /// details and its hints are written at once.
+#[cfg(unix)]
 #[test]
 fn a_message_on_standard_error_is_written_at_once() {
     let dir = Dir::new();

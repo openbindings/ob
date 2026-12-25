@@ -214,6 +214,15 @@ pub struct ProtectedChoice {
     pub with: fn(&JsonValue) -> String,
 }
 
+/// How a call ended, in two parts: ob says between them whether the call may
+/// have taken effect, before any words that it relays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ending {
+    pub how: String,
+    /// The reason, with what separates it from `how`.
+    pub why: String,
+}
+
 /// A kind's local explanation of one ended call. Only the provider interprets
 /// its diagnostic and decides which observations matter to the caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -221,7 +230,7 @@ pub struct Explanation {
     /// Extra words after ob's description of the outcome.
     pub words: Option<String>,
     /// A complete description when the kind knows how the call ended.
-    pub outcome: Option<String>,
+    pub outcome: Option<Ending>,
     pub details: Vec<String>,
     /// Details for the JSON report whose cause is already in the text message.
     pub json_details: Vec<String>,

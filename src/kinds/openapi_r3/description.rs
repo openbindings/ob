@@ -11,8 +11,8 @@ mod split;
 
 use crate::{
     kinds::{
-        DescriptionError as Error, DescriptionHints, DescriptionInput, DescriptionReader,
-        DescriptionText, Ingested, Recognised, Retrieval, SourceNote as Warning,
+        DESCRIPTION, DescriptionError as Error, DescriptionHints, DescriptionInput,
+        DescriptionReader, DescriptionText, Ingested, Recognised, Retrieval, SourceNote as Warning,
     },
     text,
 };
@@ -96,25 +96,7 @@ impl DescriptionReader for Reader {
     }
 
     fn retrieval(&self) -> &'static Retrieval {
-        static POLICY: std::sync::LazyLock<Retrieval> = std::sync::LazyLock::new(|| Retrieval {
-            limit: crate::document_limits::BYTES,
-            accept: None,
-            status: 200,
-            status_hint: "; ob reads a description only from a complete 200 response",
-            sign_in: "fetch the description with a tool that can sign in, and give it to --from - with its URL as --location",
-        });
-        &POLICY
-    }
-
-    fn check_location(&self, location: &str) -> std::result::Result<(), String> {
-        let absolute = fluent_uri::Uri::parse(location).is_ok_and(|uri| {
-            uri.fragment().is_none() && uri.authority().is_none_or(|a| a.userinfo().is_none())
-        });
-        if absolute {
-            Ok(())
-        } else {
-            Err("--location takes an absolute URI without a fragment or credentials, such as https://api.example.com/openapi.yaml".into())
-        }
+        &DESCRIPTION
     }
 
     fn sign_in(&self, url: &str, hints: &dyn DescriptionHints) -> String {

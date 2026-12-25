@@ -1,9 +1,12 @@
 //! Read a description once and ask the built-in readers which kind takes it.
 use super::*;
 use crate::install::applications;
-use crate::kinds::{DescriptionHints, DescriptionInput, Ingested, Retrieval};
+use crate::kinds::{DescriptionHints, DescriptionInput, DescriptionText, Ingested, Retrieval};
 use crate::network;
 use std::io::Read;
+
+/// How to hear from one kind, as without `--kind` the first reader's reason counts.
+const LEARN: &str = "run ob kind to choose a supported kind, and give it with --kind to learn why it does not take this description";
 
 struct Hints<'a>(&'a ArgMatches);
 impl DescriptionHints for Hints<'_> {
@@ -154,10 +157,18 @@ pub(super) fn ingest(
     // (exit 2), as a document that is not an OpenAPI description was
     // before ingestion moved behind the kinds.
     let unrecognised = || {
+        let Some(kind) = named.map(text::visible) else {
+            return Error::usage(format!(
+                "no built-in kind recognises {shown} as a source description; nothing was written"
+            ))
+            .hint(LEARN);
+        };
         Error::usage(format!(
-            "no built-in kind recognises {shown} as a source description; nothing was written"
+            "{shown} is not a description that {kind} reads; nothing was written"
         ))
-        .hint("run ob kind to choose a supported kind and give its description with --from")
+        .hint(format!(
+            "ob kind {kind} shows the data that its sources take"
+        ))
     };
     if readers.is_empty() {
         let Some(kind) = named else {
@@ -336,6 +347,13 @@ pub(super) fn ingest(
                 }
             }
             Err(error) => {
+                // Why the kind of this text refuses it counts for more than
+                // why another kind could not read it.
+                let text = DescriptionText::Unparsed(&bytes.bytes);
+                let recognised = reader.recognise(text).is_some();
+                if recognised {
+                    first_error = None;
+                }
                 first_error.get_or_insert_with(|| {
                     let mut error = Error::from(error);
                     // Keep the reader's more specific remedies, such as reducing a
@@ -347,9 +365,15 @@ pub(super) fn ingest(
                         && error.message.starts_with(&format!("cannot read {shown}: "))
                     {
                         error.hints.push(bytes.parse_hint(from, arg(m, "location")));
+                        if named.is_none() && !recognised {
+                            error.hints.push(LEARN.into());
+                        }
                     }
                     error
                 });
+                if recognised {
+                    break;
+                }
             }
         }
     }
@@ -535,8 +559,7 @@ mod tests {
         };
         let reader = crate::installed_kinds::builtins()
             .description_readers(None)
-            .pop()
-            .unwrap();
+            .swap_remove(0);
         reader
             .ingest(&input)
             .unwrap()
@@ -561,8 +584,7 @@ mod tests {
         let m = add(&["doc", "api", "--from", "api.json"]);
         let reader = crate::installed_kinds::builtins()
             .description_readers(None)
-            .pop()
-            .unwrap();
+            .swap_remove(0);
         let ingest = |version: &str, named, kept| {
             let bytes = format!(
                 r#"{{"openapi":"{version}","info":{{"title":"Ledger","version":"1"}},"servers":[{{"url":"https://ledger.example"}}],"paths":{{}}}}"#
@@ -656,8 +678,7 @@ mod tests {
         let m = add(&["doc", "api", "--from", "api.json"]);
         let reader = crate::installed_kinds::builtins()
             .description_readers(None)
-            .pop()
-            .unwrap();
+            .swap_remove(0);
         let ingest = |bytes: &str, named: Option<&str>, kept: Option<&str>| {
             let input = DescriptionInput {
                 from: "api.json",

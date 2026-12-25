@@ -851,7 +851,8 @@ fn one_registration_ob_cannot_read_stops_no_other() {
 }
 
 /// Other users could have written a registration they can write, so ob uses
-/// none, and says how to close it. For Windows, tests/install.rs has the like.
+/// none, and says how to close it. On Windows, `windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused`
+/// in tests/install.rs does this.
 #[cfg(unix)]
 #[test]
 fn a_registration_open_to_others_is_not_used() {
@@ -5122,18 +5123,20 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
     });
 }
 
-/// `ob` with this ob first in PATH, for a caller that has only an OBI.
-#[cfg(unix)]
+/// `ob` with this ob alone in PATH, for a caller that has only an OBI. The
+/// described command is of the same file, so ob runs it in memory.
 fn caller(work: &Work, args: &[&str], code: i32) -> Run {
-    let ob = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
-    let mut call = work.ob(args);
-    call.env("PATH", ob.parent().unwrap());
-    Run::of(args, call.output().unwrap(), code)
+    let ob = Path::new(env!("CARGO_BIN_EXE_ob"));
+    finds(work, ob.parent().unwrap(), args, code)
+}
+/// `ob` with one folder in PATH.
+fn finds(work: &Work, folder: &Path, args: &[&str], code: i32) -> Run {
+    let call = work.ob(args).env("PATH", folder).output().unwrap();
+    Run::of(args, call, code)
 }
 
 /// What ob runtime describe prints is all that a caller needs. It still leads
 /// to the same operations after others came, and to nothing after a move.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn the_obi_of_the_commands_is_enough_to_call_them() {
@@ -5231,7 +5234,6 @@ fn the_caller_of_a_described_command_sees_no_stored_key() {
 /// A binding can pass on the whole input, and then {} and no input are two
 /// calls: to a service with it as the body, and to a program that reads it.
 /// The command, ob invoke and the OBI of the commands agree on which it is.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn no_input_is_not_an_empty_object() {
@@ -5246,36 +5248,50 @@ fn no_input_is_not_an_empty_object() {
             "responses": {"200": {"description": "Done", "content": {"application/json": {"schema": {}}}}}
         }}}
     });
-    let tool = "bin \"sh\"\nflag \"-c <c>\"\n";
-    let whole = r#"{"flags":{"c":"echo \"got <$(cat)>\""},"stdin":$$}"#;
     let both = json!({
         "openbindings": "0.2.0",
         "operations": {"send": {"input": input}, "keep": {"input": input}},
         "sources": {
             "api": {"kind": KIND_31, "data": {"document": api}},
-            "cli": {"kind": "local.usage-7.7.r1", "data": {"document": tool}}
+            "cli": {"kind": "local.usage-7.7.r1", "data": {"document": "bin \"reader\"\n"}}
         },
         "bindings": {
             "send.api": {"operation": "send", "source": "api", "data": {
                 "path": "/open", "method": "post", "input": {"body": "*"}
             }},
             "keep.cli": {"operation": "keep", "source": "cli", "data": {
-                "stdinFraming": "json", "input": whole
+                "stdinFraming": "json", "input": "{\"stdin\":$$}"
             }}
         }
     });
     work.file("both.obi", both.to_string());
     let register = ["runtime", "register", "acme", "both.obi", "--at", "shop"];
     work.run(&register, 0);
-    let told = work.run(&["runtime", "describe", "acme"], 0);
-    work.file("told.obi", &told.out);
 
+    fs::create_dir(work.path("bin")).unwrap();
+    let reader = program(&work, "bin", "reader");
+    #[cfg(unix)]
+    {
+        fs::write(&reader, "#!/bin/sh\necho \"got <$(cat)>\"\n").unwrap();
+        programs::executable(&reader);
+    }
+    #[cfg(windows)]
+    {
+        let folder = work.path("");
+        programs::install_script(&reader, &["reader", folder.to_str().unwrap(), "reads"]);
+    }
     let ob = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
-    let path = format!("{}:/usr/bin:/bin", ob.parent().unwrap().display());
+    let folders = programs::FOLDERS.iter().map(PathBuf::from);
+    let path = [ob.parent().unwrap().to_owned(), work.path("bin")];
+    let path = std::env::join_paths(path.into_iter().chain(folders)).unwrap();
     let run = |args: &[&str]| {
         let call = work.ob(args).env("PATH", &path).output().unwrap();
         Run::of(args, call, 0)
     };
+    // Only what this ob can call is described, so the program has to be there.
+    let told = run(&["runtime", "describe", "acme"]);
+    assert!(!told.err.contains("left out"), "{told:?}");
+    work.file("told.obi", &told.out);
     let ways: [&[&str]; 3] = [
         &["shop"],
         &["invoke", "app:acme"],
@@ -5318,7 +5334,6 @@ fn no_input_is_not_an_empty_object() {
 }
 
 /// Of an application that comes with ob too, whose call needs no network.
-#[cfg(unix)]
 #[test]
 fn the_obi_of_a_bundled_applications_commands_calls_them() {
     let work = Work::new();
@@ -5470,7 +5485,6 @@ fn many_long_names_leave_the_old_paths_of_others_on_record() {
 
 /// Operations without input: the key and the aliases of each, and the path
 /// that its call goes to.
-#[cfg(unix)]
 fn operations(origin: &str, all: &[(&str, &[&str], &str)]) -> String {
     let mut document = json!({
         "openbindings": "0.2.0", "operations": {}, "bindings": {},
@@ -5493,7 +5507,6 @@ fn operations(origin: &str, all: &[(&str, &[&str], &str)]) -> String {
 
 /// The same application can have another operation under an old name. The OBI
 /// that a caller saved shows in each case what the question is for.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn an_old_name_leads_to_another_operation_only_after_a_yes() {
@@ -5574,7 +5587,6 @@ fn an_old_name_leads_to_another_operation_only_after_a_yes() {
 
 /// A saved OBI asks for the exact key, so no change of the application gives
 /// its call to another operation, also where ob had nothing to ask.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_saved_obi_never_reaches_a_look_alike() {
@@ -5634,7 +5646,6 @@ fn a_saved_obi_never_reaches_a_look_alike() {
 
 /// What stands before the name is no option of the command, and what stands
 /// after it is, also for a member of that name.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn the_exact_name_is_asked_for_before_it() {
@@ -5719,7 +5730,6 @@ fn the_exact_name_is_asked_for_before_it() {
 
 /// An update can take away the operation of a path. That path is named, and
 /// the others are described.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_path_whose_operation_went_is_left_out_of_the_description() {
@@ -5760,7 +5770,6 @@ fn a_path_whose_operation_went_is_left_out_of_the_description() {
 
 /// A key with a space is one name, for a person who quotes it and for a
 /// caller's binding. The key that is its first word stays another operation.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_key_with_a_space_is_one_name() {
@@ -5803,9 +5812,87 @@ fn a_key_with_a_space_is_one_name() {
     assert_eq!(arrived(&seen).len(), 0);
 }
 
+/// The key goes to the described command as one of its words, and the input as
+/// what it reads. Neither changes on the way to a process of its own or in
+/// memory, and a value stands whatever comes after it.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_saved_obi_passes_on_any_text_and_a_failure_after_a_value() {
+    let work = Work::new();
+    let service = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", service.local_addr().unwrap());
+    let key = r#"say "größe" 100% %PATH% ^& 'it' C:\new\"#;
+    let api = json!({
+        "openapi": "3.2.0", "info": {"title": "Feed", "version": "1"},
+        "servers": [{"url": origin}],
+        "paths": {"/feed": {"post": {
+            "requestBody": {"content": {"application/json": {"schema": {}}}},
+            "responses": {"200": {"description": "Lines", "content": {"application/jsonl": {"itemSchema": {}}}}}
+        }}}
+    });
+    let document = json!({
+        "openbindings": "0.2.0",
+        "operations": {(key): {"input": {"type": "object"}}},
+        "sources": {"api": {"kind": openbindings_openapi::KIND_32, "data": {"document": api}}},
+        "bindings": {"feed": {"operation": key, "source": "api", "data": {
+            "path": "/feed", "method": "post", "input": {"body": "*"}
+        }}}
+    });
+    work.file("acme.obi", document.to_string());
+    let register = ["runtime", "register", "acme", "acme.obi", "--at", "shop"];
+    work.run(&register, 0);
+    let told = work.run(&["runtime", "describe", "acme"], 0);
+    assert!(!told.err.contains("left out"), "{told:?}");
+    work.file("told.obi", &told.out);
+
+    let input = json!({
+        "two words": r#"she said "yes" to 100% of %PATH% \"#,
+        "größe": "你好 😀\n\ttwo\u{a0}lines",
+        "$HOME": ["&|<>^", "it's", "", "--help", 1.5, null]
+    });
+    let given = input.to_string();
+    let answer = thread::spawn(move || {
+        [true, false, true, false].map(|whole| {
+            let (mut stream, _) = service.accept().unwrap();
+            let body = Request::read(&stream).body;
+            let line = [&body[..], b"\n"].concat();
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/jsonl\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            write!(stream, "{head}{:x}\r\n", line.len()).unwrap();
+            stream.write_all(&line).unwrap();
+            // Without its end the answer is cut short.
+            let end = if whole { "\r\n0\r\n\r\n" } else { "\r\n" };
+            stream.write_all(end.as_bytes()).unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        })
+    });
+    // A copy is another program than the ob that calls it, so it gets a process,
+    // with the key among its words and the input in a pipe.
+    fs::create_dir(work.path("bin")).unwrap();
+    let ob = Path::new(env!("CARGO_BIN_EXE_ob"));
+    fs::copy(ob, program(&work, "bin", "ob")).unwrap();
+    let call = ["invoke", "told.obi", key, "--no-input", "--input", &given];
+    let ways = [
+        (ob.parent().unwrap(), "memory"),
+        (&work.path("bin"), "process"),
+    ];
+    let [memory, process] = ways.map(|(folder, delivery)| {
+        let plan = finds(&work, folder, &[&call[..], &["--preflight"]].concat(), 0);
+        let plan: Value = serde_json::from_str(&plan.out).unwrap();
+        assert_eq!(plan["run"]["delivery"], delivery, "{plan}");
+        [0, 1].map(|code| {
+            let said = finds(&work, folder, &call, code);
+            assert_eq!(said.out.lines().count(), 1, "{said:?}");
+            assert_eq!(serde_json::from_str::<Value>(&said.out).unwrap(), input);
+            assert_eq!(said.err.contains("error: "), code == 1, "{said:?}");
+            (said.out, said.err)
+        })
+    });
+    assert_eq!(memory, process);
+    assert_eq!(answer.join().unwrap(), [(); 4].map(|()| input.clone()));
+}
+
 /// Registering one's own file again is everyday work, and so is an update.
 /// Neither is asked about while each old name means what it did or nothing.
-#[cfg(unix)]
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn an_old_name_that_means_the_same_or_nothing_is_no_question() {
@@ -5999,21 +6086,17 @@ fn a_damaged_record_of_old_paths_stops_only_a_new_path() {
 }
 
 /// At a terminal ob asks in one line, and a no changes nothing.
-#[cfg(unix)]
 #[test]
 fn an_old_path_is_asked_about_at_a_terminal() {
     let work = two(NOWHERE);
     put(&work, "one", ("shop", false), &[], 0);
     work.run(&["runtime", "remove", "one"], 0);
-    let driver = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/service_terminal.py"
-    );
     let put = |answer: &str| {
         let question = "and a saved call could now reach app:two. Go on? [y/N] ";
-        Command::new("python3")
-            .args([driver, env!("CARGO_BIN_EXE_ob")])
+        programs::at_a_terminal()
+            .arg(env!("CARGO_BIN_EXE_ob"))
             .args(["runtime", "expose", "two", "--at", "shop"])
+            .env("OB_SERVICE_TTY_COLUMNS", "1000")
             .current_dir(work.path(""))
             .env("OB_CONFIG_DIR", work.path("config"))
             .env(

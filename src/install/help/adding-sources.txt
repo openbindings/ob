@@ -40,6 +40,8 @@ FILE and --location. The URI is absolute or relative to --location, without
 query, fragment, @ or =. FILE names a regular local file from your working
 directory. ob refuses --resource for some layouts, such as Swagger 2.0 or server
 declarations on referenced paths or operations, and asks for a reviewed bundle.
+A Usage 7.7 file of a command-line program becomes a local.usage-7.7.r1 source,
+its text as it is, with no --location. You write the operations and bindings.
 
   ob source add api.obi.json s --from root.yaml \
     --location https://api.example/spec/root.yaml --resource item.json=part.json
@@ -135,16 +137,14 @@ edit responseMedia in the binding's data to select the received type.
 
 Like every command that changes a document, ob source add changes <obi> in
 place, or filters - to standard output, keeps the bytes it does not change,
-refuses a result that breaks a rule the document met, and warns about an
-example it makes fail (see 'ob help documents'). --dry-run runs the check and
-prints the change instead of writing it, with its summary (would replace
-source httpApi), including a changed kind or servers the kind can compare. It
-removes no stored context and warns about the context the change would
-remove. With -F json, the report adds the array added (the source's key), or
-replaced when a source was replaced, and locations (where the entry is).
-contextRemoved is true when stored context went with the replaced entry, or,
-with --dry-run, would go, and contextKept when it was kept for the new entry,
-or would be. If another command changes the file while ob works, ob writes
-nothing (ERR_DOCUMENT_CHANGED). Run the command again.
-
-See 'ob help pulling-sources' for pull reports.
+refuses a result that breaks a rule the document met, and warns about an example
+it makes fail (see 'ob help documents'). --dry-run runs the check and prints the
+change instead of writing it, with its summary (would replace source httpApi),
+including a changed kind or servers the kind can compare. It removes no stored
+context and warns about the context the change would remove. With -F json, the
+report adds the array added (the source's key), or replaced when a source was
+replaced, and locations (where the entry is). contextRemoved is true when stored
+context went with the replaced entry, or, with --dry-run, would go, and
+contextKept when it was kept for the new entry, or would be. If another command
+changes the file while ob works, ob writes nothing (ERR_DOCUMENT_CHANGED). Run
+the command again. See 'ob help pulling-sources' for pull reports.
