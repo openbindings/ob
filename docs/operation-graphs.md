@@ -139,5 +139,5 @@ had completed. Look at the list before you repeat it.
 A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs
 inside one another. At most 16 steps are at work at a time, those of the graphs
 inside it included. A graph that needs more at once is refused before its first
-step. `ob` cannot choose yet who carries out a dependency, so a step that names
-one is refused.
+step. After 24 hours, `ob` ends a graph that is still at work. `ob` cannot choose
+yet who carries out a dependency, so a step that names one is refused.

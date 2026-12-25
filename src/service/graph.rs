@@ -45,6 +45,9 @@ use tokio::sync::mpsc;
 
 const SUMMARY: &str = "An operation made of other operations of the same document.";
 const INVOKES: &str = "Calls the operations that the graph names, each at most once. Each of them can do whatever its own binding does.";
+/// How long a graph may run. It is only there so that a step that never ends holds
+/// up no other one for ever.
+const TIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long the steps at work may take to end after a failure.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// A graph that a step of another one calls has half as many calls, so that those
@@ -382,6 +385,7 @@ impl Graphs {
         let pace = Pace {
             at_once: limits().calls,
             patience: PATIENCE,
+            time: TIME,
         };
         let ended = run(&nest, &session, pace, &ledger, input, out).await;
         if ledger.is_clean() {

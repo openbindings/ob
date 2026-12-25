@@ -11,6 +11,7 @@
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 mod graph;
 mod look;
+mod places;
 mod report;
 mod run;
 pub use graph::{Graph, Names, Node};

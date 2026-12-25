@@ -1,5 +1,5 @@
 //! What is looked through before the first call (OG-016 to OG-023).
-use crate::{Cause, Graph, Names, Outcome, Report, Stop};
+use crate::{Cause, Graph, Names, Outcome, Report, Stop, places::Comes};
 use std::{collections::HashMap, pin::Pin, rc::Rc};
 
 /// How many input values a binding takes in one call.
@@ -68,13 +68,6 @@ pub struct Nest {
     pub nodes: usize,
     /// How many graphs are inside one another, this one included.
     pub levels: usize,
-    /// The nodes that can get a value while whoever gives it is still open, and use
-    /// it then. Every graph within is one: it decides that for itself.
-    pub(crate) live: Vec<bool>,
-    /// How many calls must be open beside any other, here and within.
-    pub(crate) reserved: usize,
-    /// Whether there are other calls, here or within, which can wait.
-    others: bool,
     /// The nodes whose calls would not do, and why.
     troubles: Vec<(usize, Stop)>,
 }
@@ -112,7 +105,7 @@ pub async fn look<S: Suppliers>(
     // First what is wrong with the graph, then what the host does not allow. A
     // missing context comes last, as with it a new run can go on (OG-024).
     nest.flow(false)?;
-    let calls = nest.reserved + usize::from(nest.others);
+    let calls = nest.needs(Comes::CALLER).least();
     if calls > limits.calls {
         let why = format!(
             "it needs {calls} calls that are open at the same time, and {} are allowed",
@@ -142,15 +135,14 @@ impl<S: Suppliers> Walk<'_, S> {
         graph: Graph,
     ) -> Pin<Box<dyn Future<Output = Result<Nest, Box<Report>>> + 'a>> {
         Box::pin(async move {
-            if self.path.len() > self.limits.levels {
-                return Err(self.too_deep().at(None));
-            }
             let (mut suppliers, mut nodes, mut levels) = (Vec::new(), graph.nodes.len(), 1);
             let mut troubles = Vec::new();
             for (at, node) in graph.nodes.iter().enumerate() {
                 let (supplier, trouble) = self.supplier(node).await?;
                 troubles.extend(trouble.map(|stop| (at, stop)));
                 if let Supplier::Graph(inner) = &supplier {
+                    // One that was found at another place can lead too deep at this one.
+                    self.fits(inner.levels, Some(inner), &node.name)?;
                     nodes = nodes.saturating_add(inner.nodes);
                     levels = levels.max(inner.levels + 1);
                 }
@@ -159,19 +151,31 @@ impl<S: Suppliers> Walk<'_, S> {
                     let why = format!("with it there are more than {limit} steps");
                     return Err(Stop::said(Cause::Host, why).at(Some(&node.name)));
                 }
-                if self.path.len() + levels - 1 > self.limits.levels {
-                    return Err(self.too_deep().at(Some(&node.name)));
-                }
                 suppliers.push(supplier);
             }
-            Ok(Nest::of(graph, suppliers, troubles, nodes, levels))
+            Ok(Nest {
+                graph,
+                suppliers,
+                nodes,
+                levels,
+                troubles,
+            })
         })
     }
 
-    fn too_deep(&self) -> Stop {
+    /// Whether a graph at this node can have so many levels (OG-021).
+    fn fits(&self, levels: usize, inner: Option<&Nest>, node: &str) -> Result<(), Box<Report>> {
         let limit = self.limits.levels;
+        if self.path.len() + levels <= limit {
+            return Ok(());
+        }
         let why = format!("more than {limit} graphs are inside one another");
-        Stop::said(Cause::Host, why)
+        let stop = Stop::said(Cause::Host, why);
+        let left = limit.saturating_sub(self.path.len());
+        Err(match inner.filter(|_| left > 0) {
+            Some(inner) => inner.too_deep(left, &stop).within(node),
+            None => stop.at(Some(node)),
+        })
     }
 
     async fn supplier(
@@ -193,6 +197,7 @@ impl<S: Suppliers> Walk<'_, S> {
                     let why = "it leads back to a graph that it is part of";
                     return Err(Stop::said(Cause::Loop, why).at(Some(&node.name)));
                 }
+                self.fits(1, None, &node.name)?;
                 self.path.push(binding);
                 let inner = self.graph(graph).await;
                 self.path.pop();
@@ -206,49 +211,18 @@ impl<S: Suppliers> Walk<'_, S> {
 }
 
 impl Nest {
-    fn of(
-        graph: Graph,
-        suppliers: Vec<Supplier>,
-        troubles: Vec<(usize, Stop)>,
-        nodes: usize,
-        levels: usize,
-    ) -> Self {
-        // The caller is open until their input has closed.
-        let mut live = vec![false; suppliers.len()];
-        for first in &graph.first {
-            live[*first] = true;
-        }
-        for (node, supplier) in graph.nodes.iter().zip(&suppliers) {
-            for next in &node.feeds {
-                live[*next] |= !supplier.gives_one();
-            }
-        }
-        let (mut reserved, mut others) = (0, false);
-        for (live, supplier) in live.iter_mut().zip(&suppliers) {
-            match supplier {
-                Supplier::Binding(takes, _) => {
-                    *live &= matches!(takes, Takes::Several | Takes::NotSaid);
-                    reserved += usize::from(*live);
-                    others |= !*live;
-                }
-                Supplier::Graph(inner) => {
-                    *live = true;
-                    // Whoever gives the values for its runs is open meanwhile.
-                    let own = usize::from(inner.graph.each && inner.others);
-                    reserved = reserved.saturating_add(inner.reserved + own);
-                    others |= inner.others;
-                }
-            }
-        }
-        Self {
-            graph,
-            suppliers,
-            nodes,
-            levels,
-            live,
-            reserved,
-            others,
-            troubles,
+    /// Tells `stop` of the first node that leads deeper than `levels`, of which this
+    /// graph is one. It has more.
+    fn too_deep(&self, levels: usize, stop: &Stop) -> Box<Report> {
+        let mut nodes = self.graph.nodes.iter().zip(&self.suppliers);
+        let deeper = nodes.find_map(|(node, supplier)| match supplier {
+            Supplier::Graph(inner) if inner.levels >= levels => Some((node, inner)),
+            _ => None,
+        });
+        let (node, inner) = deeper.expect("one of its nodes has the others");
+        match levels {
+            1 => stop.clone().at(Some(&node.name)),
+            _ => inner.too_deep(levels - 1, stop).within(&node.name),
         }
     }
 

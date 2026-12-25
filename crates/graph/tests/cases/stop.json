@@ -694,6 +694,176 @@
      "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
     }
    ]
+  },
+  {
+   "id": "one-place-and-a-value-around-the-approver",
+   "about": "The refund goes to the approver, and past the approver to `both`. While the caller can still give more, `both` has to be open together with `ask`. A host that makes one call after another refuses that beforehand.",
+   "rules": ["OG-028", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "ask": {}, "both": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"ask": "ask", "both": "both", "pay": "pay"},
+        "edges": [["$input", "ask"], ["$input", "both"], ["ask", "both"], ["both", "pay"], ["pay", "$output"]]
+       }
+      },
+      "ask": {"operation": "ask", "source": "remote", "data": "ask"},
+      "both": {"operation": "both", "source": "local", "data": "both"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "ask": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["yes"]}]},
+    "both": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["r1", "yes"], "give": ["r1"], "anyOrder": true}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "a host with room for several calls",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {"ask": [["r1"]], "both": [{"anyOrder": ["r1", "yes"]}], "pay": [["r1"]]},
+      "effects": {"pay": 1}
+     }
+    },
+    {
+     "name": "one call after another",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["r1"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-nothing-known",
+   "about": "Nothing is known about the two bindings, so nothing shows that one call at a time is enough. The run is refused before the payment, and not stopped after it.",
+   "rules": ["OG-032", "OG-051"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}, "book": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay", "book": "book"}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "$output"]]}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "book": {"operation": "book", "source": "local", "data": "book"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {"acts": "close", "answers": [{"to": ["r1"], "give": ["paid"]}], "effect": true},
+    "book": {"acts": "close", "answers": [{"to": ["paid"], "give": ["booked"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "a host with room for several calls",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": ["booked"], "calls": {"pay": [["r1"]], "book": [["paid"]]}, "effects": {"pay": 1, "book": 1}}
+    },
+    {
+     "name": "one call after another",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["r1"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-each",
+   "about": "`payEach` pays while the feed is still open. With one call at a time, the payments would have to wait for the end of the feed, and a live feed has none.",
+   "rules": ["OG-027", "OG-032"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "payEach": {}, "feed": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"feed": "feed", "payEach": "payEach"}, "edges": [["$input", "feed"], ["feed", "payEach"], ["payEach", "$output"]]}
+      },
+      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
+      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2", "r3"]}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["today"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    }
+   ]
+  },
+  {
+   "id": "one-place-and-two-graphs-in-a-row",
+   "about": "The call of a graph within does not count as an open call. The calls in the two graphs come one after another.",
+   "rules": ["OG-019", "OG-032"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "first": {}, "second": {}, "reserve": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"first": "first", "second": "second"}, "edges": [["$input", "first"], ["first", "second"], ["second", "$output"]]}
+      },
+      "first": {"operation": "first", "source": "graphs", "data": {"nodes": {"reserve": "reserve"}, "edges": [["$input", "reserve"], ["reserve", "$output"]]}},
+      "second": {"operation": "second", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "reserve": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["held"]}], "effect": true},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["held"], "give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": ["paid"], "calls": {"reserve": [["r1"]], "pay": [["held"]]}, "effects": {"reserve": 1, "pay": 1}}
+    }
+   ]
   }
  ]
 }

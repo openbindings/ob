@@ -998,6 +998,53 @@
      "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "archive"}}
     }
    ]
+  },
+  {
+   "id": "sign-in-and-a-refused-call",
+   "about": "The payment lacks a sign-in, and the host will not call `notify`. A sign-in would not help, so the caller is not asked for one.",
+   "rules": ["OG-024"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "reserve": {}, "pay": {}, "notify": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
+       }
+      },
+      "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
+      "notify": {"operation": "notify", "source": "local", "data": "notify"}
+     }
+    }
+   },
+   "suppliers": {
+    "reserve": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"order": "o1"}], "give": [{"order": "o1", "held": true}]}], "effect": true},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": [{"order": "o1", "held": true}], "give": ["paid"]}], "effect": true},
+    "notify": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"to": ["paid"], "give": ["sent"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {
+      "knownMissing": {
+       "pay": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      },
+      "willNotCall": ["notify"]
+     },
+     "input": [{"order": "o1"}],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host", "node": "notify"}}
+    }
+   ]
   }
  ]
 }

@@ -53,7 +53,7 @@ fn elsewhere(case: &Value, run: &Value) -> bool {
 }
 /// How many runs that leaves: of the cases that rest on no open question, on the
 /// first one, and on others.
-const RUNS: [usize; 3] = [104, 27, 12];
+const RUNS: [usize; 3] = [110, 28, 12];
 const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
     ("each", include_str!("cases/each.json")),
@@ -379,6 +379,8 @@ async fn play(lab: &Lab<'_>) -> Saw {
     let pace = Pace {
         at_once: lab.calls_at_once(),
         patience: Duration::from_millis(wait),
+        // Longer than a case is given, so that one that stands still is seen.
+        time: Duration::from_millis(lab.run["host"]["timeLimit"].as_u64().unwrap_or(100_000_000)),
     };
     let after = |what: &str| lab.run[what].as_u64();
     let (cancels, gone) = (after("cancelAfterOutputs"), after("goneAfterOutputs"));
@@ -421,15 +423,8 @@ async fn play(lab: &Lab<'_>) -> Saw {
             Continue(())
         }
     };
-    let time = async {
-        match lab.run["host"]["timeLimit"].as_u64() {
-            Some(time) => tokio::time::sleep(Duration::from_millis(time)).await,
-            None => std::future::pending().await,
-        }
-    };
     let ended = tokio::select! { biased;
         Ok(()) = cancelled => Err((Ending::Cancelled, ledger.cancelled(&nest))),
-        () = time => Err(ledger.stopped(&nest, Stop::of(Cause::Host))),
         ended = run(&nest, lab, pace, &ledger, next, out) => ended,
     };
     let (end, report) = match ended {

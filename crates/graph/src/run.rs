@@ -1,5 +1,8 @@
 //! One run of a graph (OG-025 to OG-035).
-use crate::{Cause, Count, Ending, Nest, Node, Outcome, Report, Stop, Supplier, Takes};
+use crate::{
+    Cause, Count, Ending, Nest, Node, Outcome, Report, Stop, Supplier, Takes,
+    places::{Comes, Needs, Places},
+};
 use futures_util::{
     FutureExt, StreamExt,
     future::{AbortHandle, Fuse, abortable},
@@ -15,7 +18,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, SemaphorePermit, mpsc, watch},
+    sync::{mpsc, watch},
     time::Instant,
 };
 
@@ -73,6 +76,9 @@ pub struct Pace {
     /// [`look`](crate::look) had it. A call whose values can all wait for it waits
     /// for its turn.
     pub at_once: usize,
+    /// How long a run may take. A call that never ends could otherwise hold for ever
+    /// what others wait for.
+    pub time: Duration,
     /// How long calls may go on after the run has stopped.
     pub patience: Duration,
 }
@@ -112,12 +118,7 @@ impl Ledger {
     }
     /// What the caller hears of a run of `nest` that was dropped.
     pub fn cancelled(&self, nest: &Nest) -> Box<Report> {
-        self.stopped(nest, Stop::said(Cause::Cancelled, "it was cancelled"))
-            .1
-    }
-    /// The same of a run that the host ended for a reason of its own, as its time.
-    pub fn stopped(&self, nest: &Nest, stop: Stop) -> (Ending, Box<Report>) {
-        (self.ending(&stop), self.tell(nest, None, stop))
+        self.tell(nest, None, Stop::said(Cause::Cancelled, "it was cancelled"))
     }
     /// Whatever stopped a run, it has failed if anything was or may have been done
     /// (OG-035).
@@ -218,16 +219,17 @@ pub async fn run<C: Calls>(
     input: impl AsyncFnMut() -> Result<Option<JsonValue>, Stop>,
     out: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
 ) -> Ended {
-    let others = pace.at_once.saturating_sub(nest.reserved);
-    let all = Semaphore::new(others.max(1));
+    let needs = nest.needs(Comes::CALLER);
+    let (places, one) = (Places::new(needs.not_kept(pace.at_once)), Cell::default());
     let whole = Whole {
         nest,
+        needs,
         calls,
         pace,
-        turns: Turns {
-            all: &all,
-            own: None,
-        },
+        until: Some(Instant::now() + pace.time),
+        places: &places,
+        own: nest.keeps_one(Comes::CALLER).then_some(&one),
+        repeats: nest.graph.each,
         ledger,
         outer: None,
         around: None,
@@ -235,33 +237,19 @@ pub async fn run<C: Calls>(
     whole.run(input, out).await
 }
 
-/// The turns of calls that can wait.
-#[derive(Clone, Copy)]
-struct Turns<'a> {
-    all: &'a Semaphore,
-    /// One for the calls of a graph with `each` within another. All others can be
-    /// taken, by those who wait for these calls.
-    own: Option<&'a Semaphore>,
-}
-impl<'a> Turns<'a> {
-    async fn next(&self) -> SemaphorePermit<'a> {
-        let own = async {
-            match self.own {
-                Some(own) => own.acquire().await,
-                None => std::future::pending().await,
-            }
-        };
-        let turn = tokio::select! { biased; turn = self.all.acquire() => turn, turn = own => turn };
-        turn.expect("nobody closes it")
-    }
-}
-
 /// All of what one call of a graph does.
 struct Whole<'a, C> {
     nest: &'a Nest,
+    needs: Needs,
     calls: &'a C,
     pace: Pace,
-    turns: Turns<'a>,
+    /// When the time of the outermost run is up.
+    until: Option<Instant>,
+    places: &'a Places,
+    /// The place that is kept for a run at work, and whether it is taken.
+    own: Option<&'a Cell<bool>>,
+    /// Another run may need the places that are kept for this one.
+    repeats: bool,
     ledger: &'a Ledger,
     /// The node of the outermost graph that this one is in.
     outer: Option<&'a str>,
@@ -295,6 +283,7 @@ impl<C: Calls> Whole<'_, C> {
             let value = tokio::select! { biased;
                 value = input() => value.map_err(|stop| Fault(None, stop))?,
                 () = self.around_stops() => return Err(Fault::around()),
+                () = self.time_is_up() => return Err(Fault::too_long()),
             };
             let Some(value) = value else {
                 return Ok(());
@@ -315,6 +304,19 @@ impl<C: Calls> Whole<'_, C> {
         }
     }
 
+    async fn time_is_up(&self) {
+        match self.until {
+            Some(until) => tokio::time::sleep_until(until).await,
+            None => std::future::pending().await,
+        }
+    }
+    /// These were kept for a call that has ended, or never comes.
+    fn give_back(&self, places: usize) {
+        if !self.repeats {
+            self.places.add(places);
+        }
+    }
+
     /// Ends when the run around this one has stopped.
     async fn around_stops(&self) {
         let Some(mut around) = self.around.clone() else {
@@ -328,6 +330,9 @@ impl Fault {
     fn around() -> Self {
         let why = "the run that it is a part of has stopped";
         Self(None, Stop::said(Cause::Cancelled, why))
+    }
+    fn too_long() -> Self {
+        Self(None, Stop::said(Cause::Host, "its time is up"))
     }
 }
 
@@ -360,8 +365,13 @@ impl Edges<'_> {
     async fn carry(&self, value: JsonValue) -> Result<(), Fault> {
         // The caller first: what a slow node holds up is given already.
         if let Some(answers) = &self.answers {
-            // Without a caller the run stops anyway.
-            let _ = answers.send(value.clone()).await;
+            // Without a caller the run stops anyway. After a stop, one who does not
+            // read keeps no call from its end.
+            let mut stopped = self.stopped.subscribe();
+            tokio::select! { biased;
+                _ = answers.send(value.clone()) => {}
+                _ = stopped.wait_for(|stopped| *stopped) => {}
+            }
         }
         for (node, sender) in &self.nodes {
             let mut stopped = self.stopped.subscribe();
@@ -442,11 +452,12 @@ impl<'a, C: Calls> Once<'a, C> {
         // From here only what goes on holds the edges open.
         drop((senders, answers));
         let mut around = pin!(self.whole.around_stops().fuse());
+        let mut time = pin!(self.whole.time_is_up().fuse());
         let (mut caller, mut caller_gets) = (pin!(caller.fuse()), pin!(caller_gets));
         let (mut came, mut given) = (false, false);
         let (mut fault, mut until) = (None, Instant::now());
         while !(nodes.is_empty() && came && given) {
-            let waits = fault.is_some() && !nodes.is_empty();
+            let waits = fault.is_some();
             let found = tokio::select! { biased;
                 () = &mut around => {
                     let left = |(at, cut): (usize, &Option<_>)| cut.is_some() && !self.is_at_work(at);
@@ -480,8 +491,11 @@ impl<'a, C: Calls> Once<'a, C> {
                     came = true;
                     ended.err()
                 }
+                () = &mut time, if !waits => Some(Fault::too_long()),
                 () = tokio::time::sleep_until(until), if waits => {
+                    // Not for a caller who does not read either.
                     nodes.clear();
+                    given = true;
                     None
                 }
             };
@@ -538,24 +552,34 @@ impl<'a, C: Calls> Once<'a, C> {
             more: Some(values),
             open: self.open[at].clone(),
         };
+        let (whole, kept) = (self.whole, self.whole.needs.kept[at]);
         let first = input.next().await;
         if first.is_none() && node.fed_by_node {
+            whole.give_back(kept);
             edges.end();
             return Ok(());
         }
         let mut held: VecDeque<_> = first.into_iter().collect();
         let mut turn = None;
-        if !self.nest.live[at] {
-            // Nobody who gives it a value is open then, so it holds up no one, and
-            // it does not begin on the word of a call that then fails.
-            while let Some(value) = input.next().await {
-                if takes == Takes::One {
-                    return Err(Fault(Some(at), Stop::several()));
+        if kept == 0 && matches!(supplier, Supplier::Binding(..)) {
+            // Whoever gave it a value has ended well. One that takes several begins
+            // with the first, if there is room for it beside those that still give.
+            let several = matches!(takes, Takes::Several | Takes::NotSaid);
+            while turn.is_none() && input.more.is_some() {
+                tokio::select! { biased;
+                    value = input.next() => match value {
+                        Some(_) if takes == Takes::One => {
+                            return Err(Fault(Some(at), Stop::several()));
+                        }
+                        Some(value) => held.push_back(value),
+                        None => input.more = None,
+                    },
+                    early = whole.places.early_turn(), if several => turn = Some(early),
                 }
-                held.push_back(value);
             }
-            input.more = None;
-            turn = Some(self.whole.turns.next().await);
+            if turn.is_none() {
+                turn = Some(whole.places.turn(whole.own).await);
+            }
         }
         if takes == Takes::Nothing {
             held.clear();
@@ -585,6 +609,11 @@ impl<'a, C: Calls> Once<'a, C> {
             Supplier::Graph(nest) => self.graph(at, nest, &mut input, give).await,
         };
         drop(turn);
+        match supplier {
+            // Those of its nodes, which gave them back.
+            Supplier::Graph(inner) if !inner.graph.each => {}
+            _ => whole.give_back(kept),
+        }
         match (fault, ended) {
             (Some(fault), _) => return Err(fault),
             (None, Ok(())) => open.ended(|count| count.completed += 1),
@@ -626,16 +655,17 @@ impl<'a, C: Calls> Once<'a, C> {
         let within = Within::default();
         let ledger = within.ledger.clone();
         self.ledger.within.borrow_mut().insert(at, within);
-        let one = Semaphore::new(1);
-        let own = nest.graph.each.then_some(&one);
+        let (one, comes) = (Cell::default(), self.whole.needs.comes[at]);
+        let own = nest.keeps_one(comes).then_some(&one);
         let whole = Whole {
             nest,
+            needs: nest.needs(comes),
             calls: self.whole.calls,
             pace: self.whole.pace,
-            turns: Turns {
-                own: own.or(self.whole.turns.own),
-                ..self.whole.turns
-            },
+            until: None,
+            places: self.whole.places,
+            own: own.or(self.whole.own),
+            repeats: self.whole.repeats || nest.graph.each,
             ledger: &ledger,
             outer: (self.whole.outer).or(Some(&self.nest.graph.nodes[at].name)),
             around: Some(self.stopped.subscribe()),
