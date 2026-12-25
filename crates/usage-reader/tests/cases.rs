@@ -182,7 +182,7 @@ fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
         let start = start.as_str().unwrap_or_default();
         assert!(given.message.starts_with(start), "{id}: {given}");
     }
-    assert_eq!(cases.len(), 398);
+    assert_eq!(cases.len(), 404);
     let mut expected = DECIDED_LATER.to_vec();
     expected.sort_unstable();
     later.sort_unstable();

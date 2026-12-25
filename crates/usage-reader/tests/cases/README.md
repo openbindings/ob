@@ -1,7 +1,7 @@
 # The cases of the Usage 7.7 kind
 
-The 398 cases and the folder `files` are unchanged copies from openbindings/spec at
-`4869e46b508d3daafa9835607064433c3f8df8a6`, folder `binding-specs/usage-7.7/conformance`. The
+The 404 cases and the folder `files` are unchanged copies from openbindings/spec at
+`f0f6a59adbb9a02d9fa7a833270780395e2efcd6`, folder `binding-specs/usage-7.7/conformance`. The
 README and `format.json` there say what they mean. Change nothing here by hand. To take a later
 text, copy the files again and name its commit here.
 

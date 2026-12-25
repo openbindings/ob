@@ -1,4 +1,4 @@
-//! The 398 cases that come with the text of the kind, unchanged, from the data
+//! The 404 cases that come with the text of the kind, unchanged, from the data
 //! of a source and a binding to the end of the call. First with a delivery that
 //! starts nothing and acts as the case says, then with real programs.
 //! `../usage-reader/tests/cases/README.md` says where they are from.
@@ -32,7 +32,7 @@ fn cases() -> Vec<JsonValue> {
             cases.extend(list.view().elements().unwrap().map(JsonRef::to_owned));
         }
     }
-    assert_eq!(cases.len(), 398);
+    assert_eq!(cases.len(), 404);
     cases
 }
 
@@ -413,7 +413,7 @@ async fn every_case_ends_as_the_rules_say() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(checked, 393);
+    assert_eq!(checked, 399);
 }
 
 async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
