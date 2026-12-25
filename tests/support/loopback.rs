@@ -982,16 +982,16 @@ cmd "meet" { output "json" framing="json"; }
     })
 }
 fn caller() -> Value {
-    let mut operations = json!({"named.list": {}, "named.draft": {}});
+    let mut operations = json!({"named.list": {}, "named.native": {}});
     // Not by a path, but as ob invoke with the name.
-    let named = |operation: &str, draft: bool| {
+    let named = |operation: &str, native: bool| {
         let args = json!({"obi": {"const": "app:one"}, "operation": {"const": "list"}});
-        let input = json!({"args": args, "flags": {"native-draft": {"const": draft}}});
+        let input = json!({"args": args, "flags": {"native": {"const": native}}});
         json!({"operation": operation, "source": "ob", "data": {"command": "invoke", "input": input}})
     };
     let mut bindings = json!({
         "named.list.ob": named("named.list", false),
-        "named.draft.ob": named("named.draft", true),
+        "named.native.ob": named("named.native", true),
     });
     // ob's own options go before the path.
     let options = [
@@ -1008,7 +1008,7 @@ fn caller() -> Value {
         .concat();
     let mut usage = format!("name \"ob\"\nbin \"ob\"\n{options}");
     usage.push_str(
-        "cmd \"invoke\" {\n  arg \"<obi>\"\n  arg \"<operation>\"\n  flag \"--native-draft\"\n  output \"json\" framing=\"json\"\n}\n",
+        "cmd \"invoke\" {\n  arg \"<obi>\"\n  arg \"<operation>\"\n  flag \"--native\"\n  output \"json\" framing=\"json\"\n}\n",
     );
     for at in ["one", "two", "circle", "round"] {
         usage.push_str(&format!("cmd \"{at}\" {{\n"));
@@ -1179,7 +1179,7 @@ fn a_registered_command_gives_the_same_either_way() {
 fn a_registered_command_is_of_the_registration_it_began_with() {
     for (by, operation) in [By::Process, By::Itself]
         .into_iter()
-        .flat_map(|by| ["one.list", "named.list", "named.draft"].map(|operation| (by, operation)))
+        .flat_map(|by| ["one.list", "named.list", "named.native"].map(|operation| (by, operation)))
     {
         let desk = Desk::two();
         let run = |words: &[&str], code: i32| desk.beside(words, code);
@@ -1190,9 +1190,9 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
             changes();
             fs::remove_file(desk.at("record/hold")).unwrap();
             let left = desk.left(call);
-            // ob does the native draft in a process of its own.
+            // ob does a command with --native in a process of its own.
             let delivery = match by {
-                By::Itself if operation != "named.draft" => "memory",
+                By::Itself if operation != "named.native" => "memory",
                 _ => "process",
             };
             assert_eq!(left.by(), [delivery], "{left:?}");

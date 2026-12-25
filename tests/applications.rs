@@ -4856,7 +4856,7 @@ fn a_call_by_name_is_of_one_registration() {
     ]);
     let chosen = json!({"server": {"variables": {"p": "9"}}, "credentials": credentials});
     let alone = json!({"credentials": credentials});
-    for more in [&[][..], &["--native-draft"]] {
+    for more in [&[][..], &["--native"]] {
         is_of_one_registration(&several.to_string(), &chosen, more);
         is_of_one_registration(&document(NOWHERE), &alone, more);
     }

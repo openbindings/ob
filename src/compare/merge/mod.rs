@@ -1407,7 +1407,7 @@ fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocume
             .ok()
             .and_then(|a| a.conformant())
             .filter(|proof| !proof.uses_native_references())
-            .ok_or_else(|| refused("the merge requires a conformant by-value draft"));
+            .ok_or_else(|| refused("the merge requires a conformant by-value document"));
     }
     let validation = doc
         .validate()

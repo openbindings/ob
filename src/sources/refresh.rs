@@ -90,8 +90,8 @@ pub(super) fn report(
     registry: &Registry,
 ) -> Result<()> {
     let before = if crate::native::enabled(m) {
-        Some(super::pull::draft_value(
-            loaded.validation.document().expect("admitted draft"),
+        Some(super::pull::by_value(
+            loaded.validation.document().expect("admitted document"),
         )?)
     } else {
         loaded.validation.conformant()

@@ -1,4 +1,4 @@
-mod draft;
+mod native;
 use super::*;
 use crate::output;
 use openbindings::{Conformance, ConformantDocument, JsonRef};
@@ -6,7 +6,7 @@ use std::{borrow::Cow, collections::HashMap, io::IsTerminal};
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if crate::native::enabled(m) {
-        return draft::run(m, warnings);
+        return native::run(m, warnings);
     }
     let path = arg(m, "obi");
     let part = m.get_one::<String>("part");
@@ -39,7 +39,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         && let Some(proof) = input.validation.conformant()
         && proof.uses_native_references()
     {
-        return draft::show(m, warnings, proof);
+        return native::show(m, warnings, proof);
     }
     if let Some(part) = part {
         crate::parts::show(&input, path, part, raw, warnings)?;

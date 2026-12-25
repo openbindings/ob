@@ -8,7 +8,7 @@ Checking documents, the default. The result for each document is one of:
                               not be decided
 
 Ordinary JSON reports keep format 1 and include all 16 rules. For a local
-file or standard input, --native-draft -F json also reports incomplete
+file or standard input, --native -F json also reports incomplete
 assessments, contradictions and reference chains in a separate format.
 See ob help native for resource options.
 

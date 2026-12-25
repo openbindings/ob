@@ -440,7 +440,7 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
     let mut rows = Vec::new();
     let mut status = Status::Done;
     let original = if crate::native::enabled(m) {
-        draft_value(&doc)?
+        by_value(&doc)?
     } else {
         loaded
             .validation
@@ -1204,12 +1204,12 @@ fn pull_request(doc: &ConformantDocument, key: &str, prefix: Option<&str>) -> Re
         None => Ok(request),
     }
 }
-pub(super) fn draft_value(doc: &Document) -> Result<ConformantDocument> {
+pub(super) fn by_value(doc: &Document) -> Result<ConformantDocument> {
     let proof = doc
         .assess(Vec::new(), Default::default())
         .ok()
         .and_then(|a| a.conformant())
-        .ok_or_else(|| Error::refuse("source pull requires a conformant by-value draft"))?;
+        .ok_or_else(|| Error::refuse("source pull requires a conformant by-value document"))?;
     if proof.uses_native_references() {
         return Err(Error::refuse(
             "source pull cannot edit through native references",
@@ -1220,7 +1220,7 @@ pub(super) fn draft_value(doc: &Document) -> Result<ConformantDocument> {
 
 fn selected_proof(doc: &Document, m: &ArgMatches) -> Result<ConformantDocument> {
     if crate::native::enabled(m) {
-        draft_value(doc)
+        by_value(doc)
     } else {
         conformant(doc)
     }

@@ -26,10 +26,10 @@ Keep the OBI and request file unchanged between steps. Inspect the validation re
 
 `ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
 
-Ordinary validation and `--native-draft` use the same
+Ordinary validation and `--native` use the same
 [0.2 rules](https://github.com/openbindings/spec/tree/424df1ab89a2092d27be92c62ec532baa7e278ae).
 Names can be any nonempty string. An identifier can repeat on one operation.
-Local reference fragments need no flags. Use `ob validate file.json --native-draft -F json`
+Local reference fragments need no flags. Use `ob validate file.json --native -F json`
 for completeness, contradictions and reference chains or to register external
 resources. An unavailable resource can leave validation undetermined (exit 4).
 See `ob help native` for registration and command limits.

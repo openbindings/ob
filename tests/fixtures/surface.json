@@ -65,7 +65,7 @@
       ],
       "flags": [
         {
-          "name": "native-draft",
+          "name": "native",
           "short": null,
           "takesValue": false,
           "optionalValue": false,
@@ -139,7 +139,7 @@
       ],
       "flags": [
         {
-          "name": "native-draft",
+          "name": "native",
           "short": null,
           "takesValue": false,
           "optionalValue": false,
@@ -273,7 +273,7 @@
       ],
       "flags": [
         {
-          "name": "native-draft",
+          "name": "native",
           "short": null,
           "takesValue": false,
           "optionalValue": false,
@@ -389,7 +389,7 @@
       ],
       "flags": [
         {
-          "name": "native-draft",
+          "name": "native",
           "short": null,
           "takesValue": false,
           "optionalValue": false,
@@ -634,7 +634,7 @@
           ],
           "flags": [
             {
-              "name": "native-draft",
+              "name": "native",
               "short": null,
               "takesValue": false,
               "optionalValue": false,
@@ -822,7 +822,7 @@
           ],
           "flags": [
             {
-              "name": "native-draft",
+              "name": "native",
               "short": null,
               "takesValue": false,
               "optionalValue": false,
@@ -967,7 +967,7 @@
       ],
       "flags": [
         {
-          "name": "native-draft",
+          "name": "native",
           "short": null,
           "takesValue": false,
           "optionalValue": false,

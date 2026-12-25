@@ -398,9 +398,9 @@ and is not kept.
   `?` or `#`.
 
 - Ordinary validation now uses the same 16 OpenBindings rules as
-  `--native-draft`. Nonempty names and repeated aliases for a single
+  `--native`. Nonempty names and repeated aliases for a single
   operation are valid. Local fragments work by default. Missing resources
-  can leave validation undetermined (exit 4). Use `--native-draft` for
+  can leave validation undetermined (exit 4). Use `--native` for
   explicit registrations and detailed reports. Format 1 keeps its shape.
 - HTTP discovery, source edits and merges refuse unsupported native
   references instead of treating the authored occurrences as direct values.
@@ -740,9 +740,6 @@ and is not kept.
 - `ob source pull --apply=<entry>` and `--prune` leave offered additions
   for a plain pull or an explicit `--add`. An applied proposal still brings
   what it needs, including referenced schemas.
-- `ob` applies the specification at revision `424df1a`. Its text, its schema and
-  its rules are the same as at `fb14d9f`; only test cases are new. The new
-  revision is what `ob --version`, `ob validate` and their JSON reports show.
 - A refusal that names a place in the description, the binding or the input
   quotes it, as in `the item at "/q/0"`.
 

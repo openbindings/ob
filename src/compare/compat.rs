@@ -349,7 +349,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             answer,
         );
         if crate::native::enabled(args) {
-            crate::json::draft_report(members, warnings)
+            crate::json::native_report(members, warnings)
         } else {
             report::write(members, warnings)
         }

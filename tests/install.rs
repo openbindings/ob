@@ -4412,18 +4412,12 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob source ''", "add pull"),
             (
                 "ob show -",
-                "--effective --format --help --native-absent --native-draft --native-file --part-json -F -h",
+                "--effective --format --help --native --native-absent --native-file --part-json -F -h",
             ),
+            ("ob show x.json --native --native-file urn:x ''", files),
+            ("ob show --native --native-file urn:x ctx.json ''", files),
             (
-                "ob show x.json --native-draft --native-file urn:x ''",
-                files,
-            ),
-            (
-                "ob show --native-draft --native-file urn:x ctx.json ''",
-                files,
-            ),
-            (
-                "ob show x.json --native-draft --native-file urn:x ctx.json ''",
+                "ob show x.json --native --native-file urn:x ctx.json ''",
                 "",
             ),
         ] {

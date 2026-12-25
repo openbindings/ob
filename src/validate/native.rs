@@ -1,4 +1,4 @@
-//! Draft reports keep rule evidence separate from optional instance checks.
+//! Reports of --native keep rule evidence separate from optional instance checks.
 use super::*;
 use crate::native::{self, Chains, Inputs};
 use crate::run::Run;
@@ -43,7 +43,7 @@ fn document(
         output.line("Additional diagnostics omitted")?;
     }
     output.line(&format!(
-        "{label}: {conclusion} (native draft{}{})",
+        "{label}: {conclusion} (native references{}{})",
         if report.complete { "" } else { ", incomplete" },
         if report.contradiction {
             ", contradiction"

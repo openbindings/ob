@@ -777,7 +777,7 @@ fn write_checked(
     // or optional, which passes that check.
     if !identical && let Some(old) = old {
         let proof = if crate::native::enabled(m) {
-            super::pull::draft_value(&plan.doc).ok()
+            super::pull::by_value(&plan.doc).ok()
         } else {
             plan.doc.validate().ok().and_then(|v| v.conformant())
         };
@@ -1224,7 +1224,7 @@ fn format_changes(
         return None;
     }
     let before = if crate::native::enabled(m) {
-        super::pull::draft_value(loaded.validation.document()?).ok()?
+        super::pull::by_value(loaded.validation.document()?).ok()?
     } else {
         loaded.validation.conformant()?
     };

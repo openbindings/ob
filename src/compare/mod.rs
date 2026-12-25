@@ -27,7 +27,7 @@ pub(crate) use profile::{Side, realized, replaced};
 type Result<T> = std::result::Result<T, Error>;
 
 enum Error {
-    Draft(&'static str, Box<obi::Problem>),
+    Native(&'static str, Box<obi::Problem>),
     Diagnostic(Status, String),
     Io(io::Error),
 }
@@ -65,13 +65,13 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches, warnings: &Warnings) -> io::
     match result {
         Ok(status) => Ok(status.code()),
         Err(Error::Io(error)) => Err(error),
-        Err(Error::Draft(side, problem)) => {
+        Err(Error::Native(side, problem)) => {
             if crate::native::enabled(args)
                 && arg(args, "format") == "json"
                 && !(id == CommandId::Compat && args.get_flag("quiet"))
             {
                 use crate::json::Json;
-                crate::json::draft_report(
+                crate::json::native_report(
                     vec![("side", Json::string(side)), ("error", problem.json())],
                     warnings,
                 )?;

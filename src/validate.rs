@@ -1,8 +1,8 @@
 //! `ob validate` (help/documents.md): each document against the rules, values
 //! against an operation's schemas, or a document's examples.
 mod at;
-mod draft;
 mod kind_checks;
+mod native;
 use crate::{
     exit::Status,
     findings::{self, Place, Shown},
@@ -36,7 +36,7 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     };
     let documents = strings(matches, "obi");
     if crate::native::enabled(matches) {
-        let status = draft::run(matches, &documents, &mut output)?;
+        let status = native::run(matches, &documents, &mut output)?;
         if let Some(report) = output.report {
             report.finish(warnings)?
         }
@@ -432,7 +432,7 @@ fn check_rules(
         if loaded.within.is_none() && !obi::is_url(argument) {
             output.note(
                 "hint",
-                "use --native-draft -F json for reference chains and assessment details",
+                "use --native -F json for reference chains and assessment details",
             )?;
         }
     }
@@ -672,6 +672,14 @@ fn result(name: &str, report: &ValidationReport, count: usize, kinds: Option<&st
     format!("{name}: {state}{kinds} ({applied})")
 }
 
+/// The specification that ob applied.
+pub(crate) fn specification(release: &str, revision: &str) -> Json {
+    Json::Line(vec![
+        ("release", Json::string(release)),
+        ("revision", Json::string(short(revision))),
+    ])
+}
+
 fn short(revision: &str) -> &str {
     revision.get(..7).unwrap_or(revision)
 }
@@ -715,10 +723,7 @@ fn verdict(loaded: &Loaded, shown: &[Shown<'_>]) -> json::Members {
     vec![
         (
             "specification",
-            Json::Line(vec![
-                ("release", Json::string(report.release)),
-                ("revision", Json::string(short(report.revision))),
-            ]),
+            specification(report.release, report.revision),
         ),
         ("conclusion", Json::string(conclusion)),
         (

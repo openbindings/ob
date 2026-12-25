@@ -1,4 +1,4 @@
-//! The draft is selected only by an explicit command option. No URI loader.
+//! What --native selects: registered resources and the detailed report. No URI loader.
 use crate::{
     exit::Status,
     install::applications::Origin,
@@ -15,7 +15,7 @@ use openbindings::{
 use std::io::Read;
 
 pub(crate) fn enabled(args: &ArgMatches) -> bool {
-    args.try_get_one::<bool>("native-draft").ok().flatten() == Some(&true)
+    args.try_get_one::<bool>("native").ok().flatten() == Some(&true)
 }
 
 fn configuration(message: String) -> Problem {
@@ -135,9 +135,7 @@ impl Inputs {
         run: &Run,
     ) -> Result<(nd::Assessment, Option<Origin>), Problem> {
         if obi::is_url(path) {
-            return Err(configuration(
-                "--native-draft needs a local document or -".into(),
-            ));
+            return Err(configuration("--native needs a local document or -".into()));
         }
         let (bytes, origin) = obi::local_bytes(path, run)?;
         let resources = match &self.0 {
@@ -315,10 +313,7 @@ pub(crate) fn conclusion(c: Conformance) -> &'static str {
 }
 
 pub(crate) fn first(path: &str) -> Members {
-    vec![
-        ("document", Json::string(obi::reported(path).into_owned())),
-        ("authority", Json::string("native-draft")),
-    ]
+    vec![("document", Json::string(obi::reported(path).into_owned()))]
 }
 
 /// Domain commands need a proof. Missing evidence gets a distinct diagnostic
@@ -341,11 +336,7 @@ pub(crate) fn proof(
     let mut problem = Problem::new(
         status,
         code,
-        format!(
-            "{} is {} under the native draft",
-            obi::label(path),
-            conclusion(report.conclusion)
-        ),
+        format!("{} is {}", obi::label(path), conclusion(report.conclusion)),
     );
     for f in report.findings.iter().take(3) {
         problem
@@ -356,8 +347,7 @@ pub(crate) fn proof(
         problem.details.push(text::visible(line).into_owned());
     }
     Err(problem.hint(
-        "run ob validate --native-draft with this document and its registrations for all findings"
-            .into(),
+        "run ob validate --native with this document and its registrations for all findings".into(),
     ))
 }
 
