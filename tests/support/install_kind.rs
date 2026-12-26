@@ -280,7 +280,7 @@ impl BindingInvoker for Local {
                 // delegate should be, or the delegate answered unusably.
                 "unsent" => {
                     *self.record.borrow_mut() = Explanation {
-                        unreached: true, words: Some("nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed".into()),
+                        unreached: true, words: Some("the call was not sent to http://127.0.0.1:9: connection or TLS establishment failed".into()),
                         ..Default::default()
                     };
                     return Err(InvocationError::execution_failed());

@@ -18,7 +18,7 @@ fn a_deadline_distinguishes_tls_setup_from_a_sent_post() {
         (
             "https",
             2,
-            "the origin was still being set up, so nothing was sent",
+            "the origin was still being set up, so the call was not sent",
         ),
         ("http", 1, "may have taken effect"),
     ]
@@ -124,7 +124,7 @@ fn swagger_with_both_schemes_uses_https_unless_context_names_http() {
             stream
         });
         call(&j, "jars", &["--timeout", "1s"], 2)
-            .says(&[&format!("https://{host}"), "nothing was sent"]);
+            .says(&[&format!("https://{host}"), "the call was not sent"]);
         drop(peer.join().unwrap());
     });
     j.file(

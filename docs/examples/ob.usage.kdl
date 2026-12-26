@@ -392,7 +392,7 @@ cmd invoke display_order=8 args_override_self=#false help="Call an operation" un
     output values framing=jsonl default=#true
     exit_code 0 "completed, or preflight found no known unmet requirement"
     exit_code 1 "call failed and may have taken effect, or no document is published at the origin given"
-    exit_code 2 "nothing sent: bad arguments, an unreadable document or input, no usable binding, a service the binding could not reach, or a call that ended while ob knew that nothing was sent"
+    exit_code 2 "the call was not sent, or the program not run: bad arguments, an unreadable document or input, no usable binding, a service the binding could not reach, or a call that ended before that"
     exit_code 3 "refused: the document failed a check, a binding choice or approval is needed, or the binding refused the call or needs context"
     exit_code 4 "with --preflight, the binding could not answer"
     exit_code 129 "cancelled by SIGHUP (Unix)"

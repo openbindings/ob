@@ -405,7 +405,7 @@ conflict and leaves the API's version out, but does not exit 1 for it.
 | Status | Meaning |
 | --- | --- |
 | 1 | A definite no, or a call that failed |
-| 2 | A mistake in the command, a file it cannot read, or a service it could not reach, so nothing was sent |
+| 2 | A mistake in the command, a file it cannot read, or a service it could not reach, so no call was sent |
 | 3 | A refusal |
 | 4 | No verdict |
 

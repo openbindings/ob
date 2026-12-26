@@ -104,7 +104,10 @@ and is not kept.
 - The limits of 32 MiB and 1,000,000 JSON values hold for each record or event of
   a response read one by one, no longer for the whole stream. A stream that
   stays open is no longer cut off for its total size.
-- OpenAPI 3.2 accepts a single JSON value as the whole query. A supplied
+- OpenAPI 3.2 accepts one value as the whole query: a JSON value, a text, an
+  array for a sequence such as JSON Lines, and anything else as Base64. ob
+  percent-encodes it once. For a value that is already encoded, set
+  `"querystringEncoded": true` in the binding. A supplied
   value, including null, excludes fixed query pairs and query API keys.
   An unusable explicit credential choice requires reselection or refusal.
   Omit an optional value to leave the query available.
@@ -112,8 +115,24 @@ and is not kept.
   multipart field can contain a URL form or positional `multipart/mixed` parts.
   A part without a media type gets the default for its value. A field of a
   whole-query form can contain a form. Text beyond US-ASCII in such an inner
-  part names `charset=utf-8`. Deeper nesting and top-level positional requests
-  remain unsupported.
+  part names `charset=utf-8`. Content nested deeper than that is not sent.
+- An OpenAPI 3.2 body of `multipart/mixed`, `multipart/related` or another
+  `multipart` type is given as an array, one item for each part, a file in
+  Base64. `multipart/form-data` takes an array too, which keeps the order of the
+  fields and lets a name repeat. `partMedia` and `filename` then count the parts
+  from `"0"`, and `"*"` stands for the rest. `partHeaders` in the binding's input
+  map gives the headers that the description declares for a part, and a pull
+  names them.
+- An OpenAPI 3.2 request can send JSON Lines, NDJSON, a JSON text sequence or an
+  event stream. The input is one array with an item for each record or event. A
+  call used to be refused.
+- Swagger 2.0 arrays inside arrays can be sent, each joined with its own
+  `collectionFormat`. One such parameter used to keep the whole operation out.
+- A path, query, header or cookie parameter with a `content` type other than JSON
+  can be sent, as text or, for a type that is not text, from Base64.
+- A refused call says `the call was not sent`, or `the program was not run`,
+  where `ob` knows it. A call that was cancelled, or that could not reach its
+  service, uses the same words. A sign-in before it can have sent requests.
 - OpenAPI 3.2 whole-query forms keep their field constraints through
   pull and update. A shared field name must use a media type accepted
   by both the query and the body.
@@ -417,6 +436,23 @@ and is not kept.
 - A string body under a sole `*/*` in Swagger 2.0 needs `media` in the binding for
   every method, not only POST, PUT and PATCH.
 
+- In OpenAPI 3.2, a string or a number is refused for a sequence of records, a list
+  of parts or a form inside another, unless the description declares a coding for
+  it, such as `contentEncoding: base64`. `ob` used to send it as it was, or the
+  bytes that it stood for. Give the array or the object.
+- In OpenAPI 3.2, a list field of a form body or a whole query is refused where the
+  schemas of an item have no type in common, such as `items` with `type: integer`
+  and a `oneOf` of `type: boolean`. With some values of `contentType` it used to be
+  sent: under `text/plain`, `{"h":["a"]}` went out as `?h=a`.
+- What a schema says of `items` beside an alternative that is no array no longer
+  decides how a form or a query is written. With `anyOf` of
+  `{"type":"string","items":{"contentEncoding":"base64"}}` and `{"type":"array"}`,
+  an item in a multipart form goes as `text/plain` now, and no longer as
+  `application/octet-stream` marked as Base64.
+- An empty value for a Swagger 2.0 path parameter is refused also where the
+  parameter is only a part of its segment, as in `/files/{id}.json`.
+- In OpenAPI 3.0, a `format: byte` part whose `anyOf` or `oneOf` allows no string is
+  refused. It used to be sent as Base64.
 - In OpenAPI 3.2, `deepObject` takes an object alone. `querystringPartMedia` in
   the binding, and no longer `partMedia`, chooses the type of a whole query's
   member whose `contentType` is a list or range. A pull writes it where the
@@ -794,11 +830,11 @@ and is not kept.
 
 - An option that a command takes, given before the command's name, is no longer
   called unknown. `ob` says that options follow the command and shows where.
-- `ob invoke` says that nothing was sent only when it knows. A call that gave an
+- `ob invoke` says that a call was not sent only when it knows. A call that gave an
   output value, or whose kind does not tell `ob` what it sends, may have taken
   effect. `ob` then says so, and does not advise to run it again. The OpenAPI and
   Usage kinds tell `ob` of each request and program before it goes out.
-- `ob invoke` no longer exits 2, which says that nothing was sent, where the
+- `ob invoke` no longer exits 2, which says that the call was not sent, where the
   request was sent and `ob` then could not store the login a person gave. It
   exits 1 and says whether the call may have taken effect. A call that failed
   keeps its own error, and the login that was not stored is a warning.
@@ -1006,7 +1042,7 @@ and is not kept.
   403 reporting insufficient scope after a credential was sent, ob also shows
   how to supply context for one call or store it. JSON includes the remedy.
 - An invocation deadline or signal during OpenAPI connection setup reports
-  that the connection was still being set up and nothing was sent when no
+  that the connection was still being set up and the call was not sent when no
   request could have been written. Earlier requests still count for the
   effect report and the advice on whether to repeat the call.
 
@@ -1236,7 +1272,7 @@ and is not kept.
   at a URL reports its response status and gives a file-based alternative.
 
 - Invoke counts a call as dispatched when its first request leaves, not when
-  it starts, so a cancellation at a credential prompt says nothing was sent.
+  it starts, so a cancellation at a credential prompt says the call was not sent.
   A deadline or binding that cancels before dispatch exits 2; Ctrl-C and
   SIGTERM keep 130 and 143.
 - Invoke uses the same error headline in JSON and text. The built-in OpenAPI

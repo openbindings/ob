@@ -56,8 +56,48 @@ There a binding gives the whole response as one value unless it asks for more. A
 
 - A QUERY, and a method under `additionalOperations`, follows the rule for a PATCH body. Where the description declares several types or a range, the binding names the type in `media`. [patch-media.md](patch-media.md) explains it.
 - `deepObject` takes an object. A string, a number or an array under it is refused, and a pull leaves such a parameter out. OpenAPI 3.0 and 3.1 still send a string or a number.
+- A list of parts and a sequence of records are each given as an array, as the next two sections show.
 - `partMedia` chooses the type of a body's part. `querystringPartMedia` does the same for a member of a form that is the whole query (`in: querystring`), where the member's `contentType` is a list or a range that leaves the type open. For a list, a pull writes the first concrete type and names the others. For a range alone it cannot choose, so write the type in the binding's data, as in `"querystringPartMedia": {"filter": "application/json"}`.
 - A line break in a text value goes as given: a line feed is `%0A` in a query and in a URL-encoded body. OpenAPI 3.0 and 3.1 instead ask for `%0D%0A` in a URL-encoded body and in a query parameter declared with a text `content` type. A value that has a `style` keeps its line breaks in every version.
+
+### A list of parts
+
+A body under `multipart/mixed`, `multipart/related` or any other `multipart` type but `multipart/form-data` has parts without names. The operation takes an array with one item for each part, in the order they are sent. A file is given in Base64.
+
+```sh
+ob invoke tasks.obi.json addAlbum --input '{"payload":[{"title":"Glaze"},"R0lGMQ==","R0lGMg=="]}'
+```
+
+`multipart/form-data` takes an array too where the description's schema allows one. Each item is an object with one member, the field. The fields keep that order, and a name can stand twice: `[{"note":"a"},{"note":"b"}]`.
+
+In the binding, a part is then named by its place, counted from `0`, and `"*"` stands for every part that the description gives no place of its own. A part's own headers come from `partHeaders` in the input map. Its keys start with `/` and point into the body.
+
+```json
+"addAlbum.api": {
+  "operation": "addAlbum",
+  "source": "api",
+  "data": {
+    "path": "/albums",
+    "method": "post",
+    "partMedia": {"*": "image/gif"},
+    "input": {"body": "payload", "partHeaders": {"/1": "firstPhoto"}}
+  }
+}
+```
+
+With this binding, `"firstPhoto": {"Content-Location": "one.gif"}` in the input gives the second part that header. Add the member to the operation's input schema too. Only a header that the description declares for the part can be sent. A pull names those headers and the slot to add for them. A call without a required one is refused. Where the number of parts changes from call to call, `input` can be a JSONata expression that writes the entries.
+
+### A sequence of records or events
+
+A body under JSON Lines, NDJSON, a JSON text sequence or `text/event-stream` is one array, with an item for each record or event. `{"payload":[{"n":1},{"n":2}]}` sends two lines of JSON Lines. An empty array sends an empty body. An event is an object, with its text in `data`. The whole array is read before the request is sent.
+
+A string is refused for a sequence, for a list of parts and for a form inside another, unless the description declares a coding such as `contentEncoding: base64` for it. A sequence as one named field of a form, and a form inside a field of a URL-encoded body, cannot be sent yet. A pull leaves out such a body field, or the operation where the field is required, and says so.
+
+### A query that is one value
+
+Under `in: querystring` with a type other than a form, the whole query is one value: JSON, text, an array for a sequence, or Base64 for anything else. ob percent-encodes it once, so `a[0]=b` as text goes as `?a%5B0%5D%3Db`.
+
+Some services expect the text with an encoding of its own, which a description cannot say. Then encode the value yourself and add `"querystringEncoded": true` to the binding's data. ob sends it as given, and refuses a space, a `#` or an incomplete percent escape in it.
 
 ## Combining records yourself
 

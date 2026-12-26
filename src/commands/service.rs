@@ -99,9 +99,10 @@ Exit status:
   0    completed, or preflight found no known unmet requirement
   1    call failed and may have taken effect, or no document is
        published at the origin given
-  2    nothing sent: bad arguments, an unreadable document or input,
-       no usable binding, a service the binding could not reach, or a
-       call that ended while ob knew that nothing was sent
+  2    the call was not sent, or the program not run: bad arguments,
+       an unreadable document or input, no usable binding,
+       a service the binding could not reach, or a call that ended
+       before that
   3    refused: the document failed a check, a
        binding choice or approval is needed, or the binding refused
        the call or needs context

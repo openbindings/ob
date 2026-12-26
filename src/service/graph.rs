@@ -158,7 +158,7 @@ impl Step {
         let what = self.waits.get()?.get()?;
         let sent = match self.acted.load(Ordering::SeqCst) {
             true => "",
-            false => ". It had sent nothing",
+            false => ". Its call was not sent",
         };
         let name = &self.name;
         Some(match what {
@@ -233,7 +233,7 @@ struct Ended {
 struct Failed {
     code: String,
     data: Option<JsonValue>,
-    /// ob knows that nothing was sent or run.
+    /// ob knows that the call was not sent or run.
     nothing_done: bool,
     /// ob let nothing begin.
     not_begun: bool,

@@ -519,7 +519,7 @@ fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
     );
 }
 
-/// That nothing was sent is said only where it is known. A kind that reports
+/// That the call was not sent is said only where it is known. A kind that reports
 /// what it sends and reported nothing shows it. One that does not report leaves
 /// it open, and an output value shows the contrary whatever was reported. The
 /// words, the exit status, the report and the advice all follow from that.
@@ -527,7 +527,7 @@ fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
 fn nothing_was_sent_is_said_only_where_it_is_known() {
     let d = Dir::new();
     let (echo, reporting) = ("fixture.echo", kinds::REPORTING_KIND);
-    const NOTHING: &str = "nothing was sent";
+    const NOTHING: &str = "the call was not sent";
     const MAY: &str = "the call may have taken effect";
     let cases = [
         // How it ends, whether the kind reports, the status, the words.
@@ -577,6 +577,13 @@ fn nothing_was_sent_is_said_only_where_it_is_known() {
             _ => (),
         }
     }
+    // A refusal says it on a line of its own, which a person reads.
+    for (kind, line) in [(reporting, "  the call was not sent\n"), (echo, "")] {
+        d.echo("refused-before-sending", kind, "");
+        d.run(&["invoke", "echo", "echo"], "").exact(3, "", &format!(
+            "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n{line}"
+        ));
+    }
     // Input that ob cannot read ends a call that is open. One value waits at a
     // time, so the kind has the call by the time ob reads the third.
     for (kind, status, words) in [(reporting, 2, NOTHING), (echo, 1, "may have taken effect")] {
@@ -588,7 +595,7 @@ fn nothing_was_sent_is_said_only_where_it_is_known() {
 }
 
 /// The request was sent, and then ob cannot store what a person answered. That
-/// is no end where nothing was sent, and the call's own failure is not lost. A
+/// is no end where the call was not sent, and the call's own failure is not lost. A
 /// call that still gives values goes on, and ob says it once in between.
 #[cfg(unix)]
 #[test]
@@ -1700,7 +1707,7 @@ fn termination_before_dispatch_says_nothing_was_sent() {
     err.read_to_string(&mut line).unwrap();
     assert_eq!(
         line,
-        "error: cancelled by SIGTERM; nothing was sent (ERR_CANCELLED)\nhint: run the command again to send the call\n"
+        "error: cancelled by SIGTERM; the call was not sent (ERR_CANCELLED)\nhint: run the command again to send the call\n"
     );
 }
 
@@ -1737,7 +1744,7 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         "1 [",
     );
     assert_eq!(invalid_stream.code, 2);
-    assert!(invalid_stream.err.contains("nothing was sent"));
+    assert!(invalid_stream.err.contains("the call was not sent"));
     let frames: Vec<serde_json::Value> = invalid_stream
         .out
         .lines()
@@ -2299,21 +2306,21 @@ fn every_coded_invoke_failure_prints_its_error_frame() {
             &hang,
             "",
             2,
-            "cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent",
+            "cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; the call was not sent",
             "ERR_DOCUMENT_UNREADABLE",
         ),
         (
             &["https://www.example.com", "listTasks"],
             "",
             1,
-            "no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent",
+            "no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so the call was not sent",
             "ERR_NO_OBI_PUBLISHED",
         ),
         (
             &["-", "listTasks"],
             "not JSON",
             3,
-            "<stdin> is non-conformant (OBI-01), so nothing was sent",
+            "<stdin> is non-conformant (OBI-01), so the call was not sent",
             "ERR_DOCUMENT_NON_CONFORMANT",
         ),
         (
@@ -2418,7 +2425,7 @@ fn a_schema_without_a_verdict_does_not_affect_delivery() {
     d.echo("cancelled", kinds::REPORTING_KIND, "");
     let cancelled = d.run(&args, "");
     assert_eq!(cancelled.code, 2);
-    assert!(cancelled.err.contains("nothing was sent"));
+    assert!(cancelled.err.contains("the call was not sent"));
     d.echo("preflight-cancelled", "fixture.echo", "");
     assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
 }
@@ -2496,7 +2503,7 @@ fn no_input_asks_nothing_at_a_terminal() {
     assert_eq!(unconfirmed.code, 3);
     assert!(
         unconfirmed.err.ends_with(
-            "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n"
+            "error: execution was not confirmed; the call was not sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n"
         ) && !unconfirmed.err.contains("Run it?"),
         "{}",
         unconfirmed.err
@@ -2518,7 +2525,7 @@ fn an_execution_prompt_requires_an_affirmative_answer() {
     let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
     yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
     let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
-    let refused = "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n";
+    let refused = "error: execution was not confirmed; the call was not sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n";
     no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
     d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
     d.run(&[&args[..], &["--yes"]].concat(), "")
@@ -2555,7 +2562,7 @@ fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
         1
     );
     assert!(
-        r.err.contains("nothing was sent (ERR_CONTEXT_LOCKED)"),
+        r.err.contains("the call was not sent (ERR_CONTEXT_LOCKED)"),
         "{}",
         r.err
     );
@@ -3125,7 +3132,7 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
     .exact(
         3,
         "",
-        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\n  <stdin>:1:38: OBI-02: the document's field \"operations\" must be an object (at /operations)\nhint: ob validate '<obi>' lists the findings\n",
+        "error: <stdin> is non-conformant (OBI-02), so the call was not sent (ERR_DOCUMENT_NON_CONFORMANT)\n  <stdin>:1:38: OBI-02: the document's field \"operations\" must be an object (at /operations)\nhint: ob validate '<obi>' lists the findings\n",
     );
 }
 #[test]
@@ -3238,7 +3245,7 @@ fn the_first_streamed_value_is_parsed_before_the_call_opens() {
     assert_eq!(later.code, 2);
     assert_eq!(
         later.err,
-        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; nothing was sent (ERR_CANCELLED)\nhint: correct the JSON at the reported byte\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call; the call was not sent (ERR_CANCELLED)\nhint: correct the JSON at the reported byte\n"
     );
     // A value too long for one read is found whole.
     let long = format!("\"{}\"", "x".repeat(30_000));
@@ -3257,7 +3264,7 @@ fn the_first_streamed_value_is_parsed_before_the_call_opens() {
     Run::from_output(child.wait_with_output().unwrap()).exact(
         2,
         "",
-        "error: the 1s deadline for the call passed; nothing was sent (ERR_CANCELLED)\n",
+        "error: the 1s deadline for the call passed; the call was not sent (ERR_CANCELLED)\n",
     );
     drop(held);
     // A mismatch does not preempt a request for context.
@@ -3625,7 +3632,7 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
         d.run(&args, "")
     };
     d.echo("unsent", "fixture.echo", "");
-    let failed = "error: b could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n";
+    let failed = "error: b could not reach its service: the call was not sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n";
     call(&[]).exact(2, "", &format!("using binding b\n{failed}"));
     call(&["--frames"]).exact(
         2,
@@ -3646,7 +3653,7 @@ fn a_call_that_could_not_connect_hints_the_context_that_sends_it_elsewhere() {
     )
     .unwrap();
     let failed = "using binding echo.api
-error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)
+error: echo.api could not reach its service: the call was not sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)
 hint: if the service is elsewhere, give its host as the context member host: ";
     let one_call = "or --context @FILE gives it for one call
 ";
@@ -3709,7 +3716,7 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
         r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
     )
     .unwrap();
-    let unsent = "error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\nhint: ob invoke two echo --binding echo.local --input '<value>' calls it through source local\n";
+    let unsent = "error: echo.api could not reach its service: the call was not sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\nhint: ob invoke two echo --binding echo.local --input '<value>' calls it through source local\n";
     let args = [
         "invoke",
         "two",
@@ -3859,7 +3866,7 @@ fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
     assert!(!r.err.contains("good"), "{}", r.err);
 }
 /// The first request was sent and rejected, and the second could not be sent.
-/// That is no end where nothing was sent, and nothing took effect.
+/// That is no end where the call was not sent, and nothing took effect.
 #[test]
 fn a_retry_that_could_not_be_sent_does_not_end_as_if_nothing_was_sent() {
     let d = Dir::new();
@@ -3928,7 +3935,7 @@ fn an_empty_answer_is_asked_again_once_and_never_sent() {
 fn a_deadline_while_reading_the_document_is_a_read_failure() {
     let d = Dir::new();
     // The line ends with the code that --frames prints in its error frame.
-    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n";
+    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; the call was not sent (ERR_DOCUMENT_UNREADABLE)\nhint: give a longer --timeout or a local document\n";
     for (extra, out) in [
         (&[][..], ""),
         (&["--preflight"], ""),
@@ -4442,7 +4449,7 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
         r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
     )
     .unwrap();
-    let unsent = "echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)";
+    let unsent = "echo.api could not reach its service: the call was not sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)";
     d.run(
         &[
             "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
@@ -4734,7 +4741,7 @@ fn context_list_shows_a_dash_for_an_object_with_no_members() {
     );
 }
 /// An origin that publishes no OBI is a definite answer (R1, exit 1), and
-/// invoke says that nothing was sent, since its exit 1 otherwise means a
+/// invoke says that the call was not sent, since its exit 1 otherwise means a
 /// call that may have taken effect (consumer F12, C14).
 #[test]
 fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
@@ -4743,7 +4750,7 @@ fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
         .exact(
             1,
             "",
-            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent (ERR_NO_OBI_PUBLISHED)\nhint: give the document's final URL or a local document file\n",
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so the call was not sent (ERR_NO_OBI_PUBLISHED)\nhint: give the document's final URL or a local document file\n",
         );
 }
 /// A context store ob cannot write or read is named in STYLE S4's form,
@@ -4987,7 +4994,7 @@ fn a_look_at_a_graph_has_a_limit_of_time() {
             "{said}"
         );
     }
-    // The caller's own limit is the only one then. Status 2: nothing was sent.
+    // The caller's own limit is the only one then. Status 2: the call was not sent.
     let (status, end) = call(&["--input", "7", "--timeout", "2h"]);
     assert_eq!(status, 2, "{end}");
     assert_eq!(end["code"], "ERR_CANCELLED", "{end}");

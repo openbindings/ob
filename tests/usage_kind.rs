@@ -333,7 +333,7 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     let register = ["invoke", "app:runtime", "registerApplication", "--input"];
     let done = desk.run(&[&register[..], &[&given]].concat());
     assert_eq!(done.code, Some(0), "{done:?}");
-    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
+    let refused = "error: notes was not allowed to run; the program was not run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
     for (name, about) in [
         ("fetched", format!("app:fetched from {url}")),
         ("again", format!("app:again from {url}")),
@@ -445,7 +445,7 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
             ),
             (
                 &["invoke", file, "addNote", "--input", NOTE],
-                "nothing was sent",
+                "the call was not sent",
             ),
         ] {
             let refusal = format!(
@@ -794,7 +794,7 @@ fn an_obi_from_an_address_shows_the_program_and_asks() {
     // The input is for the person who is asked, not for a log.
     let question = format!("{shown}:\n  | 2 litres\n");
     let shown = format!("{shown}\n");
-    let refused = "error: notes was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
+    let refused = "error: notes was not allowed to run; the program was not run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
 
     // Nobody can be asked.
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
@@ -1108,8 +1108,11 @@ fn a_value_that_cannot_be_sent_runs_nothing() {
     ] {
         let mut call = vec!["invoke", "notes.obi.json", "addNote"];
         call.extend(inputs.iter().flat_map(|input| ["--input", input]));
-        desk.run(&call)
-            .is(3, "", &format!("{start}{why} (ERR_REFUSED)\n"));
+        desk.run(&call).is(
+            3,
+            "",
+            &format!("{start}{why} (ERR_REFUSED)\n  the program was not run\n"),
+        );
     }
     assert_eq!(desk.starts(), 0);
 }
@@ -1420,7 +1423,7 @@ fn a_failed_expression_is_shown_with_what_it_got() {
     data["input"] = json!("{'args': {'title': $number(title)}}");
     desk.write("notes.obi.json", &document.to_string());
     let end = desk.run(&call);
-    end.is(3, "", "using binding addNote.notes\nerror: addNote.notes refused the call: input failed: the expression failed: {'args': {'title': $number(title)}}, given an object (ERR_REFUSED)\n");
+    end.is(3, "", "using binding addNote.notes\nerror: addNote.notes refused the call: input failed: the expression failed: {'args': {'title': $number(title)}}, given an object (ERR_REFUSED)\n  the program was not run\n");
     assert_eq!(desk.starts(), 1);
 }
 
@@ -1456,7 +1459,7 @@ fn a_tool_that_is_not_there_is_asked_for() {
     } else {
         "is not executable"
     };
-    end.is(3, "", &format!("using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: {} {why} (ERR_REFUSED)\n", file.display()));
+    end.is(3, "", &format!("using binding addNote.notes\nerror: addNote.notes refused the call: notes did not start: {} {why} (ERR_REFUSED)\n  the program was not run\n", file.display()));
     assert_eq!(desk.starts(), 1);
 }
 
@@ -2131,7 +2134,7 @@ fn ob_asks_once_before_a_tool_that_is_read_by_line() {
         desk.tool("feed").display(),
         desk.folder(),
     );
-    let refused = "error: feed was not allowed to run; nothing was run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
+    let refused = "error: feed was not allowed to run; the program was not run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is\n";
     desk.run(&call).is(3, "", &format!("{shown}{refused}"));
     let no = desk.terminal(&call, &[("Run it? [y/N] ", "n")]);
     no.is(3, "", &format!("{shown}Run it? [y/N] n\n{refused}"));

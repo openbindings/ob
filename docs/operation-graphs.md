@@ -249,7 +249,7 @@ refused.
 
 `ob` looks at a graph for at most 2 minutes. If it has not been through all of it by
 then, the call is refused, and no step has begun. If your own `--timeout` passes
-during the look, nothing was sent either, and the exit status is 2.
+during the look, the call was not sent either, and the exit status is 2.
 
 The values that wait at the same time, in front of steps and for whoever reads the
 output, can have 256 MiB in all. They are counted as JSON, and a value that waits in

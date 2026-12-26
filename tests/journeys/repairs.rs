@@ -835,7 +835,7 @@ fn preflight_explains_why_a_declared_bearer_choice_is_unusable() {
         Some(r#"{"security":["b"]}"#),
         0,
     );
-    let detail = r#"the stored security choice for this operation (["b"]) cannot be used for this call. Nothing was sent"#;
+    let detail = r#"the stored security choice for this operation (["b"]) cannot be used for this call. The call was not sent"#;
     for format in ["text", "json"] {
         let result = call(&j, "choose", &["--preflight", "-F", format], 3);
         result.says(&["CONTEXT_REQUIRED", "requires HTTPS", "--operation choose -"]);

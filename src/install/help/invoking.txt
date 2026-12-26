@@ -79,18 +79,18 @@ clock pauses for a person answering a challenge, confirming execution or typing
 read it (exit 2). ob reports a wait for the context store lock, and for a system
 store that may be asking a person. A deadline while ob waits for the lock or to
 read gives ERR_CONTEXT_LOCKED. Once ob changes a system store, it waits for that
-to end, also after the deadline or Ctrl-C. A call that ends before anything was
-sent exits 2 and says so, if ob knows it. After that a deadline gives
-ERR_CANCELLED and exits 1. For a graph of operations it always gives that code.
-A deadline awaiting a preflight answer exits 4.
+to end, also after the deadline or Ctrl-C. A call that ends before ob sent it
+exits 2 and says so, if ob knows it. After that a deadline gives ERR_CANCELLED
+and exits 1. For a graph of operations it always gives that code. A deadline
+awaiting a preflight answer exits 4.
 
-Ctrl-C (exit 130) ends an invocation with ERR_CANCELLED. On Unix,
-SIGHUP (exit 129), SIGQUIT (exit 131) and SIGTERM (exit 143) do the same,
-unless ignored when ob started. ob says that the call may have taken effect,
-also where a kind does not tell ob what it sent. Otherwise nothing was sent or
-run, or each attempt asked for no change or was rejected, and ob says which.
-On Windows, closing the console or Ctrl-Break ends ob at once, without a word
-on the call, also while a login is written to the system store.
+Ctrl-C (exit 130) ends a call with ERR_CANCELLED. On Unix, SIGHUP (exit 129),
+SIGQUIT (exit 131) and SIGTERM (exit 143) do the same, unless ignored at start.
+ob says whether the call was not sent, the program was not run, each attempt
+asked for no change or was rejected, or the call may have taken effect, also
+where a kind does not tell what it sent. A sign-in or a read of the document can
+have sent requests before. On Windows, closing the console or Ctrl-Break ends ob
+at once, without a word on the call, even while it stores a login.
 
 Without --timeout, ob sets no deadline for the whole call, except that a
 graph of operations ends after 24 hours. Reading a document by URL has a
@@ -119,7 +119,7 @@ challenge gives the binding's message and schema. contextRejected is true when
 the binding asks for context again after the call supplied it.
 mayHaveTakenEffect stays true while any attempt could have made a change. It
 concerns only the change the call requested. False means the binding refused the
-call, ob knows that nothing was sent, or each attempt asked for no change or was
+call, ob knows that it was not sent, or each attempt asked for no change or was
 rejected. A server may still have received, logged or counted a request, as
 against a quota. A selected binding is named with its source. Problems describe
 binding selection failures. candidates lists the binding keys ob suggests, and

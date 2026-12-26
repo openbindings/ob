@@ -740,7 +740,7 @@ impl BindingInvoker for Fixture {
                     )
                     .unwrap());
                 }
-                // The kind knows nothing was sent, so nothing took effect.
+                // The kind knows the call was not sent, so nothing took effect.
                 "refused-before-sending" => {
                     return Err(InvocationError::new(
                         "ERR_REFUSED",

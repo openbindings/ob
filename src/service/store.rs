@@ -714,7 +714,7 @@ fn as_it_began(taken: &Taken, source: &str) -> Result<Option<Lookup>> {
     let refused = |became: &str| {
         let source = text::visible(source);
         let message = format!(
-            "the registered interface was {became} while this call began, so ob does not use what is stored for source {source}. Nothing was sent"
+            "the registered interface was {became} while this call began, so ob does not use what is stored for source {source}. The call was not sent"
         );
         Err(Error::not_begun(message).hint("run the command again"))
     };
@@ -1269,7 +1269,7 @@ impl Store {
                 return Err(was_removed(
                     &key.source,
                     "this call began",
-                    "nothing was sent",
+                    "the call was not sent",
                 ));
             }
             // A graph goes on with the document that it has looked through.
