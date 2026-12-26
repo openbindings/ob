@@ -41,7 +41,9 @@ and is not kept.
   anything, unless `--no-input` is given. What is stored for an interface
   belongs to that registration and goes with it.
   `ob runtime update` reads the document again,
-  says what the new version changes and saves it after a yes to exactly that.
+  says what the new version changes and saves it after a yes to exactly that. It
+  compares each earlier operation and alias with what it calls now, also where two
+  operations became one.
   The name and the commands stay. Each stored key and chosen login goes on by
   itself, and only for the use it had: never to another server or for another
   address to sign in at, its query included, and not where it would newly be
@@ -109,7 +111,11 @@ and is not kept.
   file. Without a name, a call sends what it sent before.
 - The limits of 32 MiB and 1,000,000 JSON values hold for each record or event of
   a response read one by one, no longer for the whole stream. A stream that
-  stays open is no longer cut off for its total size.
+  stays open is no longer cut off for its total size, nor for its time: the 30
+  seconds that `ob` waits without `--timeout` count until the status and headers
+  of the response are there. A service that begins to answer and then hangs keeps
+  the call open. So does one that answers in full without stating a length and
+  never reads the rest of the upload. `--timeout` still limits the whole call.
 - OpenAPI 3.2 accepts one value as the whole query: a JSON value, a text, an
   array for a sequence such as JSON Lines, and anything else as Base64. ob
   percent-encodes it once. For a value that is already encoded, set
@@ -457,8 +463,18 @@ and is not kept.
   `application/octet-stream` marked as Base64.
 - An empty value for a Swagger 2.0 path parameter is refused also where the
   parameter is only a part of its segment, as in `/files/{id}.json`.
-- In OpenAPI 3.0, a `format: byte` part whose `anyOf` or `oneOf` allows no string is
-  refused. It used to be sent as Base64.
+- In an OpenAPI 3.2 form, an `anyOf` or `oneOf` with an entry that states no type
+  declares neither a coding nor what an item looks like. With `anyOf` of
+  `{"type":"string","contentEncoding":"base64"}` and `{"maxLength":9}`, a string went
+  out marked as Base64. Now its media type alone decides: `text/plain` sends it as
+  text, and `application/octet-stream` sends the bytes that it stands for. Without a
+  declared type, such a multipart field counts as `application/octet-stream`. A string
+  that is not Base64 is then refused before anything is sent. Fields that were refused
+  only for what such a keyword holds are sent.
+- A form field in OpenAPI 3.2 whose schema refers back to itself no longer ends the
+  whole pull. Where an entry of `anyOf` or `oneOf` does so and states no type, the pull
+  leaves out the body, or the operation where the body is required, and says so. A call
+  with such a body is refused.
 - In OpenAPI 3.2, `deepObject` takes an object alone. `querystringPartMedia` in
   the binding, and no longer `partMedia`, chooses the type of a whole query's
   member whose `contentType` is a list or range. A pull writes it where the

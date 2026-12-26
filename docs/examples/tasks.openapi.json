@@ -6,6 +6,7 @@
     "/tasks": {
       "get": {
         "operationId": "listTasks",
+        "summary": "List every task",
         "responses": {
           "200": {
             "description": "Every task",
@@ -19,6 +20,7 @@
       },
       "post": {
         "operationId": "createTask",
+        "summary": "Add a task",
         "requestBody": {
           "required": true,
           "content": {
@@ -44,6 +46,7 @@
     "/tasks/{id}": {
       "get": {
         "operationId": "getTask",
+        "summary": "Show one task",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
@@ -60,6 +63,7 @@
     "/me": {
       "get": {
         "operationId": "whoAmI",
+        "summary": "Show who is signed in",
         "security": [{ "bearerAuth": [] }],
         "responses": {
           "200": {

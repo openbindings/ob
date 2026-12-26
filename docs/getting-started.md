@@ -1,7 +1,8 @@
 # Getting started with ob
 
 This page installs `ob`, writes a first document, then turns an OpenAPI
-description into a document you can call. It takes one terminal for `ob`, one
+description into a document you can call. At the end the API has its own
+commands, such as `ob tasks list-tasks`. It takes one terminal for `ob`, one
 for a small practice service, and no account or real credential.
 
 Coming from ob 0.1? Read [Moving from ob 0.1 to 0.2](migrating-from-0.1.md)
@@ -11,22 +12,8 @@ first. The two versions share a program name and use different commands.
 
 ob 0.2 is not released, so there is no package or download for it yet.
 Homebrew and the GitHub release page give you 0.1.0, which does not have the
-commands on this page. There are two ways to get 0.2. Both need Python 3.9 or
-later for the practice service.
-
-### From a release candidate folder
-
-If somebody gave you one, first make the checks that its `INSTALL.md` describes.
-Then put the path of the folder in the first line. The program in it is for a Mac
-with an Apple processor. On another system, build from source.
-
-```sh
-cd /path/to/release-candidate
-mkdir -p "$HOME/ob-0.2"
-tar -xzf cli/aarch64-apple-darwin/ob-*.tar.gz -C "$HOME/ob-0.2" --strip-components 1
-export PATH="$HOME/ob-0.2:$PATH"
-export EXAMPLES="$PWD/examples/cli"
-```
+commands on this page. Build it from source instead. The practice
+service also needs Python 3.9 or later.
 
 ### From source
 
@@ -53,6 +40,20 @@ export EXAMPLES="$PWD/docs/examples"
 Windows does not replace a program while it runs. If a later build or copy ends
 with `Access is denied`, end each `ob` that is still running, for example a call
 that waits in another window, and try again. Task Manager lists them as `ob.exe`.
+
+### From a folder with a built ob
+
+Skip this if you built `ob` yourself. Reviewers of the draft can have a folder
+with a program for a Mac with an Apple processor. Make the checks that its
+`INSTALL.md` describes, then put its path in the first line:
+
+```sh
+cd /path/to/release-candidate
+mkdir -p "$HOME/ob-0.2"
+tar -xzf cli/aarch64-apple-darwin/ob-*.tar.gz -C "$HOME/ob-0.2" --strip-components 1
+export PATH="$HOME/ob-0.2:$PATH"
+export EXAMPLES="$PWD/examples/cli"
+```
 
 ### Make a practice folder
 
@@ -161,7 +162,7 @@ description to it.
 $ ob init tasks.obi.json --name Tasks
 wrote tasks.obi.json
 $ ob source add tasks.obi.json api --from tasks.openapi.json
-added source api (local.openapi-3.1.r3, 3 KB)
+added source api (local.openapi-3.1.r3, 4 KB)
 hint: ob source pull tasks.obi.json api pulls in what it offers
 ```
 
@@ -181,6 +182,8 @@ api   local.openapi-3.1.r3   read in full
 added 4 operations, 1 schema and 4 bindings
 ```
 
+With `--pull`, `ob source add` does both steps in one.
+
 The report names everything it added. A binding connects an operation to the
 part of a source that carries it out, here one HTTP request. An item it left
 out would be listed as omitted, with the reason. Check the result, and see it as
@@ -193,10 +196,10 @@ $ ob show tasks.obi.json
 Tasks, declares OpenBindings 0.2.0
 
 Operations
-  listTasks    realized through listTasks.api
-  createTask   realized through createTask.api
-  getTask      realized through getTask.api
-  whoAmI       realized through whoAmI.api
+  listTasks    realized through listTasks.api    List every task
+  createTask   realized through createTask.api   Add a task
+  getTask      realized through getTask.api      Show one task
+  whoAmI       realized through whoAmI.api       Show who is signed in
 
 Sources
   api   local.openapi-3.1.r3   4 bindings
@@ -232,6 +235,7 @@ error, so a pipe or a redirect receives the result alone.
 ```console
 $ ob show tasks.obi.json createTask
 createTask
+  Add a task
 
 Aliases           none
 Tags              none
@@ -375,6 +379,7 @@ the following directly after the line `"/tasks/{id}": {`:
 ```json
       "delete": {
         "operationId": "deleteTask",
+        "summary": "Delete a task",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
@@ -405,12 +410,12 @@ The practice service already has this operation, so you can call it. It returns
 no content.
 
 ```console
-$ ob invoke tasks.obi.json deleteTask --input '{"id":"t_1"}'
+$ ob invoke tasks.obi.json deleteTask --input '{"id":"t_3"}'
 using binding deleteTask.api
 sending DELETE to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 $ ob invoke tasks.obi.json listTasks
 using binding listTasks.api
-[{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"}]
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
 ```
 
 `--check` exits 1 when the source would change and 0 when it would not. A pull
@@ -438,7 +443,7 @@ app:tasks
 registered tasks from /home/sam/ob-practice/tasks.obi.json; it calls itself "Tasks"
 $ ob invoke app:tasks listTasks
 using binding listTasks.api
-[{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"}]
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
 ```
 
 `app:tasks` stands for the document wherever a command reads one, from any
@@ -461,11 +466,11 @@ app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
 Usage: ob [ob's options] tasks [--exact] <command> [options]
 
 Commands:
-  create-task
-  delete-task
-  get-task
-  list-tasks
-  who-am-i
+  create-task   Add a task
+  delete-task   Delete a task
+  get-task      Show one task
+  list-tasks    List every task
+  who-am-i      Show who is signed in
 
 Before the command:
   --exact   Take the name only as an operation's exact key or alias. Use it in
@@ -477,7 +482,7 @@ ob's options go first, and 'ob invoke --help' describes them:
 
 Run 'ob tasks <command> --help' for the options of a command.
 $ ob tasks create-task --help
-create-task
+Add a task
 
 Usage: ob [ob's options] tasks create-task [options]
 
@@ -494,6 +499,10 @@ sending POST to http://127.0.0.1:4010, the description's server. No context is s
 {"id":"t_4","title":"Sweep the path"}
 ```
 
+The words beside the commands are the API's own. The pull took them from the
+`summary` of each operation in `tasks.openapi.json`. The options come from what
+each operation takes.
+
 At a terminal, `ob` asks for each required option that you leave out, one by
 one, before it calls anything. It does not show what you type for a password.
 A script gets an error that names the options instead, as does
@@ -502,8 +511,22 @@ A script gets an error that names the options instead, as does
 `ob`'s own options go before the path, such as `ob --preflight tasks list-tasks`.
 `--at` with `register` does both steps in one.
 
-With the script that `ob completion` prints for your shell, the Tab key
-completes these commands, their options and the values a schema lists. The
+The Tab key completes these commands, their options and the values a schema
+lists. To try it in this terminal, load the script for your shell. In zsh:
+
+```sh
+autoload -Uz compinit && compinit
+eval "$(ob completion zsh)"
+```
+
+In bash:
+
+```sh
+eval "$(ob completion bash)"
+```
+
+Then type `ob tasks ` with the space, and press Tab. `ob completion --help` says
+how to keep it for new terminals, and also covers fish and PowerShell. The
 script stays the same when you register or remove an interface. On Windows it is
 tested in PowerShell only, not in a bash such as Git Bash.
 
@@ -535,7 +558,7 @@ give, and how to call each command:
 $ ob runtime describe tasks > tasks-commands.obi.json
 $ ob invoke tasks-commands.obi.json listTasks
 using binding ob tasks listTasks
-[{"id":"t_2","title":"Water the beds"},{"id":"t_3","title":"Oil the hinge"},{"id":"t_4","title":"Sweep the path"}]
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"},{"id":"t_4","title":"Sweep the path"}]
 ```
 
 The caller needs an `ob` that has these commands. The OBI holds neither the
@@ -681,8 +704,10 @@ JSON or YAML, or with the URL of one. Replace `tasks.openapi.json` after
 
 ## Clean up
 
-Stop the service with Ctrl+C, close the terminal and delete the `ob-practice`
-folder. Your own `ob` settings were not touched.
+The Guide on the OpenBindings website goes on with this folder and this service.
+Keep both if you want to read on there. Otherwise, stop the service with Ctrl+C,
+close the terminal and delete the `ob-practice` folder. Your own `ob` settings
+were not touched.
 
 ## Where to look next
 

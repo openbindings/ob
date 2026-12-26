@@ -30,7 +30,10 @@ use crate::{
 };
 use clap::ArgMatches;
 use openbindings::ConformantDocument;
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::SystemTime,
+};
 
 const UPDATE: &str = "runtime update";
 const OBI: &str = "<obi>";
@@ -578,6 +581,10 @@ fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> 
         let calls = calls.map_or_else(String::new, |calls| format!(", which calls {calls}"));
         Line::of(added, format!("adds {}{calls}", key(added)))
     });
+    let nameless = (review.nameless.iter()).map(|(name, was)| {
+        let (name, was) = (text::excerpt(name), text::excerpt(was));
+        format!("{name} is no longer a name of {was}")
+    });
     // No call of these is left that could use a sign-in.
     let of_none = |named: &Named, text: String| Line {
         signs_in: None,
@@ -624,6 +631,7 @@ fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> 
         Lines::some("commands that lead to nothing", without),
         Lines::some("new operations", added),
         Lines::some("operations that are gone", gone),
+        Lines::some("names that are gone", nameless),
         Lines::some("operations that ob cannot call", unavailable),
         Lines::some("changed parts", parts),
     ]
@@ -639,10 +647,14 @@ fn changed(
 ) -> (Vec<Line>, Vec<String>) {
     let recalled = kinds.recalled;
     let mut lines = vec![];
-    let mut using: BTreeMap<(bool, &str), Vec<String>> = BTreeMap::new();
+    let mut using: BTreeMap<(bool, &str), BTreeSet<String>> = BTreeMap::new();
     let mut untold = vec![];
     for changed in changed {
-        let of = text::excerpt(&changed.is.operation);
+        let is = text::excerpt(&changed.is.operation);
+        let of = match changed.was == changed.is.operation {
+            true => is.clone(),
+            false => format!("{is} (before: {})", text::excerpt(&changed.was)),
+        };
         for binding in &changed.bindings {
             let data = rebound(binding, shows);
             let was = binding.before.as_ref().unwrap_or(&binding.key);
@@ -678,10 +690,11 @@ fn changed(
             let using = using
                 .entry((changed.is.signs_in.is_none(), source))
                 .or_default();
-            using.push(of.clone());
+            using.insert(is.clone());
         }
     }
     let sources = using.into_iter().map(|((_, source), operations)| {
+        let operations: Vec<_> = operations.into_iter().collect();
         format!(
             "changes the source {}, which {} {}",
             text::excerpt(source),
@@ -1035,10 +1048,21 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
     let rows: Vec<_> = (rows.into_iter())
         .filter(|(key, _)| schemas || described(key))
         .collect();
-    let compatible: Vec<_> = (review.described.iter())
-        .filter(|it| !rows.iter().any(|(key, _)| *key == it.operation))
-        .map(|it| text::excerpt(&it.operation))
-        .collect();
+    // What an operation takes and gives can be the same, and a call still does
+    // something else or none is left.
+    let differs = |key: &String| {
+        review.changed.iter().any(|it| it.is.operation == *key)
+            || review.fewer.contains(key)
+            || (review.unavailable.iter()).any(|it| it.before && it.is.operation == *key)
+    };
+    let (other, compatible): (Vec<_>, Vec<_>) = (review.described.iter())
+        .map(|it| &it.operation)
+        .filter(|it| !rows.iter().any(|(key, _)| key == *it))
+        .partition(|it| differs(it));
+    let some = |all: &[&String]| {
+        let all: Vec<_> = all.iter().map(|key| text::excerpt(key)).collect();
+        some(&all, " and ")
+    };
     let mut lines: Vec<_> = (rows.iter())
         .flat_map(|(key, lines)| {
             lines
@@ -1046,10 +1070,13 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
                 .map(move |line| format!("{}: {}", text::excerpt(key), text::visible(line)))
         })
         .collect();
+    if !other.is_empty() {
+        lines.push(format!("describes {} in another way", some(&other)));
+    }
     if !compatible.is_empty() {
         lines.push(format!(
             "describes {} in another way, and what worked still does",
-            some(&compatible, " and ")
+            some(&compatible)
         ));
     }
     lines
@@ -1417,6 +1444,7 @@ mod tests {
         };
         let one = |recalled: Option<Recalled>| {
             let own = Changed {
+                was: "list".into(),
                 is: named("list", Some(vec![])),
                 bindings: vec![Binding {
                     key: "b".into(),
@@ -1427,6 +1455,7 @@ mod tests {
                 sources: BTreeMap::new(),
             };
             let of_source = Changed {
+                was: "add".into(),
                 is: named("add", None),
                 bindings: vec![],
                 sources: BTreeMap::from([("api".into(), vec![("c".into(), "c".into())])]),
@@ -1489,6 +1518,7 @@ mod tests {
         };
         let line = |before: Option<&str>, names: [Option<&str>; 2], there: [bool; 2], stops| {
             let changed = Changed {
+                was: "list".into(),
                 is: Named {
                     operation: "list".into(),
                     commands: vec![],

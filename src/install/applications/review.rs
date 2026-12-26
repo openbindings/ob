@@ -34,6 +34,10 @@ pub(crate) struct Command {
 pub(crate) struct Review {
     /// Names that lead to another operation than before.
     pub moved: Vec<Moved>,
+    /// Aliases that lead to nothing, each with the operation that it was of.
+    pub nameless: Vec<(String, String)>,
+    /// The keys now of operations that have lost an alias, also to another one.
+    pub fewer: BTreeSet<String>,
     /// Operations that stay, and are reached in another way.
     pub changed: Vec<Changed>,
     pub destinations: Vec<Destinations>,
@@ -81,6 +85,8 @@ pub(crate) struct Moved {
 }
 #[derive(Debug)]
 pub(crate) struct Changed {
+    /// Its key before. Two can be one now, and then each is here.
+    pub was: String,
     pub is: Named,
     pub bindings: Vec<Binding>,
     /// The sources that are not what they were, each with the bindings that use
@@ -601,42 +607,57 @@ pub(crate) fn review(
             Some(_) => {}
         }
     }
-    let mut stays = BTreeMap::new();
+    let mut stays = BTreeMap::<_, Vec<_>>::new();
     for operation in old.document.operations() {
-        match new.identified(operation.key()) {
-            Some(is) => drop(stays.insert(is, operation)),
-            None => review.gone.push(old.named(operation.key(), &signs_in)),
+        let was = operation.key().to_owned();
+        let Some(is) = new.identified(&was) else {
+            review.gone.push(old.named(&was, &signs_in));
+            continue;
+        };
+        for alias in operation.aliases().into_iter().flatten() {
+            let leads = new.identified(&alias);
+            if leads.as_ref() != Some(&is) {
+                review.fewer.insert(is.clone());
+            }
+            if leads.is_none() {
+                review.nameless.push((alias.into_owned(), was.clone()));
+            }
         }
+        stays.entry(is).or_default().push(operation);
     }
     for operation in new.document.operations() {
         let key = operation.key();
-        let was = stays.get(key);
+        let before = stays.remove(key).unwrap_or_default();
         if let Some(why) = new.unavailable.get(key) {
             review.unavailable.push(Unavailable {
                 is: new.named(key, &signs_in),
                 why: why.clone(),
-                before: was.is_some_and(|was| !old.unavailable.contains_key(was.key())),
+                before: (before.iter()).any(|was| !old.unavailable.contains_key(was.key())),
             });
         }
-        let Some(was) = was else {
+        if before.is_empty() {
             review.added.push(new.named(key, &signs_in));
-            continue;
-        };
-        if !same(Some(was.value()), Some(operation.value())) {
+        }
+        let described =
+            |was: &openbindings::Operation| !same(Some(was.value()), Some(operation.value()));
+        if before.iter().any(described) {
             review.described.push(new.named(key, &signs_in));
         }
-        let used = old.used.get(was.key()).zip(new.used.get(key));
-        let (bindings, sources) = rebound(
-            (&old.bindings(was.key()), &new.bindings(key)),
-            used,
-            same_source,
-        );
-        if !bindings.is_empty() || !sources.is_empty() {
-            review.changed.push(Changed {
-                is: new.named(key, &signs_in),
-                bindings,
-                sources,
-            });
+        for was in before {
+            let used = old.used.get(was.key()).zip(new.used.get(key));
+            let (bindings, sources) = rebound(
+                (&old.bindings(was.key()), &new.bindings(key)),
+                used,
+                same_source,
+            );
+            if !bindings.is_empty() || !sources.is_empty() {
+                review.changed.push(Changed {
+                    was: was.key().to_owned(),
+                    is: new.named(key, &signs_in),
+                    bindings,
+                    sources,
+                });
+            }
         }
     }
     // What matters most is read first, and the rest stays in order.
