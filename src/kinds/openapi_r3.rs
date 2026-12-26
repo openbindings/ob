@@ -662,8 +662,7 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             // A response can still give a value for each record or event.
             .marked_one_input()
             .with_several_outputs(Rc::new(move |binding| match edition {
-                // The media type of the response decides, and only that knows it.
-                Edition::OpenApi32 => None,
+                Edition::OpenApi32 => description::several_outputs(binding),
                 _ => {
                     let records = |data: JsonRef<'_>| data.get("responseRecords").is_some();
                     Some(binding.value().get("data").is_some_and(records))

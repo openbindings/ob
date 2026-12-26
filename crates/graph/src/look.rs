@@ -7,7 +7,7 @@ use std::{collections::HashMap, pin::Pin, rc::Rc};
 pub enum Takes {
     /// At most one.
     One,
-    /// Each as it comes.
+    /// Several, each as it comes.
     Several,
     /// It uses no input, so that whatever comes to it counts as taken.
     Nothing,
@@ -21,8 +21,9 @@ pub enum Gives {
     One,
     /// At most one for each value that it takes.
     Each,
+    /// A series, however many turn out to be in it.
     Several,
-    /// Its kind does not say.
+    /// Its kind does not say, or only the answer decides.
     NotSaid,
 }
 
@@ -50,12 +51,25 @@ pub enum Supplier {
     Graph(Rc<Nest>),
 }
 impl Supplier {
-    /// Whether its value moves on only once its call has ended well (OG-031).
-    pub(crate) fn gives_one(&self) -> bool {
-        matches!(
-            self,
-            Self::Binding(_, Gives::One) | Self::Binding(Takes::One | Takes::Nothing, Gives::Each)
-        )
+    /// How many values one call can give. Only a series moves on before its call has
+    /// ended well (OG-031).
+    pub(crate) fn gives(&self) -> Gives {
+        match self {
+            // Whatever its nodes give (OG-019).
+            Self::Graph(_) => Gives::Several,
+            Self::Binding(takes, Gives::Each) => match takes {
+                Takes::One | Takes::Nothing => Gives::One,
+                Takes::Several => Gives::Several,
+                Takes::NotSaid => Gives::NotSaid,
+            },
+            Self::Binding(_, gives) => *gives,
+        }
+    }
+    pub(crate) fn takes(&self) -> Takes {
+        match self {
+            Self::Graph(_) => Takes::Several,
+            Self::Binding(takes, _) => *takes,
+        }
     }
 }
 /// A graph with the suppliers of its nodes.
@@ -79,10 +93,15 @@ pub struct Limits {
     pub levels: usize,
     /// How many calls may be open at a time, in all the graphs together.
     pub calls: usize,
-    /// Whether a binding whose kind does not say what it takes can follow a call.
-    /// Such a call begins with the first value, and if it takes only one, then it
-    /// can have acted on the word of a call that fails after that (OG-029).
-    pub unsaid_after_a_call: bool,
+}
+
+/// A node of which something is not known, so that values wait there (OG-051).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsaid {
+    /// The nodes that lead to it, from the outside in, and itself.
+    pub nodes: Vec<String>,
+    pub takes: bool,
+    pub gives: bool,
 }
 
 /// Looks through the graph of `binding` and every graph within it.
@@ -114,8 +133,8 @@ pub async fn look<S: Suppliers>(
         return Err(Stop::said(Cause::Host, why).at(None));
     }
     let needs = |stop: &Stop| stop.outcome == Some(Outcome::ContextRequired);
-    let not_allowed = nest.trouble(false, &limits, &|stop| !needs(stop));
-    match not_allowed.or_else(|| nest.trouble(false, &limits, &needs)) {
+    let not_allowed = nest.trouble(&|stop| !needs(stop));
+    match not_allowed.or_else(|| nest.trouble(&needs)) {
         Some(report) => Err(report),
         None => Ok(nest),
     }
@@ -263,34 +282,39 @@ impl Nest {
     }
 
     /// The first call, here or within, that would not do for a reason that `counts`.
-    /// `fed` says that a call gives what comes to this graph.
-    fn trouble(
-        &self,
-        fed: bool,
-        limits: &Limits,
-        counts: &impl Fn(&Stop) -> bool,
-    ) -> Option<Box<Report>> {
+    fn trouble(&self, counts: &impl Fn(&Stop) -> bool) -> Option<Box<Report>> {
         let nodes = self.graph.nodes.iter().zip(&self.suppliers).enumerate();
         nodes.into_iter().find_map(|(at, (node, supplier))| {
-            let fed = fed || node.fed_by_node;
-            match supplier {
-                Supplier::Graph(inner) => {
-                    let report = inner.trouble(fed, limits, counts)?;
-                    Some(report.within(&node.name))
-                }
-                Supplier::Binding(takes, _) => {
-                    let known = self.troubles.iter().find(|(of, _)| *of == at);
-                    let stop = match known {
-                        Some((_, stop)) => stop.clone(),
-                        None if *takes == Takes::NotSaid && fed && !limits.unsaid_after_a_call => {
-                            let why = "its kind does not say how many values it takes, so it could act on a value of a step that then fails";
-                            Stop::said(Cause::Host, why)
-                        }
-                        None => return None,
-                    };
-                    counts(&stop).then(|| stop.at(Some(&node.name)))
-                }
+            if let Supplier::Graph(inner) = supplier {
+                return Some(inner.trouble(counts)?.within(&node.name));
             }
+            let (_, stop) = self.troubles.iter().find(|(of, _)| *of == at)?;
+            counts(stop).then(|| stop.clone().at(Some(&node.name)))
         })
+    }
+
+    /// The nodes, here and within, whose bindings do not say what they take or give.
+    pub fn unsaid(&self) -> Vec<Unsaid> {
+        let mut unsaid = Vec::new();
+        for (node, supplier) in self.graph.nodes.iter().zip(&self.suppliers) {
+            let found = match supplier {
+                Supplier::Graph(inner) => inner.unsaid(),
+                Supplier::Binding(takes, gives) => {
+                    let (takes, gives) = (*takes == Takes::NotSaid, *gives == Gives::NotSaid);
+                    let nodes = Vec::new();
+                    let one = (takes || gives).then_some(Unsaid {
+                        nodes,
+                        takes,
+                        gives,
+                    });
+                    one.into_iter().collect()
+                }
+            };
+            unsaid.extend(found.into_iter().map(|mut one| {
+                one.nodes.insert(0, node.name.clone());
+                one
+            }));
+        }
+        unsaid
     }
 }

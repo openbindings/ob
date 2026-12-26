@@ -554,8 +554,8 @@
   },
   {
    "id": "two-places-and-nothing-known",
-   "about": "Nothing is known about three bindings in a row. All three can have to be open together, so two places are not shown to be enough.",
-   "rules": ["OG-032", "OG-051"],
+   "about": "Nothing is known about three bindings in a row. Each waits until the one before has ended. So no two are ever open together, however many places there are.",
+   "rules": ["OG-029", "OG-032", "OG-051"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -585,7 +585,13 @@
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 2},
      "input": ["r1"],
-     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+     "expect": {
+      "end": "success",
+      "outputs": ["told"],
+      "calls": {"pay": [["r1"]], "book": [["paid"]], "tell": [["booked"]]},
+      "effects": {"pay": 1, "book": 1, "tell": 1},
+      "openAtMost": 1
+     }
     },
     {
      "name": "three places",
@@ -597,7 +603,7 @@
       "outputs": ["told"],
       "calls": {"pay": [["r1"]], "book": [["paid"]], "tell": [["booked"]]},
       "effects": {"pay": 1, "book": 1, "tell": 1},
-      "openAtMost": 3
+      "openAtMost": 1
      }
     }
    ]

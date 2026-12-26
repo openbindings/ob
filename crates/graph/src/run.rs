@@ -1,6 +1,6 @@
 //! One run of a graph (OG-025 to OG-035).
 use crate::{
-    Cause, Count, Ending, Nest, Node, Outcome, Report, Stop, Supplier, Takes,
+    Cause, Count, Ending, Gives, Nest, Node, Outcome, Report, Stop, Supplier, Takes,
     places::{Comes, Needs, Places},
 };
 use futures_util::{
@@ -11,7 +11,7 @@ use futures_util::{
 use openbindings::JsonValue;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::ControlFlow::{self, Break, Continue},
     pin::{Pin, pin},
     rc::Rc,
@@ -46,13 +46,31 @@ pub trait Calls {
     ) -> impl Future<Output = Result<(), Stop>>;
 }
 
-/// What a host tells of a call that is still open, from whichever thread.
+/// What a host tells of a call that is still open, and asks about it, from whichever
+/// thread.
 #[derive(Debug, Default)]
 pub struct Tells {
     takes_no_more: AtomicBool,
     did_nothing: AtomicBool,
+    asked_again: AtomicBool,
+    stopped: AtomicBool,
 }
 impl Tells {
+    /// Whether the supplier may be asked once more, with another sign-in, after it
+    /// refused the first one and did nothing. That is allowed once in a call, and not
+    /// after its run has stopped (OG-033).
+    pub fn may_ask_again(&self) -> bool {
+        !self.asked_again.load(SeqCst) && !self.stopped.load(SeqCst)
+    }
+    /// Notes that the supplier is asked a second time, if it still may be. It is one
+    /// call all the same.
+    pub fn asks_again(&self) -> bool {
+        let may = self.may_ask_again();
+        if may {
+            self.asked_again.store(true, SeqCst);
+        }
+        may
+    }
     /// The call takes no more input. So a stop leaves it to end (OG-033).
     pub fn takes_no_more(&self) {
         self.takes_no_more.store(true, SeqCst);
@@ -194,6 +212,8 @@ pub struct Ledger {
     given: Cell<bool>,
     /// The nodes whose suppliers are graphs, once they were called.
     within: RefCell<BTreeMap<usize, Within>>,
+    /// The nodes that were asked a second time, in calls that are over.
+    asked_again: RefCell<BTreeSet<String>>,
     /// How many runs of a graph with `each` ended in success, once one has begun.
     runs: Cell<Option<usize>>,
 }
@@ -216,6 +236,17 @@ impl Ledger {
     }
     fn is_open(&self, node: usize) -> bool {
         self.open(node).is_some()
+    }
+    /// Tells every open call, here and within, that its run has stopped.
+    fn stops(&self) {
+        for (_, open) in &*self.counts.borrow() {
+            if let Some(tells) = open {
+                tells.stopped.store(true, SeqCst);
+            }
+        }
+        for within in self.within.borrow().values() {
+            within.ledger.stops();
+        }
     }
     /// What the caller hears of a run of `nest` that was dropped.
     pub fn cancelled(&self, nest: &Nest) -> Box<Report> {
@@ -241,21 +272,47 @@ impl Ledger {
                 report.calls.push((node.name.clone(), count));
             }
         }
+        let mut told = BTreeSet::new();
         for (at, within) in &*self.within.borrow() {
             let inner = match (&within.report, &nest.suppliers[*at]) {
                 // It is in the stop already.
-                _ if node == Some(*at) => None,
+                _ if node == Some(*at) => {
+                    told.extend(report.stop.report.is_some().then_some(*at));
+                    None
+                }
                 (Some(report), _) => Some((**report).clone()),
                 (None, Supplier::Graph(nest)) if self.is_open(*at) => {
                     Some(*within.ledger.cancelled(nest))
                 }
                 _ => None,
             };
+            told.extend(inner.is_some().then_some(*at));
             report
                 .within
                 .extend(inner.map(|inner| (nodes[*at].name.clone(), inner)));
         }
+        report.asked_again = self.asked_again(nest, &told).into_iter().collect();
         report
+    }
+    /// The nodes, here and within, that were asked a second time, without those in the
+    /// graphs at the places `told`.
+    fn asked_again(&self, nest: &Nest, told: &BTreeSet<usize>) -> BTreeSet<String> {
+        let mut all = self.asked_again.borrow().clone();
+        let nodes = nest.graph.nodes.iter().zip(&nest.suppliers).enumerate();
+        for (at, (node, supplier)) in nodes {
+            let open = self.open(at);
+            if open.is_some_and(|tells| tells.asked_again.load(SeqCst)) {
+                all.insert(node.name.clone());
+            }
+            if let (Supplier::Graph(inner), Some(within)) =
+                (supplier, self.within.borrow().get(&at))
+                && !told.contains(&at)
+            {
+                let within = within.ledger.asked_again(inner, &BTreeSet::new());
+                all.extend(within.into_iter().map(|it| format!("{}/{it}", node.name)));
+            }
+        }
+        all
     }
     /// What the calls of a node count as if those that are open are cut off now.
     fn count(&self, node: usize) -> Count {
@@ -306,7 +363,10 @@ type Ended = Result<(), (Ending, Box<Report>)>;
 ///
 /// A node is called at most once in a run. One whose binding takes one value
 /// waits until everything that leads to it has ended in success: a program can
-/// write an answer and fail after that. The first thing that goes wrong stops
+/// write an answer and fail after that. One of which that is not known waits in the
+/// same way, except for what comes straight from the caller. What a call gives waits
+/// for its end too, unless it is known to be a series or goes straight to the caller.
+/// The first thing that goes wrong stops
 /// the run: nothing begins, and nothing is repeated. An open call whose input has
 /// closed may already act, so it is left to end if it does so in time, and then
 /// the report knows its end. Every other open call is dropped.
@@ -338,6 +398,7 @@ pub async fn run<C: Calls>(
         own: nest.keeps_one(Comes::CALLER).then_some(&one),
         repeats: nest.graph.each,
         ledger,
+        to_caller: true,
         outer: None,
         around: None,
     };
@@ -360,6 +421,9 @@ struct Whole<'a, C> {
     /// Another run may need the places that are kept for this one.
     repeats: bool,
     ledger: &'a Ledger,
+    /// Whether its output goes to the caller and through nothing but graphs, so that no
+    /// other call can act on it (OG-031).
+    to_caller: bool,
     /// The node of the outermost graph that this one is in.
     outer: Option<&'a str>,
     /// Tells whether the run stopped that this one is a part of.
@@ -474,25 +538,35 @@ impl Edges<'_> {
         }
     }
     async fn carry(&self, value: JsonValue) -> Result<(), Fault> {
-        let size = value.text().len();
         // The caller first: what a slow node holds up is given already.
+        self.answer(&value).await?;
+        self.feed(&value).await
+    }
+    /// Counts a value that waits here until its call has ended.
+    fn hold(&self, value: &JsonValue) -> Result<Size, Stop> {
+        self.waits.add(value.text().len())
+    }
+    async fn answer(&self, value: &JsonValue) -> Result<(), Fault> {
         if let Some(answers) = &self.answers {
             // Without a caller the run stops anyway. After a stop, one who does not
             // read keeps no call from its end.
             let mut stopped = self.stopped.subscribe();
             tokio::select! { biased;
-                sent = answers.send(&value, size, &self.waits) => {
+                sent = answers.send(value, value.text().len(), &self.waits) => {
                     sent.map_err(|stop| Fault(None, stop))?;
                 }
                 _ = stopped.wait_for(|stopped| *stopped) => {}
             }
         }
+        Ok(())
+    }
+    async fn feed(&self, value: &JsonValue) -> Result<(), Fault> {
         for (node, way) in &self.nodes {
             let mut stopped = self.stopped.subscribe();
             // What a call still gives after a stop begins nothing (OG-053).
             let taken = tokio::select! { biased;
                 _ = stopped.wait_for(|stopped| *stopped) => return Ok(()),
-                sent = way.send(&value, size, &self.waits) => {
+                sent = way.send(value, value.text().len(), &self.waits) => {
                     sent.map_err(|stop| Fault(Some(*node), stop))?
                 }
             };
@@ -584,7 +658,7 @@ impl<'a, C: Calls> Once<'a, C> {
                     let nothing_left = !cuts.iter().enumerate().any(left);
                     if nothing_left {
                         // It ends as it would have. A graph within hears of it too.
-                        self.stopped.send_replace(true);
+                        self.stops();
                     }
                     (!nothing_left).then(Fault::around)
                 }
@@ -623,7 +697,7 @@ impl<'a, C: Calls> Once<'a, C> {
                 && fault.is_none()
             {
                 // Before anything is dropped: that must not look like an end.
-                self.stopped.send_replace(true);
+                self.stops();
                 self.not_going_on(&cuts).for_each(AbortHandle::abort);
                 caller.set(Fuse::terminated());
                 came = true;
@@ -634,6 +708,11 @@ impl<'a, C: Calls> Once<'a, C> {
         fault.map_or(Ok(()), Err)
     }
 
+    /// Nothing begins any more, and no supplier is asked again.
+    fn stops(&self) {
+        self.stopped.send_replace(true);
+        self.ledger.stops();
+    }
     /// Whether the node is called, and has all that it can get or takes no more.
     fn is_at_work(&self, at: usize) -> bool {
         let has_all = self.open[at].get() == 0;
@@ -663,12 +742,7 @@ impl<'a, C: Calls> Once<'a, C> {
     ) -> Result<(), Fault> {
         let node = &self.nest.graph.nodes[at];
         let supplier = &self.nest.suppliers[at];
-        let takes = match supplier {
-            Supplier::Binding(takes, _) => *takes,
-            // Whatever its nodes give (OG-019).
-            Supplier::Graph(_) => Takes::Several,
-        };
-        let gives_one = supplier.gives_one();
+        let (takes, gives) = (supplier.takes(), supplier.gives());
         let mut input = Input {
             first: VecDeque::new(),
             more: Some(values),
@@ -687,7 +761,7 @@ impl<'a, C: Calls> Once<'a, C> {
         if kept == 0 && matches!(supplier, Supplier::Binding(..)) {
             // Whoever gave it a value has ended well. One that takes several begins
             // with the first, if there is room for it beside those that still give.
-            let several = matches!(takes, Takes::Several | Takes::NotSaid);
+            let several = whole.needs.comes[at].begins(takes);
             while turn.is_none() && input.more.is_some() {
                 tokio::select! { biased;
                     value = input.take() => match value {
@@ -711,20 +785,35 @@ impl<'a, C: Calls> Once<'a, C> {
         }
         input.first = held;
         let open = Open::new(self.ledger, at, input.tells());
-        let (mut one, mut fault) = (Vec::new(), None);
+        let (mut held_back, mut fault) = (Vec::new(), None);
+        // The caller does not wait for what is not known, as no call acts on that.
+        let early = gives == Gives::NotSaid && whole.to_caller;
         let give = async |value| {
-            if gives_one {
-                if !one.is_empty() {
-                    let why = "it gave several values, and is known to give one";
-                    fault = Some(Fault(Some(at), Stop::said(Cause::Host, why)));
-                    return Break(());
+            let given = async {
+                match gives {
+                    Gives::Several => return edges.carry(value).await,
+                    Gives::One if !held_back.is_empty() => {
+                        let why = "it gave several values, and is known to give one";
+                        return Err(Fault(Some(at), Stop::said(Cause::Host, why)));
+                    }
+                    _ => {}
                 }
-                one.push(value);
-            } else if let Err(why) = edges.carry(value).await {
-                fault = Some(why);
-                return Break(());
+                if early {
+                    edges.answer(&value).await?;
+                }
+                if !early || !edges.nodes.is_empty() {
+                    let size = edges.hold(&value).map_err(|stop| Fault(Some(at), stop))?;
+                    held_back.push((value, size));
+                }
+                Ok(())
+            };
+            match given.await {
+                Ok(()) => Continue(()),
+                Err(why) => {
+                    fault = Some(why);
+                    Break(())
+                }
             }
-            Continue(())
         };
         let ended = match supplier {
             Supplier::Binding(..) => {
@@ -734,6 +823,10 @@ impl<'a, C: Calls> Once<'a, C> {
             Supplier::Graph(nest) => self.graph(at, nest, &mut input, give).await,
         };
         drop(turn);
+        if input.tells.asked_again.load(SeqCst) {
+            let mut again = self.ledger.asked_again.borrow_mut();
+            again.insert(node.name.clone());
+        }
         match supplier {
             // Those of its nodes, which gave them back.
             Supplier::Graph(inner) if !inner.graph.each => {}
@@ -756,8 +849,13 @@ impl<'a, C: Calls> Once<'a, C> {
                 return Err(Fault(Some(at), stop));
             }
         }
-        for value in one {
-            edges.carry(value).await?;
+        for (value, size) in held_back {
+            // It is counted anew at each place where it waits next.
+            drop(size);
+            match early {
+                true => edges.feed(&value).await?,
+                false => edges.carry(value).await?,
+            }
         }
         // Its own output has ended only when nothing can come for it any more.
         match input.next().await {
@@ -777,6 +875,9 @@ impl<'a, C: Calls> Once<'a, C> {
         input: &mut Input,
         mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Stop> {
+        // With `each`, there can have been a call before this one.
+        let before = self.ledger.asked_again(self.nest, &BTreeSet::new());
+        self.ledger.asked_again.replace(before);
         let within = Within::default();
         let ledger = within.ledger.clone();
         self.ledger.within.borrow_mut().insert(at, within);
@@ -793,6 +894,7 @@ impl<'a, C: Calls> Once<'a, C> {
             own: own.or(self.whole.own),
             repeats: self.whole.repeats || nest.graph.each,
             ledger: &ledger,
+            to_caller: self.whole.to_caller && self.nest.graph.nodes[at].feeds.is_empty(),
             outer: (self.whole.outer).or(Some(&self.nest.graph.nodes[at].name)),
             around: Some(self.stopped.subscribe()),
         };

@@ -318,8 +318,8 @@
   },
   {
    "id": "one-place-and-nothing-known",
-   "about": "Nothing is known about the two bindings, so nothing shows that one call at a time is enough. The run is refused before the payment, and not stopped after it.",
-   "rules": ["OG-032", "OG-051"],
+   "about": "Nothing is known about the two bindings. So the second waits until the first has ended, and one call at a time is enough.",
+   "rules": ["OG-029", "OG-032", "OG-051"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -353,13 +353,13 @@
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": ["r1"],
-     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+     "expect": {"end": "success", "outputs": ["booked"], "calls": {"pay": [["r1"]], "book": [["paid"]]}, "effects": {"pay": 1, "book": 1}, "openAtMost": 1}
     },
     {
      "name": "two places",
      "run": {"document": "main", "binding": "main"},
      "input": ["r1"],
-     "expect": {"end": "success", "outputs": ["booked"], "calls": {"pay": [["r1"]], "book": [["paid"]]}, "effects": {"pay": 1, "book": 1}, "openAtMost": 2},
+     "expect": {"end": "success", "outputs": ["booked"], "calls": {"pay": [["r1"]], "book": [["paid"]]}, "effects": {"pay": 1, "book": 1}, "openAtMost": 1},
      "host": {"callsAtOnce": 2}
     }
    ]

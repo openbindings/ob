@@ -107,7 +107,7 @@ fn takes_multipart(description: &OpenApi, operation: &Operation) -> bool {
 }
 
 /// A media type without its parameters, in lower case.
-fn essence(media: &str) -> String {
+pub(super) fn essence(media: &str) -> String {
     let essence = media.split(';').next().unwrap_or_default();
     essence.trim().to_ascii_lowercase()
 }

@@ -268,7 +268,7 @@ def exercise(binary, stack, scenario):
             "components": {"securitySchemes": {"login": {"type": "oauth2", "flows": {
                 "authorizationCode": {"authorizationUrl": issuer + "/authorize",
                                       "tokenUrl": issuer + "/token", "scopes": {}}}}}}}
-    if scenario == "a_rejected_step_of_a_graph":
+    if scenario in ("a_rejected_step_of_a_graph", "no_renewal_after_a_graph_has_stopped"):
         for step, security in [("reserve", []), ("pay", [{"login": []}]), ("tell", [])]:
             spec["paths"]["/" + step] = {"post": {"operationId": step, "security": security,
                 "responses": {"200": {"description": "Done", "content": {
@@ -575,6 +575,7 @@ def exercise(binary, stack, scenario):
         report = order()
         state.saw(("/reserve", None), ("/pay", "Bearer access-one"), "refresh",
                   ("/pay", "Bearer access-two"), ("/tell", None))
+        assert report["askedAgain"] == ["pay"], report
         assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"completed": 1},
                                    "tell": {"mayHaveActed": 1}}, report
         # Without a new login it is not sent again.
@@ -583,6 +584,45 @@ def exercise(binary, stack, scenario):
         report = order()
         state.saw(("/reserve", None), ("/pay", "Bearer access-two"), "refresh")
         assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}, report
+        assert "askedAgain" not in report, report
+        # Nor a third time, if the service rejects the new login too.
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = "access-three"
+        state.response = (200, {"access_token": "access-two", "refresh_token": state.rotated})
+        report = order()
+        state.saw(("/reserve", None), ("/pay", "Bearer access-one"), "refresh",
+                  ("/pay", "Bearer access-two"))
+        assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}, report
+        assert report["askedAgain"] == ["pay"], report
+        return
+    if scenario == "no_renewal_after_a_graph_has_stopped":
+        # One branch fails while the other waits for its answer. That answer then
+        # rejects the login. Nothing is asked again, and no login is renewed for it.
+        graph = json.loads(Path(doc).read_text())
+        graph["operations"]["both"] = {}
+        graph["sources"]["graphs"] = {"kind": "local.operation-graph.r1"}
+        graph["bindings"]["both.graph"] = {"operation": "both", "source": "graphs", "data": {
+            "nodes": {"look": "me", "tell": "tell"},
+            "edges": [["$input", "look"], ["$input", "tell"]]}}
+        Path(doc).write_text(json.dumps(graph))
+        asked, answer = threading.Event(), threading.Event()
+        state.delay_one_request = asked, answer
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(ob, "invoke", doc, "both", "--no-input", "-Fjson", code=1)
+            try:
+                assert asked.wait(10)
+                while ("/tell", None) not in state.events:
+                    time.sleep(.005)
+                time.sleep(1)
+                assert not waiting.done()
+            finally:
+                answer.set()
+            _, err = waiting.result()
+        assert sorted(state.events, key=str) == [("/tell", None), "Bearer access-one"], state.events
+        report = json.loads(err.splitlines()[-1])["graph"]
+        assert report["node"] == "tell" and "askedAgain" not in report, report
+        assert report["calls"] == {"look": {"noEffect": 1}, "tell": {"mayHaveActed": 1}}, report
         return
     if scenario == "hand_set_during_call":
         def hand_set(access, *flags):
