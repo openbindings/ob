@@ -93,9 +93,9 @@ have sent requests before. On Windows, closing the console or Ctrl-Break ends ob
 at once, without a word on the call, even while it stores a login.
 
 Without --timeout, a graph has 24 hours, and another call has no limit: its
-response may go on, or a service may answer in full with no length given and
-never read all of the upload. Reading a document by URL has a 30-second limit.
-For the built-in kinds' limits, approvals and errors, see 'ob help openapi'.
+response may go on, or a service may begin to answer and then hang, or answer in
+full with no length given and never read all of the upload. Reading a document
+by URL has a 30-second limit. For the kinds' limits see 'ob help openapi'.
 
 Errors: an error's message goes to standard error and, when the failure has
 a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND

@@ -550,13 +550,18 @@ struct Kinds<'a> {
 /// The review in words, with what matters most first: names and operations that
 /// do something else now, while a sign-in that a person gave stays in use.
 fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> Vec<Lines> {
+    let calls = |operation: &str| {
+        let calls = (kinds.used)(operation).and_then(|binding| (kinds.is)(&binding));
+        calls.map_or_else(String::new, |calls| format!(", which calls {calls}"))
+    };
     let moved = review.moved.iter().map(|moved| {
         let was = text::excerpt(&moved.was);
         let is = text::excerpt(&moved.is.operation);
+        let calls = calls(&moved.is.operation);
         let line = match &moved.is.commands[..] {
             // It is the name that a call gives.
-            [] => format!("a name of {was} now means {is}, another operation"),
-            _ => format!("calls {is} now, and not {was}"),
+            [] => format!("a name of {was} now means {is}, another operation{calls}"),
+            _ => format!("calls {is} now{calls}, and not {was}"),
         };
         Line::of(&moved.is, line)
     });
@@ -577,8 +582,7 @@ fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> 
     });
     let key = |named: &Named| text::excerpt(&named.operation);
     let added = review.added.iter().map(|added| {
-        let calls = (kinds.used)(&added.operation).and_then(|binding| (kinds.is)(&binding));
-        let calls = calls.map_or_else(String::new, |calls| format!(", which calls {calls}"));
+        let calls = calls(&added.operation);
         Line::of(added, format!("adds {}{calls}", key(added)))
     });
     let nameless = (review.nameless.iter()).map(|(name, was)| {
@@ -1065,15 +1069,26 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
         .collect();
     // What an operation takes and gives can be the same, and a call still does
     // something else or none is left.
-    let differs = |key: &String| {
-        review.changed.iter().any(|it| it.is.operation == *key)
-            || review.fewer.contains(key)
-            || (review.unavailable.iter()).any(|it| it.before && it.is.operation == *key)
+    let mut differ: BTreeSet<_> = review.fewer.iter().collect();
+    differ.extend(review.changed.iter().map(|it| &it.is.operation));
+    let stopped = review.unavailable.iter().filter(|it| it.before);
+    differ.extend(stopped.map(|it| &it.is.operation));
+    // One that calls others can do something else as soon as one of them does.
+    let any = !(differ.is_empty() && review.moved.is_empty());
+    let builtins = installed_kinds::builtins();
+    let calls_others = |key: &str| {
+        let operation = new.operation(key);
+        operation.is_some_and(|it| {
+            it.bindings().iter().any(|binding| {
+                let provider = builtins.for_invoke(&binding.source().kind());
+                provider.is_some_and(|provider| provider.makes_calls())
+            })
+        })
     };
     let (other, compatible): (Vec<_>, Vec<_>) = (review.described.iter())
         .map(|it| &it.operation)
         .filter(|it| !rows.iter().any(|(key, _)| key == *it))
-        .partition(|it| differs(it));
+        .partition(|it| differ.contains(it) || any && calls_others(it));
     let some = |all: &[&String]| {
         let all: Vec<_> = all.iter().map(|key| text::excerpt(key)).collect();
         some(&all, " and ")
