@@ -121,15 +121,15 @@ fn shown_name(name: &Name) -> String {
 
 impl Difference<'_> {
     /// Both values, such as `"delete", and not "get"`, and whether a part of
-    /// one is left out.
-    pub fn said(&self) -> (String, bool) {
+    /// one is left out, which is so if it takes more than `most` characters.
+    pub fn said(&self, most: usize) -> (String, bool) {
         let first = first_apart(self.was, self.is);
-        let ((is, cut), (was, also)) = (value(self.is, first), value(self.was, first));
+        let ((is, cut), (was, also)) = (value(self.is, first, most), value(self.was, first, most));
         (format!("{is}, and not {was}"), cut || also)
     }
     /// What is there now, and whether a part of it is left out.
-    pub fn now(&self) -> (String, bool) {
-        value(self.is, 0)
+    pub fn now(&self, most: usize) -> (String, bool) {
+        value(self.is, 0, most)
     }
     /// Whether the place is this one or within it.
     pub fn is_in(&self, place: &[&str]) -> bool {
@@ -141,8 +141,9 @@ impl Difference<'_> {
     }
 }
 
-/// The most of a value that is shown at once.
-const MOST: usize = 120;
+/// The most of a value that is shown at once in a review of many, and what is
+/// shown of one that is cut.
+pub(crate) const MOST: usize = 120;
 
 fn characters(value: JsonRef<'_>) -> Cow<'_, str> {
     value.as_str().unwrap_or_else(|| value.text())
@@ -161,9 +162,9 @@ fn first_apart(was: Option<JsonRef<'_>>, is: Option<JsonRef<'_>>) -> usize {
         .take_while(|(a, b)| a == b)
         .count()
 }
-/// A value in words. A long one is shown from a little before `apart`, the
+/// A value in words. One of more than `most` characters is shown from a little before `apart`, the
 /// first character that the other does not have.
-fn value(of: Option<JsonRef<'_>>, apart: usize) -> (String, bool) {
+fn value(of: Option<JsonRef<'_>>, apart: usize, most: usize) -> (String, bool) {
     let Some(value) = of else {
         return ("nothing".into(), false);
     };
@@ -174,7 +175,7 @@ fn value(of: Option<JsonRef<'_>>, apart: usize) -> (String, bool) {
     }
     let whole = characters(value);
     let length = |text: &str| quoted(text).chars().count() - 2;
-    if length(&whole) <= MOST {
+    if length(&whole) <= most {
         let shown = match value.as_str() {
             Some(text) => quoted(&text),
             None => text::visible(&whole).into_owned(),
@@ -217,7 +218,7 @@ mod tests {
         let [was, is] = [was, is].map(|it| JsonValue::from_serializable(it).unwrap());
         let found = between(Some(was.view()), Some(is.view()));
         (found.iter())
-            .map(|one| format!("{} {}", one.place(0), one.said().0))
+            .map(|one| format!("{} {}", one.place(0), one.said(MOST).0))
             .collect()
     }
 
@@ -277,7 +278,7 @@ mod tests {
         let long = format!("{}1", "9".repeat(300));
         let [was, is] = [&*long, "7"].map(|it| JsonValue::parse(it).unwrap());
         let found = between(Some(was.view()), Some(is.view()));
-        assert_eq!(found[0].now(), ("7".into(), false));
-        assert!(found[0].said().1);
+        assert_eq!(found[0].now(MOST), ("7".into(), false));
+        assert!(found[0].said(MOST).1);
     }
 }

@@ -3,7 +3,7 @@
 use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, asked_about,
     commands::{eprint, mistaken, report, shown, title, utc},
-    differences::{self, Difference},
+    differences::{self, Difference, MOST},
     key_of, names, of_its_own, origin,
     registration::fingerprint,
     review::{
@@ -742,7 +742,7 @@ fn rebound(binding: &Binding, shows: &str) -> String {
     let found = differences::between(was, is);
     // One that has no earlier one to compare it with is told without its input.
     let input = |one: &&Difference<'_>| is_new && one.is_in(&["data", "input"]);
-    let (said, cut) = places(found.iter().filter(|one| !input(one)), is_new);
+    let (said, cut) = places(found.iter().filter(|one| !input(one)), is_new, MOST);
     let mut line = match (&binding.before, is_new) {
         (Some(before), _) => {
             format!("the binding {key}, in place of {},", text::excerpt(before))
@@ -755,21 +755,21 @@ fn rebound(binding: &Binding, shows: &str) -> String {
         false => line.push_str(&format!(" has {}", said.join("; "))),
     }
     if is_new || cut {
-        line.push_str(&shown_whole(&binding.key, shows));
+        let part = text::shell(&format!("bindings/{}", binding.key)).into_owned();
+        line.push_str(&format!(
+            "; {shows} {} shows it whole",
+            text::visible(&part)
+        ));
     }
     line
-}
-/// Where to see all of a binding.
-fn shown_whole(key: &str, shows: &str) -> String {
-    let part = text::shell(&format!("bindings/{key}")).into_owned();
-    format!("; {shows} {} shows it whole", text::visible(&part))
 }
 /// These differences in words, and whether one of them is cut short.
 fn places<'a>(
     found: impl Iterator<Item = &'a Difference<'a>>,
     is_new: bool,
+    most: usize,
 ) -> (Vec<String>, bool) {
-    let mut found: Vec<_> = found.filter_map(|one| Place::of(one, is_new)).collect();
+    let mut found: Vec<_> = (found.filter_map(|one| Place::of(one, is_new, most))).collect();
     found.sort_by_key(|place| (place.aside, place.depth, place.said.chars().count()));
     let mut cut = found.iter().any(|place| place.cut);
     let (aside, places): (Vec<_>, Vec<_>) = found.into_iter().partition(|place| place.aside);
@@ -791,21 +791,24 @@ pub(crate) struct Told {
     pub differs: Vec<String>,
     /// The rest of what it has.
     pub has: Vec<String>,
-    /// Where to see all of it, if a part is cut short.
-    pub whole: String,
+    /// Whether a part of it is left out.
+    pub cut: bool,
 }
+/// The most of one value in that question. What a person cannot see there can be
+/// what matters, and whoever published it can pad it.
+const MOST_ASKED: usize = 2_000;
 /// The same as [`rebound`] for a call outside an update. All that the binding
 /// fixes is told, but for the `named` members of its data, which the name of the
 /// call tells. If the call had the `same_name` before, that says nothing of them.
 pub(crate) fn binding_told(
-    key: &str,
     was: Option<openbindings::JsonRef<'_>>,
     is: openbindings::JsonRef<'_>,
     (named, same_name): (&[&str], bool),
-    shows: &str,
 ) -> Told {
-    let is_named =
-        |one: &Difference<'_>| named.iter().any(|name| one.is_in(&["data", name])) && !one.now().1;
+    // The name of a call holds no more of a member than that.
+    let is_named = |one: &Difference<'_>| {
+        named.iter().any(|name| one.is_in(&["data", name])) && !one.now(MOST).1
+    };
     let differ = was.map_or_else(Vec::new, |was| differences::between(Some(was), Some(is)));
     let all = differences::between(None, Some(is));
     let differs = |one: &Difference<'_>| differ.iter().any(|other| other.at == one.at);
@@ -814,14 +817,12 @@ pub(crate) fn binding_told(
         is_data && !is_named(one) && !differs(one)
     });
     let changed = (differ.iter()).filter(|one| same_name || !is_named(one));
-    let ((differs, cut), (has, also)) = (places(changed, false), places(rest, true));
+    let (differs, cut) = places(changed, false, MOST_ASKED);
+    let (has, also) = places(rest, true, MOST_ASKED);
     Told {
         differs,
         has,
-        whole: match cut || also {
-            true => shown_whole(key, shows),
-            false => String::new(),
-        },
+        cut: cut || also,
     }
 }
 /// One place in a binding, in words.
@@ -835,7 +836,7 @@ struct Place {
 impl Place {
     /// None for what is said elsewhere, the operation, whose line this is, and for
     /// what is there for a reader.
-    fn of(difference: &Difference<'_>, is_new: bool) -> Option<Self> {
+    fn of(difference: &Difference<'_>, is_new: bool, most: usize) -> Option<Self> {
         let at: Vec<_> = difference.at.iter().map(String::as_str).collect();
         let name = match &at[..] {
             ["operation" | "description", ..] => return None,
@@ -844,8 +845,8 @@ impl Place {
             _ => difference.place(0),
         };
         let (value, cut) = match is_new {
-            true => difference.now(),
-            false => difference.said(),
+            true => difference.now(most),
+            false => difference.said(most),
         };
         let own = if at[0] == "data" { &at[1..] } else { &at[..] };
         let begins = |name: &&str| name.trim_start_matches('"').starts_with("x-");

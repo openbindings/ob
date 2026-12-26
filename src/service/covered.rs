@@ -181,7 +181,7 @@ impl Covered {
     }
     /// The calls of `now` that are noted here and are not what they were, in words.
     /// Names that call the same through the same binding are told together.
-    fn changes(&self, now: &Self, shows: &str) -> Vec<String> {
+    fn changes(&self, now: &Self) -> Vec<Words> {
         // If the source has changed, no call has the same one, and that alone
         // does not make it another call.
         let as_before = self.entry == now.entry;
@@ -189,7 +189,7 @@ impl Covered {
             true => was.is(is),
             false => was.kind == is.kind && was.is_same_binding(is),
         };
-        let mut told: Vec<((&str, String), Vec<String>)> = vec![];
+        let mut told: Vec<((&str, Words), Vec<String>)> = vec![];
         for (name, bindings) in &now.calls {
             let Some(before) = self.calls.get(name).filter(|it| !it.is_empty()) else {
                 continue;
@@ -204,7 +204,7 @@ impl Covered {
                 if known {
                     continue;
                 }
-                let words = is.told(binding, &Before::of(was, before), shows);
+                let words = is.told(binding, &Before::of(was, before));
                 let call = (&**binding, words);
                 let name = text::excerpt(name);
                 match told.iter_mut().find(|(told, _)| *told == call) {
@@ -214,10 +214,15 @@ impl Covered {
             }
         }
         (told.into_iter())
-            .map(|((_, words), names)| format!("{}: {words}", text::series(&names, "and")))
+            .map(|((_, (words, cut)), names)| {
+                (format!("{}: {words}", text::series(&names, "and")), cut)
+            })
             .collect()
     }
 }
+
+/// A call in words, and whether a part of it is left out.
+type Words = (String, bool);
 
 /// What there was before a call that is new or another one.
 #[derive(Default)]
@@ -244,7 +249,7 @@ impl<'a> Before<'a> {
 impl Noted {
     /// The call in words, with all that the binding `key` fixes of it, and then what
     /// was before.
-    fn told(&self, key: &str, before: &Before<'_>, shows: &str) -> String {
+    fn told(&self, key: &str, before: &Before<'_>) -> Words {
         let (words, named) = self.named().unzip();
         let named = named.unwrap_or_default();
         let same_name = before.words.is_empty() || before.words.first() == words.as_ref();
@@ -252,10 +257,10 @@ impl Noted {
         let binding = format!("the binding {}", text::excerpt(key));
         let mut said = words.clone().unwrap_or_else(|| binding.clone());
         let Some(is) = &is else {
-            return said;
+            return (said, false);
         };
         let was = was.as_ref().map(JsonValue::view);
-        let told = applications::binding_told(key, was, is.view(), (named, same_name), shows);
+        let told = applications::binding_told(was, is.view(), (named, same_name));
         let has = told.has.join("; ");
         if was.is_none() && !has.is_empty() {
             let with = if words.is_some() { ", with" } else { " has" };
@@ -283,7 +288,10 @@ impl Noted {
         if before.is_new_binding {
             said.push_str(&format!("; {binding} is new for it"));
         }
-        said + &told.whole
+        if told.cut {
+            said.push_str("; not all of it is shown");
+        }
+        (said, told.cut)
     }
 }
 
@@ -347,15 +355,19 @@ pub(super) fn note(
         "this sign-in counts for {} as it is now",
         obi::label(&key.document)
     );
-    let shows = format!("ob show {}", copyable(&key.document));
-    let changes = before.map_or_else(Vec::new, |before| before.changes(&now, &shows));
+    let changes = before.map_or_else(Vec::new, |before| before.changes(&now));
     if !changes.is_empty() {
         said.push_str(". These calls are not what they were for the one before:");
-        for line in changes.iter().take(output::SHOWN) {
+        let mut any_cut = false;
+        for (line, cut) in changes.iter().take(output::SHOWN) {
             said.push_str(&format!("\n  {line}"));
+            any_cut |= cut;
         }
         if let more @ 1.. = changes.len().saturating_sub(output::SHOWN) {
             said.push_str(&format!("\n  and {} more", text::grouped(more)));
+        }
+        if any_cut {
+            said.push_str(&format!("\n{}", read_whole(&key.document)));
         }
     }
     Some(said)
@@ -426,6 +438,8 @@ struct Open {
     /// What is said first, and its lines.
     head: String,
     lines: Vec<String>,
+    /// Whether they leave out a part of the call.
+    cut: bool,
     /// The calls that a yes is for.
     calls: Vec<(Called, Noted)>,
 }
@@ -441,6 +455,9 @@ impl Guard {
         if self.may_ask {
             let shown = format!("{}:\n  {}\n", open.head, open.lines.join("\n  "));
             output::stderr().write_all(shown.as_bytes())?;
+            if open.cut {
+                writeln!(output::stderr(), "{}", read_whole(&self.doc))?;
+            }
             let asks = "Send it, and remember this call for the sign-in? [y/N] ";
             if invoke::confirm_call(asks, HINT).await? {
                 for (source, why) in store.agree(&calls.sends, &open.calls, so)? {
@@ -452,7 +469,7 @@ impl Guard {
         let mut error = Error::not_begun(format!("{}, and you have not agreed; {so}", open.head));
         // They are said once.
         error.details = if self.may_ask { vec![] } else { open.lines };
-        error.hints = self.ways_out();
+        error.hints = self.ways_out(open.cut);
         Err(error)
     }
     /// The same as a warning, for a preflight, which sends nothing.
@@ -460,7 +477,7 @@ impl Guard {
         let store = store::Store::configured()?;
         if let Some(open) = self.open(&store, calls) {
             let warning = Warning::new(format!("ob would ask before this call: {}", open.head));
-            let mut warning = warning.hints(self.ways_out()).capped();
+            let mut warning = warning.hints(self.ways_out(open.cut)).capped();
             for line in open.lines {
                 warning.detail(line);
             }
@@ -468,23 +485,24 @@ impl Guard {
         }
         Ok(())
     }
-    fn ways_out(&self) -> Vec<String> {
+    fn ways_out(&self, cut: bool) -> Vec<String> {
         let doc = copyable(&self.doc);
-        vec![
+        let whole = cut.then(|| read_whole(&self.doc));
+        let others = [
             format!("make the call at a terminal without --no-input, and ob asks. {HINT}"),
             format!(
                 "ob runtime register <name> {doc} keeps the OBI as it is now, and a sign-in stored for app:<name> goes out without this question"
             ),
             "--context @FILE gives a sign-in for one call, which ob sends without this question. See ob help sign-ins"
                 .into(),
-        ]
+        ];
+        whole.into_iter().chain(others).collect()
     }
 
     /// What is open of this call, if anything is. For each of its sign-ins, all of
     /// its steps are compared.
     fn open(&self, store: &store::Store, calls: &Calls) -> Option<Open> {
         let document = self.document.value();
-        let shows = format!("ob show {}", copyable(&self.doc));
         let sends: BTreeSet<_> = calls.sends.iter().map(|one| &one.call).collect();
         let others: BTreeSet<_> = calls.others.iter().collect();
         let all: Vec<_> = (sends.iter().chain(&others))
@@ -494,7 +512,7 @@ impl Guard {
             .map(|one| (&one.key.source, store.covered(&one.key)))
             .collect();
         let (mut lines, mut known, mut sources) = (vec![], vec![], BTreeSet::new());
-        let mut graph_is_open = false;
+        let (mut graph_is_open, mut any_cut) = (false, false);
         for (call, now) in &all {
             let mut open = BTreeSet::new();
             for (source, note) in &notes {
@@ -504,7 +522,7 @@ impl Guard {
                 };
                 if let Some(before) = before {
                     sources.insert(text::visible(source));
-                    open.insert(now.told(&call.binding, &before, &shows));
+                    open.insert(now.told(&call.binding, &before));
                 }
             }
             let name = text::excerpt(&call.name);
@@ -512,7 +530,8 @@ impl Guard {
             if open.is_empty() {
                 known.push((call, now, name));
             } else {
-                lines.extend(open.iter().map(|told| format!("{name}: {told}")));
+                any_cut |= open.iter().any(|(_, cut)| *cut);
+                lines.extend(open.iter().map(|(told, _)| format!("{name}: {told}")));
             }
         }
         if sources.is_empty() {
@@ -521,7 +540,8 @@ impl Guard {
         // Other steps are what a graph does that is new or another one.
         for (call, now, name) in known {
             if graph_is_open || sends.contains(call) {
-                let told = now.told(&call.binding, &Before::default(), &shows);
+                let (told, cut) = now.told(&call.binding, &Before::default());
+                any_cut |= cut;
                 lines.push(format!("{name}: {told}, as before"));
             }
         }
@@ -551,9 +571,19 @@ impl Guard {
         Some(Open {
             head,
             lines,
+            cut: any_cut,
             calls: all,
         })
     }
+}
+/// How to read all of a call that is too long to show, and make that very call.
+/// A second look at the URL would not do: its server can answer that with
+/// something else.
+fn read_whole(doc: &str) -> String {
+    format!(
+        "not all of the call is shown. To read it whole, save the OBI with ob show {} -F json > saved.obi.json, and read and call that file, since the server can answer the next request with another one. The file needs a sign-in of its own: ob context set saved.obi.json <source> @FILE",
+        copyable(doc)
+    )
 }
 /// What `--yes` is not for.
 const HINT: &str = "--yes does not answer this";

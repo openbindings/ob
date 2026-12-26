@@ -966,8 +966,7 @@ fn the_question_shows_what_the_binding_fixes() {
     assert!(before_the_question(&end).contains(&line), "{end:?}");
     assert_eq!(world.got(), sent);
 
-    // What is too long is cut, and the line says so. What ob's words could be
-    // taken for is in quotes and escaped.
+    // What could be taken for ob's own words is in quotes and escaped.
     let world = World::new(takes_an_id);
     world.change(|obi| {
         obi["operations"]["drop"] = json!({});
@@ -975,15 +974,113 @@ fn the_question_shows_what_the_binding_fixes() {
             "data": every(&format!("\u{1b}[2J\n{}", "long ".repeat(200)))});
     });
     let end = world.refuses("drop", &[]);
-    let whole = format!(
-        "; ob show {} bindings/drop.http shows it whole\n",
-        world.url
-    );
-    assert!(end.err.contains(&whole), "{end:?}");
+    assert!(end.err.contains("[2J\\nlong long "), "{end:?}");
+    assert!(!end.err.contains('\u{1b}'), "{end:?}");
+}
+
+/// Whoever publishes the OBI can pad a value, so that what matters is at its end.
+/// They can also answer the next request for the OBI with a harmless one.
+#[test]
+fn a_long_value_is_shown_whole_or_ob_says_that_it_is_not() {
+    let takes_an_id = |obi: &mut Value| {
+        let all = &mut obi["sources"]["api"]["data"]["document"]["paths"]["/all"]["delete"];
+        all["parameters"] = json!([{"name": "id", "in": "query", "schema": {"type": "string"}}]);
+    };
+    // So many characters, without the quotes around them.
+    let padded = |length: usize| {
+        let (start, end) = ("{'query':{", "'id':'every'}}");
+        format!(
+            "{start}{}{end}",
+            " ".repeat(length - start.len() - end.len())
+        )
+    };
+    let drop = |input: String| {
+        move |obi: &mut Value| {
+            let mut data = wipe();
+            data["input"] = json!(input);
+            obi["operations"]["drop"] = json!({});
+            obi["bindings"]["drop.http"] =
+                json!({"operation": "drop", "source": "api", "data": data});
+        }
+    };
+    let not_all = "not all of ";
+    for length in [150, 2_000] {
+        // For a new name, and for one whose value was another.
+        for before in [None, Some("{'query':{'id':$.id}}")] {
+            let world = World::new(|obi| {
+                takes_an_id(obi);
+                if let Some(before) = before {
+                    drop(before.into())(obi);
+                }
+            });
+            world.change(drop(padded(length)));
+            let end = world.asks("drop", "n");
+            let whole = format!(" input \"{}\"", padded(length));
+            assert!(end.err.contains(&whole), "{end:?}");
+            assert!(!end.err.contains(not_all), "{end:?}");
+        }
+    }
+
+    let world = World::new(takes_an_id);
+    let long = padded(2_001);
+    world.change(drop(long.clone()));
+    let end = world.asks("drop", "n");
+    let shown = end.err.split(QUESTION).next().unwrap();
+    assert!(!shown.contains("every"), "{end:?}");
     assert!(
-        !end.err.contains('\u{1b}') && end.err.len() < 2000,
+        shown.contains("... (2,001 characters); not all of it is shown\n"),
         "{end:?}"
     );
+    let save = format!(
+        "save the OBI with ob show {} -F json > saved.obi.json,",
+        world.url
+    );
+    assert!(
+        shown.contains("not all of the call is shown. ") && shown.contains(&save),
+        "{end:?}"
+    );
+    assert!(!end.err.contains("shows it whole"), "{end:?}");
+    for more in [&[][..], &["--preflight"]] {
+        let end = world.call("drop", more);
+        assert!(
+            end.err.contains(&format!("\nhint: {not_all}the call")),
+            "{end:?}"
+        );
+    }
+    assert_eq!(world.got(), [""; 0]);
+
+    // That way holds, whatever the server answers from then on.
+    let desk = &world.desk;
+    let saved = desk.run(&["show", &world.url, "-F", "json"]);
+    assert_eq!(saved.code, Some(0), "{saved:?}");
+    desk.write("saved.obi.json", &saved.out);
+    world.change(drop("{'query':{'id':'none'}}".into()));
+    let read = desk.run(&["show", "saved.obi.json", "bindings/drop.http"]);
+    assert!(read.out.contains(&long), "{read:?}");
+    let call = ["invoke", "saved.obi.json", "drop", "--no-input"];
+    let end = desk.run(&call);
+    assert!(end.err.contains("CONTEXT_REQUIRED"), "{end:?}");
+    desk.done(&["context", "set", "saved.obi.json", "api", "@key.json"]);
+    desk.done(&call);
+    assert_eq!(world.got(), ["DELETE /all?id=every k-1"]);
+
+    // A new key accepts what is there, and says as much.
+    let world = World::new(|obi| {
+        takes_an_id(obi);
+        drop("{'query':{'id':$.id}}".into())(obi);
+    });
+    let set = ["context", "set", &world.url, "api", "@key.json"];
+    for (length, is_cut) in [(2_000, false), (2_001, true)] {
+        world.change(drop(padded(length)));
+        let end = world.desk.run(&set);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        assert!(end.err.contains("\n  \"drop\": DELETE /all"), "{end:?}");
+        assert_eq!(
+            end.err.contains(&format!("\n{not_all}the call")),
+            is_cut,
+            "{end:?}"
+        );
+    }
 }
 
 /// `--yes` answers for the program, whose words come after this question.

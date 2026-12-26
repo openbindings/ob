@@ -13,6 +13,16 @@ It shows what the call does now, with all that the binding fixes of it, and what
 it did before. The yes is remembered for this call only. ob says nothing of
 other changes in the OBI, and asks about each such call when you make it.
 
+A value of more than 2,000 characters is cut, and so is a long list of members
+that begin with "x-". ob then says that not all of the call is shown. Do not
+look at the URL again to read the rest, since its server can answer with
+something else. Save the OBI to a file, and read and call that file:
+
+  ob show https://tasks.example.com/obi.json -F json > saved.obi.json
+  ob show saved.obi.json bindings/listTasks.http
+  ob context set saved.obi.json api @sign-in.json
+  ob invoke saved.obi.json listTasks
+
 For a graph of operations, the call is the graph with all its steps, and ob asks
 before the first one. If one step would send a sign-in, ob compares all of them,
 also those that send none, because one step can decide what the next one sends.
