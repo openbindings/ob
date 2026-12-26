@@ -21,7 +21,11 @@ pub(crate) use invoke::{
 mod oauth;
 use oauth::Renewal;
 pub(crate) mod prompt;
+#[cfg(any(windows, test))]
+mod sealed;
 pub(crate) mod store;
+#[cfg(test)]
+pub(crate) use sealed::seal as sealed_record;
 #[cfg(windows)]
 mod windows;
 

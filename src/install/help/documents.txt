@@ -52,31 +52,32 @@ account without an administrator: use the login keychain on macOS or the
 CurrentUser Trusted Root Certification Authorities store on Windows.
 For calls through the built-in kinds, see 'ob help openapi'.
 
-Limits: ob admits a document, from a file, standard input or a URL, up
-to 72 MiB (75,497,472 bytes), 3,000,000 JSON values including member
-names, and 10,000 levels of nesting. Other tools built on the SDK may
-use its defaults of 32 MiB and 1,000,000 JSON values. ob uses those
-defaults for input, output and context values. Past ob's document limits,
-ob validate finds conformance undetermined (exit 4); a command that
-needs a conformant document stops as it does for any undetermined one,
-and the others cannot read it
-(exit 2). Within those limits, ob follows the references of a document
-of up to 140,000 schemas and subschemas; a larger one is still validated
-and shown, and what needs its references says so and stops.
+Limits: ob admits a document, from a file, standard input or a URL, up to 72 MiB
+(75,497,472 bytes), 3,000,000 JSON values including member names, and 10,000
+levels of nesting. Other tools built on the SDK may use its defaults of 32 MiB
+and 1,000,000 JSON values. ob uses those defaults for input, output and context
+values. Past ob's document limits, ob validate finds conformance undetermined
+(exit 4); a command that needs a conformant document stops as it does for any
+undetermined one, and the others cannot read it (exit 2). Within those limits,
+ob follows the references of a document of up to 140,000 schemas and subschemas;
+a larger one is still validated and shown, and what needs its references says so
+and stops.
 
 Stored context lives in the OS keychain where there is one, otherwise in files
-under ob's per-user config directory, readable only by you. That directory holds
-all of ob's per-user state (context, delegates and registered interfaces):
-%APPDATA%\ob on Windows; elsewhere, macOS included, $XDG_CONFIG_HOME/ob, or
-~/.config/ob when XDG_CONFIG_HOME is not set. For one source of a document,
-Windows Credential Manager holds at most 2,560 bytes and the Secret Service on
-Linux 8,192; ob refuses to store more. Where only the renewal token of a sign-in
-does not fit, ob stores the login without it and says so before it asks: you
-sign in again when the login expires. A call can say that context is stored for
-another document with the same source entry, and offer to move it. ob looks for
-that only where the system answers without asking you: not with the Secret
-Service, nor on macOS while the Keychain does not know this ob. ob context list
-shows what is stored. OB_CONFIG_DIR keeps all of it elsewhere, as plain files.
+under ob's per-user config directory, readable only by you. On Windows it is
+always in files, which Windows encrypts for your account; any program of yours
+can read them. In a session without your password, as with an SSH key, that can
+fail: ob says so and stores nothing. That directory holds all of ob's per-user
+state (context, delegates and registered interfaces): %APPDATA%\ob on Windows;
+elsewhere, macOS included, $XDG_CONFIG_HOME/ob, or ~/.config/ob when
+XDG_CONFIG_HOME is not set. In the Secret Service ob stores at most 8,192 bytes
+for one source. Where only the renewal token of a sign-in does not fit, ob
+stores the login without it and says so before it asks: you sign in again when
+the login expires. A call can say that context is stored for another document
+with the same source entry, and offer to move it. ob looks for that only where
+the system answers without asking you: not with the Secret Service, nor on macOS
+while the Keychain does not know this ob. ob context list shows what is stored.
+OB_CONFIG_DIR keeps all of it elsewhere, as plain files.
 
 Versions: this ob reads OpenBindings 0.2. For a document declaring
 another line or a prerelease such as 0.2.0-rc.1, ob show -F json prints
@@ -84,11 +85,10 @@ the whole document's bytes unchanged. With a named part or in text,
 ob show refuses it (exit 3). Commands that need to read the document
 as an OBI also refuse that version.
 
-Showing drafts: ob show can read an object that breaks document rules.
-If it cannot read the input as a JSON object under OBI-01, it gives a
-finding and a hint to run ob validate (exit 2). OBI-01 requires UTF-8
-and excludes a byte-order mark, repeated member names and unpaired
-surrogate escapes.
+Showing drafts: ob show can read an object that breaks document rules. If it
+cannot read the input as a JSON object under OBI-01, it gives a finding and a
+hint to run ob validate (exit 2). OBI-01 requires UTF-8 and excludes a
+byte-order mark, repeated member names and unpaired surrogate escapes.
 
 Changing a document: ob init, ob merge, ob bundle, ob fmt, ob source add
 and ob source pull change one. They write it in place (or filter - to
