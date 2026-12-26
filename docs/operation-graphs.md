@@ -149,6 +149,11 @@ branches cannot come together in one step that needs both of their values.
 - **Everything is looked at first.** A missing sign-in, a missing program or a
   graph that leads back to itself ends the call before its first step. A missing
   sign-in is named last, once nothing else is in the way.
+- **Several values for a step that takes one can show only during the run,** for
+  example where two edges lead to it. A branch may give no value, so `ob` cannot
+  refuse such a graph beforehand. If both bring one, everything before that step
+  has acted, and only then the graph fails. `ob validate --kinds` warns where two
+  edges lead to such a step, but does not find every case.
 - **One version for the whole run.** An update of a registered interface reaches
   the next call. After a removal, no further step begins.
 - **Each step uses its own sign-in,** the one that is stored for its source with

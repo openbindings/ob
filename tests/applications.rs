@@ -5425,6 +5425,7 @@ fn an_old_path_leads_to_another_application_only_after_a_yes() {
                     ),
                 };
                 assert!(refused.err.starts_with(&led), "{was:?} {is:?}: {refused:?}");
+                assert!(refused.err.contains(" (UTC), and a saved "), "{refused:?}");
                 let now = match is.1 {
                     true => ", and a saved call could now reach \"listTasks\" of app:two",
                     false => ", and a saved call could now reach app:two",
@@ -6029,11 +6030,17 @@ fn each_way_to_give_a_path_looks_for_old_ones() {
         "restoreBundledApplication",
         json!({"name": "documents"}),
     );
-    assert_eq!(
-        problems(&refused),
-        [("address-used-before", None, Some("docs"))]
-    );
-    work.run(&[&RESTORE[..], &["--reuse"]].concat(), 0);
+    let used = ("address-used-before", None, Some("docs"));
+    assert_eq!(problems(&refused), [used]);
+    // A program goes on with a member of the input, which it cannot know as an option.
+    let on = json!(["the same call with \"reuse\": true goes on"]);
+    assert_eq!(refused["problems"][0]["hints"], on);
+    let mut given = json!({"name": "documents", "reuse": false});
+    let refused = answer(&work, "restoreBundledApplication", given.clone());
+    assert_eq!(problems(&refused), [used]);
+    given["reuse"] = json!(true);
+    let restored = answer(&work, "restoreBundledApplication", given);
+    assert_eq!(restored["outcome"], "restored", "{restored}");
     // The yes was for the old path, so it is asked about no more.
     let removed = answer(&work, "removeApplication", json!({"name": "documents"}));
     assert_eq!(removed["outcome"], "removed");
@@ -6047,11 +6054,21 @@ fn each_way_to_give_a_path_looks_for_old_ones() {
     work.run(&["runtime", "unexpose", "two", "--at", "docs"], 0);
     work.run(&["runtime", "register", "one", "one.obi"], 0);
     let before = kept(&work);
-    let given = json!({"name": "one", "exposure": {"address": "docs"}});
-    let refused = answer(&work, "exposeApplication", given);
-    let used = ("address-used-before", None, Some("docs"));
+    let mut given = json!({"name": "one", "exposure": {"address": "docs"}});
+    let refused = answer(&work, "exposeApplication", given.clone());
     assert_eq!(problems(&refused), [used]);
+    assert_eq!(refused["problems"][0]["hints"], on);
     assert_eq!(kept(&work), before);
+    given["reuse"] = json!(true);
+    let exposed = answer(&work, "exposeApplication", given);
+    assert_eq!(exposed["outcome"], "exposed", "{exposed}");
+    // A word that ob keeps is refused in either way, and no option is named.
+    let given = json!({"name": "one", "exposure": {"address": "invoke"}, "reuse": true});
+    let refused = answer(&work, "exposeApplication", given);
+    let kept = ("address-not-allowed", None, Some("invoke"));
+    assert_eq!(problems(&refused), [kept]);
+    let other = json!(["give an address that starts with another word"]);
+    assert_eq!(refused["problems"][0]["hints"], other);
 }
 
 /// The record of old paths is no part of a registration. Without it nothing

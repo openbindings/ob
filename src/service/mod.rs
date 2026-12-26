@@ -9,7 +9,7 @@ mod fetch;
 mod graph;
 mod input;
 mod invoke;
-pub(crate) use graph::{Step, register as register_graphs};
+pub(crate) use graph::{Step, TakeOne, meetings, register as register_graphs};
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 #[cfg(test)]

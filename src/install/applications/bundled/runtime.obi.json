@@ -273,7 +273,7 @@
       }
     },
     "exposeApplication": {
-      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-application, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another interface or operation could now reach this one.",
+      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-application, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another interface or operation could now reach this one and reuse is not true.",
       "input": {
         "type": "object",
         "properties": {
@@ -284,6 +284,11 @@
           "exposure": {
             "$ref": "#/schemas/Exposure",
             "description": "The address, and the key or an alias of the one operation at it."
+          },
+          "reuse": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether to go on although a call saved for another interface or operation could now reach this one. Whoever sends true has decided that it may."
           }
         },
         "required": [
@@ -515,7 +520,7 @@
       }
     },
     "restoreBundledApplication": {
-      "description": "Bring back the shipped document of one bundled interface together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the interface already has is left out, with a warning. Needs no network, calls none of its operations and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an interface that did not come from this build, with address-taken, with address-used-before when a call saved for another interface could now reach a shipped address, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+      "description": "Bring back the shipped document of one bundled interface together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the interface already has is left out, with a warning. Needs no network, calls none of its operations and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an interface that did not come from this build, with address-taken, with address-used-before when a call saved for another interface could now reach a shipped address and reuse is not true, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
       "input": {
         "type": "object",
         "properties": {
@@ -526,6 +531,11 @@
           "replacing": {
             "$ref": "#/schemas/Digest",
             "description": "The digest of the saved document that may give way to another version. Whoever sends it has decided that it may."
+          },
+          "reuse": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether to go on although a call saved for another interface could now reach a shipped address. Whoever sends true has decided that it may."
           }
         },
         "required": [

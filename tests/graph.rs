@@ -260,6 +260,96 @@ fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
     }
 }
 
+/// Two edges to a step that takes one value are no error, since a branch can end
+/// without a value. `ob validate --kinds` warns, and the run fails only afterwards.
+#[test]
+fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
+    let meets = |step: &'static str| {
+        let edges = [
+            ("$input", "check"),
+            ("$input", "reserve"),
+            ("check", step),
+            ("reserve", step),
+        ];
+        graph(&edges)
+    };
+    let check = |obi: &Value| {
+        let shop = Shop::of(obi);
+        let end = shop.run(&["validate", "--kinds", "shop.obi.json"]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        assert!(!shop.path("log").exists());
+        end.err
+    };
+    let of = |order: Value| check(&obi(&[("order", order)]));
+    let said = "2 edges lead to step \"pay\", which takes one value. If more than one of them brings a value, the graph fails there, after the steps before it have acted";
+    let err = of(meets("pay"));
+    assert!(err.contains(said), "{err}");
+    assert!(
+        err.contains("(at /bindings/order.graph/data/edges/3)"),
+        "{err}"
+    );
+    assert_eq!(err.matches("edges lead to").count(), 1, "{err}");
+    // The caller's value counts as one, and so does a step within another graph.
+    let err = of(graph(&[
+        ("$input", "check"),
+        ("check", "pay"),
+        ("$input", "pay"),
+    ]));
+    assert!(err.contains(said), "{err}");
+    let inner = |each| {
+        let mut inner = graph(&[("$input", "pay")]);
+        inner["each"] = json!(each);
+        check(&obi(&[("order", meets("inner")), ("inner", inner)]))
+    };
+    assert!(inner(false).contains("2 edges lead to step \"inner\""));
+    // These have nothing to fear: one run for each value, a step without input, the
+    // graph's output, and a chain. Nothing is known of an operation without a binding.
+    let mut unbound = obi(&[("order", meets("pay"))]);
+    unbound["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("pay.cli");
+    let ends = [
+        ("$input", "check"),
+        ("$input", "pay"),
+        ("check", "$output"),
+        ("pay", "$output"),
+    ];
+    for err in [
+        inner(true),
+        of(meets("restart")),
+        of(graph(&ends)),
+        of(graph(ORDER)),
+        check(&unbound),
+    ] {
+        assert!(!err.contains("edges lead to"), "{err}");
+    }
+
+    // Many ways through many graphs are looked at once.
+    let wide = |to: &str| {
+        let nodes: serde_json::Map<_, _> = (0..30).map(|n| (n.to_string(), json!(to))).collect();
+        let edges: Vec<_> = nodes.keys().map(|n| json!(["$input", n])).collect();
+        json!({"nodes": nodes, "edges": edges})
+    };
+    let mut graphs = vec![("order", meets("g0")), ("g7", wide("restart"))];
+    for (from, to) in [("g0", "g1"), ("g1", "g2"), ("g2", "g3"), ("g3", "g4")] {
+        graphs.push((from, wide(to)));
+    }
+    for (from, to) in [("g4", "g5"), ("g5", "g6"), ("g6", "g7")] {
+        graphs.push((from, wide(to)));
+    }
+    let err = check(&obi(&graphs));
+    assert!(!err.contains("edges lead to"), "{err}");
+
+    let shop = Shop::new(&meets("pay"));
+    assert_eq!(
+        shop.fails(1),
+        json!({"cause": "several", "node": "pay",
+            "calls": {"check": {"completed": 1}, "reserve": {"completed": 1}}})
+    );
+    assert_eq!(shop.log().len(), 2, "{:?}", shop.log());
+}
+
 #[test]
 fn a_look_shows_the_programs_and_runs_none() {
     let desk = Shop::new(&graph(ORDER));

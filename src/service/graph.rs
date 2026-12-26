@@ -48,7 +48,7 @@ use std::{
 use tokio::sync::mpsc;
 
 const SUMMARY: &str = "An operation made of other operations of the same document.";
-const INVOKES: &str = "Calls the operations that the graph names, each at most once. Each of them can do whatever its own binding does.";
+const INVOKES: &str = "Calls the operations that the graph names, each step at most once, or at most once for each input value where the graph has \"each\": true. Each of them can do whatever its own binding does.";
 /// How long a graph may run where the caller gives no `--timeout`. It is only there
 /// so that a step that never ends holds up no other one for ever.
 const TIME: (Duration, &str) = (
@@ -432,6 +432,92 @@ fn source_data(binding: &Binding) -> Option<(String, String)> {
     let at = format!("/sources/{}/data", super::challenge::token(source.key()));
     let why = format!("a source of graphs has no data, and this OBI has {at}");
     Some((at, why))
+}
+/// How many input values one call takes, as far as ob knows.
+pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
+    let uses = provider.used_input(binding);
+    match provider.one_input_per_call() {
+        // Only support that comes with ob says whether it takes one.
+        _ if provider.origin() != "built-in" => Takes::NotSaid,
+        true if uses.is_some_and(|members| members.is_empty()) => Takes::Nothing,
+        true => Takes::One,
+        false => Takes::Several,
+    }
+}
+/// The operations that a check has looked at, and whether each takes one value.
+pub(crate) type TakeOne = HashMap<String, bool>;
+/// Whether each binding of `names` takes one value, so that a second one ends the
+/// graph (OG-030). A graph does if a step does that its input leads to. It looks at
+/// an operation once, and into no more `levels` of graphs than ob would run.
+fn takes_one(
+    document: &ConformantDocument,
+    names: &Names,
+    registry: &Registry,
+    levels: usize,
+    known: &mut TakeOne,
+) -> bool {
+    let Names::Operation(operation) = names else {
+        return false;
+    };
+    if let Some(one) = known.get(operation) {
+        return *one;
+    }
+    // This also ends a circle, which cannot run.
+    known.insert(operation.clone(), false);
+    let bindings = document.operation(operation).map(|it| it.bindings());
+    let bindings = bindings.unwrap_or_default();
+    let one = !bindings.is_empty()
+        && bindings.iter().all(|binding| {
+            let Some(provider) = registry.get(&binding.source().kind()) else {
+                return false;
+            };
+            if !provider.makes_calls() {
+                return takes(provider, binding) == Takes::One;
+            }
+            let (Ok(graph), Some(levels)) = (read(binding), levels.checked_sub(1)) else {
+                return false;
+            };
+            let mut first = graph.first.iter().map(|at| &graph.nodes[*at].names);
+            !graph.each && first.any(|names| takes_one(document, names, registry, levels, known))
+        });
+    known.insert(operation.clone(), one);
+    one
+}
+/// Where branches of a graph meet in a step that takes one value. That is no error:
+/// a branch can end without a value.
+pub(crate) fn meetings<'a>(
+    binding: &Binding,
+    data: JsonRef<'a>,
+    registry: &Registry,
+    known: &mut TakeOne,
+) -> Vec<(JsonRef<'a>, String)> {
+    let edges = data.get("edges").and_then(JsonRef::elements);
+    let (Ok(graph), Some(edges)) = (read(binding), edges) else {
+        return Vec::new();
+    };
+    // How many edges lead to a node, and the second of them.
+    let mut led_to: HashMap<String, (usize, JsonRef<'a>)> = HashMap::new();
+    for edge in edges {
+        let to = edge.element(1).and_then(JsonRef::as_str);
+        let to = to.expect("a graph's edges have two names").into_owned();
+        let (count, second) = led_to.entry(to).or_insert((0, edge));
+        *count += 1;
+        if *count == 2 {
+            *second = edge;
+        }
+    }
+    let document = binding.document();
+    let found = graph.nodes.iter().filter_map(|node| {
+        let (count, second) = led_to.get(&node.name).filter(|(count, _)| *count > 1)?;
+        takes_one(document, &node.names, registry, limits().levels, known).then(|| {
+            let said = format!(
+                "{count} edges lead to step {}, which takes one value. If more than one of them brings a value, the graph fails there, after the steps before it have acted",
+                quoted(&node.name)
+            );
+            (*second, said)
+        })
+    });
+    found.collect()
 }
 /// What a node names, if the document does not have it.
 fn missing(document: &ConformantDocument, names: &Names) -> Option<String> {

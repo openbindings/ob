@@ -116,6 +116,12 @@ impl Input {
     fn text(&self, member: &str) -> String {
         self.given(member).expect("the schema requires it")
     }
+    /// Whether the call says that a path may be taken although a saved call of
+    /// another application could now arrive there, as `--reuse` does.
+    fn reuse(&self) -> bool {
+        let value = self.0.as_ref().and_then(|input| input.get("reuse"));
+        value.and_then(|value| value.as_bool()).unwrap_or(false)
+    }
     fn given(&self, member: &str) -> Option<String> {
         let value = self.0.as_ref()?.get(member)?;
         value.as_str().map(|text| text.into_owned())
@@ -248,7 +254,7 @@ fn expose(input: &Input) -> Answered {
     let operation = part("operation");
     let (facts, already, warnings) =
         exposed(&input.text("name"), &address, operation.as_deref(), &|_| {
-            false
+            input.reuse()
         })?;
     Ok(Json::Object(vec![
         ("outcome", Json::string("exposed")),
@@ -295,7 +301,7 @@ fn restore(input: &Input) -> Answered {
         return refused("unknown-application", message);
     };
     let agreed = |saved: &str| replacing.as_deref() == Some(saved);
-    match restored(bundled, &bundled.exposures(), agreed, &|_| false)? {
+    match restored(bundled, &bundled.exposures(), agreed, &|_| input.reuse())? {
         Restored::Done(back) => Ok(Json::Object(vec![
             ("outcome", Json::string("restored")),
             ("application", application(&back.facts)),
@@ -385,6 +391,7 @@ fn hints(all: &[String]) -> Option<(&'static str, Json)> {
     (!all.is_empty()).then(|| ("hints", hints()))
 }
 fn problem(reason: Reason) -> Json {
+    let reason = reason.told(false);
     let mut members = vec![
         ("code", Json::string(reason.code)),
         ("message", Json::string(&reason.problem.message)),
