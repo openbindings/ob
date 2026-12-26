@@ -132,6 +132,9 @@ Its runs go one after another, and begin while the values still come. After a ru
 that fails, no other begins. Without any input value there is no run, and the call
 ends well without a word about it.
 
+Both `each` and the rule that a step is otherwise called at most once can still
+change before the kind is published.
+
 No kind that comes with `ob` takes several values in one call yet. So two
 branches cannot come together in one step that needs both of their values.
 
@@ -140,7 +143,9 @@ branches cannot come together in one step that needs both of their values.
 - **A step begins only when everything before it has ended well.** A program can
   write its answer and then fail, and no step begins on such a word. Only `each`
   begins earlier.
-- **Nothing is started twice.** Not after a failure, a lost answer or a deadline.
+- **Nothing is repeated** after a failure, a lost answer or a deadline. Only a
+  request that a service rejected for its sign-in can be sent again, with a
+  renewed one. That still counts as one call.
 - **Everything is looked at first.** A missing sign-in, a missing program or a
   graph that leads back to itself ends the call before its first step. A missing
   sign-in is named last, once nothing else is in the way.

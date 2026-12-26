@@ -185,6 +185,11 @@ fn two_steps_of_a_graph() {
 }
 
 #[test]
+fn a_rejected_step_of_a_graph() {
+    scenario("a_rejected_step_of_a_graph");
+}
+
+#[test]
 fn hand_set_during_call() {
     scenario("hand_set_during_call");
 }

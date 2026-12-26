@@ -95,6 +95,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         state = self.server.state
+        if self.path in ("/reserve", "/pay", "/tell"):
+            self.step(state)
+            return
         form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
         if self.path != "/token" or form.get("client_id") != ["public-client"]:
             state.events.append("unexpected destination or client")
@@ -121,6 +124,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             state.events.append("unexpected form")
             self.reply(400)
+
+
+    def step(self, state):
+        """Only a payment needs a login, and nobody can be told of it."""
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        login = self.headers.get("Authorization")
+        state.events.append((self.path, login))
+        if self.path == "/pay" and login != "Bearer " + state.accepted:
+            self.reply(401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+        else:
+            self.reply(500 if self.path == "/tell" else 200, {})
 
 
 class State:
@@ -254,6 +268,11 @@ def exercise(binary, stack, scenario):
             "components": {"securitySchemes": {"login": {"type": "oauth2", "flows": {
                 "authorizationCode": {"authorizationUrl": issuer + "/authorize",
                                       "tokenUrl": issuer + "/token", "scopes": {}}}}}}}
+    if scenario == "a_rejected_step_of_a_graph":
+        for step, security in [("reserve", []), ("pay", [{"login": []}]), ("tell", [])]:
+            spec["paths"]["/" + step] = {"post": {"operationId": step, "security": security,
+                "responses": {"200": {"description": "Done", "content": {
+                    "application/json": {"schema": {"type": "object"}}}}}}}
     def source(*flags):
         Path("service.json").write_text(json.dumps(spec))
         return ob("source", "add", doc, "api", "--from", "service.json", *flags)[1]
@@ -537,6 +556,33 @@ def exercise(binary, stack, scenario):
         state.saw("Bearer access-two", "Bearer access-two")
         assert renewals[1] in record() and renewals[0] not in record()
         listed(True)
+        return
+    if scenario == "a_rejected_step_of_a_graph":
+        graph = json.loads(Path(doc).read_text())
+        graph["operations"]["order"] = {}
+        graph["sources"]["graphs"] = {"kind": "local.operation-graph.r1"}
+        graph["bindings"]["order.graph"] = {"operation": "order", "source": "graphs", "data": {
+            "nodes": {"reserve": "reserve", "pay": "pay", "tell": "tell"},
+            "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "tell"]]}}
+        Path(doc).write_text(json.dumps(graph))
+
+        def order():
+            _, err = ob("invoke", doc, "order", "--no-input", "-Fjson", code=1)
+            return json.loads(err.splitlines()[-1])["graph"]
+
+        # The rejected request is sent once more, with the renewed login, and counts
+        # as one call. Neither the step in front nor the failed one is repeated.
+        report = order()
+        state.saw(("/reserve", None), ("/pay", "Bearer access-one"), "refresh",
+                  ("/pay", "Bearer access-two"), ("/tell", None))
+        assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"completed": 1},
+                                   "tell": {"mayHaveActed": 1}}, report
+        # Without a new login it is not sent again.
+        state.accepted, state.expected = "access-three", state.rotated
+        state.response = (400, {"error": "invalid_grant"})
+        report = order()
+        state.saw(("/reserve", None), ("/pay", "Bearer access-two"), "refresh")
+        assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}, report
         return
     if scenario == "hand_set_during_call":
         def hand_set(access, *flags):
