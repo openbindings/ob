@@ -2013,7 +2013,12 @@ impl Store {
     }
     fn write_record(&self, record: &Record, backend: Backend, has_marker: bool) -> Result<()> {
         let id = record_id(&record.document, &record.source);
-        let backend = self.goes_on(backend);
+        // A note that something is to go holds no login, and has to be written also
+        // in a session that cannot encrypt one.
+        let backend = match record.entry {
+            Some(_) => self.goes_on(backend),
+            None => backend,
+        };
         let bytes = record.bytes()?;
         check_record_size(record, bytes.len(), backend.record_limit(), backend)?;
         match backend.marker() {

@@ -83,6 +83,37 @@ fn an_encrypted_record_is_replaced_as_a_whole() {
     assert!(!store.remove(DOCUMENT, "s").ok().unwrap());
 }
 
+/// What is stored can go, with a registered interface or by itself.
+#[test]
+fn without_the_keys_a_record_can_be_removed() {
+    let by_itself = |store: &Store| assert!(store.remove(DOCUMENT, "s").ok().unwrap());
+    let with_its_interface = |store: &Store| {
+        let sources = std::collections::BTreeSet::from(["s".to_owned()]);
+        let (count, left) = store.leave(DOCUMENT, &sources, || Ok(())).ok().unwrap();
+        assert!(count == 1 && left.is_ok());
+        // The note stays here, since no interface is registered by that name.
+        let next = fs::read_dir(store.dir.join("next")).unwrap();
+        let notes: Vec<_> = (next.map(|it| fs::read(it.unwrap().path()).unwrap()))
+            .filter(|bytes| !bytes.is_empty())
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].starts_with(b"{") && !notes[0].windows(5).any(|it| it == b"first"));
+    };
+    for removes in [&by_itself as &dyn Fn(&Store), &with_its_interface] {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store {
+            dir: root.path().join("contexts"),
+            forced_files: false,
+        };
+        begun(&store);
+        sealed::as_on_windows(|| {
+            set(&store, "first").ok().unwrap();
+            sealed::without_keys(|| removes(&store));
+        });
+        assert!(!file(&store).exists());
+    }
+}
+
 /// A plain file in the normal folder is read, and its next write encrypts it, also
 /// where nothing else changes. Under OB_CONFIG_DIR it stays plain.
 #[test]
