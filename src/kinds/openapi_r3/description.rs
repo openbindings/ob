@@ -36,7 +36,9 @@ mod reach;
 pub(super) use kept_server::{left_out, logins_of, unused_choice, without_login};
 pub(super) use reach::{held, reach};
 mod review;
+mod series;
 mod servers;
+pub(super) use series::several_outputs;
 
 impl crate::kinds::Provider {
     /// Options to add to a file refresh command for this source's description.

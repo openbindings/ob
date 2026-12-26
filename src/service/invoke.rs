@@ -6,7 +6,6 @@ use crate::{
     programs::Runs,
     validate,
 };
-use ob_graph::Gives;
 use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
@@ -1038,9 +1037,13 @@ pub(crate) fn itself() -> Option<std::path::PathBuf> {
 pub(super) fn document_argument() -> String {
     INVOKE_DEADLINE.with(|deadline| deadline.document.borrow().clone())
 }
-/// Notes the programs that the steps of a graph would start.
-pub(super) fn steps_start(programs: BTreeMap<String, Runs>) {
-    INVOKE_DEADLINE.with(|deadline| deadline.programs.replace(programs));
+/// Notes the programs that the steps of a graph would start, and what names those
+/// steps of which something is not known.
+pub(super) fn steps_start(programs: BTreeMap<String, Runs>, unsaid: Option<String>) {
+    INVOKE_DEADLINE.with(|deadline| {
+        deadline.programs.replace(programs);
+        deadline.unsaid.replace(unsaid);
+    });
 }
 /// Notes what tells how far a graph got, for an end that comes from outside.
 pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
@@ -1254,6 +1257,7 @@ struct Deadline {
     document: RefCell<String>,
     /// What the operations of a graph's steps would run on this computer.
     programs: RefCell<BTreeMap<String, Runs>>,
+    unsaid: RefCell<Option<String>>,
     /// Tells how far a graph got, in lines.
     steps: RefCell<Option<Steps>>,
     /// Why the input of a graph broke off.
@@ -1477,6 +1481,7 @@ impl Deadline {
             itself: RefCell::default(),
             document: RefCell::default(),
             programs: RefCell::default(),
+            unsaid: RefCell::default(),
             steps: RefCell::default(),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
@@ -2076,9 +2081,28 @@ async fn execute(
                             .reprompt_diagnostic
                             .set(explanation.diagnostic.clone());
                     }
-                    let next = call
-                        .acquire(&challenge, context.as_ref(), &explanation, &mut held)
-                        .await;
+                    // A graph lets a step ask its supplier once more, and not after a stop.
+                    // Only support that comes with ob says whether it was asked at all.
+                    let step = run.step().filter(|_| {
+                        explanation.request_rejected || call.provider.origin() != "built-in"
+                    });
+                    let ends = || {
+                        let said = explanation.rejected.as_ref();
+                        let said = said.map(|it| text::visible(&it.said).into_owned());
+                        call.missing(&challenge, context.as_ref(), said, true, false, None)
+                    };
+                    let next = match step.is_none_or(graph::Step::may_ask_again) {
+                        true => {
+                            call.acquire(&challenge, context.as_ref(), &explanation, &mut held)
+                                .await
+                        }
+                        false => Err(ends()),
+                    };
+                    // The run can have stopped while ob renewed a sign-in.
+                    let next = next.and_then(|next| {
+                        let asks = step.is_none_or(graph::Step::asks_again);
+                        asks.then_some(next).ok_or_else(ends)
+                    });
                     call.deadline.reprompt_diagnostic.take();
                     context = Some(next.map_err(|mut e| {
                         if e.code == "CONTEXT_REQUIRED" {
@@ -3530,11 +3554,7 @@ impl Call<'_> {
             })?;
         }
         let takes = graph::takes(self.provider, &self.binding);
-        let gives = match self.provider.several_outputs(&self.binding) {
-            Some(true) => Gives::Several,
-            Some(false) => Gives::One,
-            None => Gives::NotSaid,
-        };
+        let gives = graph::gives(self.provider, &self.binding);
         Ok(graph::Seen {
             binding: self.binding.key().to_owned(),
             graph: false,
@@ -3774,6 +3794,9 @@ impl Call<'_> {
         planned: Option<kinds::Planned>,
     ) -> Result<()> {
         let raw = challenge.map(|c| c.value().value().text());
+        if let Some(unsaid) = self.deadline.unsaid.take() {
+            self.warnings.warn(unsaid);
+        }
         let programs = match self.provider.makes_calls() {
             true => {
                 let programs = self.deadline.programs.borrow();

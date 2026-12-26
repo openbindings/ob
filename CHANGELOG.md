@@ -26,7 +26,10 @@ and is not kept.
   in a step that takes one value. A call asks once about all programs that the
   steps would start. Each step is called at most once and never
   again after a failure, and the end says which steps completed and which may have
-  acted. With `"each": true` a graph runs once for each value, one after another. A
+  acted. Where a kind does not say how many values a step takes or gives, they are
+  held back until a call has ended, and `ob` names the step before the first one. A
+  step whose sign-in was rejected asks at most once more, never after the graph has
+  stopped, and the end names it. With `"each": true` a graph runs once for each value, one after another. A
   graph with a dependency as a step is refused in this version.
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `app:<name>` stands for it wherever a

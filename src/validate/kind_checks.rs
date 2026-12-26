@@ -257,6 +257,7 @@ impl Checks {
                 if provider.makes_calls() {
                     let found = crate::service::meetings(binding, data, registry, &mut take_one);
                     notes.extend(found);
+                    notes.extend(crate::service::unknowns(binding, data, registry));
                 }
                 for (node, message) in notes {
                     let place = loaded.place(&node.location());

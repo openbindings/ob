@@ -2,7 +2,7 @@
 //! says what its suppliers do and what a caller must see.
 use ob_graph::{
     Calls, Cause, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names, Node,
-    Outcome, Pace, Report, Stop, Suppliers, Takes, look, run,
+    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
 };
 use openbindings::JsonValue;
 use serde_json::{Map, Value, json};
@@ -64,6 +64,14 @@ fn elsewhere_2(case: &Value, run: &Value) -> Option<&'static str> {
     if run.get("during").is_some() {
         return Some("nothing here can change");
     }
+    if case["id"] == "a-graph-in-another-document" {
+        return Some("every graph here is in one document, and ob lets nobody choose a supplier");
+    }
+    // Its limit is for the whole run, which OG-032 allows. So it plays a run that has
+    // to end at the limit, and cannot show that something else goes on beyond it.
+    if run["host"].get("waitLimit").is_some() && run["expect"]["end"] == "success" {
+        return Some("this runner limits the whole run, and not what waits in it");
+    }
     let says = suppliers.any(|supplier| supplier["saysNoMore"] == true);
     says.then_some("no supplier of ob says so before its end")
 }
@@ -71,7 +79,7 @@ fn elsewhere_2(case: &Value, run: &Value) -> Option<&'static str> {
 /// the one that is left.
 const RUNS: [usize; 2] = [121, 29];
 /// Of the second set, whatever its cases rest on.
-const RUNS_2: usize = 49;
+const RUNS_2: usize = 80;
 const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
     ("each", include_str!("cases/each.json")),
@@ -84,13 +92,14 @@ const FILES: [(&str, &str); 10] = [
     ("unread", include_str!("cases/unread.json")),
     ("values", include_str!("cases/values.json")),
 ];
-const FILES_2: [(&str, &str); 6] = [
+const FILES_2: [(&str, &str); 7] = [
     ("before", include_str!("cases-2/before.json")),
     ("places", include_str!("cases-2/places.json")),
     ("readers", include_str!("cases-2/readers.json")),
     ("repaired", include_str!("cases-2/repaired.json")),
     ("stopping", include_str!("cases-2/stopping.json")),
     ("unused", include_str!("cases-2/unused.json")),
+    ("waiting", include_str!("cases-2/waiting.json")),
 ];
 fn parse(text: &str) -> Value {
     let text = text.replace("openbindings.operation-graph.failed", FAILED);
@@ -122,6 +131,8 @@ struct Lab<'a> {
     case: &'a Value,
     run: &'a Value,
     calls: RefCell<BTreeMap<String, Vec<Vec<Value>>>>,
+    /// How often the service behind each script was asked that refuses sign-ins.
+    invocations: RefCell<BTreeMap<String, u64>>,
     effects: RefCell<BTreeMap<String, usize>>,
     /// Whose calls were dropped before their end.
     cancelled: RefCell<Vec<String>>,
@@ -165,6 +176,7 @@ impl<'a> Lab<'a> {
             case,
             run,
             calls: RefCell::default(),
+            invocations: RefCell::default(),
             effects: RefCell::default(),
             cancelled: RefCell::default(),
             open: Cell::default(),
@@ -241,7 +253,6 @@ impl<'a> Lab<'a> {
             nodes: 100,
             levels: usize::try_from(levels).unwrap(),
             calls: self.calls_at_once(),
-            unsaid_after_a_call: true,
         }
     }
 }
@@ -339,6 +350,7 @@ impl Lab<'_> {
             }
         }
         if act == "close" {
+            self.sign_in(name, supplier, &input.tells()).await?;
             self.act(name, supplier, json!(got), give).await?;
             let said = supplier["saysTaken"].as_u64();
             if said.is_some_and(|said| said < got.len() as u64) {
@@ -361,8 +373,37 @@ impl Lab<'_> {
     /// A script that is late takes a step only when nothing else can happen.
     async fn step(&self, name: &str) {
         let place = names(&self.run["late"]).position(|late| late == name);
-        let pause = place.map_or(0, |place| 300 * (place as u64 + 1));
+        let own = self.case["suppliers"][name]["pauseMs"].as_u64();
+        let pause = place.map_or(0, |place| 300 * (place as u64 + 1)) + own.unwrap_or(0);
         tokio::time::sleep(Duration::from_millis(pause)).await;
+    }
+    /// Has another sign-in ready each time that the service refuses one, and asks as
+    /// often as the run allows.
+    async fn sign_in(&self, name: &str, supplier: &Value, tells: &Tells) -> Result<(), Stop> {
+        let Some(refuses) = supplier["refusesSignIn"].as_u64() else {
+            return Ok(());
+        };
+        loop {
+            self.step(name).await;
+            let asked = {
+                let mut invocations = self.invocations.borrow_mut();
+                let asked = invocations.entry(name.into()).or_default();
+                *asked += 1;
+                *asked
+            };
+            if asked > refuses {
+                return Ok(());
+            }
+            if supplier["permitsAnother"] != true {
+                return Err(Stop {
+                    outcome: Some(Outcome::Failed),
+                    ..Stop::of(Cause::Call)
+                });
+            }
+            if !tells.asks_again() {
+                return Err(Stop::needs(exact(&json!({"schema": {}}))));
+            }
+        }
     }
     /// Answers to a value, or to the list of all of them.
     async fn act(
@@ -437,6 +478,8 @@ struct Saw {
     end: &'static str,
     outputs: Vec<Value>,
     report: Option<Box<Report>>,
+    /// The nodes that it named before the first call.
+    named: Option<Vec<Value>>,
 }
 async fn play(lab: &Lab<'_>) -> Saw {
     let asked = place("main", lab.run["run"]["binding"].as_str().unwrap());
@@ -449,13 +492,23 @@ async fn play(lab: &Lab<'_>) -> Saw {
                 end: if needs { "contextRequired" } else { "refused" },
                 outputs: Vec::new(),
                 report: Some(report),
+                named: None,
             };
         }
     };
+    let named = nest
+        .unsaid()
+        .iter()
+        .map(|it| json!(it.nodes.join("/")))
+        .collect();
     let wait = lab.run["host"]["waitAfterStop"].as_u64().unwrap_or(10_000);
     // This runner has the limit that its host gives. Here, that is a short one.
     let own = (lab.run["host"]["timeLimit"] == "own").then_some(3000);
-    let time = lab.run["host"]["timeLimit"].as_u64().or(own);
+    let host = &lab.run["host"];
+    let time = host["timeLimit"]
+        .as_u64()
+        .or(host["waitLimit"].as_u64())
+        .or(own);
     let pace = Pace {
         at_once: lab.calls_at_once(),
         patience: Duration::from_millis(wait),
@@ -533,6 +586,7 @@ async fn play(lab: &Lab<'_>) -> Saw {
         end,
         outputs,
         report,
+        named: Some(named),
     }
 }
 
@@ -613,6 +667,17 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
     let effects = json!(*lab.effects.borrow());
     if expect["effects"] != effects {
         return Some(format!("the effects were {effects}"));
+    }
+    if let Some(expected) = expect.get("invocations") {
+        let invocations = json!(*lab.invocations.borrow());
+        if *expected != invocations {
+            return Some(format!("the services were asked {invocations}"));
+        }
+    }
+    if let (Some(expected), Some(named)) = (expect.get("named"), &saw.named)
+        && !same_in_any_order(list(expected), named)
+    {
+        return Some(format!("it named {named:?}"));
     }
     let most = lab.most.get();
     if (expect["openAtMost"].as_u64()).is_some_and(|allowed| most as u64 > allowed) {

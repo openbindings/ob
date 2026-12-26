@@ -430,8 +430,8 @@
   },
   {
    "id": "within-that-began-nothing",
-   "about": "`order` has a value, and its input is still open. So `pay` has not begun when `check` fails. The graph within has done nothing.",
-   "rules": ["OG-033", "OG-035", "OG-036"],
+   "about": "`order` has a value, and its input is still open. Nothing is known about how many values `pay` takes, so it waits and has not begun when `check` fails. The graph within has done nothing.",
+   "rules": ["OG-029", "OG-033", "OG-035", "OG-036"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -455,9 +455,8 @@
     }
    },
    "suppliers": {
-    "watch": {"takes": "one", "acts": "close", "answers": [{"give": ["r1"], "end": "never"}]},
+    "watch": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1"], "end": "never"}]},
     "pay": {
-     "takes": "one",
      "gives": "one",
      "acts": "close",
      "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
@@ -743,8 +742,8 @@
   },
   {
    "id": "one-place-and-nothing-known",
-   "about": "Nothing is known about the two bindings, so nothing shows that one call at a time is enough. The run is refused before the payment, and not stopped after it.",
-   "rules": ["OG-032", "OG-051"],
+   "about": "Nothing is known about the two bindings. So the second waits until the first has ended, and one call at a time is enough.",
+   "rules": ["OG-029", "OG-032", "OG-051"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -778,7 +777,7 @@
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": ["r1"],
-     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+     "expect": {"end": "success", "outputs": ["booked"], "calls": {"pay": [["r1"]], "book": [["paid"]]}, "effects": {"pay": 1, "book": 1}}
     }
    ]
   },
