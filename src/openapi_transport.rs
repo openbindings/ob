@@ -13,7 +13,10 @@ use dynamic_openapi_client_reqwest::{Client, ClientBuilder, SendProgress, advanc
 use openbindings_openapi::{
     Cancellation, Diagnostic, Header, Outcome, Transport, TransportReport,
     diagnostics::{Code, DiagnosticReason, LimitKind},
-    transport::{BodyState, DispatchEvidence, HeaderDelivery, PreparedRequest, Provenance},
+    transport::{
+        BodyState, DispatchEvidence, HeaderDelivery, HostCapabilities, PreparedRequest, Provenance,
+        ResponseInput, StreamEvidence, TransportResult,
+    },
 };
 use reqwest::Url;
 use std::{
@@ -25,12 +28,11 @@ use std::{
     time::Duration,
 };
 
-/// The client's words for a request that passed its deadline before its
-/// response, and for a response body that did. A connection, TLS and any
-/// proxy tunnel included, that missed its own deadline failed to be made,
-/// [CONNECT_FAILED], before any of the request was written.
+/// The client's words for a request that passed a deadline before its
+/// response. A connection, TLS and any proxy tunnel included, that missed its
+/// own deadline failed to be made, [CONNECT_FAILED], before any of the request
+/// was written.
 const REQUEST_DEADLINE: &str = "request deadline exceeded";
-const BODY_DEADLINE: &str = "response body deadline exceeded";
 /// How long ob waits for a connection, TLS included, for one request: the
 /// client's default, kept as ob's own limit so a message can name it. No
 /// option lifts it; --timeout governs the rest of a request.
@@ -43,10 +45,11 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 struct RequestLimits {
     /// Making the connection, TLS included.
     connect: Duration,
-    /// The whole request, from connecting to the last byte of the
-    /// response: ob's limit on reading a document by URL. None when ob
-    /// invoke --timeout gives the call a deadline, which ob keeps instead.
-    total: Option<Duration>,
+    /// From connecting until the status and headers of the response are there,
+    /// as long as ob's limit on reading a document by URL. A response can go on
+    /// for as long as it likes, as a live stream does. None when ob invoke
+    /// --timeout gives the call a deadline, which ob keeps instead.
+    answer: Option<Duration>,
 }
 
 impl RequestLimits {
@@ -54,31 +57,29 @@ impl RequestLimits {
     fn current() -> Self {
         Self {
             connect: CONNECT_LIMIT,
-            total: (!service::has_deadline()).then_some(network::DEADLINE),
+            answer: (!service::has_deadline()).then_some(network::DEADLINE),
         }
     }
     fn configure(self, builder: ClientBuilder) -> ClientBuilder {
-        // The client takes no absent total; one this long never passes
-        // (the timer caps it at decades), so the call's deadline governs.
-        builder
-            .connect_timeout(self.connect)
-            .timeout(self.total.unwrap_or(Duration::MAX))
+        // The client's own deadline is one for the whole exchange, and it takes
+        // no absent one. One this long never passes (the timer caps it at decades).
+        builder.connect_timeout(self.connect).timeout(Duration::MAX)
     }
     /// The limit that ended a request whose outcome is `outcome`, as the
     /// client reports it, when one did: a connection that failed once the
     /// request had taken as long as the connection limit, which the client
     /// reports in its words for a cause it does not name, [CONNECT_FAILED],
     /// so one that failed sooner, or with a cause the client names, such as
-    /// a refusal, names no limit; a deadline the total
-    /// set, when there is one; and a body the client cut off at its limit
-    /// on a response body, which names that limit. A deadline without a
-    /// total is the network's own, and is not named.
+    /// a refusal, names no limit; ob's own on the wait for an answer, when there
+    /// is one; and a body the client cut off at its limit
+    /// on a response body, which names that limit. Another deadline is the
+    /// network's own, and is not named.
     fn reached(self, outcome: &Outcome, took: Duration) -> Option<Bound> {
         match outcome.host_error_detail() {
             Some(CONNECT_FAILED) => {
                 return (took >= self.connect).then_some(Bound::Connect(self.connect));
             }
-            Some(REQUEST_DEADLINE | BODY_DEADLINE) => return self.total.map(Bound::Request),
+            Some(REQUEST_DEADLINE) => return self.answer.map(Bound::Answer),
             _ => {}
         }
         // Only a body cut short is read for its reason, which comes before
@@ -210,8 +211,15 @@ impl Native {
                     });
                     flag
                 });
-                let outcome =
-                    execute_tracked(&client, &request, cancellation, &progress, &mut report).await;
+                let outcome = answered(
+                    &client,
+                    &request,
+                    cancellation,
+                    limits.answer,
+                    &progress,
+                    &mut report,
+                )
+                .await;
                 if deadline_cancelled.is_some_and(|flag| flag.get()) {
                     crate::kinds::dispatch_status(outcome.status());
                     // The pinned client checks cancellation while waiting for
@@ -260,11 +268,100 @@ async fn execute_tracked(
     cancellation: Cancellation,
     progress: &RefCell<SendProgress>,
     report: &mut TransportReport,
+    arrived: &Cell<Arrived>,
 ) -> Outcome {
     let mut progress = progress.borrow_mut();
-    let mut observer = Reported(report);
+    let mut observer = Reported { report, arrived };
     advanced::execute_tracked_observed(client, request, cancellation, &mut progress, &mut observer)
         .await
+}
+
+/// How much of an answer is there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrived {
+    Nothing,
+    /// Its status and headers, and this many bytes of the body are to come, where
+    /// the headers say how many.
+    Headers(Option<u64>),
+}
+impl Arrived {
+    const WHOLE: Self = Self::Headers(Some(0));
+}
+
+/// The exchange, which ends where no answer has begun within `limit`. A server can
+/// also answer in full and never read the rest of the request. The client waits for
+/// that until its deadline, and ob until this limit.
+async fn answered(
+    client: &Client,
+    request: &PreparedRequest,
+    cancellation: Cancellation,
+    limit: Option<Duration>,
+    progress: &RefCell<SendProgress>,
+    report: &mut TransportReport,
+) -> Outcome {
+    let arrived = Cell::new(Arrived::Nothing);
+    let Some(limit) = limit else {
+        return execute_tracked(client, request, cancellation, progress, report, &arrived).await;
+    };
+    let own = Cancellation::default();
+    let passed = async {
+        tokio::time::sleep(limit).await;
+        let mut whole = false;
+        loop {
+            match arrived.get() {
+                Arrived::Nothing => break,
+                // Its end takes a moment to be seen.
+                Arrived::WHOLE if whole => break,
+                now => whole = now == Arrived::WHOLE,
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let exchange = execute_tracked(client, request, own.clone(), progress, report, &arrived);
+    let (mut exchange, mut passed) = (std::pin::pin!(exchange), std::pin::pin!(passed));
+    tokio::select! {
+        biased;
+        outcome = &mut exchange => return outcome,
+        () = cancellation.cancelled() => {
+            own.cancel();
+            return exchange.await;
+        }
+        () = &mut passed => own.cancel(),
+    }
+    let ended = exchange.await;
+    let error_detail = match ended.status() {
+        None => Some(REQUEST_DEADLINE.into()),
+        Some(_) => ended.host_error_detail().map(Into::into),
+    };
+    let result = TransportResult {
+        upload: ended.upload(),
+        response: received(&ended),
+        error_detail,
+    };
+    // It is ob's limit that ended it, and nobody cancelled the call.
+    let host = HostCapabilities::programmable();
+    (request.clone())
+        .invoke(cancellation, &host, async |_, _| result)
+        .await
+}
+
+/// The response in an outcome, as a host gives it.
+fn received(outcome: &Outcome) -> Option<ResponseInput> {
+    let bytes = outcome.raw().or_else(|| outcome.stream_prefix())?;
+    let mut response = ResponseInput::new(
+        outcome.status()?,
+        outcome.headers()?.to_vec(),
+        bytes.into(),
+        outcome.body_state()?,
+        outcome.provenance()?,
+    );
+    response.stream = outcome.streamed_bytes().map(|offered| StreamEvidence {
+        offered,
+        limit: outcome.stream_limit(),
+    });
+    response.header_fidelity = outcome.header_fidelity()?;
+    response.header_delivery = outcome.header_delivery()?;
+    Some(response)
 }
 
 /// The adapter's report for one exchange, offered what the client reads:
@@ -272,7 +369,10 @@ async fn execute_tracked(
 /// and each admitted chunk before the next read. The client holds the
 /// call's deadline and cancellation over each wait. When the report keeps
 /// a prefix, the outcome carries that prefix alone, never as a whole body.
-struct Reported<'a>(&'a mut TransportReport);
+struct Reported<'a> {
+    report: &'a mut TransportReport,
+    arrived: &'a Cell<Arrived>,
+}
 
 /// How much ob keeps of a response read one record or event at a time, for its
 /// diagnostics. The adapter's bound is for a whole response, and a stream can
@@ -281,12 +381,30 @@ const STREAM_PREFIX: usize = 64 * 1024;
 
 impl advanced::ResponseObserver for Reported<'_> {
     fn retain_prefix(&mut self, status: u16, headers: &[Header]) -> Option<usize> {
-        let kept = self.0.retain_prefix(status, headers)?;
+        let named = |name: &str| {
+            let mut all = headers.iter();
+            all.find(|header| header.name().eq_ignore_ascii_case(name))
+                .map(|header| header.value())
+        };
+        let left = match named("content-encoding") {
+            _ if matches!(status, 204 | 304) => Some(0),
+            // A chunk is of the decoded body, and the length of the coded one.
+            Some(_) => None,
+            None => named("content-length")
+                .and_then(|value| str::from_utf8(value).ok()?.trim().parse().ok()),
+        };
+        self.arrived.set(Arrived::Headers(left));
+        let kept = self.report.retain_prefix(status, headers)?;
         Some(kept.min(STREAM_PREFIX))
     }
 
     async fn chunk(&mut self, status: u16, headers: &[Header], bytes: &[u8]) -> bool {
-        self.0.chunk(status, headers, bytes).await
+        let goes_on = self.report.chunk(status, headers, bytes).await;
+        if let Arrived::Headers(Some(left)) = self.arrived.get() {
+            let left = left.saturating_sub(bytes.len() as u64);
+            self.arrived.set(Arrived::Headers(Some(left)));
+        }
+        goes_on
     }
 }
 
@@ -552,13 +670,7 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<RedirectConsen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dynamic_openapi_client::{
-        Document, Header, Limits,
-        transport::{
-            HeaderDelivery, HostCapabilities, Provenance, ResponseInput, TransportResult,
-            UploadState,
-        },
-    };
+    use dynamic_openapi_client::{Document, Limits, transport::UploadState};
     use std::sync::Arc;
 
     #[tokio::test]
@@ -690,7 +802,7 @@ mod tests {
                 "{operation}: {coding:?}, {outcome:?}"
             );
         }
-        let failed = ended(Some(BODY_DEADLINE), b"", Complete).await;
+        let failed = ended(Some("response body delivery failed"), b"", Complete).await;
         assert!(!rejected_gzip(&read(64), &failed));
     }
 
@@ -730,8 +842,8 @@ mod tests {
     /// ob names the limit a request reached from what the client reports:
     /// a connection that failed once the request had taken as long as the
     /// connection limit reached it, and one that failed sooner, such as one
-    /// refused at once, reached none; a deadline reached the
-    /// total, unless the call's own deadline replaces it, when it is the
+    /// refused at once, reached none; a deadline reached ob's on the wait for an
+    /// answer, unless the call's own deadline replaces it, when it is the
     /// network's; and a body the client cut off at its limit names that
     /// limit, where one cut short otherwise names none.
     #[tokio::test]
@@ -739,18 +851,17 @@ mod tests {
         let s = Duration::from_secs;
         let limits = RequestLimits {
             connect: s(10),
-            total: Some(s(30)),
+            answer: Some(s(30)),
         };
         let given = RequestLimits {
-            total: None,
+            answer: None,
             ..limits
         };
         let connect = Some(Bound::Connect(s(10)));
-        let request = Some(Bound::Request(s(30)));
+        let request = Some(Bound::Answer(s(30)));
         let complete = BodyState::Complete;
         let unconnected = ended(Some(CONNECT_FAILED), b"", complete).await;
         let deadline = ended(Some(REQUEST_DEADLINE), b"", complete).await;
-        let late_body = ended(Some(BODY_DEADLINE), b"", complete).await;
         let failed = ended(Some("request dispatch failed"), b"", complete).await;
         let cut = ended(None, b"[1,2", BodyState::Truncated).await;
         let short = ended(None, b"[1", BodyState::Truncated).await;
@@ -761,9 +872,7 @@ mod tests {
             (limits, &unconnected, connect),
             (given, &unconnected, connect),
             (limits, &deadline, request),
-            (limits, &late_body, request),
             (given, &deadline, None),
-            (given, &late_body, None),
             (limits, &failed, None),
             (limits, &cut, Some(Bound::Body(4))),
             (limits, &short, None),
@@ -812,7 +921,66 @@ mod tests {
         .await;
     }
 
-    /// Without --timeout, ob's total ends the rest of an upload whose service
+    /// The outcome of a GET with a limit of a second on the wait for an answer, of
+    /// which the service sends each part and then waits as long as is said.
+    async fn answers(parts: &[(&str, Duration)]) -> Outcome {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = serde_json::json!({"openapi":"3.1.0","info":{"title":"t","version":"1"},
+            "servers":[{"url":format!("http://{}", listener.local_addr().unwrap())}],
+            "paths":{"/":{"get":{"operationId":"get","responses":{"200":{"description":"done"}}}}}});
+        let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+        let request = document.operation_id("get").unwrap().request();
+        let request = request.prepare().unwrap();
+        let limits = RequestLimits {
+            connect: CONNECT_LIMIT,
+            answer: Some(Duration::from_secs(1)),
+        };
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            for (part, wait) in parts {
+                // The client may be gone.
+                let _ = stream.write_all(part.as_bytes()).await;
+                tokio::time::sleep(*wait).await;
+            }
+        };
+        let native = Native::default();
+        let call = Exchange::observe(false, async {
+            native
+                .execute_with(
+                    request,
+                    Cancellation::default(),
+                    Ok(Route::Direct),
+                    limits,
+                    Client::builder(),
+                    TransportReport::default(),
+                )
+                .await
+        });
+        tokio::join!(serve, call).1
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn the_limit_is_on_the_wait_for_an_answer_and_not_on_its_body() {
+        let (later, now) = (Duration::from_millis(1500), Duration::ZERO);
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n";
+        let whole = answers(&[(head, later), ("one", later), ("two", now)]).await;
+        assert!(whole.error().is_none() && !whole.cancelled(), "{whole:?}");
+        assert_eq!(whole.raw(), Some(&b"onetwo"[..]));
+
+        // A part of the headers is no answer.
+        let late = answers(&[(&head[..20], later), (&head[20..], now), ("onetwo", now)]).await;
+        assert_eq!((late.status(), late.cancelled()), (None, false), "{late:?}");
+        assert_eq!(late.host_error_detail(), Some(REQUEST_DEADLINE));
+        assert_eq!(late.dispatch(), DispatchEvidence::Dispatched);
+    }
+
+    /// Without --timeout, ob's limit ends the rest of an upload whose service
     /// answered early and stopped reading, and the complete response stands.
     #[tokio::test]
     #[ignore = "requires a loopback listener"]
@@ -835,7 +1003,7 @@ mod tests {
         let request = request.raw_body(body).prepare().unwrap();
         let limits = RequestLimits {
             connect: CONNECT_LIMIT,
-            total: Some(Duration::from_secs(2)),
+            answer: Some(Duration::from_secs(2)),
         };
         let serve = async {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -1181,7 +1349,7 @@ mod tests {
         let s = Duration::from_secs;
         let limits = RequestLimits {
             connect: s(10),
-            total: Some(s(30)),
+            answer: Some(s(30)),
         };
         for (coding, offered, prefix, state, provenance, limit) in [
             (None, 1, &b"7"[..], Complete, Provenance::Wire, None),

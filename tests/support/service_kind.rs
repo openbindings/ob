@@ -656,7 +656,7 @@ impl BindingInvoker for Fixture {
                     let mut attempt = hop("https://api.test", None, &[]);
                     attempt.dispatched = true;
                     attempt.failure = None;
-                    attempt.bound = Some(crate::kinds::Bound::Request(
+                    attempt.bound = Some(crate::kinds::Bound::Answer(
                         std::time::Duration::from_secs(1),
                     ));
                     self.record(vec![attempt]);

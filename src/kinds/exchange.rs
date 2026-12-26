@@ -716,28 +716,23 @@ pub enum Bound {
     /// No connection, TLS included, was made: it failed, or took longer
     /// than this. Nothing was sent.
     Connect(Duration),
-    /// The request, from connecting to the last byte of its response, did
-    /// not finish within this long.
-    Request(Duration),
+    /// The status and headers of a response were not there within this long,
+    /// counted from connecting.
+    Answer(Duration),
     /// The response body passed this many bytes.
     Body(usize),
 }
 
 impl Bound {
-    /// ob's words for it, after what the request showed: `answered`, that
-    /// a server answered with a status before the limit ended the request.
-    pub(super) fn words(self, answered: bool) -> String {
+    /// ob's words for it, after what the request showed.
+    pub(super) fn words(self) -> String {
         match self {
             Self::Connect(limit) => format!(
                 "{CONNECT_FAILED} or took longer than {}, ob's limit on connecting",
                 span(limit)
             ),
-            Self::Request(limit) if answered => format!(
-                "its body did not arrive within {}, ob's limit on a request",
-                span(limit)
-            ),
-            Self::Request(limit) => format!(
-                "no response came within {}, ob's limit on a request",
+            Self::Answer(limit) => format!(
+                "no response came within {}, ob's limit on waiting for one",
                 span(limit)
             ),
             Self::Body(bytes) => {
@@ -1089,7 +1084,7 @@ impl Exchange {
                     .collect(),
             });
         }
-        explanation.attempt_timed_out = matches!(self.bound(), Some(Bound::Request(_)));
+        explanation.attempt_timed_out = matches!(self.bound(), Some(Bound::Answer(_)));
         let unsent = self.unsent();
         explanation.unreached = unsent.is_some()
             && !matches!(
@@ -1113,7 +1108,7 @@ impl Exchange {
             }
         }
         if explanation.attempt_timed_out {
-            explanation.hints.push("--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on a request".into());
+            explanation.hints.push("--timeout gives the call a deadline of its own, such as --timeout 2m, in place of ob's limit on waiting for a response".into());
         }
         if let Some(hints) = hints
             && unsent.is_some_and(|h| h.unconnected() && h.proxy.is_none())
@@ -1400,7 +1395,7 @@ impl Exchange {
         let reason = self.diagnosed.as_ref().and_then(|d| d.reason.as_ref());
         let goes_on = self.diagnosed.as_ref().is_some_and(|d| d.failed);
         let failure = match (last.bound, &last.failure) {
-            (Some(bound), _) => format!(": {}", bound.words(last.status.is_some())),
+            (Some(bound), _) => format!(": {}", bound.words()),
             // The adapter's reason already says why it read no further.
             (None, Some(failure))
                 if failure.as_str() == OBSERVATION_STOPPED && reason.is_some() =>
@@ -1459,9 +1454,9 @@ impl Exchange {
                 (how, failure)
             }
             None => match last.bound {
-                Some(Bound::Request(limit)) => {
+                Some(Bound::Answer(limit)) => {
                     let how = format!(
-                        "the request to {origin} got no response within {}, ob's limit on a request",
+                        "the request to {origin} got no response within {}, ob's limit on waiting for one",
                         span(limit)
                     );
                     (how, String::new())
@@ -1807,9 +1802,7 @@ mod tests {
         let deadline = Some("request deadline exceeded");
         let unconnected = ended(None, false, Some(CONNECT), Some(Bound::Connect(s(10))));
         assert!(unconnected.unsent().is_some());
-        let waited = ended(None, true, deadline, Some(Bound::Request(s(30))));
-        let late = Some("response body deadline exceeded");
-        let slow = ended(Some(200), true, late, Some(Bound::Request(s(30))));
+        let waited = ended(None, true, deadline, Some(Bound::Answer(s(30))));
         let large = ended(Some(200), true, None, Some(Bound::Body(32 << 20)));
         let broken = ended(Some(200), true, Some("response body delivery failed"), None);
         let cases = [
@@ -1819,11 +1812,7 @@ mod tests {
             ),
             (
                 waited.clone(),
-                "the request to https://api.test got no response within 30 seconds, ob's limit on a request",
-            ),
-            (
-                slow,
-                "https://api.test answered with status 200: its body did not arrive within 30 seconds, ob's limit on a request",
+                "the request to https://api.test got no response within 30 seconds, ob's limit on waiting for one",
             ),
             (
                 large,
@@ -1837,7 +1826,7 @@ mod tests {
         for (exchange, said) in cases {
             assert_eq!(exchange.said().as_deref(), Some(said));
         }
-        assert_eq!(waited.bound(), Some(Bound::Request(s(30))));
+        assert_eq!(waited.bound(), Some(Bound::Answer(s(30))));
         let explained = waited.explanation(
             Some(&openbindings_invocation::InvocationError::execution_failed()),
             false,
@@ -1851,7 +1840,7 @@ mod tests {
                 .any(|s| s.contains("such as --timeout 2m"))
         );
         assert_eq!(
-            Bound::Body(1000).words(true),
+            Bound::Body(1000).words(),
             "its body exceeds 1000 bytes, ob's limit on a response body"
         );
     }

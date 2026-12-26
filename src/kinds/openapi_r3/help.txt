@@ -87,8 +87,8 @@ The built-in kinds use the loopback, proxy and TLS rules in 'ob help documents'.
 A redirect that resends a body to another origin needs separate confirmation at
 a terminal, even with --yes. The earlier request was already sent. In a script,
 refresh the source if the publisher moved, or set server.baseUrl in context.
-With --timeout, the call's deadline replaces the 30-second limit on each
-request, a stream included. Each has 10 seconds to connect (including TLS).
+Each request has 10 seconds to connect (including TLS) and 30 until its response
+begins. --timeout replaces the 30, for the whole call. A body has no time limit.
 A response body can hold 32 MiB, also after gzip removal, and JSON of
 1,000,000 values. In a stream, that holds for each record or event.
 Calls and description fetches accept gzip and identity. A 406 report shows the

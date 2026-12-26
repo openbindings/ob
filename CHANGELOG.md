@@ -111,7 +111,11 @@ and is not kept.
   file. Without a name, a call sends what it sent before.
 - The limits of 32 MiB and 1,000,000 JSON values hold for each record or event of
   a response read one by one, no longer for the whole stream. A stream that
-  stays open is no longer cut off for its total size.
+  stays open is no longer cut off for its total size, nor for its time: the 30
+  seconds that `ob` waits without `--timeout` count until the status and headers
+  of the response are there. A service that begins to answer and then hangs keeps
+  the call open. So does one that answers in full without stating a length and
+  never reads the rest of the upload. `--timeout` still limits the whole call.
 - OpenAPI 3.2 accepts one value as the whole query: a JSON value, a text, an
   array for a sequence such as JSON Lines, and anything else as Base64. ob
   percent-encodes it once. For a value that is already encoded, set
