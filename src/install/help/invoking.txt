@@ -41,14 +41,13 @@ dispatch. A dispatched call uses the chosen binding alone.
 A binding of another operation, a list with none callable, and an
 operation with no callable binding give ERR_BINDING_NOT_FOUND (exit 2).
 When ob checks several bindings and none can be called, the report gives
-each binding's reason and next step. In JSON, see problems.
-For an operation the document only uses as a dependency, the message names
-that dependency. An unknown key gets the close one or the list.
-Given --binding, ob uses only a binding you name.
+each binding's reason and next step (in JSON, problems). For an operation that
+is only a dependency, the message names that one. An unknown key gets the close
+one or the list. Given --binding, ob uses only one you name.
 Without --binding, ob uses the operation's only binding it can invoke; if
-there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
-Preference and deprecation are shown, never used to choose; ob warns
-before a call through a deprecated operation or binding.
+there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3). ob
+shows preference and deprecation, and uses neither to choose. It warns before a
+call through a deprecated operation or binding.
 
 Context: what a binding needs beyond the input, such as a credential, comes from
 what is stored for the binding's source (ob context --help says how ob asks,
@@ -66,12 +65,13 @@ set command or --context for one call. Ending input at a context question gives
 CONTEXT_REQUIRED and the challenge. Since set replaces what is stored, the hint
 names the members the stored object lacks and those it holds that the challenge
 does not ask for.
-
 See the kind's help for how sign-in uses remembered client IDs.
 
-Some calls run a program here. If ob fetched the OBI from a URL, it shows
-what would run and asks. --yes grants that approval. See 'ob help programs'.
-A kind may ask for approvals --yes does not give. Its help says which.
+A sign-in stored for an OBI at a URL goes out for the calls it was given for.
+For a changed or new one ob asks, and --yes is no answer ('ob help sign-ins').
+Some calls run a program here. If ob fetched the OBI from a URL, it shows what
+would run and asks. --yes grants that approval ('ob help programs'). A kind may
+ask for approvals --yes does not give. Its help says which.
 
 --timeout covers the whole call, including document reads and delegates. The
 clock pauses for a person answering a challenge, confirming execution or typing

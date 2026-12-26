@@ -772,6 +772,21 @@ fn rebound(binding: &Binding, shows: &str) -> String {
     }
     line
 }
+/// The same for two versions of one binding, for a call outside an update.
+pub(crate) fn differs(
+    key: &str,
+    was: Option<openbindings::JsonValue>,
+    is: Option<openbindings::JsonValue>,
+    shows: &str,
+) -> String {
+    let binding = Binding {
+        key: key.to_owned(),
+        before: None,
+        was,
+        is,
+    };
+    rebound(&binding, shows)
+}
 /// One place in a binding, in words.
 struct Place {
     said: String,

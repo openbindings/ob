@@ -15,6 +15,7 @@ pub(crate) mod run;
 pub(crate) mod runtime;
 mod store;
 pub(super) mod update;
+pub(crate) use update::differs;
 
 use super::folder::Unreadable;
 use crate::{

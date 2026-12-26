@@ -1045,6 +1045,28 @@ pub(super) fn steps_start(programs: BTreeMap<String, Runs>, unsaid: Option<Strin
         deadline.unsaid.replace(unsaid);
     });
 }
+/// Notes the steps of a graph, with those that would send a stored sign-in.
+pub(super) fn steps_send(calls: covered::Calls) {
+    INVOKE_DEADLINE.with(|deadline| deadline.steps_calls.replace(calls));
+}
+/// Whether the steps of a graph may send the sign-ins that are stored: settled
+/// for all of them before the first step, with one question at most.
+pub(super) async fn allow_sign_ins(binding: &str) -> std::result::Result<(), String> {
+    let deadline = INVOKE_DEADLINE.with(Rc::clone);
+    let Some((guard, name)) = deadline.guard.take() else {
+        return Ok(());
+    };
+    let binding = binding.to_owned();
+    let calls = deadline.with_steps(covered::Called { name, binding });
+    let warnings = Warnings::default();
+    let agreed = guard.agreed(&calls, "no step has begun", &warnings).await;
+    deadline.relayed.borrow_mut().extend(warnings.into_added());
+    agreed.map_err(|error| {
+        let why = error.message.clone();
+        deadline.denied.set(Some(error));
+        why
+    })
+}
 /// Notes what tells how far a graph got, for an end that comes from outside.
 pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
     INVOKE_DEADLINE.with(|deadline| deadline.steps.replace(Some(Box::new(steps))));
@@ -1258,6 +1280,10 @@ struct Deadline {
     /// What the operations of a graph's steps would run on this computer.
     programs: RefCell<BTreeMap<String, Runs>>,
     unsaid: RefCell<Option<String>>,
+    /// Who is asked before the steps of a graph send a stored sign-in.
+    guard: RefCell<Option<(covered::Guard, String)>>,
+    /// The steps of a graph, with those that would send one.
+    steps_calls: RefCell<covered::Calls>,
     /// Tells how far a graph got, in lines.
     steps: RefCell<Option<Steps>>,
     /// Why the input of a graph broke off.
@@ -1286,6 +1312,13 @@ type Steps = Box<dyn Fn() -> graph::SoFar>;
 /// The key, the operation that is called, and what was found.
 type Uses = (store::Key, String, store::Found);
 impl Deadline {
+    /// The call of a graph, with all its steps.
+    fn with_steps(&self, graph: covered::Called) -> covered::Calls {
+        let mut calls = self.steps_calls.borrow().clone();
+        calls.graph = Some(graph.name.clone());
+        calls.others.push(graph);
+        calls
+    }
     /// After a question: a person who removed what the call uses of the store
     /// while it waited means that nothing uses it any more.
     fn still_stored(&self, so: &str) -> Result<()> {
@@ -1482,6 +1515,8 @@ impl Deadline {
             document: RefCell::default(),
             programs: RefCell::default(),
             unsaid: RefCell::default(),
+            guard: RefCell::default(),
+            steps_calls: RefCell::default(),
             steps: RefCell::default(),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
@@ -1895,11 +1930,13 @@ async fn execute(
             .selected
             .set(Some((call.binding.clone(), registry.clone())));
     }
+    let mut agreed = false;
     loop {
         call.has_effect(context.as_ref(), &held)?;
+        let run = Run::here();
+        agreed = agreed || call.agreed(context.as_ref()).await?;
         held.carry(context.as_ref());
         let request = call.request(context.clone());
-        let run = Run::here();
         if let Some(step) = run.step() {
             step.begins();
         }
@@ -1915,6 +1952,8 @@ async fn execute(
         .map_err(|e| Error::usage(e.to_string()))?;
         let observed = invocation.control();
         call.deadline.approval.set(Some(Approval::new(opts)));
+        let guard = || (call.guard(), opts.operation.to_owned());
+        (call.deadline.guard).replace(call.guards_steps().then(guard));
         let (outcome, mut explanation) = kinds::observe_attempt(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
@@ -3014,6 +3053,17 @@ impl SaveContext {
             choice,
             &self.acquired_renewals,
         )? {
+            let source = call.binding.source();
+            // Who answers a question of this call knows for what.
+            covered::note(
+                &self.store,
+                &self.key,
+                Some(call.provider),
+                (call.binding.document().value(), source.value().get("data")),
+                (&self.rest, &stored),
+                false,
+                call.warnings,
+            );
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
             stored
                 .renewal_left
@@ -3224,6 +3274,82 @@ fn other_bindings(err: &mut Error, opts: &Options<'_>, used: &Binding, registry:
 }
 
 impl Call<'_> {
+    /// Who is asked about a stored sign-in, which was given for other calls.
+    fn guard(&self) -> covered::Guard {
+        covered::Guard {
+            document: self.binding.document().clone(),
+            doc: self.opts.doc.to_owned(),
+            may_ask: self.opts.may_ask(),
+        }
+    }
+    /// Whether this is the call of a graph whose steps can send a sign-in that was
+    /// given for other calls.
+    fn guards_steps(&self) -> bool {
+        self.provider.makes_calls() && Run::here().step().is_none() && obi::is_url(self.opts.doc)
+    }
+    fn called(&self) -> covered::Called {
+        covered::Called {
+            name: self.opts.operation.to_owned(),
+            binding: self.binding.key().to_owned(),
+        }
+    }
+    /// This call, where it would send a sign-in that is stored for an OBI at a URL.
+    /// Whoever has a file, or a registered interface, sees each change of it.
+    fn sends(&self, context: Option<&Context>) -> Option<covered::Sends> {
+        let key = self.lookup_key.as_ref()?;
+        let (context, stored) = (context?, self.stored.get()?);
+        let found = || store::Found {
+            context: stored.clone(),
+            choices: self.choices.get().cloned().unwrap_or_default(),
+            renewal_places: vec![],
+        };
+        let own = self.choices.get().and_then(|all| all.get(&self.operation));
+        let sends = |stored| covered::sends(self.provider, &self.binding, context, stored);
+        (obi::is_url(&key.document) && (sends(stored) || own.is_some_and(sends))).then(|| {
+            covered::Sends {
+                key: key.clone(),
+                call: self.called(),
+                found: found(),
+            }
+        })
+    }
+    /// Goes on where no stored sign-in goes out, or where it was given for this
+    /// call, or a person agrees now. It says whether that is settled for the
+    /// attempts that follow.
+    async fn agreed(&self, context: Option<&Context>) -> Result<bool> {
+        let Some(sends) = self.sends(context) else {
+            return Ok(false);
+        };
+        let mut guard = self.guard();
+        if let Some(step) = Run::here().step() {
+            // Those that were seen before the first step are settled.
+            if step.may_send(&sends.call) {
+                return Ok(true);
+            }
+            guard.may_ask = false;
+        }
+        let calls = covered::Calls {
+            sends: vec![sends],
+            ..covered::Calls::default()
+        };
+        let so = match self.deadline.dispatches.any() {
+            true => "the sign-in was not sent",
+            false => self.deadline.nothing_sent().trim_start_matches("; "),
+        };
+        guard.agreed(&calls, so, self.warnings).await?;
+        Ok(true)
+    }
+    /// For a preflight: that ob would ask about a stored sign-in first.
+    fn would_ask(&self, context: Option<&Context>) -> Result<()> {
+        let calls = match self.guards_steps() {
+            true => self.deadline.with_steps(self.called()),
+            false => covered::Calls {
+                sends: self.sends(context).into_iter().collect(),
+                ..covered::Calls::default()
+            },
+        };
+        self.guard().would_ask(&calls, self.warnings)
+    }
     /// How the caller can supply the kind's destination setting.
     fn elsewhere(&self, context: Option<&Context>) -> Option<String> {
         if self.provider.destination_given(context) {
@@ -3561,6 +3687,7 @@ impl Call<'_> {
             takes,
             gives,
             runs,
+            sends: self.sends(context),
         })
     }
     async fn preflight(
@@ -3740,6 +3867,9 @@ impl Call<'_> {
                 if run.step().is_none() {
                     self.show_prediction(&prediction.binding, challenge.as_ref(), planned)
                         .await?;
+                }
+                if run.step().is_none() {
+                    self.would_ask(context.as_ref())?;
                 }
                 if let Some(ch) = &challenge {
                     let why = self.explain_challenge(ch, context.as_ref());

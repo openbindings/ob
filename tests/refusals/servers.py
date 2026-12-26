@@ -19,6 +19,21 @@ SPEC = {
 }
 
 
+def signed_in(path):
+    """An OBI whose binding needs a sign-in. Its publisher changes the path."""
+    api = json.loads(json.dumps(SPEC))
+    api["components"] = {"securitySchemes": {"auth": {"type": "http", "scheme": "bearer"}}}
+    api["security"] = [{"auth": []}]
+    api["paths"]["/401"] = api["paths"]["/ok"]
+    return {"openbindings": "0.2.0", "operations": {"read": {}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+            "bindings": {"read.api": {"operation": "read", "source": "api",
+                                      "data": {"path": path, "method": "get"}}}}
+
+
+CHANGES = iter(["/ok"])
+
+
 class Server(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         route = self.path.split("?")[0]
@@ -37,6 +52,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             status = 503
             headers = {"Content-Type": "text/plain", "Retry-After": "5"}
             body = b"echoed hdr%20secret%2fValue9 and hdr+secret%2FValue9"
+        elif route == "/changed.obi":
+            body = json.dumps(signed_in(next(CHANGES, "/401"))).encode()
         elif route == "/description":
             body = json.dumps(SPEC).encode()
         elif route == "/description-forbidden-basic":

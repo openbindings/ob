@@ -1,3 +1,4 @@
+use super::covered;
 use super::store::{Choices, Key, Store, Stored, document_name};
 use super::*;
 use crate::{
@@ -555,6 +556,7 @@ pub(super) fn run(
             if let Some(scope) = &scope {
                 only_choices(&value, choices, scope, doc, source)?;
             }
+            let whole = scope.is_none();
             let stored = match scope {
                 Some(Scope::Operation(operation)) => {
                     store.set_choice(&key, &operation, &value, dry_run)?
@@ -570,7 +572,16 @@ pub(super) fn run(
                     stored
                 }
             };
+            let mut counts = None;
+            if !dry_run {
+                let of = (sources_of(doc, &loaded)?.value().view(), data);
+                let given = (&value, &stored);
+                counts = covered::note(&store, &key, provider, of, given, whole, warnings);
+            }
             stored_message(&stored, doc, source, dry_run, provider)?;
+            if let Some(counts) = counts {
+                writeln!(crate::output::stderr(), "{counts}")?;
+            }
         }
         CommandId::ContextRemove if let Some(name) = operation_arg() => {
             remove_choice(&store, doc, source, name, warnings)?;

@@ -430,6 +430,10 @@ impl Key {
             && self.entry.is_some()
             && self.entry == other.entry
     }
+    /// The digest of the source's entry.
+    pub(super) fn entry(&self) -> Option<&str> {
+        self.entry.as_deref()
+    }
     fn matches(&self, record: &Record) -> bool {
         self.document == record.document
             && self.source == record.source
@@ -472,6 +476,16 @@ pub(crate) struct Found {
     pub renewal_places: Vec<String>,
 }
 impl Found {
+    /// Whether the same is stored.
+    fn is(&self, other: &Self) -> bool {
+        let same = |one: &Context, other: &Context| {
+            one.value().value().semantic_eq(other.value().value()) == Some(true)
+        };
+        same(&self.context, &other.context)
+            && self.choices.len() == other.choices.len()
+            && (self.choices.iter())
+                .all(|(key, one)| other.choices.get(key).is_some_and(|it| same(one, it)))
+    }
     /// Whether a person took away what a call of `operation` found, given what
     /// is stored now for the same entry. What they stored in its place counts.
     fn is_gone(&self, now: &Lookup, operation: &str) -> bool {
@@ -546,6 +560,8 @@ pub(crate) struct Stored {
     pub first: bool,
     /// That there was no room for a renewal token.
     pub renewal_left: Option<Warning>,
+    /// All that was stored for this entry before, where that was read.
+    pub had: Option<Found>,
 }
 /// Where an answer can be stored ([Store::room]).
 pub(super) struct Room {
@@ -757,6 +773,13 @@ pub(super) fn was_removed(source: &str, while_: &str, so: &str) -> Error {
     let source = text::visible(source);
     let message =
         format!("what was stored for source {source} was removed while {while_}, so {so}");
+    Error::not_begun(message).hint("run the command again")
+}
+/// The same where something else was stored in its place.
+fn was_replaced(source: &str, while_: &str, so: &str) -> Error {
+    let source = text::visible(source);
+    let message =
+        format!("what was stored for source {source} was replaced while {while_}, so {so}");
     Error::not_begun(message).hint("run the command again")
 }
 
@@ -1668,6 +1691,7 @@ impl Store {
             Err(Unread::Record(_)) => None,
             found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
         };
+        stored.had.clone_from(&found);
         let (context, mut choices) = match found {
             Some(found) => (found.context, found.choices),
             None => (context::parse(b"{}")?, Choices::new()),
@@ -1808,6 +1832,7 @@ impl Store {
             Err(Unread::Record(_)) if !merge => None,
             found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
         };
+        stored.had.clone_from(&base);
         let (base, mut choices) = match base {
             Some(found) => (Some(found.context), found.choices),
             None => (None, Choices::new()),
@@ -2346,6 +2371,69 @@ impl Store {
         Ok((keys.len(), removed))
     }
 
+    /// The notes of what each stored sign-in was given for ([super::covered]), in
+    /// files with the names of their records. They hold no secret, so they are no
+    /// part of a record, whose size a system's store can limit.
+    fn notes(&self) -> Self {
+        Self {
+            dir: self.dir.join("covered"),
+            forced_files: self.forced_files,
+        }
+    }
+    /// What the sign-in stored for `key` was given for, as far as ob noted it. A
+    /// note that ob cannot read is as good as none.
+    pub(super) fn covered(&self, key: &Key) -> Option<covered::Covered> {
+        let id = record_id(&key.document, &key.source);
+        let notes = self.notes();
+        let size = fs::symlink_metadata(notes.dir.join(&id)).ok()?.len();
+        let bytes = (size <= covered::LIMIT as u64).then(|| notes.bytes(&id, false).ok()?)??;
+        covered::Covered::read(&bytes, key)
+    }
+    /// Notes what the sign-in stored for `key` is given for, if one still is.
+    pub(super) fn cover(&self, key: &Key, note: &covered::Covered) -> Result<()> {
+        let Some(_lock) = self.lock(false)?.filter(|_| self.has(key)) else {
+            return Ok(());
+        };
+        // What an earlier sign-in was given for says nothing of this one.
+        let _ = fs::remove_file(self.notes().dir.join(record_id(&key.document, &key.source)));
+        self.cover_locked(key, note)
+    }
+    fn cover_locked(&self, key: &Key, note: &covered::Covered) -> Result<()> {
+        let (notes, bytes) = (self.notes(), note.bytes()?);
+        private_dir(&notes.dir)?;
+        notes.persist(&record_id(&key.document, &key.source), &bytes)
+    }
+    /// After a yes to `calls`: adds them to the note of each sign-in, if all are
+    /// still what the call found. Gives the sources whose note cannot be written.
+    pub(super) fn agree(
+        &self,
+        sends: &[covered::Sends],
+        calls: &[(covered::Called, covered::Noted)],
+        so: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let lock = self.lock(false)?;
+        for covered::Sends { key, found, .. } in sends {
+            let now = match &lock {
+                Some(_) => self.lookup_locked(key)?,
+                None => Lookup::Absent,
+            };
+            match now {
+                Lookup::Found(now) if now.is(found) => {}
+                Lookup::Absent => return Err(was_removed(&key.source, "ob asked", so)),
+                _ => return Err(was_replaced(&key.source, "ob asked", so)),
+            }
+        }
+        let mut unnoted = BTreeMap::new();
+        for covered::Sends { key, .. } in sends {
+            let mut note = (self.covered(key)).unwrap_or_else(|| covered::Covered::empty(key));
+            note.add(calls);
+            if let Err(why) = self.cover_locked(key, &note) {
+                unnoted.insert(key.source.clone(), why.message);
+            }
+        }
+        Ok(unnoted)
+    }
+
     /// What an update writes before it is saved.
     fn next(&self) -> Self {
         Self {
@@ -2394,6 +2482,7 @@ impl Store {
     /// what needs a person, unless the command `may_ask` one.
     fn tidy(&self, may_ask: bool) {
         let _ = self.swept();
+        let _ = self.notes().swept();
         let next = self.next();
         if !next.dir.exists() {
             return;
@@ -2563,7 +2652,10 @@ impl Store {
         Ok(removed)
     }
     fn remove_locked(&self, document: &str, source: &str) -> Result<bool> {
-        self.remove_id(&record_id(document, source), document, source)
+        let id = record_id(document, source);
+        // A note without its record is of no use, and does no harm.
+        let _ = fs::remove_file(self.notes().dir.join(&id));
+        self.remove_id(&id, document, source)
     }
     fn remove_id(&self, id: &str, document: &str, source: &str) -> Result<bool> {
         // One that other users could have written is removed like any other.

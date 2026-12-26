@@ -59,6 +59,9 @@ pub struct Held {
     pub login: Option<Vec<String>>,
     /// Whether there is more, which the kind does not know. It is no choice.
     pub unread: bool,
+    /// Whether one of `choices` is handed on as it is and can hold a sign-in, as
+    /// the environment of a program can.
+    pub passed: bool,
 }
 /// One stored credential, never its value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -44,6 +44,7 @@ const TOPICS: &[(&str, &str)] = &[
     ("invoking", include_str!("../install/help/invoking.txt")),
     ("openapi", include_str!("../kinds/openapi_r3/help.txt")),
     ("programs", include_str!("../install/help/programs.txt")),
+    ("sign-ins", include_str!("../install/help/sign-ins.txt")),
     (
         "kind-support",
         include_str!("../install/help/kind-support.txt"),
