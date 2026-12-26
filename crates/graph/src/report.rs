@@ -175,6 +175,7 @@ impl Stop {
             node: node.map(str::to_owned),
             within: Vec::new(),
             finished_runs: None,
+            asked_again: Vec::new(),
             calls: Vec::new(),
         })
     }
@@ -220,6 +221,10 @@ pub struct Report {
     pub within: Vec<(String, Report)>,
     /// How many runs of a graph with `each` ended in success, once one has begun.
     pub finished_runs: Option<usize>,
+    /// The nodes whose suppliers were asked a second time, with another sign-in
+    /// (OG-033). One in a graph within is there with the names that lead to it, such
+    /// as `order/pay`, if no other report in this one says it.
+    pub asked_again: Vec<String>,
     /// The nodes that were called, in the order of the graph.
     pub calls: Vec<(String, Count)>,
 }
@@ -341,6 +346,7 @@ impl Report {
             .collect::<Vec<_>>();
         let calls = self.calls.iter();
         let calls = calls.map(|(node, count)| (quoted(node), count.json()));
+        let again: Vec<_> = self.asked_again.iter().map(|node| quoted(node)).collect();
         let members = [
             ("cause", Some(quoted(stop.cause.word()))),
             ("node", word(self.node.as_deref())),
@@ -369,6 +375,11 @@ impl Report {
                     true => quoted(said),
                     false => quoted(&cut(said)),
                 }),
+            ),
+            (
+                "askedAgain",
+                (keeps(LeftOut::Calls) && !again.is_empty())
+                    .then(|| format!("[{}]", again.join(","))),
             ),
             (
                 "calls",

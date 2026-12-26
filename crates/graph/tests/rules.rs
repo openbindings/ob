@@ -2,7 +2,7 @@
 //! those of the candidate text.
 use ob_graph::{
     Calls, Cause, Count, Ending, Found, Gives, Graph, Input, Ledger, Limits, Names, Nest, Node,
-    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
+    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, Unsaid, look, run,
 };
 use openbindings::JsonValue;
 use std::{
@@ -69,13 +69,21 @@ fn does(values: &[&'static str]) -> Does {
         closes: false,
     }
 }
-/// It takes and gives any number of values, and its kind does not say so.
+/// It takes and gives any number of values.
 fn stream() -> Does {
+    Does {
+        takes: Takes::Several,
+        gives: Gives::Several,
+        echoes: true,
+        ..does(&[])
+    }
+}
+/// The same, and its kind does not say so.
+fn unsaid() -> Does {
     Does {
         takes: Takes::NotSaid,
         gives: Gives::NotSaid,
-        echoes: true,
-        ..does(&[])
+        ..stream()
     }
 }
 fn failed() -> Result<(), Stop> {
@@ -125,7 +133,6 @@ const LIMITS: Limits = Limits {
     nodes: 20,
     levels: 4,
     calls: 5,
-    unsaid_after_a_call: true,
 };
 fn pace(at_once: usize) -> Pace {
     Pace {
@@ -196,7 +203,7 @@ impl Calls for Lab {
                 value.map_or("nothing".into(), |v| v.text().into_owned())
             ));
             // One that is known to take several answers once its input has closed.
-            while does.takes == Takes::Several && input.next().await.is_some() {}
+            while does.takes == Takes::Several && !does.closes && input.next().await.is_some() {}
             if does.closes {
                 input.tells().takes_no_more();
             }
@@ -349,7 +356,7 @@ async fn several_values_for_a_binding_that_takes_one_are_found_before_the_first_
         gives: Gives::Each,
         ..stream()
     };
-    let lab = Lab::of(&[("many", many), ("s", stream()), ("known", known)])
+    let lab = Lab::of(&[("many", many), ("s", unsaid()), ("known", known)])
         .with("inner", graph(&[("$input", "a"), ("a", "$output")]))
         .with(
             "letsEach",
@@ -453,20 +460,15 @@ async fn a_missing_context_is_the_last_thing_that_is_reported() {
         gives: Gives::Several,
         ..does(&["1", "2"])
     };
-    let lab = Lab::of(&[("two", two), ("s", stream())]);
-    let careful = Limits {
-        unsaid_after_a_call: false,
-        ..LIMITS
-    };
+    let lab = Lab::of(&[("two", two)]);
     let cause = async |edges: Edges<'_>| {
-        let found = lab.look(graph(edges), careful).await;
+        let found = lab.look(graph(edges), LIMITS).await;
         found.unwrap_err().stop.cause
     };
     let locked = ("$input", "locked");
     assert_eq!(cause(&[locked]).await, Cause::Call);
     let several = [locked, ("locked", "two"), ("two", "a")];
     assert_eq!(cause(&several).await, Cause::Several);
-    assert_eq!(cause(&[locked, ("locked", "s")]).await, Cause::Host);
 }
 
 #[tokio::test]
@@ -639,7 +641,7 @@ async fn a_binding_that_does_not_say_what_it_takes_gets_each_value_as_it_comes()
 async fn a_value_that_a_call_left_unread_is_no_success() {
     let hasty = Does {
         echoes: false,
-        ..stream()
+        ..unsaid()
     };
     let lab = Lab::of(&[("hasty", hasty)]);
     let edges = [("$input", "hasty"), ("hasty", "after")];
@@ -953,7 +955,7 @@ async fn a_call_that_takes_no_more_input_is_left_to_end() {
     };
     for (closes, counted) in [(true, "completed"), (false, "mayHaveActed")] {
         let pay = Does {
-            takes: Takes::NotSaid,
+            takes: Takes::Several,
             before: 50,
             closes,
             ..does(&[])
@@ -1049,23 +1051,151 @@ async fn a_slow_caller_holds_back_only_its_own_values() {
     assert_eq!(got, 40);
 }
 
+/// What is not known is told, at every level, and nothing is refused for it.
 #[tokio::test]
-async fn a_binding_of_unknown_appetite_can_be_kept_from_following_a_call() {
-    let lab =
-        Lab::of(&[("s", stream())]).with("inner", graph(&[("$input", "s"), ("s", "$output")]));
-    let careful = Limits {
-        unsaid_after_a_call: false,
-        ..LIMITS
+async fn a_node_of_which_something_is_not_known_is_named() {
+    let gives = Does {
+        takes: Takes::One,
+        ..unsaid()
     };
-    for at in ["s", "inner"] {
-        let alone = [("$input", at), (at, "a")];
-        lab.look(graph(&alone), careful).await.unwrap();
-        let after = [("$input", "a"), ("a", at)];
-        lab.look(graph(&after), LIMITS).await.unwrap();
-        let report = lab.look(graph(&after), careful).await.unwrap_err();
-        assert_eq!(report.node.as_deref(), Some(at));
-        assert!(plain(&report).contains(r#"{"cause":"host","node":"s"}"#));
+    let lab = Lab::of(&[("s", unsaid()), ("gives", gives)])
+        .with("inner", graph(&[("$input", "s"), ("s", "$output")]));
+    let edges = [
+        ("$input", "a"),
+        ("a", "inner"),
+        ("inner", "$output"),
+        ("a", "gives"),
+    ];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let mut unsaid = nest.unsaid();
+    unsaid.sort_by_key(|it| it.nodes.join("/"));
+    let said = |names: &[&str], takes, gives| Unsaid {
+        nodes: names.iter().map(|&name| name.to_owned()).collect(),
+        takes,
+        gives,
+    };
+    assert_eq!(
+        unsaid,
+        [
+            said(&["gives"], false, true),
+            said(&["inner", "s"], true, true)
+        ]
+    );
+}
+
+/// Of what is not known, only the caller's own values and what the caller gets move on
+/// at once. Everything else waits until its call has ended (OG-029, OG-031).
+#[tokio::test(start_paused = true)]
+async fn what_is_not_known_waits_for_the_end_of_the_calls_before_it() {
+    let gives = |gives, ends| Does {
+        gives,
+        after: 5,
+        ends,
+        ..does(&["1", "2"])
+    };
+    let edges = [("$input", "a"), ("a", "b"), ("b", "$output")];
+    let within = || graph(&[("$input", "b"), ("b", "$output")]);
+    let around = [("$input", "a"), ("a", "inner"), ("inner", "$output")];
+    for edges in [edges, around] {
+        for (gives, b, began) in [
+            (gives(Gives::Several, failed), stream(), true),
+            (gives(Gives::Several, failed), unsaid(), false),
+            (gives(Gives::NotSaid, failed), stream(), false),
+        ] {
+            let lab = Lab::of(&[("a", gives), ("b", b)]).with("inner", within());
+            ran(graph(&edges), &["1"], &lab).await.failed();
+            let said = lab.said();
+            assert_eq!(said.contains(&"b begins".into()), began, "{said:?}");
+        }
+        // Every value is there once the call has ended well, and in order.
+        for gives in [
+            gives(Gives::Several, || Ok(())),
+            gives(Gives::NotSaid, || Ok(())),
+        ] {
+            let lab = Lab::of(&[("a", gives), ("b", unsaid())]).with("inner", within());
+            let ran = ran(graph(&edges), &["1"], &lab).await;
+            ran.end.unwrap();
+            assert_eq!(ran.out, ["1", "2"]);
+        }
     }
+}
+
+/// Values that are held back count as values that wait.
+#[tokio::test(start_paused = true)]
+async fn values_that_are_held_back_take_room() {
+    let gives = Does {
+        gives: Gives::NotSaid,
+        ..does(&["1111", "2222", "3333"])
+    };
+    let lab = Lab::of(&[("a", gives), ("b", stream())]);
+    let edges = [("$input", "a"), ("a", "b"), ("b", "$output")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    for (room, ends) in [(12, None), (11, Some(r#""cause":"host","node":"a""#))] {
+        let pace = Pace {
+            size: (room, "it is too much"),
+            ..pace(9)
+        };
+        let (mut one, ledger) = (Some(json("1")), Ledger::default());
+        let input = async || Ok(one.take());
+        let ended = run(&nest, &lab, pace, &ledger, input, async |_| Continue(())).await;
+        match ends {
+            None => ended.unwrap(),
+            Some(report) => {
+                let found = plain(&ended.unwrap_err().1);
+                assert!(found.contains(report), "{found}");
+                assert!(!lab.said().contains(&"b begins".into()));
+            }
+        }
+        lab.said();
+    }
+}
+
+/// OG-033: once in a call, not after the stop, also of the graph around it, and the
+/// report names the node.
+#[tokio::test(start_paused = true)]
+async fn a_supplier_can_be_asked_once_more_until_the_run_stops() {
+    let slow = Does {
+        before: 50,
+        ..does(&["1"])
+    };
+    let bad = Does {
+        before: 10,
+        ends: failed,
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("slow", slow), ("bad", bad)])
+        .with("inner", graph(&[("$input", "slow"), ("slow", "$output")]));
+    let edges = [("$input", "inner"), ("$input", "bad")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (mut one, ledger) = (Some(json("1")), Ledger::default());
+    let input = async || Ok(one.take());
+    let watch = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let tells = lab.tells.borrow()["slow"].clone();
+        assert!(tells.may_ask_again() && tells.asks_again());
+        assert!(!tells.may_ask_again() && !tells.asks_again(), "only once");
+        let other = lab.tells.borrow()["bad"].clone();
+        assert!(other.may_ask_again());
+    };
+    let run = run(&nest, &lab, pace(9), &ledger, input, async |_| Continue(()));
+    let (ended, ()) = tokio::join!(run, watch);
+    let report = plain(&ended.unwrap_err().1);
+    assert!(
+        report.contains(r#""askedAgain":["inner/slow"]"#),
+        "{report}"
+    );
+
+    // The same without the first second question: the stop forbids it at every level.
+    let (mut one, ledger) = (Some(json("1")), Ledger::default());
+    let input = async || Ok(one.take());
+    let watch = async {
+        tokio::time::sleep(Duration::from_millis(11)).await;
+        assert!(!lab.tells.borrow()["slow"].may_ask_again());
+    };
+    let run = ob_graph::run(&nest, &lab, pace(9), &ledger, input, async |_| Continue(()));
+    let (ended, ()) = tokio::join!(run, watch);
+    let report = plain(&ended.unwrap_err().1);
+    assert!(!report.contains("askedAgain"), "{report}");
 }
 
 #[tokio::test(start_paused = true)]

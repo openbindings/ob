@@ -80,8 +80,8 @@
   },
   {
    "id": "not-known-and-the-check-fails",
-   "about": "The same without these facts. The payment can have been made. If the host supplies the facts, it never is.",
-   "rules": ["OG-046", "OG-051"],
+   "about": "The same without these facts. The payment waits until `check` has ended, so it is never made. If the host supplies the facts, nothing changes here.",
+   "rules": ["OG-029", "OG-031", "OG-051"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -108,35 +108,13 @@
      "name": "not known",
      "run": {"document": "main", "binding": "main"},
      "input": ["r1"],
-     "expect": [
-      {
-       "end": "failed",
-       "outputs": [],
-       "calls": {"check": [["r1"]]},
-       "effects": {},
-       "maybeCalls": ["pay"],
-       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}},
-       "varies": ["pay"]
-      },
-      {
-       "end": "failed",
-       "outputs": [],
-       "calls": {"check": [["r1"]]},
-       "effects": {"pay": 1},
-       "maybeCalls": ["pay"],
-       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}},
-       "varies": ["pay"]
-      },
-      {
-       "end": "failed",
-       "outputs": ["paid"],
-       "calls": {"check": [["r1"]]},
-       "effects": {"pay": 1},
-       "maybeCalls": ["pay"],
-       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}},
-       "varies": ["pay"]
-      }
-     ]
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["r1"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}}
+     }
     },
     {
      "name": "supplied by the host",

@@ -1,5 +1,5 @@
 //! How many calls have to be open at the same time, and who may open one (OG-032).
-use crate::{Nest, Supplier, Takes};
+use crate::{Gives, Nest, Supplier, Takes};
 use std::cell::Cell;
 use tokio::sync::Notify;
 
@@ -12,6 +12,9 @@ pub(crate) struct Comes {
     open: bool,
     /// A call that can wait for a place leads to it.
     waits: bool,
+    /// Only the caller's own values come, through nothing but graphs. So whoever takes
+    /// them can begin, also where nobody knows how many it takes (OG-029).
+    pub(crate) straight: bool,
 }
 impl Comes {
     /// The caller is open until their input has closed.
@@ -20,12 +23,19 @@ impl Comes {
         many: true,
         open: true,
         waits: false,
+        straight: true,
     };
     fn and(&mut self, other: Self) {
+        self.straight = other.straight && !self.any;
         self.many |= other.many || self.any && other.any;
         self.any |= other.any;
         self.open |= other.open;
         self.waits |= other.waits;
+    }
+    /// Whether a call that takes this begins with the first value, and not only once
+    /// everything that leads to it has ended (OG-029).
+    pub(crate) fn begins(self, takes: Takes) -> bool {
+        takes == Takes::Several || takes == Takes::NotSaid && self.straight
     }
 }
 
@@ -70,6 +80,7 @@ impl Nest {
             many: comes.many && !graph.each,
             open: comes.open && !graph.each,
             waits: comes.waits && !keeps_one,
+            straight: comes.straight,
         };
         let mut needs = Needs {
             comes: vec![Comes::default(); graph.nodes.len()],
@@ -87,19 +98,24 @@ impl Nest {
             let supplier = &self.suppliers[*at];
             let (kept, beside, gives) = match supplier {
                 Supplier::Binding(takes, _) => {
-                    let several = matches!(takes, Takes::Several | Takes::NotSaid);
-                    let (kept, one) = (several && comes.open, supplier.gives_one());
+                    let kept = comes.open && comes.begins(*takes);
                     let gives = Comes {
                         any: true,
-                        many: !one,
-                        open: !one,
+                        many: supplier.gives() != Gives::One,
+                        // Only a series moves on before its call is over.
+                        open: supplier.gives() == Gives::Several,
                         waits: comes.waits || !kept,
+                        straight: false,
                     };
                     (usize::from(kept), kept && comes.waits, gives)
                 }
                 Supplier::Graph(inner) => {
                     let inner = inner.needs(comes);
-                    (inner.all_kept, inner.beside, inner.gives)
+                    let gives = Comes {
+                        straight: false,
+                        ..inner.gives
+                    };
+                    (inner.all_kept, inner.beside, gives)
                 }
             };
             needs.kept[*at] = kept;

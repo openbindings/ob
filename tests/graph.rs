@@ -1141,6 +1141,51 @@ fn a_need_that_would_be_too_long_is_shortened_and_says_so() {
     }
 }
 
+/// An operation that is described with JSON and with a stream can answer with either.
+/// `ob` names the step before the first call, and refuses nothing for it (OG-051).
+/// Nothing is sent here.
+#[test]
+fn a_step_that_can_give_one_value_or_a_series_is_named_and_not_refused() {
+    let of = |media: &[&str]| {
+        let content: serde_json::Map<_, _> = media
+            .iter()
+            .map(|it| ((*it).to_owned(), json!({})))
+            .collect();
+        let edges = [("$input", "log"), ("log", "check")];
+        let mut obi = obi(&[("order", graph(&edges))]);
+        obi["operations"]["log"] = json!({});
+        obi["sources"]["api"] = json!({"kind": "local.openapi-3.2.r4", "data": {"document": {
+            "openapi": "3.2.0", "info": {"title": "Log", "version": "1"},
+            "servers": [{"url": "http://127.0.0.1:9"}],
+            "paths": {"/log": {"get": {"operationId": "log",
+                "responses": {"200": {"description": "The log", "content": content}}}}}
+        }}});
+        obi["bindings"]["log.api"] = json!({"operation": "log", "source": "api",
+            "data": {"path": "/log", "method": "get", "input": {}}});
+        let desk = Shop::of(&obi);
+        let checked = desk.run(&["validate", "shop.obi.json", "--kinds"]);
+        assert_eq!(checked.code, Some(0), "{checked:?}");
+        (checked, desk.order(&["--preflight"]))
+    };
+    let (json, events) = ("application/json", "text/event-stream");
+    let (checked, looked) = of(&[json, events]);
+    let note = "ob does not know how many values step \"log\" gives. Other steps get them only once its call has ended (at /bindings/order.graph/data/nodes/log)";
+    assert!(checked.err.contains(note), "{checked:?}");
+    assert_eq!(looked.code, Some(0), "{looked:?}");
+    let named = "values can wait there until a call has ended: step \"log\" (gives)";
+    assert!(looked.err.contains(named), "{looked:?}");
+
+    let (checked, looked) = of(&[json]);
+    assert_eq!(looked.code, Some(0), "{looked:?}");
+    for err in [checked.err, looked.err] {
+        assert!(!err.contains("does not know"), "{err}");
+    }
+    // It gives a series, and the step after it takes one value (OG-023).
+    let (checked, looked) = of(&[events]);
+    assert!(!checked.err.contains("does not know"), "{checked:?}");
+    assert_eq!(looked.code, Some(3), "{looked:?}");
+}
+
 /// A command that somebody distributes as an OBI, and a macro that a person wrote.
 /// The programs are those of the system and this `ob`.
 #[test]

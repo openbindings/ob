@@ -112,7 +112,8 @@ a clear yes.
 ### Several values
 
 A step whose binding takes one value cannot follow one that can give several, such
-as a program that is read by line. `ob` refuses such a graph before its first
+as a program that is read by line or an OpenAPI 3.2 operation that declares only a
+stream. `ob` refuses such a graph before its first
 step. To call a step for each value, write an operation of its own with
 `"each": true`, and call that:
 
@@ -138,6 +139,22 @@ change before the kind is published.
 No kind that comes with `ob` takes several values in one call yet. So two
 branches cannot come together in one step that needs both of their values.
 
+### When a kind does not say how many
+
+For some bindings `ob` cannot tell before the call how many values they take or
+give. An OpenAPI 3.2 operation can declare JSON and a stream for the same answer, and
+a tool that you installed for another kind has no way to say it. `ob` does not refuse
+such a graph. It holds the values back:
+
+- A step begins only once every step before it has ended well, and then gets all the
+  values that came. What you give the graph yourself reaches a first step at once.
+- What a step gives reaches the next steps only once its call has ended well. You get
+  it at once if nothing comes after that step but the output.
+
+So a live stream stands still at such a step until a limit ends the graph. `ob` names
+these steps before the first call, and in `--preflight`. `ob validate --kinds` names
+them too.
+
 ## What you can rely on
 
 - **A step begins only when everything before it has ended well.** A program can
@@ -145,7 +162,8 @@ branches cannot come together in one step that needs both of their values.
   begins earlier.
 - **Nothing is repeated** after a failure, a lost answer or a deadline. Only a
   request that a service rejected for its sign-in can be sent again, with a
-  renewed one. That still counts as one call.
+  renewed one. That happens at most once in a call, and not after the graph has
+  stopped. It still counts as one call, and `ob` says it with the step.
 - **Everything is looked at first.** A missing sign-in, a missing program or a
   graph that leads back to itself ends the call before its first step. A missing
   sign-in is named last, once nothing else is in the way.
@@ -205,6 +223,7 @@ members, of which `cause` is always there:
 | `identifier` | The error code of the step, if it had one |
 | `data`, `reason` | What the step said when it ended, unchanged. For a step that is a graph, `data` is its own report |
 | `needs` | What the step needs before it can be called. `nodes` leads to the step, from the outside in, and `description` is what its call said |
+| `askedAgain` | The steps that asked their service a second time, after it had rejected a sign-in. One in a graph inside this one is written like `order/pay`, unless that graph has its own report here |
 | `calls` | For each step that was called, how often it `completed`, had `noEffect` or `mayHaveActed`. A step that is not named was not called |
 | `finishedRuns` | With `each`: how many runs ended well |
 | `within` | The graphs inside this one that were still at work, each with its `node` and `report` |
@@ -218,7 +237,7 @@ much as it must, in this order, also in the reports inside it:
    more than 1,000 characters
 2. `within`
 3. `data` of a step that is a graph
-4. `calls`
+4. `calls` and `askedAgain`
 5. `node`, `outcome` and `identifier`
 
 So if a shortened report has no `calls`, that does not say that nothing was called.
@@ -282,8 +301,8 @@ graph can decide otherwise:
 
 - An update of a registered interface lets a run go on with the version it began
   with. A removal lets no further step begin.
-- After a call, a step is refused if its binding does not say how many values it
-  takes. `ob` knows that only of the kinds that come with it.
+- A limit ends the whole run, and not only what waits in it.
+- A step whose service rejected its sign-in is asked once more if `ob` has another.
 - `--context` is refused for a graph. Each step uses what is stored for its source.
 - A node cannot say which binding it uses. If `ob` can call several bindings of an
   operation, the graph is refused, also if the document prefers one of them.
