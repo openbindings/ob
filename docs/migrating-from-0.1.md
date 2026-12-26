@@ -82,21 +82,22 @@ To keep the two sets of files apart:
   repairs it.
 
 If `ob --version` already works in this terminal, you have 0.2 and need only the
-last block of this step. Otherwise there are two ways, which
-[Install](getting-started.md#install) explains. From a release candidate folder:
+last block of this step. Otherwise, [Install](getting-started.md#install)
+explains how to build it. From the checkout in which you built `ob`:
+
+```sh
+cd /path/to/ob
+export PATH="$PWD/target/release:$PATH"
+```
+
+If you have a [folder with a built `ob`](getting-started.md#from-a-folder-with-a-built-ob)
+instead:
 
 ```sh
 cd /path/to/release-candidate
 mkdir -p "$HOME/ob-0.2"
 tar -xzf cli/aarch64-apple-darwin/ob-*.tar.gz -C "$HOME/ob-0.2" --strip-components 1
 export PATH="$HOME/ob-0.2:$PATH"
-```
-
-Or from a checkout in which you have built `ob`:
-
-```sh
-cd /path/to/ob
-export PATH="$PWD/target/release:$PATH"
 ```
 
 Then, in either case, give 0.2 a folder of its own while you try it.
@@ -144,9 +145,13 @@ $ ob-0.1 operation list interface.json
 Operations (4)
 
   createTask  managed  1 binding(s)
+    Add a task
   getTask  managed  1 binding(s)
+    Show one task
   listTasks  managed  1 binding(s)
+    List every task
   whoAmI  managed  1 binding(s)
+    Show who is signed in
 ```
 
 Record what your 0.1 files hold, so you can prove later that nothing changed.
@@ -178,7 +183,7 @@ Start from the API description, not from the 0.1 document. Use a new file name.
 $ ob init tasks.obi.json --name Tasks
 wrote tasks.obi.json
 $ ob source add tasks.obi.json api --from tasks.openapi.json
-added source api (local.openapi-3.1.r3, 3 KB)
+added source api (local.openapi-3.1.r3, 4 KB)
 hint: ob source pull tasks.obi.json api pulls in what it offers
 $ ob source pull tasks.obi.json api
 api   local.openapi-3.1.r3   read in full
@@ -214,10 +219,10 @@ $ ob show tasks.obi.json
 Tasks, declares OpenBindings 0.2.0
 
 Operations
-  listTasks    realized through listTasks.api
-  createTask   realized through createTask.api
-  getTask      realized through getTask.api
-  whoAmI       realized through whoAmI.api
+  listTasks    realized through listTasks.api    List every task
+  createTask   realized through createTask.api   Add a task
+  getTask      realized through getTask.api      Show one task
+  whoAmI       realized through whoAmI.api       Show who is signed in
 
 Sources
   api   local.openapi-3.1.r3   4 bindings

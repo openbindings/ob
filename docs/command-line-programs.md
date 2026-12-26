@@ -21,11 +21,12 @@ programs such as an `.exe` file, so `notes` needs macOS or Linux. What this page
 says of writing the source and its bindings also applies on Windows, for a program
 that `ob` can run there.
 
-Put the path of the practice files in the first line. They are in `examples/cli`
-of a release candidate folder, or in `docs/examples` of a checkout.
+Put the path of the practice files in the first line. They are in
+`docs/examples` of the checkout, or in `examples/cli` of a folder with a built
+`ob`.
 
 ```sh
-export EXAMPLES=/path/to/release-candidate/examples/cli
+export EXAMPLES=/path/to/ob/docs/examples
 mkdir -p "$HOME/ob-notes"
 cp "$EXAMPLES/notes" "$EXAMPLES/notes.usage.kdl" "$EXAMPLES/notes.obi.json" "$HOME/ob-notes/"
 cd "$HOME/ob-notes"
@@ -143,7 +144,7 @@ member of the operation's input.
 | --- | --- |
 | `args` | Arguments, by their names in the Usage file |
 | `flags` | Options, by their names in the Usage file without the hyphens. A list repeats an option that has `var=#true`. For a switch, the member is `true` or `false` |
-| `stdin` | Standard input, as text. With `"stdinFraming": "json"`, the value is written as JSON |
+| `stdin` | Standard input, as text. With `"stdinFraming": "json"`, the value is written as JSON. Neither gets a line end that the value does not have |
 
 - `{"const": "20"}` in place of a member's name gives the same value in every
   call.
