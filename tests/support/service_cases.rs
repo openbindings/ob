@@ -5103,9 +5103,9 @@ fn a_step_that_takes_no_more_input_is_left_to_end() {
     assert_eq!(report["graph"]["calls"], calls, "{}", run.err);
 }
 
-/// A step that takes several values gets them as other steps give them, and the end
-/// only when all of these ended well. No kind that comes with ob takes several yet,
-/// so these are kinds of the tests.
+/// A step can get several values. The kinds of this test do not say how many they
+/// take, so a step begins only when all the others ended well (OG-029), and ob names it
+/// before the first call (OG-051).
 #[test]
 fn a_step_can_take_several_values() {
     let d = Dir::new();
@@ -5156,9 +5156,10 @@ fn a_step_can_take_several_values() {
         "{}",
         run.err
     );
+    let named = r#"warning: ob does not know how many values some steps take or give, so values can wait there until a call has ended: step "join" (takes or gives), step "left" (takes or gives), step "right" (takes or gives)"#;
+    assert!(run.err.contains(named), "{}", run.err);
 
-    // The other branch gives a value and then fails. The step that has begun is
-    // stopped, and its input never looks complete.
+    // The other branch gives a value and then fails. Nothing acts on that value.
     let (run, report, gathered) = call("output-then-fail", "gather", "echo");
     assert_eq!(
         (run.code, &*run.out, gathered),
@@ -5168,10 +5169,8 @@ fn a_step_can_take_several_values() {
     );
     assert_eq!(report["node"], "left");
     let may = serde_json::json!({"mayHaveActed": 1});
-    assert_eq!(
-        (&report["calls"]["left"], &report["calls"]["join"]),
-        (&may, &may)
-    );
+    assert_eq!(report["calls"]["left"], may);
+    assert_eq!(report["calls"].get("join"), None);
 
     // It takes the first value and ends, so the second has nowhere to go.
     let (run, report, _) = call("echo", "discard-input", "echo");
@@ -5181,13 +5180,12 @@ fn a_step_can_take_several_values() {
         "{}",
         run.err
     );
-    // Behind a call, a kind that does not say how many it takes is refused.
-    let (run, report, _) = call("echo", "gather", "delegate");
+    // It is the same for support that somebody installed.
+    let (run, _, gathered) = call("echo", "gather", "delegate");
     assert_eq!(
-        (run.code, &report["cause"]),
-        (3, &"host".into()),
+        (run.code, &*run.out, gathered),
+        (0, "[7,7]\n", true),
         "{}",
         run.err
     );
-    assert_eq!(report.get("calls"), None);
 }

@@ -76,7 +76,6 @@ fn limits() -> Limits {
         nodes: 1000,
         levels: 8,
         calls: 16_usize.checked_shr(inside).unwrap_or(0).max(2),
-        unsaid_after_a_call: false,
     }
 }
 
@@ -140,6 +139,14 @@ impl Step {
     }
     pub(super) fn takes_no_more(&self) {
         self.tells.takes_no_more();
+    }
+    /// Whether the supplier may be asked once more, after it refused a sign-in.
+    pub(super) fn may_ask_again(&self) -> bool {
+        self.tells.may_ask_again()
+    }
+    /// Notes that it is, if it still may be.
+    pub(super) fn asks_again(&self) -> bool {
+        self.tells.asks_again()
     }
     pub(super) fn saw(&self, seen: Seen) {
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(seen);
@@ -433,7 +440,7 @@ fn source_data(binding: &Binding) -> Option<(String, String)> {
     let why = format!("a source of graphs has no data, and this OBI has {at}");
     Some((at, why))
 }
-/// How many input values one call takes, as far as ob knows.
+/// How many input values one call takes, as far as its kind says.
 pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
     let uses = provider.used_input(binding);
     match provider.one_input_per_call() {
@@ -441,8 +448,81 @@ pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
         _ if provider.origin() != "built-in" => Takes::NotSaid,
         true if uses.is_some_and(|members| members.is_empty()) => Takes::Nothing,
         true => Takes::One,
-        false => Takes::Several,
+        false => Takes::NotSaid,
     }
+}
+/// How many values one call gives, as far as its kind says.
+pub(super) fn gives(provider: &Provider, binding: &Binding) -> Gives {
+    match provider.several_outputs(binding) {
+        Some(true) => Gives::Several,
+        Some(false) => Gives::One,
+        None => Gives::NotSaid,
+    }
+}
+/// What is not known of a step, as a verb.
+fn unknown(takes: bool, gives: bool) -> &'static str {
+    match (takes, gives) {
+        (true, true) => "takes or gives",
+        (true, false) => "takes",
+        (false, _) => "gives",
+    }
+}
+/// Names each step of which something is not known, before the first call (OG-051).
+fn unsaid(nest: &Nest) -> Option<String> {
+    let steps = nest.unsaid().into_iter().map(|it| {
+        let way: Vec<_> = it.nodes.iter().map(|node| quoted(node)).collect();
+        format!(
+            "step {} ({})",
+            way.join(": step "),
+            unknown(it.takes, it.gives)
+        )
+    });
+    let steps: Vec<_> = steps.collect();
+    (!steps.is_empty()).then(|| {
+        format!(
+            "ob does not know how many values some steps take or give, so values can wait there until a call has ended: {}",
+            steps.join(", ")
+        )
+    })
+}
+/// The nodes of a graph of which something is not known. A graph that one of them
+/// names is a binding of the same document, and gets its own notes.
+pub(crate) fn unknowns<'a>(
+    binding: &Binding,
+    data: JsonRef<'a>,
+    registry: &Registry,
+) -> Vec<(JsonRef<'a>, String)> {
+    let (Ok(graph), Some(nodes)) = (read(binding), data.get("nodes")) else {
+        return Vec::new();
+    };
+    let document = binding.document();
+    let found = graph.nodes.iter().filter_map(|node| {
+        let Names::Operation(operation) = &node.names else {
+            return None;
+        };
+        let (mut no_takes, mut no_gives) = (false, false);
+        for binding in document.operation(operation)?.bindings() {
+            if let Some(provider) = registry.get(&binding.source().kind())
+                && !provider.makes_calls()
+            {
+                no_takes |= takes(provider, &binding) == Takes::NotSaid;
+                no_gives |= gives(provider, &binding) == Gives::NotSaid;
+            }
+        }
+        let said = match (no_takes, no_gives) {
+            (false, false) => return None,
+            (true, false) => "Values from other steps wait there until those have ended",
+            (false, true) => "Other steps get them only once its call has ended",
+            (true, true) => {
+                "Values from other steps wait there until those have ended, and other steps get its own only once its call has ended"
+            }
+        };
+        let how = unknown(no_takes, no_gives);
+        let name = quoted(&node.name);
+        let said = format!("ob does not know how many values step {name} {how}. {said}");
+        Some((nodes.get(&node.name)?, said))
+    });
+    found.collect()
 }
 /// The operations that a check has looked at, and whether each takes one value.
 pub(crate) type TakeOne = HashMap<String, bool>;
@@ -571,7 +651,7 @@ impl Graphs {
             };
             session.end(ending, &report)
         })?;
-        invoke::steps_start(session.programs());
+        invoke::steps_start(session.programs(), unsaid(&nest));
         let nest = Rc::new(nest);
         let _ = session.nest.set(nest.clone());
         Ok(nest)
@@ -585,6 +665,7 @@ impl Graphs {
     ) -> Result<(), End> {
         let mut session = Session::new(request);
         let nest = self.look(&session).await?;
+        kinds::tell_first(|| unsaid(&nest)).await;
         // Nothing has begun, so a no is the end of all of it.
         let asked = invoke::allow_steps().await.map_err(|why| {
             let report = Report::refused(Stop::said(Cause::Host, why));
@@ -644,7 +725,7 @@ async fn in_time(
     looked.unwrap_or_else(|_| Err(Report::refused(Stop::said(Cause::Host, why))))
 }
 /// What became of each step that began, for a person.
-fn lines(calls: &[(String, Count)]) -> Vec<String> {
+fn lines(report: &Report) -> Vec<String> {
     let line = |(node, count): &(String, Count)| {
         let all = [
             (count.completed, "completed"),
@@ -662,7 +743,11 @@ fn lines(calls: &[(String, Count)]) -> Vec<String> {
         let said: Vec<_> = said.collect();
         format!("step {} {}", quoted(node), text::series(&said, "and"))
     };
-    calls.iter().map(line).collect()
+    let again = report.asked_again.iter().map(|node| {
+        let node = quoted(node);
+        format!("step {node} was asked a second time, after its sign-in was rejected")
+    });
+    report.calls.iter().map(line).chain(again).collect()
 }
 
 /// One call of a graph.
@@ -755,7 +840,7 @@ impl Session {
                 Some(nest) => ledger.cancelled(nest),
                 None => Report::refused(Stop::said(Cause::Cancelled, "it was cancelled")),
             };
-            let mut lines = lines(&report.calls);
+            let mut lines = lines(&report);
             lines.extend_from_slice(&waited.borrow());
             SoFar {
                 report: report.json(),
@@ -799,7 +884,7 @@ impl Session {
         let beside = failed.iter().find(own);
         let mut said = beside.map(|(_, said)| said.clone()).unwrap_or_default();
         said.message = message;
-        said.details.splice(0..0, lines(&report.calls));
+        said.details.splice(0..0, lines(report));
         let challenge = report.challenge();
         if ending == Ending::ContextRequired && matches!(challenge, Some((_, true))) {
             let why = "the description of what it needs is shortened, as it would be too long";

@@ -60,6 +60,8 @@ shlex = "2.0.1"
 base64 = "0.22"
 getrandom = "0.4"
 
+# An internal crate of the SDK, for its exact decimal numbers: `src/install/resolve.rs`
+# and `src/kinds/provider.rs` compare numbers, and a double would not keep them apart.
 openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "f6d772cc67f1c6652d7b611f0541067fd7d7b5f0" }
 # What plain ob validate decides of a document, apart from its presentation.
 ob-validate = { path = "crates/validate" }

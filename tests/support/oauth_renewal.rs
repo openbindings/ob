@@ -190,6 +190,11 @@ fn a_rejected_step_of_a_graph() {
 }
 
 #[test]
+fn no_renewal_after_a_graph_has_stopped() {
+    scenario("no_renewal_after_a_graph_has_stopped");
+}
+
+#[test]
 fn hand_set_during_call() {
     scenario("hand_set_during_call");
 }
