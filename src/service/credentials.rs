@@ -243,7 +243,7 @@ impl Backend {
 }
 
 /// Windows can lack the keys where nobody gave the password.
-pub(super) const SIGN_IN: &str = "sign in to Windows with your password, not through SSH with a key alone, and run the command again";
+pub(super) const SIGN_IN: &str = "sign in to Windows with your password and run the command again. Without it, as in a scheduled task or through SSH with a key, Windows may not have your keys";
 /// What such a store can be doing in the meantime.
 pub(super) const ASKING: &str = " may be asking in a window";
 /// Does `work` in the system's store `name`, and says so where it takes long.

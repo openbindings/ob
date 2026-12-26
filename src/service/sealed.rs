@@ -50,12 +50,17 @@ mod system {
     /// `made` is what a call that returned `done` left there.
     unsafe fn taken(done: i32, made: CRYPT_INTEGER_BLOB) -> Result<Vec<u8>, u32> {
         // SAFETY: a call that succeeded left a LocalAlloc of that length, which
-        // only this reads and frees.
+        // only this reads, clears and frees.
         unsafe {
             if done == 0 {
                 return Err(GetLastError());
             }
-            let bytes = std::slice::from_raw_parts(made.pbData, made.cbData as usize).to_vec();
+            let there = std::slice::from_raw_parts_mut(made.pbData, made.cbData as usize);
+            let bytes = there.to_vec();
+            // It can be a login. A plain write before the end could be left out.
+            for byte in there {
+                ptr::write_volatile(byte, 0);
+            }
             LocalFree(made.pbData.cast());
             Ok(bytes)
         }
@@ -113,14 +118,29 @@ mod system {
     }
 }
 
+/// Whether this system encrypts files so.
+pub(super) fn is_used() -> bool {
+    #[cfg(test)]
+    return USED.get();
+    #[cfg(not(test))]
+    true
+}
 #[cfg(test)]
 thread_local! {
+    static USED: std::cell::Cell<bool> = const { std::cell::Cell::new(cfg!(windows)) };
     /// Whether this thread is in a session that cannot open what it encrypts.
     static NO_KEYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 #[cfg(test)]
 fn keys() -> std::result::Result<(), u32> {
     (!NO_KEYS.get()).then_some(()).ok_or(0x8009_000b)
+}
+#[cfg(test)]
+pub(super) fn as_on_windows<T>(work: impl FnOnce() -> T) -> T {
+    let before = USED.replace(true);
+    let done = work();
+    USED.set(before);
+    done
 }
 #[cfg(test)]
 pub(super) fn without_keys<T>(work: impl FnOnce() -> T) -> T {

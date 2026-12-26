@@ -106,8 +106,8 @@ export OB_CONFIG_DIR="$HOME/ob-0.2-trial"
 ```
 
 This lasts until you close the terminal. Run it again in each new one.
-Otherwise 0.2 uses its normal folder and your system's credential store, and
-does not find what you stored during the trial.
+Otherwise 0.2 uses its normal folder, and on macOS and Linux your system's
+credential store, and does not find what you stored during the trial.
 
 ```console
 $ ob --version

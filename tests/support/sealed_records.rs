@@ -83,6 +83,42 @@ fn an_encrypted_record_is_replaced_as_a_whole() {
     assert!(!store.remove(DOCUMENT, "s").ok().unwrap());
 }
 
+/// A plain file in the normal folder is read, and its next write encrypts it, also
+/// where nothing else changes. Under OB_CONFIG_DIR it stays plain.
+#[test]
+fn a_plain_record_is_encrypted_by_its_next_write() {
+    let choice = context(r#"{"server":"chosen"}"#);
+    let writes: [&dyn Fn(&Store); 3] = [
+        &|store| set(store, "first").ok().unwrap(),
+        &|store| set(store, "first and more").ok().unwrap(),
+        &|store| drop(store.set_choice(&key(), "o", &choice, false).ok().unwrap()),
+    ];
+    for write in writes {
+        let root = tempfile::tempdir().unwrap();
+        let plain = Store {
+            forced_files: true,
+            ..store(root.path())
+        };
+        let normal = Store {
+            dir: plain.dir.clone(),
+            forced_files: false,
+        };
+        set(&plain, "first").ok().unwrap();
+        let is_plain = || fs::read(file(&plain)).unwrap().starts_with(b"{");
+        sealed::as_on_windows(|| {
+            assert!(held(&normal).contains("first") && is_plain());
+            write(&plain);
+            assert!(is_plain());
+            let goes = normal.destination(&key()).ok().unwrap();
+            assert!(goes.ends_with(" (encrypted by Windows)"), "{goes}");
+            assert!(is_plain());
+            write(&normal);
+            assert!(fs::read(file(&normal)).unwrap().starts_with(sealed::MARK));
+            assert!(held(&normal).contains("first"));
+        });
+    }
+}
+
 /// It cannot be told apart from one of another account or computer. It is used
 /// for nothing, nothing takes its place unasked, and it can be removed.
 #[test]
@@ -117,7 +153,7 @@ fn an_encrypted_record_that_was_changed_is_not_used() {
                 "{}",
                 error.message
             );
-            assert!(error.hints[0].contains("another computer or account: del "));
+            assert!(error.hints[0].contains("reset your password, it may stay unreadable: del "));
         }
         assert!(fs::read(file(&store)).unwrap() == bytes);
         assert_eq!(listed(&store), (0, 1));
@@ -243,7 +279,8 @@ fn a_session_can_use_encrypted_records_or_says_why_not() {
     let root = tempfile::tempdir().unwrap();
     let new = store(root.path());
     let stored = set(&new, "made-up");
-    let again = set(&earlier, "made-up");
+    // Another value than the one there, or nothing would be written.
+    let again = set(&earlier, &format!("made-up {}", std::process::id()));
     match stored {
         Ok(()) => {
             assert!(held(&new).contains("made-up"));

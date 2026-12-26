@@ -1,5 +1,5 @@
 # Runs one test of ob in sessions for which nobody gave Windows a password: through
-# SSH with a key alone, if this machine has a server for it, and as a task of the
+# SSH with a key alone, if this machine lets one in so, and as a task of the
 # user, which Windows signs in the same way (S4U). Then once more in this session,
 # which must still read what they left. Only on a machine of GitHub's own, which is
 # thrown away after the run.
@@ -7,8 +7,9 @@ $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'this is not a machine of GitHub' }
 
 $test = 'service::store::sealed_records::a_session_can_use_encrypted_records_or_says_why_not'
-$program = cargo test --locked --bin ob --no-run --message-format=json |
-    ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test } |
+# The program that the steps before ran, so nothing is built again.
+$program = cargo test --locked --workspace --no-run --message-format=json | ConvertFrom-Json |
+    Where-Object { $_.executable -and $_.profile.test -and $_.target.name -eq 'ob' -and $_.target.kind -contains 'bin' } |
     Select-Object -Last 1 -ExpandProperty executable
 if (-not $program) { throw 'there is no test program' }
 $run = "$program --ignored --exact --nocapture $test"
@@ -23,24 +24,32 @@ function Read-Outcome([string] $session, [string[]] $lines) {
     }
 }
 
-if (Get-Service sshd -ErrorAction SilentlyContinue) {
-    $key = Join-Path $env:RUNNER_TEMP 'ob-ssh'
-    $allowed = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
-    ssh-keygen -q -t ed25519 -N '' -f $key
-    try {
-        Set-Service sshd -StartupType Manual
-        Start-Service sshd
-        Copy-Item "$key.pub" $allowed
-        icacls $allowed /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'
-        $said = ssh -i $key -o BatchMode=yes -o StrictHostKeyChecking=no `
-            -o UserKnownHostsFile=NUL -o ConnectTimeout=30 "$env:USERNAME@127.0.0.1" $run
-    } finally {
-        Stop-Service sshd
-        Remove-Item $allowed, $key, "$key.pub" -ErrorAction SilentlyContinue
-    }
-    Read-Outcome 'an SSH session with a key alone' $said
+# Windows' own programs: they close the key's file to others as they expect it.
+$tools = Join-Path $env:SystemRoot 'System32\OpenSSH'
+$key = Join-Path $env:RUNNER_TEMP 'ob-ssh'
+$allowed = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+# ssh ends with 255 if no session came about, and else as the test does.
+$ended = 255
+$why = 'ssh did not get in'
+try {
+    & "$tools\ssh-keygen.exe" -q -t ed25519 -N '' -f $key
+    Set-Service sshd -StartupType Manual
+    Start-Service sshd
+    Copy-Item "$key.pub" $allowed
+    icacls $allowed /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'
+    $said = & "$tools\ssh.exe" -i $key -o BatchMode=yes -o StrictHostKeyChecking=no `
+        -o UserKnownHostsFile=NUL -o ConnectTimeout=30 "$env:USERNAME@127.0.0.1" $run
+    $ended = $LASTEXITCODE
+} catch {
+    $why = "$_"
+} finally {
+    Stop-Service sshd -ErrorAction SilentlyContinue
+    Remove-Item $allowed, $key, "$key.pub" -ErrorAction SilentlyContinue
+}
+if ($ended -eq 255) {
+    "::warning::No session through SSH came about, so ob was not tried in one: $why"
 } else {
-    '::warning::This machine has no SSH server, so a session through SSH was not tried.'
+    Read-Outcome 'an SSH session with a key alone' $said
 }
 
 $name = 'ob-session'

@@ -1888,10 +1888,7 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
 /// In a graph, the person hears which step waits, once, also when the limit ends it.
 #[test]
 fn a_step_says_that_it_waits_for_a_store_that_asks() {
-    const WHAT: &str = match cfg!(windows) {
-        true => "the store that asks did not answer yet",
-        false => "the store that asks may be asking in a window",
-    };
+    const WHAT: &str = "the store that asks may be asking in a window";
     let begun = |timeout: &str| {
         let shop = Shop::new(true);
         let desk = &shop.desk;

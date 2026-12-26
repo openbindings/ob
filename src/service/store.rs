@@ -241,7 +241,7 @@ impl Place {
                 "Windows does not decrypt {shown} for this session (status {status:#x})"
             ),
             repair: Some(format!(
-                "{SIGN_IN}. Nothing can read a file that was changed, or that came from another computer or account: del {} removes it",
+                "{SIGN_IN}. If the file was changed, if it came from another computer or account, or if an administrator reset your password, it may stay unreadable: del {} removes it",
                 text::shell(&self.path.to_string_lossy())
             )),
         })
@@ -981,9 +981,18 @@ impl Store {
             Backend::default_for_user()
         }
     }
+    /// The store that the next write leaves a record of `backend` in: its own,
+    /// except that on Windows a file does not stay a plain one.
+    fn goes_on(&self, backend: Backend) -> Backend {
+        #[cfg(any(windows, test))]
+        if backend == Backend::Files && !self.forced_files && sealed::is_used() {
+            return Backend::Sealed;
+        }
+        backend
+    }
     /// Where storing context for the entry keeps it, as a question names it:
-    /// the OS keychain, or the directory of plain files. A record already
-    /// there stays where it is, as [Store::set_locked] keeps it.
+    /// the OS keychain, or the directory of files. A record already there
+    /// stays where it is ([Store::goes_on]), as [Store::set_locked] keeps it.
     pub(crate) fn destination(&self, key: &Key) -> Result<String> {
         Ok(self.destination_and_limit(key)?.0)
     }
@@ -1008,7 +1017,7 @@ impl Store {
     fn backend_locked(&self, key: &Key) -> Result<Backend> {
         let id = record_id(&key.document, &key.source);
         let found = match self.record_file(&id, Backend::read) {
-            Ok(found) => found.map(|(backend, _)| backend),
+            Ok(found) => found.map(|(backend, _)| self.goes_on(backend)),
             Err(Unread::Record(_)) => None,
             Err(unread) => return Err(unread.stored_for(&key.document, &key.source)),
         };
@@ -1938,7 +1947,8 @@ impl Store {
         let has_marker = existing.is_some();
         let backend = existing
             .as_ref()
-            .map_or_else(|| self.default_backend(), |(backend, _)| *backend);
+            .map_or_else(|| self.default_backend(), |(it, _)| self.goes_on(*it));
+        let stays = (existing.as_ref()).is_some_and(|(it, _)| *it == backend);
         let place = self.place(&id, backend);
         let previous = match existing {
             Some((backend, file)) => self
@@ -1984,6 +1994,7 @@ impl Store {
         }
         update(&mut record);
         if let Some(r) = &previous
+            && stays
             && r.renewals == record.renewals
             && r.renewed_from == record.renewed_from
             && r.context(&place).is_ok_and(|stored| {
@@ -2002,6 +2013,7 @@ impl Store {
     }
     fn write_record(&self, record: &Record, backend: Backend, has_marker: bool) -> Result<()> {
         let id = record_id(&record.document, &record.source);
+        let backend = self.goes_on(backend);
         let bytes = record.bytes()?;
         check_record_size(record, bytes.len(), backend.record_limit(), backend)?;
         match backend.marker() {
