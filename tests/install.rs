@@ -4177,6 +4177,255 @@ fn a_changed_document_keeps_its_access_list_on_windows() {
     }
 }
 
+/// Without OB_CONFIG_DIR, where a login goes to a file that Windows encrypts.
+#[cfg(windows)]
+struct ByWindows(Install);
+#[cfg(windows)]
+impl ByWindows {
+    const MARK: &[u8] = b"ob:windows-dpapi:1\n";
+    /// A document with that many sources, and a login of 100 KB.
+    fn new(sources: usize) -> (Self, String) {
+        let s = Install::new();
+        let each = |n| format!(r#""s{n}":{{"kind":"acme.thing@1"}}"#);
+        let sources: Vec<_> = (0..sources).map(each).collect();
+        let sources = sources.join(",");
+        s.file(
+            "d.obi.json",
+            format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{{sources}}}}}"#),
+        );
+        let secret = "s3cret".repeat(17_000);
+        s.file("login.json", format!(r#"{{"token":"{secret}"}}"#));
+        (Self(s), secret)
+    }
+    fn ob(&self, args: &[&str]) -> Command {
+        let mut command = self.0.command(args);
+        command
+            .env_remove("OB_CONFIG_DIR")
+            .env("APPDATA", self.0.0.join("roaming"));
+        command
+    }
+    fn set(&self, source: &str) -> Command {
+        self.ob(&["context", "set", "d.obi.json", source, "@login.json"])
+    }
+    /// What a list says that it could not read.
+    fn unread(&self) -> String {
+        let out = self.ob(&["context", "list", "d.obi.json"]).output();
+        text(&out.unwrap().stderr).to_owned()
+    }
+    fn contexts(&self) -> PathBuf {
+        self.0.0.join(r"roaming\ob\contexts")
+    }
+    fn records(&self) -> Vec<PathBuf> {
+        (fs::read_dir(self.contexts()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| !path.ends_with(".lock"))
+            .collect()
+    }
+    /// Registers the document, stores a login for it as `store` does, changes
+    /// its file by `change`, and removes the interface. Nothing of it stays.
+    fn goes_with_its_interface(
+        &self,
+        store: impl Fn(&[&str]),
+        change: impl Fn(Vec<u8>) -> Vec<u8>,
+    ) {
+        let does = |args: &[&str]| {
+            let out = self.ob(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            text(&out.stderr).to_owned()
+        };
+        let before = self.records();
+        does(&["runtime", "register", "acme", "d.obi.json"]);
+        store(&["context", "set", "app:acme", "s0", "@login.json"]);
+        let mut new = self.records();
+        new.retain(|record| !before.contains(record));
+        assert_eq!(new.len(), 1, "{new:?}");
+        let stored = fs::read(&new[0]).unwrap();
+        assert!(stored.starts_with(ByWindows::MARK));
+        let changed = change(stored.clone());
+        fs::write(&new[0], &changed).unwrap();
+        let said = self.ob(&["context", "list", "app:acme"]).output().unwrap();
+        let shut = text(&said.stderr).contains("Windows does not decrypt");
+        assert_eq!(shut, changed != stored, "{said:?}");
+        assert_eq!(
+            does(&["runtime", "remove", "acme"]),
+            "removed interface acme and the context stored for it\n"
+        );
+        assert_eq!(self.records(), before);
+    }
+    /// The record in a file, as .NET opens it: ob adds no secret of its own.
+    fn opened(&self, record: &std::path::Path) -> Vec<u8> {
+        let copy = self.0.0.join("record");
+        fs::copy(record, &copy).unwrap();
+        access_lists::powershell(
+            "$ErrorActionPreference = 'Stop'; \
+             Add-Type -AssemblyName System.Security; \
+             $all = [IO.File]::ReadAllBytes($env:OB_TEST_PART); \
+             $sealed = [byte[]]$all[19..($all.Length - 1)]; \
+             $user = [Security.Cryptography.DataProtectionScope]::CurrentUser; \
+             $open = [Security.Cryptography.ProtectedData]::Unprotect($sealed, $null, $user); \
+             [IO.File]::WriteAllBytes($env:OB_TEST_PART + '.open', $open)",
+            &copy,
+        );
+        fs::read(self.0.0.join("record.open")).unwrap()
+    }
+}
+
+/// A stored login is a file of the user alone that Windows encrypted for them, as
+/// large as it may be. One that others may read, or that belongs to someone else,
+/// is refused.
+#[cfg(windows)]
+#[test]
+fn windows_encrypts_a_stored_login_for_its_user() {
+    use access_lists::*;
+    let (s, secret) = ByWindows::new(6);
+    // Several programs at once, two for each source.
+    let writers: Vec<_> = (0..12)
+        .map(|n| {
+            let mut set = s.set(&format!("s{}", n % 6));
+            set.stdout(Stdio::null()).stderr(Stdio::piped());
+            set.spawn().unwrap()
+        })
+        .collect();
+    for writer in writers {
+        let out = writer.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let (contexts, records) = (s.contexts(), s.records());
+    assert_eq!(records.len(), 6, "{records:?}");
+    let user = user();
+    for part in [&contexts, &contexts.join(".lock")]
+        .into_iter()
+        .chain(&records)
+    {
+        let passed = match part.is_dir() {
+            true => "ContainerInherit, ObjectInherit",
+            false => "None",
+        };
+        let alone = format!("Allow {user} FullControl {passed}");
+        assert_eq!(listed(part), ["True", &alone], "{}", part.display());
+    }
+    for record in &records {
+        let bytes = fs::read(record).unwrap();
+        assert!(bytes.starts_with(ByWindows::MARK));
+        assert!(!bytes.windows(6).any(|part| part == b"s3cret"));
+        let opened = s.opened(record);
+        assert!(text(&opened).contains(&secret), "{}", record.display());
+    }
+    assert_eq!(s.unread(), "");
+    icacls(&records[1], &["/grant", &format!("{EVERYONE}:R")]);
+    let said = s.unread();
+    assert!(said.contains("is open to other users"), "{said}");
+    icacls(&records[1], &["/remove", EVERYONE]);
+    assert_eq!(s.unread(), "");
+    // Only an administrator can give a file away, as the hosted machines' user can.
+    let given = Command::new("icacls")
+        .arg(&records[0])
+        .args(["/setowner", "*S-1-5-32-545"])
+        .output()
+        .unwrap();
+    if given.status.success() {
+        let said = s.unread();
+        assert!(said.contains("belongs to another user"), "{said}");
+    } else {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "no file was given away: {given:?}"
+        );
+    }
+}
+
+/// A registered interface can go with the login that Windows encrypted for it, also
+/// where Windows does not decrypt that. A plain file from before is encrypted by the
+/// next write.
+#[cfg(windows)]
+#[test]
+fn what_windows_encrypted_goes_with_its_interface() {
+    let (s, _) = ByWindows::new(1);
+    assert!(s.set("s0").status().unwrap().success());
+    let sets = |args: &[&str]| {
+        let out = s.ob(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    s.goes_with_its_interface(sets, |stored| stored);
+    s.goes_with_its_interface(sets, |mut stored| {
+        *stored.last_mut().unwrap() ^= 1;
+        stored
+    });
+    let plain_before = |args: &[&str]| {
+        s.0.file("earlier.json", r#"{"token":"earlier"}"#);
+        let earlier = [&args[..4], &["@earlier.json"]].concat();
+        let mut command = s.ob(&earlier);
+        command.env("OB_CONFIG_DIR", s.0.0.join(r"roaming\ob"));
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let has = |part: &PathBuf| {
+            let bytes = fs::read(part).unwrap_or_default();
+            bytes.windows(7).any(|it| it == b"earlier")
+        };
+        assert_eq!(s.records().iter().filter(|it| has(it)).count(), 1);
+        sets(args);
+        assert_eq!(s.records().iter().filter(|it| has(it)).count(), 0);
+    };
+    s.goes_with_its_interface(plain_before, |stored| stored);
+}
+
+/// The very same record, encrypted for another account of this machine. ob says
+/// that Windows does not decrypt it and how to remove it, and leaves it there. In
+/// the place of what is stored for a registered interface, it goes with that.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs a task as the system's own account, which only an administrator can"]
+fn a_login_that_windows_encrypted_for_another_account_stays_as_it_is() {
+    let (s, _) = ByWindows::new(1);
+    assert!(s.set("s0").status().unwrap().success());
+    let record = s.records().remove(0);
+    let own = fs::read(&record).unwrap();
+    fs::write(s.0.0.join("open"), s.opened(&record)).unwrap();
+    s.0.file(
+        "seal.ps1",
+        "Add-Type -AssemblyName System.Security
+$open = [IO.File]::ReadAllBytes(\"$PSScriptRoot\\open\")
+$user = [Security.Cryptography.DataProtectionScope]::CurrentUser
+$sealed = [Security.Cryptography.ProtectedData]::Protect($open, $null, $user)
+[IO.File]::WriteAllBytes(\"$PSScriptRoot\\sealed.part\", $sealed)
+Move-Item \"$PSScriptRoot\\sealed.part\" \"$PSScriptRoot\\sealed\"
+",
+    );
+    access_lists::powershell(
+        "$ErrorActionPreference = 'Stop'; \
+         $name = 'ob-test-' + [IO.Path]::GetFileName($env:OB_TEST_PART); \
+         $run = '-NoProfile -ExecutionPolicy Bypass -File \"' + $env:OB_TEST_PART + '\\seal.ps1\"'; \
+         $run = New-ScheduledTaskAction -Execute powershell.exe -Argument $run; \
+         $system = New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount; \
+         $null = Register-ScheduledTask $name -Action $run -Principal $system; \
+         try { \
+             Start-ScheduledTask $name; \
+             $until = (Get-Date).AddMinutes(1); \
+             while (-not (Test-Path ($env:OB_TEST_PART + '\\sealed')) -and (Get-Date) -lt $until) { \
+                 Start-Sleep -Milliseconds 200 \
+             } \
+         } finally { Unregister-ScheduledTask $name -Confirm:$false }",
+        &s.0.0,
+    );
+    let sealed = fs::read(s.0.0.join("sealed")).expect("the other account encrypted nothing");
+    let others = [ByWindows::MARK, &sealed].concat();
+    fs::write(&record, &others).unwrap();
+    let set = s.set("s0").output().unwrap();
+    assert_eq!(set.status.code(), Some(2), "{set:?}");
+    for said in [text(&set.stderr), &s.unread()] {
+        println!("{said}");
+        assert!(said.contains("Windows does not decrypt"), "{said}");
+        assert!(said.contains(" removes it"), "{said}");
+    }
+    assert!(fs::read(&record).unwrap() == others);
+    let sets = |args: &[&str]| assert!(s.ob(args).status().unwrap().success());
+    s.goes_with_its_interface(sets, |_| others.clone());
+    assert!(fs::read(&record).unwrap() == others);
+    // It was the encryption alone.
+    fs::write(&record, own).unwrap();
+    assert_eq!(s.unread(), "");
+}
+
 /// On Windows ob makes each part of its stores the user's alone: theirs,
 /// with an access list that grants them everything and ignores what the
 /// directory above passes on. It refuses a part whose list grants anyone
