@@ -13,11 +13,11 @@ The practice files include two OBIs whose main operation is a graph. They use
 `sort` and `du`, which macOS and Linux have. [Install](getting-started.md#install)
 puts `ob` on your `PATH`.
 
-Put the path of the practice files in the first line. They are in `examples/cli`
-of a release candidate folder, or in `docs/examples` of a checkout.
+Put the path of the practice files in the first line. They are in `docs/examples`
+of the checkout, or in `examples/cli` of a folder with a built `ob`.
 
 ```sh
-export EXAMPLES=/path/to/release-candidate/examples/cli
+export EXAMPLES=/path/to/ob/docs/examples
 mkdir -p "$HOME/ob-graphs"
 cp "$EXAMPLES/outline.obi.json" "$EXAMPLES/folder.obi.json" "$HOME/ob-graphs/"
 cd "$HOME/ob-graphs"

@@ -457,8 +457,18 @@ and is not kept.
   `application/octet-stream` marked as Base64.
 - An empty value for a Swagger 2.0 path parameter is refused also where the
   parameter is only a part of its segment, as in `/files/{id}.json`.
-- In OpenAPI 3.0, a `format: byte` part whose `anyOf` or `oneOf` allows no string is
-  refused. It used to be sent as Base64.
+- In an OpenAPI 3.2 form, an `anyOf` or `oneOf` with an entry that states no type
+  declares neither a coding nor what an item looks like. With `anyOf` of
+  `{"type":"string","contentEncoding":"base64"}` and `{"maxLength":9}`, a string went
+  out marked as Base64. Now its media type alone decides: `text/plain` sends it as
+  text, and `application/octet-stream` sends the bytes that it stands for. Without a
+  declared type, such a multipart field counts as `application/octet-stream`. A string
+  that is not Base64 is then refused before anything is sent. Fields that were refused
+  only for what such a keyword holds are sent.
+- A form field in OpenAPI 3.2 whose schema refers back to itself no longer ends the
+  whole pull. Where an entry of `anyOf` or `oneOf` does so and states no type, the pull
+  leaves out the body, or the operation where the body is required, and says so. A call
+  with such a body is refused.
 - In OpenAPI 3.2, `deepObject` takes an object alone. `querystringPartMedia` in
   the binding, and no longer `partMedia`, chooses the type of a whole query's
   member whose `contentType` is a list or range. A pull writes it where the
