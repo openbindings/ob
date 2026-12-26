@@ -1497,6 +1497,14 @@ impl Shop {
         }
         last.unwrap()
     }
+    /// Makes each record what Windows would have stored.
+    fn encrypted(&self) {
+        for id in self.stored() {
+            let file = self.desk.at("config/contexts").join(&id);
+            let sealed = crate::service::sealed_record(&fs::read(&file).unwrap());
+            fs::write(&file, sealed.ok().unwrap()).unwrap();
+        }
+    }
     /// How often that store was asked.
     fn asked(&self) -> usize {
         let asked = fs::read_to_string(self.desk.at("config/asks/asked"));
@@ -1691,6 +1699,35 @@ fn nothing_that_a_killed_ob_left_stays() {
     assert_eq!(shop.stored(), [""; 0]);
 }
 
+/// Neither a write that was stopped nor one that was finished shows a login that
+/// Windows encrypts, and the one that was stopped changes nothing.
+#[test]
+fn an_encrypted_login_is_replaced_or_stays() {
+    let shop = Shop::new(true);
+    let desk = &shop.desk;
+    shop.encrypted();
+    let used = (Some(0), vec!["chosen /orders k-1".to_owned()]);
+    assert_eq!(shop.orders(), used);
+    let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+    let keys = desk.context(&json!({"credentials": {at: {"key": "k-2"}}}));
+    let set = ["context", "set", "app:shop", "api", &keys];
+    let shows_none = || {
+        for file in shop.stored() {
+            let bytes = fs::read(desk.at("config/contexts").join(file)).unwrap();
+            assert!(bytes.starts_with(b"ob:windows-dpapi:1\n"));
+            assert!(!bytes.windows(2).any(|it| it == b"k-"));
+        }
+    };
+    assert_eq!(shop.killed(1, &set).code, ABORTED);
+    assert_eq!(shop.stored().len(), 2);
+    shows_none();
+    assert_eq!(shop.orders(), used);
+    desk.does(&set);
+    shows_none();
+    assert_eq!(shop.stored().len(), 1);
+    assert_eq!(shop.orders(), (Some(0), vec!["chosen /orders".to_owned()]));
+}
+
 /// A store that asks a person is used only by a command that may ask. What a
 /// killed update left there waits for one, and is not lost with a next update.
 #[test]
@@ -1810,20 +1847,11 @@ fn a_call_asks_for_no_sign_in_of_another_document() {
 }
 
 /// A store that asks a person can take as long as they do. A call says that it
-/// waits, and its deadline or a signal ends the wait. Windows asks nobody, and
-/// ob does not say that it may.
+/// waits, and its deadline or a signal ends the wait.
 #[test]
 fn a_call_says_that_it_waits_for_a_store_that_asks() {
-    const SAYS: &str = match cfg!(windows) {
-        true => "waiting: the store that asks did not answer yet\n",
-        false => "waiting: the store that asks may be asking in a window\n",
-    };
-    const HINT: &str = match cfg!(windows) {
-        true => "hint: the store that asks did not answer yet. Run again, or give --context @FILE",
-        false => {
-            "hint: the store that asks may be asking in a window. Run again and answer it, or give --context @FILE"
-        }
-    };
+    const SAYS: &str = "waiting: the store that asks may be asking in a window\n";
+    const HINT: &str = "hint: the store that asks may be asking in a window. Run again and answer it, or give --context @FILE";
     let begun = |timeout: &[&str]| {
         let shop = Shop::new(true);
         shop.asks();
@@ -1994,8 +2022,8 @@ fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
     }
 }
 
-/// A login of several long tokens can be larger than what the store of Windows
-/// holds in one record. It is stored whole or refused, also in a preview, and
+/// A login of several long tokens can be larger than what such a store holds in
+/// one record. It is stored whole or refused, also in a preview, and
 /// what was there stays.
 #[test]
 fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
@@ -2013,14 +2041,14 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
         desk.beside(&words, code)
     };
     set(1700, &[], 0);
-    let room = 1700 + 2560 - text().len();
+    let room = 1700 + 8192 - text().len();
     set(room, &["--dry-run"], 0);
     set(room, &[], 0);
     let full = text();
-    assert_eq!(full.len(), 2560);
+    assert_eq!(full.len(), 8192);
     for rest in [&["--dry-run"][..], &[]] {
         let err = set(room + 1, rest, 2);
-        let says = "with it the record would take 2561 bytes, and the store that asks holds at most 2560 in one";
+        let says = "with it the record would take 8193 bytes, and the store that asks holds at most 8192 in one";
         assert!(err.contains(says), "{err}");
         assert!(
             err.contains("hint: give it to each call with --context @FILE"),
@@ -2034,7 +2062,7 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
     let one = ["context", "set", "app:shop", "api", "--operation", "stock"];
     for rest in [&["--dry-run"][..], &[]] {
         let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
-        assert!(err.contains("holds at most 2560 in one"), "{err}");
+        assert!(err.contains("holds at most 8192 in one"), "{err}");
         assert_eq!(text(), full);
     }
     assert_eq!(shop.orders().0, Some(0));
@@ -2049,7 +2077,7 @@ fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
         let desk = &shop.desk;
         let record = shop.asks();
         let text = fs::read_to_string(&record).unwrap();
-        let longer = "1".repeat(2560 - spare - text.len());
+        let longer = "1".repeat(8192 - spare - text.len());
         let bytes = text.replacen("\"k-1", &format!("\"k-1{longer}"), 1);
         fs::write(&record, &bytes).unwrap();
         shop.version("newer.obi.json", true, described_at_other_paths);
@@ -2074,7 +2102,7 @@ fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
             }]
         );
         if !fits {
-            assert!(left.err.contains("holds at most 2560"), "{left:?}");
+            assert!(left.err.contains("holds at most 8192"), "{left:?}");
             assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
         }
     }
@@ -2205,15 +2233,21 @@ fn a_change_that_is_killed_has_happened_or_has_not() {
     let sent = |what: &str| (Some(0), vec![what.to_owned()]);
     let old = sent("chosen /orders");
     let absent = (Some(2), vec![]);
-    for (changes, new) in [
-        (Some(without_orders as fn(&mut Value)), absent.clone()),
-        (Some(described_at_other_paths), sent("chosen /v2/orders")),
-        (Some(from_another_source), sent("default /v2/orders")),
-        (None, absent),
-    ] {
+    for (encrypted, (changes, new)) in [false, true].into_iter().flat_map(|it| {
+        [
+            (Some(without_orders as fn(&mut Value)), absent.clone()),
+            (Some(described_at_other_paths), sent("chosen /v2/orders")),
+            (Some(from_another_source), sent("default /v2/orders")),
+            (None, absent.clone()),
+        ]
+        .map(|case| (it, case))
+    }) {
         let (mut before, mut after) = (0, 0);
         for at in 1.. {
             let shop = Shop::new(false);
+            if encrypted {
+                shop.encrypted();
+            }
             let desk = &shop.desk;
             let digest = changes.map(|changes| {
                 shop.version("newer.obi.json", false, changes);

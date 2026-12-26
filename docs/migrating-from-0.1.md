@@ -34,7 +34,7 @@ apart](#2-install-02-and-keep-its-files-apart).
 | Interface documents | Wherever you saved them, with `"openbindings": "0.1.0"` inside | Refuses them (exit 3) and does not change them. `ob show <file> -F json` prints one as it is. |
 | Project settings | `.openbindings/` in a project folder | Ignores them. |
 | Your settings and contexts | `openbindings` in your configuration folder: `~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%AppData%` on Windows | Ignores them. 0.2 uses a separate folder named `ob`, in `$XDG_CONFIG_HOME` or `~/.config` on macOS and Linux and in `%APPDATA%` on Windows. |
-| Tokens, API keys and passwords | Your system's credential store, under the service name `openbindings` | Never looks there. 0.2 makes its own entries, under other names. |
+| Tokens, API keys and passwords | Your system's credential store, under the service name `openbindings` | Never looks there. On macOS and Linux, 0.2 makes its own entries, under other names. On Windows it keeps files that Windows encrypts for your account. |
 
 ## 1. Keep the 0.1 program
 

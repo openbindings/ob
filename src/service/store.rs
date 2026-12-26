@@ -1,7 +1,7 @@
 //! One private record per document and source key. The digest of the entry
 //! inside the record must also match before a caller may use the context.
 use super::carry::Keep;
-use super::credentials::Backend;
+use super::credentials::{Backend, SIGN_IN};
 use super::*;
 use crate::install::applications::{self, Since, Taken};
 use crate::output::Warning;
@@ -74,14 +74,11 @@ impl RecordWrite {
     fn save(&self, store: &Store) -> Result<()> {
         store.write_record(&self.record, self.backend, self.has_marker)
     }
-    /// Whether a store with this `limit` has room for it.
+    /// Whether a store with this `limit` has room for it, and can encrypt it.
     fn check(&self, limit: Option<u64>) -> Result<()> {
-        check_record_size(
-            &self.record,
-            self.record.bytes()?.len(),
-            limit,
-            self.backend,
-        )
+        let bytes = self.record.bytes()?;
+        check_record_size(&self.record, bytes.len(), limit, self.backend)?;
+        self.backend.sealed(bytes).map(drop)
     }
     /// Takes out the renewal tokens that came with new credentials where there is
     /// no room for them, and says so.
@@ -225,7 +222,7 @@ impl Place {
         Unreadable {
             path: self.path.clone(),
             repair: None,
-            cause: if self.backend != Backend::Files {
+            cause: if !self.backend.in_its_file() {
                 "its record in the system credential store is not a valid context record".into()
             } else {
                 format!(
@@ -235,12 +232,26 @@ impl Place {
             },
         }
     }
+    /// Windows does not decrypt the record there.
+    fn shut(&self, status: u32) -> Unread {
+        let shown = text::visible(&self.path.to_string_lossy()).into_owned();
+        Unread::Newer(Unreadable {
+            path: self.path.clone(),
+            cause: format!(
+                "Windows does not decrypt {shown} for this session (status {status:#x})"
+            ),
+            repair: Some(format!(
+                "{SIGN_IN}. Nothing can read a file that was changed, or that came from another computer or account: del {} removes it",
+                text::shell(&self.path.to_string_lossy())
+            )),
+        })
+    }
     /// The record there is one a newer ob wrote.
     fn newer(&self) -> Unread {
         Unread::Newer(Unreadable {
             path: self.path.clone(),
             repair: Some(crate::storage::NEWER_HINT.into()),
-            cause: if self.backend != Backend::Files {
+            cause: if !self.backend.in_its_file() {
                 "its record in the system credential store was written by a newer ob".into()
             } else {
                 format!(
@@ -256,8 +267,8 @@ enum Unread {
     /// ob cannot read this one, whatever else is stored.
     Record(Unreadable),
     /// A newer ob wrote this one, or it is in a credential store this ob does
-    /// not know, so this ob leaves it as it is: it neither writes over it nor
-    /// says to remove it.
+    /// not know, or Windows does not decrypt it now, so this ob leaves it as it
+    /// is: it does not write over it.
     Newer(Unreadable),
     /// The store refused, or failed: another read of it would too.
     Store(Error),
@@ -850,9 +861,9 @@ fn over_limit(record: &Record, bytes: usize, limit: u64, backend: Backend) -> Er
         backend.name()
     ))
     .hint("remove unused members or per-operation choices");
-    match backend {
-        Backend::Files => error,
-        _ => error.hint("give it to each call with --context @FILE, or set OB_CONFIG_DIR, which keeps all of ob's state in private files in another directory"),
+    match backend.in_its_file() {
+        true => error,
+        false => error.hint("give it to each call with --context @FILE, or set OB_CONFIG_DIR, which keeps all of ob's state in private files in another directory"),
     }
 }
 fn credential_digest(value: &str) -> String {
@@ -982,8 +993,13 @@ impl Store {
             None => self.default_backend(),
         };
         let name = match backend {
+            #[cfg(any(windows, test))]
+            Backend::Sealed => format!(
+                "{} (encrypted by Windows)",
+                text::visible(&self.dir.to_string_lossy())
+            ),
             Backend::Files => text::visible(&self.dir.to_string_lossy()).into_owned(),
-            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            #[cfg(any(test, not(windows)))]
             _ => "the OS keychain".to_owned(),
         };
         Ok((name, backend.record_limit()))
@@ -1097,12 +1113,10 @@ impl Store {
         let Ok(Some(bytes)) = self.bytes(id, true) else {
             return record.into();
         };
-        let newer = match self.backend(id, &bytes) {
-            Ok(Backend::Files) => crate::storage::newer(&bytes),
-            Ok(backend) => {
-                let bytes = native(backend, id).ok().flatten();
-                bytes.is_some_and(|bytes| crate::storage::newer(&bytes))
-            }
+        let held = (self.backend(id, &bytes))
+            .and_then(|backend| self.contents(id, backend, bytes, native));
+        let newer = match held {
+            Ok(bytes) => bytes.is_some_and(|bytes| crate::storage::newer(&bytes)),
             Err(unread) => matches!(unread, Unread::Newer(_)),
         };
         if newer {
@@ -1119,12 +1133,7 @@ impl Store {
         let Some((backend, bytes)) = self.record_file(id, native)? else {
             return Ok(None);
         };
-        let bytes = if backend == Backend::Files {
-            Some(bytes)
-        } else {
-            native(backend, id)?
-        };
-        let Some(bytes) = bytes else {
+        let Some(bytes) = self.contents(id, backend, bytes, native)? else {
             return Ok(None);
         };
         let place = self.place(id, backend);
@@ -1132,12 +1141,18 @@ impl Store {
     }
     /// The record's bytes: the file's, or what the system's credential store
     /// holds beside the file's marker.
-    fn contents(&self, id: &str, backend: Backend, file: Vec<u8>) -> Result<Option<Vec<u8>>> {
-        if backend == Backend::Files {
-            Ok(Some(file))
-        } else {
-            backend.read(id)
+    fn contents(
+        &self,
+        id: &str,
+        backend: Backend,
+        file: Vec<u8>,
+        native: Native,
+    ) -> Read<Option<Vec<u8>>> {
+        if !backend.in_its_file() {
+            return Ok(native(backend, id)?);
         }
+        let opened = backend.opened(file);
+        (opened.map(Some)).map_err(|status| self.place(id, backend).shut(status))
     }
     /// Hash the source data only when this document and source have a record.
     pub fn get(
@@ -1927,7 +1942,8 @@ impl Store {
         let place = self.place(&id, backend);
         let previous = match existing {
             Some((backend, file)) => self
-                .contents(&id, backend, file)?
+                .contents(&id, backend, file, Backend::read)
+                .map_err(|unread| unread.stored_for(&key.document, &key.source))?
                 .and_then(|bytes| decode(&id, &bytes, &place).ok())
                 .filter(|r| key.matches(r)),
             None => None,
@@ -1989,7 +2005,7 @@ impl Store {
         let bytes = record.bytes()?;
         check_record_size(record, bytes.len(), backend.record_limit(), backend)?;
         match backend.marker() {
-            None => self.persist(&id, &bytes)?,
+            None => self.persist(&id, &backend.sealed(bytes)?)?,
             Some(marker) => {
                 // Publish the index under the lock first. A missing native
                 // record reads as absent, including after an interrupted create.
@@ -2233,7 +2249,7 @@ impl Store {
     fn stored_for(&self, id: &str) -> Option<(String, String)> {
         let file = self.bytes(id, true).ok()??;
         let backend = self.backend(id, &file).ok()?;
-        identity(id, &self.contents(id, backend, file).ok()??)
+        identity(id, &self.contents(id, backend, file, Backend::read).ok()??)
     }
     /// The record that `rule` leaves of `old` for the entry `key`; None where it
     /// leaves nothing, or nothing changes.
@@ -2571,7 +2587,7 @@ impl Store {
             .and_then(|bytes| bytes.map(|bytes| self.backend(id, &bytes)).transpose());
         let (backend, present) = match found {
             Ok(None) => return Ok(false),
-            Ok(Some(Backend::Files)) => (Backend::Files, true),
+            Ok(Some(backend)) if backend.in_its_file() => (backend, true),
             Ok(Some(backend)) => (backend, backend.read(id)?.is_some()),
             // What ob cannot read may mark a record in the system's store,
             // which removing one that is absent leaves as it is.
@@ -2829,6 +2845,9 @@ pub(crate) fn unfollowed(options: &mut OpenOptions) {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/sealed_records.rs"]
+mod sealed_records;
+#[cfg(test)]
 mod records {
     use super::*;
     use openbindings::{Document, JsonValue};
@@ -2836,7 +2855,7 @@ mod records {
     /// A login of several long tokens can be larger than what a system's store
     /// holds in one record. It is stored whole or refused, and a refusal leaves
     /// what was there, or nothing.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     #[ignore = "requires a disposable account with an unlocked native credential store"]
     fn native_credential_store_keeps_a_whole_record_or_refuses_it() {
@@ -2941,8 +2960,7 @@ mod records {
 
     /// A record names the entry it was stored for by a digest, never by its
     /// data, so a description a source embeds stays out of the system's
-    /// credential store, whose records are small: Windows Credential
-    /// Manager takes 2,560 bytes at most.
+    /// credential store, which is for small records.
     #[test]
     fn a_record_names_its_entry_by_a_digest_not_by_its_data() {
         let root = tempfile::tempdir().unwrap();

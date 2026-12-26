@@ -358,7 +358,8 @@ tasks.obi.json   api      no      credentials (http://127.0.0.1:4010 (bearerAuth
 
 The list shows the name of the credential and never the token. Because `OB_CONFIG_DIR` is set, the token is in a file
 under `config` that only you can read. Without `OB_CONFIG_DIR`, `ob` uses your
-system's credential store where there is one. Remove it when you are done:
+system's credential store where there is one, and on Windows a file that Windows
+encrypts for your account. Remove it when you are done:
 
 ```console
 $ ob context remove tasks.obi.json api

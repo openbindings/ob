@@ -1,6 +1,7 @@
 //! Native credential storage. A private index marker contains only the backend
 //! name. The native record holds the document and source key, the digest of
-//! the exact source entry, its context and any renewal tokens from sign-in.
+//! the exact source entry, its context and any renewal tokens from sign-in. On
+//! Windows the file itself is that record, encrypted ([super::sealed]).
 use super::*;
 use std::sync::mpsc;
 
@@ -11,10 +12,11 @@ pub(super) enum Backend {
     Keychain,
     #[cfg(target_os = "linux")]
     SecretService,
-    #[cfg(windows)]
-    Windows,
+    /// In its file, encrypted by Windows.
+    #[cfg(any(windows, test))]
+    Sealed,
     /// Stands in for a system's store that asks a person at each use, and
-    /// holds as little as the one of Windows.
+    /// holds as little as the Secret Service.
     #[cfg(test)]
     Asks,
 }
@@ -25,13 +27,37 @@ impl Backend {
         if self == Self::Asks {
             return false;
         }
-        self != Self::Files
+        !self.in_its_file()
+    }
+    /// Whether the record's own file holds it, and not another store.
+    pub fn in_its_file(self) -> bool {
+        #[cfg(any(windows, test))]
+        if self == Self::Sealed {
+            return true;
+        }
+        self == Self::Files
+    }
+    /// The file for a record that is kept there.
+    pub fn sealed(self, record: Vec<u8>) -> Result<Vec<u8>> {
+        #[cfg(any(windows, test))]
+        if self == Self::Sealed {
+            return sealed::seal(&record);
+        }
+        Ok(record)
+    }
+    /// The record in such a file, or the status that says why not.
+    pub fn opened(self, file: Vec<u8>) -> std::result::Result<Vec<u8>, u32> {
+        #[cfg(any(windows, test))]
+        if self == Self::Sealed {
+            return sealed::open(&file);
+        }
+        Ok(file)
     }
     pub fn record_limit(self) -> Option<u64> {
         match self {
             Self::Files => Some(store::record_limit()),
-            #[cfg(windows)]
-            Self::Windows => Some(windows::RECORD_LIMIT as u64),
+            #[cfg(any(windows, test))]
+            Self::Sealed => Some(store::record_limit().saturating_sub(sealed::ADDS)),
             #[cfg(test)]
             Self::Asks => Some(asks::LIMIT as u64),
             #[cfg(target_os = "linux")]
@@ -59,7 +85,7 @@ impl Backend {
             return Self::SecretService;
         }
         #[cfg(windows)]
-        return Self::Windows;
+        return Self::Sealed;
         #[cfg(not(windows))]
         Self::Files
     }
@@ -70,8 +96,8 @@ impl Backend {
             Self::Keychain => Some(b"ob:macos-keychain:1\n"),
             #[cfg(target_os = "linux")]
             Self::SecretService => Some(b"ob:secret-service:1\n"),
-            #[cfg(windows)]
-            Self::Windows => Some(b"ob:windows-credentials:1\n"),
+            #[cfg(any(windows, test))]
+            Self::Sealed => None,
             #[cfg(test)]
             Self::Asks => Some(asks::MARKER),
         }
@@ -88,8 +114,8 @@ impl Backend {
             b"ob:macos-keychain:1\n" => Some(Self::Keychain),
             #[cfg(target_os = "linux")]
             b"ob:secret-service:1\n" => Some(Self::SecretService),
-            #[cfg(windows)]
-            b"ob:windows-credentials:1\n" => Some(Self::Windows),
+            #[cfg(any(windows, test))]
+            _ if bytes.starts_with(sealed::MARK) => Some(Self::Sealed),
             #[cfg(test)]
             asks::MARKER => Some(Self::Asks),
             _ if bytes.first() == Some(&b'{') => Some(Self::Files),
@@ -104,8 +130,8 @@ impl Backend {
             Self::Keychain => "the macOS Keychain",
             #[cfg(target_os = "linux")]
             Self::SecretService => "the Secret Service",
-            #[cfg(windows)]
-            Self::Windows => "Windows Credential Manager",
+            #[cfg(any(windows, test))]
+            Self::Sealed => "the context store",
             #[cfg(test)]
             Self::Asks => "the store that asks",
         }
@@ -116,9 +142,13 @@ impl Backend {
         let id = id.to_owned();
         waited(self.name(), move || self.read_now(&id))
     }
+    // Windows has no other store than files.
+    #[cfg_attr(windows, allow(unused_variables))]
     fn read_now(self, id: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Files => unreachable!("plain record already read"),
+            #[cfg(any(windows, test))]
+            Self::Sealed => unreachable!("encrypted record already read"),
             #[cfg(target_os = "macos")]
             Self::Keychain => match security_framework::passwords::get_generic_password(
                 "org.openbindings.ob.context",
@@ -130,8 +160,6 @@ impl Backend {
             },
             #[cfg(target_os = "linux")]
             Self::SecretService => secret_tool(SECRET_TOOL, "lookup", id, None),
-            #[cfg(windows)]
-            Self::Windows => windows::read(id),
             #[cfg(test)]
             Self::Asks => asks::read(id),
         }
@@ -167,9 +195,13 @@ impl Backend {
     pub fn write(self, id: &str, bytes: &[u8]) -> Result<()> {
         said(self.name(), || self.write_now(id, bytes))
     }
+    // Windows has no other store than files.
+    #[cfg_attr(windows, allow(unused_variables))]
     fn write_now(self, id: &str, bytes: &[u8]) -> Result<()> {
         match self {
             Self::Files => unreachable!("plain records use atomic replacement"),
+            #[cfg(any(windows, test))]
+            Self::Sealed => unreachable!("encrypted records use atomic replacement"),
             #[cfg(target_os = "macos")]
             Self::Keychain => security_framework::passwords::set_generic_password(
                 "org.openbindings.ob.context",
@@ -179,8 +211,6 @@ impl Backend {
             .map_err(|e| keychain_error("store", e.code())),
             #[cfg(target_os = "linux")]
             Self::SecretService => secret_tool(SECRET_TOOL, "store", id, Some(bytes)).map(|_| ()),
-            #[cfg(windows)]
-            Self::Windows => windows::write(id, bytes),
             #[cfg(test)]
             Self::Asks => asks::write(id, bytes),
         }
@@ -188,9 +218,13 @@ impl Backend {
     pub fn remove(self, id: &str) -> Result<()> {
         said(self.name(), || self.remove_now(id))
     }
+    // Windows has no other store than files.
+    #[cfg_attr(windows, allow(unused_variables))]
     fn remove_now(self, id: &str) -> Result<()> {
         match self {
             Self::Files => Ok(()),
+            #[cfg(any(windows, test))]
+            Self::Sealed => Ok(()),
             #[cfg(target_os = "macos")]
             Self::Keychain => match security_framework::passwords::delete_generic_password(
                 "org.openbindings.ob.context",
@@ -202,19 +236,16 @@ impl Backend {
             },
             #[cfg(target_os = "linux")]
             Self::SecretService => secret_tool(SECRET_TOOL, "clear", id, None).map(|_| ()),
-            #[cfg(windows)]
-            Self::Windows => windows::remove(id),
             #[cfg(test)]
             Self::Asks => asks::remove(id),
         }
     }
 }
 
-/// What such a store can be doing in the meantime. Windows asks nobody.
-pub(super) const ASKING: &str = match cfg!(windows) {
-    true => " did not answer yet",
-    false => " may be asking in a window",
-};
+/// Windows can lack the keys where nobody gave the password.
+pub(super) const SIGN_IN: &str = "sign in to Windows with your password, not through SSH with a key alone, and run the command again";
+/// What such a store can be doing in the meantime.
+pub(super) const ASKING: &str = " may be asking in a window";
 /// Does `work` in the system's store `name`, and says so where it takes long.
 fn said<T>(name: &str, work: impl FnOnce() -> T) -> T {
     let (done, waits) = mpsc::channel::<()>();
@@ -270,7 +301,7 @@ mod asks {
     use super::*;
     use std::{fs, path::PathBuf};
     pub const MARKER: &[u8] = b"ob:asks:1\n";
-    pub const LIMIT: usize = 2560;
+    pub const LIMIT: usize = 8192;
 
     fn used(how: &str, id: &str) -> Result<PathBuf> {
         if how != "read" {
@@ -402,7 +433,7 @@ fn secret_tool(
     Ok(Some(bytes))
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 
@@ -503,41 +534,11 @@ fn keychain_failures_name_the_action_status_and_access_step() {
 pub(super) mod windows_failure {
     use super::*;
 
-    pub(crate) fn access(action: &str, status: u32) -> Error {
-        Error::usage(format!(
-            "cannot {action} context in Windows Credential Manager (status {status})"
-        ))
-        .hint("allow access to the credential in Windows Credential Manager and retry")
-    }
-
-    pub(crate) fn empty() -> Error {
-        Error::usage("Windows Credential Manager returned an empty context record")
-            .hint("replace it with ob context set")
-    }
-
     pub(crate) fn console(action: &str, cause: std::io::Error) -> Error {
         Error::usage(format!("{action} ({cause})"))
             .hint("give the context from a private file with --context @FILE")
     }
 
-    #[test]
-    fn native_access_errors_preserve_status_and_permission_step() {
-        for action in ["read", "store", "remove"] {
-            let error = access(action, 5);
-            assert!(error.message.contains(&format!(
-                "{action} context in Windows Credential Manager (status 5)"
-            )));
-            assert!(error.hints[0].contains("allow access to the credential"));
-        }
-    }
-    #[test]
-    fn an_empty_blob_is_to_be_replaced() {
-        let error = empty();
-        assert!(
-            error.message.contains("empty context record")
-                && error.hints[0].contains("ob context set")
-        );
-    }
     #[test]
     fn console_failures_identify_the_operation_and_private_input() {
         for action in [

@@ -1142,11 +1142,11 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
 
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));
-    assert!(documents.contains("and the others cannot read it\n(exit 2)."));
     // What ob does past its limit on schemas, with a document on one line,
     // and with a file that changed while it ran (round nine, D5; choice 76).
     let prose = documents.replace('\n', " ");
     for said in [
+        "and the others cannot read it (exit 2).",
         "ob follows the references of a document of up to 140,000 schemas and subschemas; a \
          larger one is still validated and shown, and what needs its references says so and \
          stops.",

@@ -420,7 +420,7 @@ cmd context display_order=9 args_override_self=#false help="Store what calls nee
         arg <value> help="The context object: - for standard input, or @FILE"
         exit_code 0 "stored, or no change"
         exit_code 1 "no OBI is published at the origin given as <obi>; nothing was stored"
-        exit_code 2 "bad arguments, such as inline JSON as <value>, a file that does not exist, or input that is not a JSON object; <obi> cannot be read, or has no source <source>; with --operation, a name that identifies no operation bound to <source>; with --operation or --all-operations, an object with other members than its kind's choices; a record over 2,560 bytes on Windows or 8,192 on Linux; nothing was stored"
+        exit_code 2 "bad arguments, such as inline JSON as <value>, a file that does not exist, or input that is not a JSON object; <obi> cannot be read, or has no source <source>; with --operation, a name that identifies no operation bound to <source>; with --operation or --all-operations, an object with other members than its kind's choices; a record over 8,192 bytes in the Secret Service on Linux; a session in which Windows does not encrypt or decrypt the record; nothing was stored"
         exit_code 3 "refused: <obi> declares a version outside the 0.2 line, or --operation names several operations (OBI-05); nothing was stored"
         complete obi type=path
         complete source type=none
