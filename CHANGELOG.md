@@ -63,6 +63,18 @@ and is not kept.
   is now written `./app:<name>`. The scripts of `ob completion` complete these
   commands, their options and fixed choices, and need not be saved again when
   a registered interface changes.
+- A sign-in stored for an OBI at a URL goes out only for the calls that it was given
+  for. If the name you call is new, or its binding is new or not what it was,
+  `ob invoke` shows what the call does now, with all that the binding fixes, and what
+  it did before, asks, and remembers the yes for this call. A value of more than 2,000
+  characters is cut, and `ob` then says so and how to read it whole. Without a
+  terminal it stops with status 3 before it calls anything, also with `--yes`, and
+  `--preflight` says that the question would come. A graph asks before its first step,
+  and compares all its steps if one of them would send a sign-in. A sign-in in
+  `--context`, a file and a registered interface are not asked about. `ob context set`
+  says that the sign-in counts for the OBI as it is now, and which calls are not what
+  they were for the sign-in before. For a sign-in that an earlier `ob` stored, `ob`
+  asks once about each call. `ob help sign-ins` has the details.
 - `ob runtime describe` (a preview) prints an OBI of the commands that a
   registered interface has in `ob`, for callers that have no more than that. It
   names each command by the operation's exact key, says what it leaves out, and

@@ -3007,7 +3007,7 @@ fn an_update_shows_what_it_would_change() {
     for part in [
         "error: app:acme would change, and nothing was changed (ERR_APPLICATION)",
         "new.obi, and not",
-        "calls \"list-tasks\" now, and not \"listTasks\" (ob acme list-tasks). It can use a sign-in you gave",
+        "calls \"list-tasks\" now, which calls GET /open, and not \"listTasks\" (ob acme list-tasks). It can use a sign-in you gave",
         "calls \"secret\" in another way: GET /secret becomes GET /open; the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
         "calls an address it did not: \"http://127.0.0.1:8/\", for the source \"api\"\n",
         "the sign-in for the source \"api\" stays in use; ob will ask for one for http://127.0.0.1:8\n",
@@ -3063,10 +3063,14 @@ fn an_update_tells_what_each_earlier_name_calls_now() {
             "servers": [{"url": NOWHERE}],
             "paths": {"/t": {"get": done, "delete": done}}});
         let mut obi = json!({"openbindings": "0.2.0",
-            "operations": {"a": {}, "list": {"aliases": ["tasks"]}, "z": {}},
-            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+            "operations": {"a": {}, "list": {"aliases": ["tasks"]}, "z": {}, "all": {}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}},
+                "graphs": {"kind": "local.operation-graph.r1"}},
             "bindings": {"a": calls("a", "delete"), "list": calls("list", "get"),
-                "z": calls("z", "delete")}});
+                "z": calls("z", "delete"),
+                "all": {"operation": "all", "source": "graphs", "data": {
+                    "nodes": {"list": "list"},
+                    "edges": [["$input", "list"], ["list", "$output"]]}}}});
         work.file("tasks.obi", obi.to_string());
         work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
         change(&mut obi);
@@ -3115,15 +3119,24 @@ fn an_update_tells_what_each_earlier_name_calls_now() {
         new["operations"]["z"] = json!({"aliases": ["tasks"]});
     });
     let lines = [
-        "\n  a name of \"list\" now means \"z\", another operation\n",
+        "\n  a name of \"list\" now means \"z\", another operation, which calls DELETE /t\n",
         "\n  describes \"list\" in another way\n  describes \"z\" in another way, and what worked still does\n",
     ];
     for line in lines {
         assert!(said.contains(line), "{line}: {said}");
     }
     // Nothing that could be called before does something else.
-    let said = update(&|new| new["operations"]["list"]["aliases"] = json!(["tasks", "all"]));
+    let said = update(&|new| new["operations"]["list"]["aliases"] = json!(["tasks", "each"]));
     assert!(said.contains(as_before), "{said}");
+    // A graph is as it was, and its step is not.
+    let words = |new: &mut Value| new["operations"]["all"] = json!({"description": "All"});
+    assert!(update(&words).contains(as_before));
+    let said = update(&|new| {
+        words(new);
+        new["bindings"]["list"] = calls("list", "delete");
+    });
+    let line = "\n  describes \"all\" in another way\n";
+    assert!(said.contains(line) && !said.contains(as_before), "{said}");
 }
 
 /// ob reads the place a document came from again, where it kept that.

@@ -3,7 +3,7 @@
 use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, asked_about,
     commands::{eprint, mistaken, report, shown, title, utc},
-    differences::{self, Difference},
+    differences::{self, Difference, MOST},
     key_of, names, of_its_own, origin,
     registration::fingerprint,
     review::{
@@ -550,13 +550,18 @@ struct Kinds<'a> {
 /// The review in words, with what matters most first: names and operations that
 /// do something else now, while a sign-in that a person gave stays in use.
 fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> Vec<Lines> {
+    let calls = |operation: &str| {
+        let calls = (kinds.used)(operation).and_then(|binding| (kinds.is)(&binding));
+        calls.map_or_else(String::new, |calls| format!(", which calls {calls}"))
+    };
     let moved = review.moved.iter().map(|moved| {
         let was = text::excerpt(&moved.was);
         let is = text::excerpt(&moved.is.operation);
+        let calls = calls(&moved.is.operation);
         let line = match &moved.is.commands[..] {
             // It is the name that a call gives.
-            [] => format!("a name of {was} now means {is}, another operation"),
-            _ => format!("calls {is} now, and not {was}"),
+            [] => format!("a name of {was} now means {is}, another operation{calls}"),
+            _ => format!("calls {is} now{calls}, and not {was}"),
         };
         Line::of(&moved.is, line)
     });
@@ -577,8 +582,7 @@ fn told(review: &Review, kinds: &Kinds<'_>, of_document: Lines, shows: &str) -> 
     });
     let key = |named: &Named| text::excerpt(&named.operation);
     let added = review.added.iter().map(|added| {
-        let calls = (kinds.used)(&added.operation).and_then(|binding| (kinds.is)(&binding));
-        let calls = calls.map_or_else(String::new, |calls| format!(", which calls {calls}"));
+        let calls = calls(&added.operation);
         Line::of(added, format!("adds {}{calls}", key(added)))
     });
     let nameless = (review.nameless.iter()).map(|(name, was)| {
@@ -736,22 +740,9 @@ fn rebound(binding: &Binding, shows: &str) -> String {
         return format!("the binding {key} is gone");
     }
     let found = differences::between(was, is);
-    let mut found: Vec<_> = (found.iter())
-        .filter_map(|one| Place::of(one, is_new))
-        .collect();
-    found.sort_by_key(|place| (place.aside, place.depth, place.said.chars().count()));
-    let mut cut = is_new || found.iter().any(|place| place.cut);
-    let (aside, places): (Vec<_>, Vec<_>) = found.into_iter().partition(|place| place.aside);
-    let mut said: Vec<_> = places.into_iter().map(|place| place.said).collect();
-    let (first, more) = output::shown_items(&aside);
-    said.extend(first.iter().map(|place| place.said.clone()));
-    if more > 0 {
-        cut = true;
-        said.push(format!(
-            "{} more that begin with \"x-\"",
-            text::grouped(more)
-        ));
-    }
+    // One that has no earlier one to compare it with is told without its input.
+    let input = |one: &&Difference<'_>| is_new && one.is_in(&["data", "input"]);
+    let (said, cut) = places(found.iter().filter(|one| !input(one)), is_new, MOST);
     let mut line = match (&binding.before, is_new) {
         (Some(before), _) => {
             format!("the binding {key}, in place of {},", text::excerpt(before))
@@ -763,7 +754,7 @@ fn rebound(binding: &Binding, shows: &str) -> String {
         true => line.push_str(" has the same data"),
         false => line.push_str(&format!(" has {}", said.join("; "))),
     }
-    if cut {
+    if is_new || cut {
         let part = text::shell(&format!("bindings/{}", binding.key)).into_owned();
         line.push_str(&format!(
             "; {shows} {} shows it whole",
@@ -771,6 +762,68 @@ fn rebound(binding: &Binding, shows: &str) -> String {
         ));
     }
     line
+}
+/// These differences in words, and whether one of them is cut short.
+fn places<'a>(
+    found: impl Iterator<Item = &'a Difference<'a>>,
+    is_new: bool,
+    most: usize,
+) -> (Vec<String>, bool) {
+    let mut found: Vec<_> = (found.filter_map(|one| Place::of(one, is_new, most))).collect();
+    found.sort_by_key(|place| (place.aside, place.depth, place.said.chars().count()));
+    let mut cut = found.iter().any(|place| place.cut);
+    let (aside, places): (Vec<_>, Vec<_>) = found.into_iter().partition(|place| place.aside);
+    let mut said: Vec<_> = places.into_iter().map(|place| place.said).collect();
+    let (first, more) = output::shown_items(&aside);
+    said.extend(first.iter().map(|place| place.said.clone()));
+    if more > 0 {
+        cut = true;
+        said.push(format!(
+            "{} more that begin with \"x-\"",
+            text::grouped(more)
+        ));
+    }
+    (said, cut)
+}
+/// A binding in words, for a question about a call through it.
+pub(crate) struct Told {
+    /// What is not as it was. Empty if there is nothing to compare it with.
+    pub differs: Vec<String>,
+    /// The rest of what it has.
+    pub has: Vec<String>,
+    /// Whether a part of it is left out.
+    pub cut: bool,
+}
+/// The most of one value in that question. What a person cannot see there can be
+/// what matters, and whoever published it can pad it.
+const MOST_ASKED: usize = 2_000;
+/// The same as [`rebound`] for a call outside an update. All that the binding
+/// fixes is told, but for the `named` members of its data, which the name of the
+/// call tells. If the call had the `same_name` before, that says nothing of them.
+pub(crate) fn binding_told(
+    was: Option<openbindings::JsonRef<'_>>,
+    is: openbindings::JsonRef<'_>,
+    (named, same_name): (&[&str], bool),
+) -> Told {
+    // The name of a call holds no more of a member than that.
+    let is_named = |one: &Difference<'_>| {
+        named.iter().any(|name| one.is_in(&["data", name])) && !one.now(MOST).1
+    };
+    let differ = was.map_or_else(Vec::new, |was| differences::between(Some(was), Some(is)));
+    let all = differences::between(None, Some(is));
+    let differs = |one: &Difference<'_>| differ.iter().any(|other| other.at == one.at);
+    let rest = all.iter().filter(|one| {
+        let is_data = one.is_in(&["data"]) || was.is_none() && !one.is_in(&["source"]);
+        is_data && !is_named(one) && !differs(one)
+    });
+    let changed = (differ.iter()).filter(|one| same_name || !is_named(one));
+    let (differs, cut) = places(changed, false, MOST_ASKED);
+    let (has, also) = places(rest, true, MOST_ASKED);
+    Told {
+        differs,
+        has,
+        cut: cut || also,
+    }
 }
 /// One place in a binding, in words.
 struct Place {
@@ -781,21 +834,19 @@ struct Place {
     cut: bool,
 }
 impl Place {
-    /// None for what is said elsewhere: the operation, whose line this is, what
-    /// is there for a reader, and the input of a binding that has no earlier one
-    /// to compare it with.
-    fn of(difference: &Difference<'_>, is_new: bool) -> Option<Self> {
+    /// None for what is said elsewhere, the operation, whose line this is, and for
+    /// what is there for a reader.
+    fn of(difference: &Difference<'_>, is_new: bool, most: usize) -> Option<Self> {
         let at: Vec<_> = difference.at.iter().map(String::as_str).collect();
         let name = match &at[..] {
             ["operation" | "description", ..] => return None,
-            ["data", "input", ..] if is_new => return None,
             ["source"] => "its source".to_owned(),
             ["data", _, ..] => difference.place(1),
             _ => difference.place(0),
         };
         let (value, cut) = match is_new {
-            true => difference.now(),
-            false => difference.said(),
+            true => difference.now(most),
+            false => difference.said(most),
         };
         let own = if at[0] == "data" { &at[1..] } else { &at[..] };
         let begins = |name: &&str| name.trim_start_matches('"').starts_with("x-");
@@ -1050,15 +1101,26 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
         .collect();
     // What an operation takes and gives can be the same, and a call still does
     // something else or none is left.
-    let differs = |key: &String| {
-        review.changed.iter().any(|it| it.is.operation == *key)
-            || review.fewer.contains(key)
-            || (review.unavailable.iter()).any(|it| it.before && it.is.operation == *key)
+    let mut differ: BTreeSet<_> = review.fewer.iter().collect();
+    differ.extend(review.changed.iter().map(|it| &it.is.operation));
+    let stopped = review.unavailable.iter().filter(|it| it.before);
+    differ.extend(stopped.map(|it| &it.is.operation));
+    // One that calls others can do something else as soon as one of them does.
+    let any = !(differ.is_empty() && review.moved.is_empty());
+    let builtins = installed_kinds::builtins();
+    let calls_others = |key: &str| {
+        let operation = new.operation(key);
+        operation.is_some_and(|it| {
+            it.bindings().iter().any(|binding| {
+                let provider = builtins.for_invoke(&binding.source().kind());
+                provider.is_some_and(|provider| provider.makes_calls())
+            })
+        })
     };
     let (other, compatible): (Vec<_>, Vec<_>) = (review.described.iter())
         .map(|it| &it.operation)
         .filter(|it| !rows.iter().any(|(key, _)| key == *it))
-        .partition(|it| differs(it));
+        .partition(|it| differ.contains(it) || any && calls_others(it));
     let some = |all: &[&String]| {
         let all: Vec<_> = all.iter().map(|key| text::excerpt(key)).collect();
         some(&all, " and ")

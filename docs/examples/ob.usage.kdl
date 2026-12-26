@@ -384,7 +384,7 @@ cmd invoke display_order=8 args_override_self=#false help="Call an operation" un
     }
     flag --frames help="Print every frame of the call" conflicts=--preflight default="false"
     flag --preflight help="Print the binding's challenge and any program the call would run, acquire what is missing at a terminal, call nothing. A later call reads a URL again" default="false"
-    flag --timeout help="A deadline for the call, such as 30s" allow_hyphen_values=#true allow_negative_numbers=#true {
+    flag --timeout help="A deadline for the call, such as 30s. Without it, a service that began to answer and then hangs keeps the call open" allow_hyphen_values=#true allow_negative_numbers=#true {
         arg <timeout> allow_negative_numbers=#true
     }
     arg <obi> help="The document: a path, - for standard input, or a URL (ob help documents)"

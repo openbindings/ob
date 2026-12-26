@@ -175,7 +175,10 @@ them too.
 - **One version for the whole run.** An update of a registered interface reaches
   the next call. After a removal, no further step begins.
 - **Each step uses its own sign-in,** the one that is stored for its source with
-  `ob context set`. `--context` is refused for a graph.
+  `ob context set`. `--context` is refused for a graph. If an OBI at a URL has
+  changed what this graph or one of its steps does since you gave a sign-in, `ob`
+  asks before the first step. That includes steps that send no sign-in, because one
+  step can decide what the next one sends (`ob help sign-ins`).
 - **`ob` asks once.** For an OBI from a URL, it shows every program before the
   first step, with the words, folder, environment and input that the document
   fixes, and says what depends on earlier steps. The yes holds for these files and

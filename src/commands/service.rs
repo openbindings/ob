@@ -81,7 +81,9 @@ Options:
                               the call would run, acquire what is missing
                               at a terminal, call nothing. A later call
                               reads a URL again
-      --timeout <duration>    A deadline for the call, such as 30s
+      --timeout <duration>    A deadline for the call, such as 30s. Without
+                              it, a service that began to answer and then
+                              hangs keeps the call open
   -h, --help                  Print help (see a summary with '-h')
 
 Examples:

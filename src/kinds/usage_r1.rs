@@ -143,6 +143,7 @@ fn held(context: JsonRef<'_>, _: Option<JsonRef<'_>>) -> Option<Held> {
             "program" => "program file",
             "folder" => "folder",
             "environment" => {
+                held.passed = true;
                 held.choices.push("/environment".into());
                 held.chosen.push("the environment that you chose".into());
                 continue;

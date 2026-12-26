@@ -468,7 +468,7 @@ pub struct Provider {
     context_warnings: Option<ContextWarnings>,
     unused_choice: Option<UnusedChoice>,
     left_out: Option<LeftOut>,
-    call_name: Option<CallName>,
+    call_name: Option<(CallName, &'static [&'static str])>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
@@ -1032,10 +1032,15 @@ impl Provider {
         self
     }
 
-    /// Attach the kind's name for the call that a binding makes.
+    /// Attach the kind's name for the call that a binding makes, and the members
+    /// of the binding's data that it holds.
     #[must_use]
-    pub(super) fn with_call_name(mut self, name: CallName) -> Self {
-        self.call_name = Some(name);
+    pub(super) fn with_call_name(
+        mut self,
+        name: CallName,
+        members: &'static [&'static str],
+    ) -> Self {
+        self.call_name = Some((name, members));
         self
     }
 
@@ -1043,7 +1048,11 @@ impl Provider {
     /// as `GET /orders`. What the document's author wrote is escaped and cut,
     /// so two calls can have one name. None where the kind has none for it.
     pub fn call_name(&self, data: JsonRef<'_>) -> Option<String> {
-        self.call_name.filter(|_| self.origin == "built-in")?(data)
+        (self.call_name.filter(|_| self.origin == "built-in")?.0)(data)
+    }
+    /// The members of a binding's data that [`Self::call_name`] tells.
+    pub fn named_members(&self) -> &'static [&'static str] {
+        self.call_name.map_or(&[], |(_, members)| members)
     }
 
     /// What became of a call when its source or binding changed. It calls

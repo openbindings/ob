@@ -2,6 +2,7 @@ pub(crate) mod carry;
 mod challenge;
 pub(crate) use invoke::document_read_status;
 pub(crate) mod context;
+mod covered;
 mod credentials;
 mod declaration;
 mod entry;

@@ -2241,7 +2241,7 @@ fn service_documents_share_the_version_conformance_and_source_boundaries() {
     .exact(
         0,
         "",
-        "stored context for https://api.example.com httpApi\n",
+        "stored context for https://api.example.com httpApi\nthis sign-in counts for https://api.example.com as it is now\n",
     );
     d.run(&["invoke", url, "listTasks"], "")
         .exact(0, LIST, "using binding listTasks.http\n");
@@ -2698,7 +2698,7 @@ fn stored_context_for_an_origin_matches_every_spelling_of_it() {
     .exact(
         0,
         "",
-        "stored context for https://api.example.com httpApi\n",
+        "stored context for https://api.example.com httpApi\nthis sign-in counts for https://api.example.com as it is now\n",
     );
     for url in [
         "https://api.example.com/",
@@ -3062,7 +3062,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     .exact(
         0,
         "",
-        "stored context for https://api.example.com httpApi\n",
+        "stored context for https://api.example.com httpApi\nthis sign-in counts for https://api.example.com as it is now\n",
     );
     fs::write(
         d.path("tasks.obi.json"),

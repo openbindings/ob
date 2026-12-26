@@ -1705,17 +1705,21 @@ fn nothing_that_a_killed_ob_left_stays() {
 fn an_encrypted_login_is_replaced_or_stays() {
     let shop = Shop::new(true);
     let desk = &shop.desk;
+    let read = |file: String| fs::read(desk.at("config/contexts").join(file)).unwrap();
+    // The login names this address. It is long, so that encrypted bytes do not
+    // hold it by chance, as they can hold two letters.
+    let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+    let shows_it = |bytes: &[u8]| bytes.windows(at.len()).any(|it| it == at.as_bytes());
+    assert!(shop.stored().into_iter().map(read).any(|it| shows_it(&it)));
     shop.encrypted();
     let used = (Some(0), vec!["chosen /orders k-1".to_owned()]);
     assert_eq!(shop.orders(), used);
-    let at = format!("http://127.0.0.1:{}", shop.ports[1]);
-    let keys = desk.context(&json!({"credentials": {at: {"key": "k-2"}}}));
+    let keys = desk.context(&json!({"credentials": {&at: {"key": "k-2"}}}));
     let set = ["context", "set", "app:shop", "api", &keys];
     let shows_none = || {
-        for file in shop.stored() {
-            let bytes = fs::read(desk.at("config/contexts").join(file)).unwrap();
+        for bytes in shop.stored().into_iter().map(read) {
             assert!(bytes.starts_with(b"ob:windows-dpapi:1\n"));
-            assert!(!bytes.windows(2).any(|it| it == b"k-"));
+            assert!(!shows_it(&bytes));
         }
     };
     assert_eq!(shop.killed(1, &set).code, ABORTED);

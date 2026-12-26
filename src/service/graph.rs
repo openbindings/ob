@@ -2,7 +2,11 @@
 //! its document. `ob_graph` holds the rules. This file makes each step one call
 //! of ob invoke, inside this ob ([`ob_tool::enter`]), so that a step finds its
 //! binding, its sign-in and its program as any other call does.
-use super::{Error, Warnings, invoke};
+use super::{
+    Error, Warnings,
+    covered::{self, Called, Sends},
+    invoke,
+};
 use crate::{
     json::quoted,
     kinds::{
@@ -89,6 +93,7 @@ pub(crate) struct Step {
     document: ConformantDocument,
     /// None where ob does not ask about the document.
     allowed: Option<Arc<Allowed>>,
+    sent: Arc<BTreeSet<Called>>,
     seen: Mutex<Option<Seen>>,
     tells: Arc<Tells>,
     waits: OnceLock<invoke::Waiting>,
@@ -109,6 +114,7 @@ impl Step {
             around: Run::here(),
             document: session.document.clone(),
             allowed: session.allowed.clone(),
+            sent: session.sent.clone(),
             seen: Mutex::default(),
             tells,
             waits: OnceLock::new(),
@@ -127,6 +133,11 @@ impl Step {
     /// Whether what a kind says of the call is what it said before the first step.
     pub(super) fn may_do(&self, says: &str) -> bool {
         (self.allowed.as_ref()).is_none_or(|allowed| allowed.says.contains(says))
+    }
+    /// Whether it was settled before the first step that this call sends the
+    /// sign-in that is stored.
+    pub(super) fn may_send(&self, call: &Called) -> bool {
+        self.sent.contains(call)
     }
     pub(crate) fn notice(&self, line: &str) {
         self.around.notice(&format!("{}: {line}", self.name));
@@ -212,6 +223,8 @@ pub(super) struct Seen {
     pub gives: Gives,
     /// What it would run on this computer.
     pub runs: Option<Runs>,
+    /// The call, where it would send a stored sign-in that ob asks about.
+    pub sends: Option<Sends>,
 }
 impl Seen {
     pub fn graph(binding: &Binding) -> Self {
@@ -221,6 +234,7 @@ impl Seen {
             takes: Takes::NotSaid,
             gives: Gives::NotSaid,
             runs: None,
+            sends: None,
         }
     }
 }
@@ -656,6 +670,7 @@ impl Graphs {
             session.end(ending, &report)
         })?;
         invoke::steps_start(session.programs(), unsaid(&nest));
+        invoke::steps_send(session.calls());
         let nest = Rc::new(nest);
         let _ = session.nest.set(nest.clone());
         Ok(nest)
@@ -671,10 +686,15 @@ impl Graphs {
         let nest = self.look(&session).await?;
         kinds::tell_first(|| unsaid(&nest)).await;
         // Nothing has begun, so a no is the end of all of it.
-        let asked = invoke::allow_steps().await.map_err(|why| {
+        let refused = |why| {
             let report = Report::refused(Stop::said(Cause::Host, why));
             session.end(Ending::Refused, &report)
-        })?;
+        };
+        let sign_ins = invoke::allow_sign_ins(&session.binding).await;
+        sign_ins.map_err(refused)?;
+        let asked = invoke::allow_steps().await.map_err(refused)?;
+        let sent = session.calls().sends.into_iter().map(|it| it.call);
+        session.sent = Arc::new(sent.collect());
         if asked {
             session.allowed = Some(Arc::new(Allowed::of(session.programs())));
         }
@@ -768,6 +788,8 @@ struct Session {
     /// The run has ended by itself.
     over: Cell<bool>,
     allowed: Option<Arc<Allowed>>,
+    /// The calls that may send a stored sign-in.
+    sent: Arc<BTreeSet<Called>>,
     /// What ob says beside the message of each step that failed, with the node of
     /// the outermost graph that it is in. A look does not know that node.
     failed: RefCell<Vec<(Option<String>, Said)>>,
@@ -827,6 +849,7 @@ impl Session {
             ledger: Rc::default(),
             over: Cell::default(),
             allowed: None,
+            sent: Arc::default(),
             failed: RefCell::default(),
             begun: Cell::default(),
             together: Together::default(),
@@ -875,6 +898,24 @@ impl Session {
             Names::Dependency(_) => None,
         });
         runs.collect()
+    }
+
+    /// Its steps, with those that would send a stored sign-in.
+    fn calls(&self) -> covered::Calls {
+        let mut calls = covered::Calls::default();
+        for (names, seen) in &*self.seen.borrow() {
+            let Names::Operation(operation) = names else {
+                continue;
+            };
+            match &seen.sends {
+                Some(sends) => calls.sends.push(sends.clone()),
+                None => calls.others.push(Called {
+                    name: operation.clone(),
+                    binding: seen.binding.clone(),
+                }),
+            }
+        }
+        calls
     }
 
     /// The end of the whole call, for its caller and in words.
