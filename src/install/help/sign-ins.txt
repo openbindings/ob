@@ -9,9 +9,9 @@ When ob asks
 Before a call sends the sign-in, ob compares that call with the note. It asks if
   - you call a name that was not there, or
   - the binding of the call is new for that name, or is not what it was.
-It shows what the call does now, and what it did before. The yes is remembered
-for this call only. ob says nothing of other changes in the OBI, and asks about
-each such call when you make it.
+It shows what the call does now, with all that the binding fixes of it, and what
+it did before. The yes is remembered for this call only. ob says nothing of
+other changes in the OBI, and asks about each such call when you make it.
 
 For a graph of operations, the call is the graph with all its steps, and ob asks
 before the first one. If one step would send a sign-in, ob compares all of them,
@@ -36,8 +36,8 @@ come. The ways out are
       ob invoke app:tasks listTasks
 
 ob context set asks nothing. It says that the sign-in counts for the OBI as it
-is now, with all its calls. ob does not ask about an OBI from a file. The file
-is yours.
+is now, with all its calls, and lists those that are not what they were for the
+sign-in before. ob does not ask about an OBI from a file. The file is yours.
 
 ob makes no call if the stored sign-in was replaced or removed while it asked.
 
@@ -45,8 +45,12 @@ What the note does not hold
 It names no secret. It is a private file of its own in the folder that holds the
 stored context, and ob context remove takes it away too. If it is missing or
 cannot be read, ob asks once about each call. That is so for a sign-in that an
-earlier ob stored. A note can take 4 MiB. Of a larger document ob keeps none.
+earlier ob stored. A note can take 4 MiB. If a document needs more, ob notes
+only the calls that you agree to, as far as there is room. Storing the sign-in
+again does not help there, but registering the interface does.
 
 If a source changes its key, kind or data, the stored context no longer belongs
-to it, and the call asks for a new one. But where the data gives only the
-address of a description, ob does not see a change behind that address.
+to it, and the call asks for a new one. Any change in a description that the OBI
+embeds does that, and ob then does not say what the call does now. But where the
+data gives only the address of a description, ob does not see a change behind
+that address.

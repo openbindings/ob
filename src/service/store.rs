@@ -2383,6 +2383,10 @@ impl Store {
     /// What the sign-in stored for `key` was given for, as far as ob noted it. A
     /// note that ob cannot read is as good as none.
     pub(super) fn covered(&self, key: &Key) -> Option<covered::Covered> {
+        self.noted(key).filter(|note| note.is_for(key))
+    }
+    /// The same, or the note of a sign-in for the source as it was before.
+    pub(super) fn noted(&self, key: &Key) -> Option<covered::Covered> {
         let id = record_id(&key.document, &key.source);
         let notes = self.notes();
         let size = fs::symlink_metadata(notes.dir.join(&id)).ok()?.len();

@@ -90,9 +90,18 @@ impl Noted {
     }
     /// What it calls, in the words of its kind.
     fn words(&self) -> Option<String> {
-        let binding = self.json()?;
+        Some(self.named()?.0)
+    }
+    /// The same, with the members of its data that these words tell.
+    fn named(&self) -> Option<(String, &'static [&'static str])> {
+        let (binding, builtins) = (self.json()?, installed_kinds::builtins());
+        let kind = builtins.for_invoke(&self.kind)?;
+        Some((kind.call_name(binding.get("data")?)?, kind.named_members()))
+    }
+    /// Whether it is a graph, whose steps are other calls.
+    fn makes_calls(&self) -> bool {
         let builtins = installed_kinds::builtins();
-        (builtins.for_invoke(&self.kind)?).call_name(binding.get("data")?)
+        (builtins.for_invoke(&self.kind)).is_some_and(|kind| kind.makes_calls())
     }
 }
 
@@ -132,14 +141,14 @@ impl Covered {
         }
         note
     }
-    /// The note in these bytes, if it is for this very entry.
+    /// The note in these bytes, if it is for this source.
     pub fn read(bytes: &[u8], key: &store::Key) -> Option<Self> {
         let note: Self = serde_json::from_slice(bytes).ok()?;
-        let same = note.document == key.document
-            && note.source == key.source
-            && note.entry.is_some()
-            && note.entry.as_deref() == key.entry();
-        same.then_some(note)
+        (note.document == key.document && note.source == key.source).then_some(note)
+    }
+    /// Whether it is for the source as it is now.
+    pub fn is_for(&self, key: &store::Key) -> bool {
+        self.entry.is_some() && self.entry.as_deref() == key.entry()
     }
     /// Its bytes, or why there is no room for them.
     pub fn bytes(&self) -> Result<Vec<u8>> {
@@ -160,40 +169,121 @@ impl Covered {
         }
     }
 
-    /// What was before a call that the sign-in was not given for, to be read after
-    /// what it is now. None where it was given for this very call: this name with
-    /// this binding, which is as it was. Another binding that was the same call says
-    /// nothing of this one.
-    fn differs(&self, call: &Called, now: &Noted, shows: &str) -> Option<String> {
+    /// What was before a call that the sign-in was not given for. None where it was
+    /// given for this very call: this name with this binding, which is as it was.
+    /// Another binding that was the same call says nothing of this one.
+    fn before(&self, call: &Called, now: &Noted) -> Option<Before<'_>> {
         let Some(before) = self.calls.get(&call.name) else {
-            return Some(String::new());
+            return Some(Before::default());
         };
         let was = before.get(&call.binding);
-        if was.is_some_and(|was| was.is(now)) {
-            return None;
+        (!was.is_some_and(|was| was.is(now))).then(|| Before::of(was, before))
+    }
+    /// The calls of `now` that are noted here and are not what they were, in words.
+    /// Names that call the same through the same binding are told together.
+    fn changes(&self, now: &Self, shows: &str) -> Vec<String> {
+        // If the source has changed, no call has the same one, and that alone
+        // does not make it another call.
+        let as_before = self.entry == now.entry;
+        let same = |was: &Noted, is: &Noted| match as_before {
+            true => was.is(is),
+            false => was.kind == is.kind && was.is_same_binding(is),
+        };
+        let mut told: Vec<((&str, String), Vec<String>)> = vec![];
+        for (name, bindings) in &now.calls {
+            let Some(before) = self.calls.get(name).filter(|it| !it.is_empty()) else {
+                continue;
+            };
+            for (binding, is) in bindings {
+                let was = before.get(binding);
+                let known = match was {
+                    Some(was) => same(was, is),
+                    // Only its key is new.
+                    None => before.values().any(|was| same(was, is)),
+                };
+                if known {
+                    continue;
+                }
+                let words = is.told(binding, &Before::of(was, before), shows);
+                let call = (&**binding, words);
+                let name = text::excerpt(name);
+                match told.iter_mut().find(|(told, _)| *told == call) {
+                    Some((_, names)) => names.push(name),
+                    None => told.push((call, vec![name])),
+                }
+            }
         }
+        (told.into_iter())
+            .map(|((_, words), names)| format!("{}: {words}", text::series(&names, "and")))
+            .collect()
+    }
+}
+
+/// What there was before a call that is new or another one.
+#[derive(Default)]
+struct Before<'a> {
+    was: Option<&'a Noted>,
+    /// Whether the name was there, and called through other bindings.
+    is_new_binding: bool,
+    /// What the name called, in the words of the kinds.
+    words: Vec<String>,
+}
+impl<'a> Before<'a> {
+    fn of(was: Option<&'a Noted>, all: &'a BTreeMap<String, Noted>) -> Self {
         let words: BTreeSet<_> = match was {
             Some(was) => was.words().into_iter().collect(),
-            None => before.values().filter_map(Noted::words).collect(),
+            None => all.values().filter_map(Noted::words).collect(),
         };
-        let words: Vec<_> = words.into_iter().collect();
-        let mut said = match words.is_empty() || now.words().is_some_and(|it| words == [it]) {
-            true => String::new(),
-            false => format!(", and before {}", text::series(&words, "or")),
-        };
-        let key = &call.binding;
-        let Some(was) = was else {
-            let new = format!("; the binding {} is new for it", text::excerpt(key));
-            return Some(said + &new);
-        };
-        if !was.is_same_binding(now) {
-            let differs = applications::differs(key, was.json(), now.json(), shows);
-            said.push_str(&format!("; {differs}"));
+        Self {
+            was,
+            is_new_binding: was.is_none(),
+            words: words.into_iter().collect(),
         }
-        if was.source != now.source {
+    }
+}
+impl Noted {
+    /// The call in words, with all that the binding `key` fixes of it, and then what
+    /// was before.
+    fn told(&self, key: &str, before: &Before<'_>, shows: &str) -> String {
+        let (words, named) = self.named().unzip();
+        let named = named.unwrap_or_default();
+        let same_name = before.words.is_empty() || before.words.first() == words.as_ref();
+        let (is, was) = (self.json(), before.was.and_then(Self::json));
+        let binding = format!("the binding {}", text::excerpt(key));
+        let mut said = words.clone().unwrap_or_else(|| binding.clone());
+        let Some(is) = &is else {
+            return said;
+        };
+        let was = was.as_ref().map(JsonValue::view);
+        let told = applications::binding_told(key, was, is.view(), (named, same_name), shows);
+        let has = told.has.join("; ");
+        if was.is_none() && !has.is_empty() {
+            let with = if words.is_some() { ", with" } else { " has" };
+            said.push_str(&format!("{with} {has}"));
+        }
+        if !(before.words.is_empty() || words.is_some_and(|it| before.words == [it])) {
+            said.push_str(&format!(
+                ", and before {}",
+                text::series(&before.words, "or")
+            ));
+        }
+        if !told.differs.is_empty() {
+            let differs = told.differs.join("; ");
+            match said == binding {
+                true => said.push_str(&format!(" has {differs}")),
+                false => said.push_str(&format!("; {binding} has {differs}")),
+            }
+        }
+        if was.is_some() && !has.is_empty() {
+            said.push_str(&format!("; as before, it has {has}"));
+        }
+        if before.was.is_some_and(|was| was.source != self.source) {
             said.push_str("; its source is not what it was");
         }
-        Some(said)
+        if before.is_new_binding {
+            said.push_str(&format!("; {binding} is new for it"));
+        }
+        said + &told.whole
     }
 }
 
@@ -245,14 +335,30 @@ pub(super) fn note(
     if had || !obi::is_url(&key.document) {
         return None;
     }
-    if let Err(why) = store.cover(key, &Covered::of(document, key)) {
+    let (before, now) = (store.noted(key), Covered::of(document, key));
+    if let Err(why) = store.cover(key, &now) {
         warnings.warn(unnoted(&key.source, &why.message));
         return None;
     }
-    may_sign_in(provider, given, data).then(|| {
-        let document = obi::label(&key.document);
-        format!("this sign-in counts for {document} as it is now")
-    })
+    if !may_sign_in(provider, given, data) {
+        return None;
+    }
+    let mut said = format!(
+        "this sign-in counts for {} as it is now",
+        obi::label(&key.document)
+    );
+    let shows = format!("ob show {}", copyable(&key.document));
+    let changes = before.map_or_else(Vec::new, |before| before.changes(&now, &shows));
+    if !changes.is_empty() {
+        said.push_str(". These calls are not what they were for the one before:");
+        for line in changes.iter().take(output::SHOWN) {
+            said.push_str(&format!("\n  {line}"));
+        }
+        if let more @ 1.. = changes.len().saturating_sub(output::SHOWN) {
+            said.push_str(&format!("\n  and {} more", text::grouped(more)));
+        }
+    }
+    Some(said)
 }
 
 /// Whether a call through `binding` with `context` would send something of
@@ -384,30 +490,43 @@ impl Guard {
         let all: Vec<_> = (sends.iter().chain(&others))
             .map(|call| ((*call).clone(), Noted::of_call(document, call)))
             .collect();
-        let keys: BTreeMap<_, _> = (calls.sends.iter())
-            .map(|one| (&one.key.source, &one.key))
+        let notes: BTreeMap<_, _> = (calls.sends.iter())
+            .map(|one| (&one.key.source, store.covered(&one.key)))
             .collect();
-        let (mut lines, mut sources, mut noted) = (vec![], vec![], true);
-        for (source, key) in keys {
-            let note = store.covered(key);
-            let before = lines.len();
-            for (call, now) in &all {
-                let differs = match &note {
-                    Some(note) => note.differs(call, now, &shows),
-                    None => Some(String::new()),
+        let (mut lines, mut known, mut sources) = (vec![], vec![], BTreeSet::new());
+        let mut graph_is_open = false;
+        for (call, now) in &all {
+            let mut open = BTreeSet::new();
+            for (source, note) in &notes {
+                let before = match note {
+                    Some(note) => note.before(call, now),
+                    None => Some(Before::default()),
                 };
-                lines.extend(differs.map(|differs| said(call, now, &differs)));
+                if let Some(before) = before {
+                    sources.insert(text::visible(source));
+                    open.insert(now.told(&call.binding, &before, &shows));
+                }
             }
-            if lines.len() > before {
-                sources.push(text::visible(source));
-                noted &= note.is_some();
+            let name = text::excerpt(&call.name);
+            graph_is_open |= !open.is_empty() && now.makes_calls();
+            if open.is_empty() {
+                known.push((call, now, name));
+            } else {
+                lines.extend(open.iter().map(|told| format!("{name}: {told}")));
             }
         }
         if sources.is_empty() {
             return None;
         }
-        let mut once = BTreeSet::new();
-        lines.retain(|line| once.insert(line.clone()));
+        // Other steps are what a graph does that is new or another one.
+        for (call, now, name) in known {
+            if graph_is_open || sends.contains(call) {
+                let told = now.told(&call.binding, &Before::default(), &shows);
+                lines.push(format!("{name}: {told}, as before"));
+            }
+        }
+        let noted = notes.values().all(Option::is_some);
+        let sources: Vec<_> = sources.into_iter().collect();
         let what = match &sources[..] {
             [one] => format!("the sign-in for source {one}"),
             all => format!("the sign-ins for sources {}", text::series(all, "and")),
@@ -423,33 +542,17 @@ impl Guard {
             }
         };
         if graph.is_some() {
-            let sent = all.iter().filter(|(call, _)| sends.contains(call));
-            let sent: Vec<_> = sent.map(|(call, now)| said(call, now, "")).collect();
-            let (first, more) = output::shown_items(&sent);
-            let more = match more {
-                0 => String::new(),
-                more => format!(" and {} more", text::grouped(more)),
-            };
-            lines.insert(0, format!("it goes out with {}{more}", first.join(", ")));
+            let sent: Vec<_> = sends.iter().map(|call| text::excerpt(&call.name)).collect();
+            lines.insert(
+                0,
+                format!("it goes out with {}", text::series(&sent, "and")),
+            );
         }
         Some(Open {
             head,
             lines,
             calls: all,
         })
-    }
-}
-/// A call in the words of its kind, or else by its binding, and then what was
-/// before.
-fn said(call: &Called, now: &Noted, before: &str) -> String {
-    let name = text::excerpt(&call.name);
-    match (now.words(), before.strip_prefix("; ")) {
-        (Some(words), _) => format!("{name}: {words}{before}"),
-        (None, Some(differs)) => format!("{name}: {differs}"),
-        (None, None) => {
-            let binding = text::excerpt(&call.binding);
-            format!("{name}: the binding {binding}{before}")
-        }
     }
 }
 /// What `--yes` is not for.

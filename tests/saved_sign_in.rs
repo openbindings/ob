@@ -218,8 +218,7 @@ fn a_changed_binding_gets_no_sign_in_that_was_given_for_another() {
         "error: the sign-in for source api of {url} was not given for this call, and you have not agreed; the call was not sent (ERR_REFUSED)\n  "
     );
     assert!(end.err.contains(&told), "{end:?}");
-    let line =
-        "\"listTasks\": DELETE /all, and before GET /tasks; the binding \"listTasks.http\" has ";
+    let line = "\"listTasks\": DELETE /all, and before GET /tasks";
     assert!(end.err.contains(line), "{end:?}");
     let register = format!("hint: ob runtime register <name> {url} keeps the OBI as it is now");
     assert!(end.err.contains(&register), "{end:?}");
@@ -308,7 +307,7 @@ fn a_binding_is_compared_with_itself_and_with_no_other() {
         obi["bindings"]["real"]["data"] = read();
     });
     let end = world.refuses("listTasks", &["--binding", "try"]);
-    let line = "\"listTasks\": DELETE /all, and before GET /tasks; the binding \"try\" has ";
+    let line = "\"listTasks\": DELETE /all, and before GET /tasks\n";
     assert!(end.err.contains(line), "{end:?}");
     world.refuses("listTasks", &["--binding", "real"]);
 }
@@ -481,7 +480,7 @@ fn a_preflight_says_that_ob_would_ask() {
     let end = world.call("listTasks", &["--preflight"]);
     assert_eq!((end.code, &end.out), (Some(0), &quiet.out), "{end:?}");
     let told = format!(
-        "warning: ob would ask before this call: the sign-in for source api of {} was not given for this call\n  \"listTasks\": DELETE /all, and before GET /tasks; ",
+        "warning: ob would ask before this call: the sign-in for source api of {} was not given for this call\n  \"listTasks\": DELETE /all, and before GET /tasks\n",
         world.url
     );
     assert!(end.err.contains(&told), "{end:?}");
@@ -585,10 +584,14 @@ fn all_steps_of_a_graph_are_settled_before_the_first() {
         world.url
     );
     assert!(end.err.contains(&told), "{end:?}");
-    let line = "\"listClosed\": DELETE /all, and before GET /closed; ";
+    let line = "\"listClosed\": DELETE /all, and before GET /closed\n";
     assert!(end.err.contains(line), "{end:?}");
-    let sent = "\n  it goes out with \"listClosed\": DELETE /all, \"listTasks\": GET /tasks\n";
+    let sent = "\n  it goes out with \"listClosed\" and \"listTasks\"\n";
     assert!(end.err.contains(sent), "{end:?}");
+    // The other one that sends it is there too, and no step is told twice.
+    let other = "\n  \"listTasks\": GET /tasks, as before\n";
+    assert_eq!(end.err.matches(other).count(), 1, "{end:?}");
+    assert_eq!(end.err.matches("DELETE /all").count(), 1, "{end:?}");
     let look = world.call("tidy", &["--preflight"]);
     assert_eq!(look.code, Some(0), "{look:?}");
     assert!(look.err.contains(line), "{look:?}");
@@ -747,7 +750,7 @@ fn a_step_without_a_sign_in_is_settled_too() {
     let end = world.refuses("tidy", &["--yes"]);
     let line = "\n  \"pick\": GET /pick; the binding \"pick.http\" has output \"{'query':{'id':'everything'}}\", and not \"{'query':{'id':$.id}}\"";
     assert!(end.err.contains(line), "{end:?}");
-    let sent = "\n  it goes out with \"deleteAll\": DELETE /all\n";
+    let sent = "\n  it goes out with \"deleteAll\"\n";
     assert!(end.err.contains(sent), "{end:?}");
     assert!(end.err.contains("; no step has begun"), "{end:?}");
     // By itself it sends no sign-in, and the other is as it was.
@@ -767,11 +770,26 @@ fn a_step_without_a_sign_in_is_settled_too() {
         obi["sources"]["open"]["data"]["document"]["info"]["version"] = json!("2");
     });
     let end = world.refuses("tidy", &[]);
-    let line = "\n  \"pick\": GET /pick; its source is not what it was\n";
+    let line = "\n  \"pick\": GET /pick; as before, it has output \"{'query':{'id':$.id}}\"; its source is not what it was\n";
     assert!(end.err.contains(line), "{end:?}");
     world.asks("tidy", "y");
     assert_eq!(world.got(), first);
     world.sends("tidy", &first);
+
+    // A new graph of the same steps is told with both.
+    let world = World::new(steps);
+    world.change(|obi| {
+        obi["operations"]["tidy2"] = json!({});
+        obi["bindings"]["tidy2.graph"] = obi["bindings"]["tidy.graph"].clone();
+        obi["bindings"]["tidy2.graph"]["operation"] = json!("tidy2");
+    });
+    let end = world.refuses("tidy2", &[]);
+    for line in [
+        "\n  \"pick\": GET /pick, with output \"{'query':{'id':$.id}}\", as before\n",
+        "\n  \"deleteAll\": DELETE /all, as before\n",
+    ] {
+        assert!(end.err.contains(line), "{end:?}");
+    }
 }
 
 /// To give the sign-in is a yes to the document as it is, so it says that.
@@ -787,11 +805,210 @@ fn a_sign_in_that_is_stored_says_what_it_counts_for() {
     let first = set("@key.json");
     assert!(first.ends_with(&format!("\n{counts}\n")), "{first}");
     assert_eq!(set("@key.json"), format!("no change\n{counts}\n"));
+    // Without a note, there is nothing to compare it with.
     world.change(wipes_instead);
-    assert_eq!(set("@key.json"), format!("no change\n{counts}\n"));
-    world.sends("listTasks", &[WIPE]);
     std::fs::remove_dir_all(world.desk.path("config/contexts/covered")).unwrap();
     assert_eq!(set("@key.json"), format!("no change\n{counts}\n"));
+    world.sends("listTasks", &[WIPE]);
+}
+
+/// A new key is no reason to accept what changed since the last one unseen.
+#[test]
+fn a_new_key_tells_what_is_not_as_for_the_one_before() {
+    let world = World::new(as_it_is);
+    let renew = |key: &str| {
+        let old = world.desk.read("key.json");
+        world.desk.write("new.json", &old.replace("k-1", key));
+        let end = (world.desk).run(&["context", "set", &world.url, "api", "@new.json"]);
+        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+        assert!(!end.err.contains("[y/N]"), "{end:?}");
+        end.err
+    };
+    let counts = format!("this sign-in counts for {} as it is now", world.url);
+    let told = format!("\n{counts}. These calls are not what they were for the one before:\n");
+    let changed = "\"list\" and \"listTasks\": DELETE /all, and before GET /tasks\n";
+
+    // What is new is asked about when it is called, or was never noted.
+    world.change(|obi| {
+        obi["operations"]["count"] = json!({});
+        obi["bindings"]["count.http"] = json!({"operation": "count", "source": "api",
+            "data": {"path": "/closed", "method": "get"}});
+        obi["operations"]["listTasks"]["aliases"] = json!(["list", "open"]);
+        obi["bindings"]["listTasks.http"]["description"] = json!("new words");
+        let same = obi["bindings"]["deleteAll.http"].take();
+        obi["bindings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("deleteAll.http");
+        obi["bindings"]["wipe.http"] = same;
+    });
+    assert!(renew("k-2").ends_with(&format!("\n{counts}\n")));
+
+    world.change(|obi| {
+        obi["operations"]["listTasks"]["aliases"] = json!(["list"]);
+        wipes_instead(obi);
+    });
+    let said = renew("k-3");
+    let (_, calls) = said.split_once(&told).expect(&said);
+    assert!(calls.starts_with(&format!("  {changed}")), "{said}");
+    assert_eq!(calls.lines().count(), 1, "{said}");
+    // It is told once, and counts.
+    assert!(renew("k-4").ends_with(&format!("\n{counts}\n")));
+    world.sends("listTasks", &["DELETE /all k-4"]);
+
+    // With another description too, where ob asks for a new key by itself.
+    world.store();
+    world.change(|obi| {
+        obi["bindings"]["listTasks.http"]["data"] = read();
+        obi["sources"]["api"]["data"]["document"]["info"]["version"] = json!("2");
+    });
+    let said = renew("k-5");
+    let (_, calls) = said.split_once(&told).expect(&said);
+    let back = "  \"list\" and \"listTasks\": GET /tasks, and before DELETE /all";
+    assert!(calls.starts_with(back), "{said}");
+    assert_eq!(calls.lines().count(), 1, "{said}");
+}
+
+#[test]
+fn a_new_key_tells_ten_changed_calls_and_how_many_more() {
+    let all = |data: fn() -> Value| {
+        move |obi: &mut Value| {
+            for at in 0..13 {
+                obi["operations"][format!("op{at}")] = json!({});
+                obi["bindings"][format!("op{at}.http")] =
+                    json!({"operation": format!("op{at}"), "source": "api", "data": data()});
+            }
+        }
+    };
+    let world = World::new(all(read));
+    world.change(all(wipe));
+    let end = (world.desk).run(&["context", "set", &world.url, "api", "@key.json"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(
+        end.err
+            .matches("\": DELETE /all, and before GET /tasks")
+            .count(),
+        10,
+        "{end:?}"
+    );
+    assert!(end.err.ends_with("\n  and 3 more\n"), "{end:?}");
+}
+
+/// What the caller did not type is there to read before the yes.
+#[test]
+fn the_question_shows_what_the_binding_fixes() {
+    let takes_an_id = |obi: &mut Value| {
+        let all = &mut obi["sources"]["api"]["data"]["document"]["paths"]["/all"]["delete"];
+        all["parameters"] = json!([{"name": "id", "in": "query", "schema": {"type": "string"}}]);
+        obi["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    };
+    let every = |id: &str| {
+        let mut data = wipe();
+        data["input"] = json!(format!("{{'query':{{'id':'{id}'}}}}"));
+        data
+    };
+    let with = "DELETE /all, with input \"{'query':{'id':'every'}}\"";
+    let sent = ["DELETE /all?id=every k-1"];
+    let before_the_question = |end: &End| end.err.split(QUESTION).next().unwrap().to_owned();
+
+    // A new name, and a step of a new graph.
+    let world = World::new(takes_an_id);
+    world.change(|obi| {
+        for name in ["drop", "tidy"] {
+            obi["operations"][name] = json!({});
+        }
+        obi["bindings"]["drop.http"] =
+            json!({"operation": "drop", "source": "api", "data": every("every")});
+        obi["bindings"]["tidy.graph"] = json!({"operation": "tidy", "source": "graphs",
+            "data": graph(&["drop"])});
+    });
+    for name in ["tidy", "drop"] {
+        let end = world.refuses(name, &[]);
+        assert!(
+            end.err.contains(&format!("\n  \"drop\": {with}\n")),
+            "{end:?}"
+        );
+    }
+    let end = world.asks("tidy", "y");
+    let shown = before_the_question(&end);
+    assert!(
+        shown.contains(&format!("\n  \"drop\": {with}\n")),
+        "{end:?}"
+    );
+    assert_eq!(world.got(), sent);
+
+    // Another graph has that step, which is as it was.
+    world.change(|obi| {
+        obi["operations"]["tidy2"] = json!({});
+        obi["bindings"]["tidy2.graph"] = json!({"operation": "tidy2", "source": "graphs",
+            "data": graph(&["drop"])});
+    });
+    let end = world.refuses("tidy2", &[]);
+    assert!(
+        end.err
+            .contains(&format!("\n  \"drop\": {with}, as before\n")),
+        "{end:?}"
+    );
+
+    // Another key, and the method and path that it had.
+    let world = World::new(takes_an_id);
+    world.change(|obi| {
+        let bindings = obi["bindings"].as_object_mut().unwrap();
+        bindings.remove("deleteAll.http");
+        bindings.insert(
+            "rm".into(),
+            json!({"operation": "deleteAll", "source": "api",
+            "data": every("every")}),
+        );
+    });
+    let end = world.asks("deleteAll", "y");
+    let line = format!("\n  \"deleteAll\": {with}; the binding \"rm\" is new for it\n");
+    assert!(before_the_question(&end).contains(&line), "{end:?}");
+    assert_eq!(world.got(), sent);
+
+    // What is too long is cut, and the line says so. What ob's words could be
+    // taken for is in quotes and escaped.
+    let world = World::new(takes_an_id);
+    world.change(|obi| {
+        obi["operations"]["drop"] = json!({});
+        obi["bindings"]["drop.http"] = json!({"operation": "drop", "source": "api",
+            "data": every(&format!("\u{1b}[2J\n{}", "long ".repeat(200)))});
+    });
+    let end = world.refuses("drop", &[]);
+    let whole = format!(
+        "; ob show {} bindings/drop.http shows it whole\n",
+        world.url
+    );
+    assert!(end.err.contains(&whole), "{end:?}");
+    assert!(
+        !end.err.contains('\u{1b}') && end.err.len() < 2000,
+        "{end:?}"
+    );
+}
+
+/// `--yes` answers for the program, whose words come after this question.
+#[test]
+fn the_command_of_a_program_is_there_before_the_answer() {
+    let world = World::without_key(|obi| {
+        obi["sources"]["cli"] = json!({"kind": "local.usage-7.7.r1", "data": {
+            "document": "bin \"tool\"\ncmd \"show\" { }\ncmd \"drop\" { arg \"<what>\" }\n"}});
+    });
+    let desk = &world.desk;
+    desk.script(
+        "tool",
+        "#!/bin/sh\necho \"$* $TOKEN\" >> \"$(dirname \"$0\")/log\"\n",
+    );
+    desk.write("env.json", r#"{"environment":{"TOKEN":"t-1"}}"#);
+    desk.done(&["context", "set", &world.url, "cli", "@env.json"]);
+    world.change(|obi| {
+        obi["operations"]["tidy"] = json!({});
+        obi["bindings"]["tidy.cli"] = json!({"operation": "tidy", "source": "cli",
+            "data": {"command": "drop", "input": {"args": {"what": {"const": "everything"}}}}});
+    });
+    let end = world.refuses("tidy", &["--yes"]);
+    let line = "\n  \"tidy\": the binding \"tidy.cli\" has command \"drop\"; input.args.what.const \"everything\"\n";
+    assert!(end.err.contains(line), "{end:?}");
+    assert_eq!(desk.log(), [""; 0]);
 }
 
 #[test]

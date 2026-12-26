@@ -740,22 +740,9 @@ fn rebound(binding: &Binding, shows: &str) -> String {
         return format!("the binding {key} is gone");
     }
     let found = differences::between(was, is);
-    let mut found: Vec<_> = (found.iter())
-        .filter_map(|one| Place::of(one, is_new))
-        .collect();
-    found.sort_by_key(|place| (place.aside, place.depth, place.said.chars().count()));
-    let mut cut = is_new || found.iter().any(|place| place.cut);
-    let (aside, places): (Vec<_>, Vec<_>) = found.into_iter().partition(|place| place.aside);
-    let mut said: Vec<_> = places.into_iter().map(|place| place.said).collect();
-    let (first, more) = output::shown_items(&aside);
-    said.extend(first.iter().map(|place| place.said.clone()));
-    if more > 0 {
-        cut = true;
-        said.push(format!(
-            "{} more that begin with \"x-\"",
-            text::grouped(more)
-        ));
-    }
+    // One that has no earlier one to compare it with is told without its input.
+    let input = |one: &&Difference<'_>| is_new && one.is_in(&["data", "input"]);
+    let (said, cut) = places(found.iter().filter(|one| !input(one)), is_new);
     let mut line = match (&binding.before, is_new) {
         (Some(before), _) => {
             format!("the binding {key}, in place of {},", text::excerpt(before))
@@ -767,29 +754,75 @@ fn rebound(binding: &Binding, shows: &str) -> String {
         true => line.push_str(" has the same data"),
         false => line.push_str(&format!(" has {}", said.join("; "))),
     }
-    if cut {
-        let part = text::shell(&format!("bindings/{}", binding.key)).into_owned();
-        line.push_str(&format!(
-            "; {shows} {} shows it whole",
-            text::visible(&part)
-        ));
+    if is_new || cut {
+        line.push_str(&shown_whole(&binding.key, shows));
     }
     line
 }
-/// The same for two versions of one binding, for a call outside an update.
-pub(crate) fn differs(
+/// Where to see all of a binding.
+fn shown_whole(key: &str, shows: &str) -> String {
+    let part = text::shell(&format!("bindings/{key}")).into_owned();
+    format!("; {shows} {} shows it whole", text::visible(&part))
+}
+/// These differences in words, and whether one of them is cut short.
+fn places<'a>(
+    found: impl Iterator<Item = &'a Difference<'a>>,
+    is_new: bool,
+) -> (Vec<String>, bool) {
+    let mut found: Vec<_> = found.filter_map(|one| Place::of(one, is_new)).collect();
+    found.sort_by_key(|place| (place.aside, place.depth, place.said.chars().count()));
+    let mut cut = found.iter().any(|place| place.cut);
+    let (aside, places): (Vec<_>, Vec<_>) = found.into_iter().partition(|place| place.aside);
+    let mut said: Vec<_> = places.into_iter().map(|place| place.said).collect();
+    let (first, more) = output::shown_items(&aside);
+    said.extend(first.iter().map(|place| place.said.clone()));
+    if more > 0 {
+        cut = true;
+        said.push(format!(
+            "{} more that begin with \"x-\"",
+            text::grouped(more)
+        ));
+    }
+    (said, cut)
+}
+/// A binding in words, for a question about a call through it.
+pub(crate) struct Told {
+    /// What is not as it was. Empty if there is nothing to compare it with.
+    pub differs: Vec<String>,
+    /// The rest of what it has.
+    pub has: Vec<String>,
+    /// Where to see all of it, if a part is cut short.
+    pub whole: String,
+}
+/// The same as [`rebound`] for a call outside an update. All that the binding
+/// fixes is told, but for the `named` members of its data, which the name of the
+/// call tells. If the call had the `same_name` before, that says nothing of them.
+pub(crate) fn binding_told(
     key: &str,
-    was: Option<openbindings::JsonValue>,
-    is: Option<openbindings::JsonValue>,
+    was: Option<openbindings::JsonRef<'_>>,
+    is: openbindings::JsonRef<'_>,
+    (named, same_name): (&[&str], bool),
     shows: &str,
-) -> String {
-    let binding = Binding {
-        key: key.to_owned(),
-        before: None,
-        was,
-        is,
-    };
-    rebound(&binding, shows)
+) -> Told {
+    let is_named =
+        |one: &Difference<'_>| named.iter().any(|name| one.is_in(&["data", name])) && !one.now().1;
+    let differ = was.map_or_else(Vec::new, |was| differences::between(Some(was), Some(is)));
+    let all = differences::between(None, Some(is));
+    let differs = |one: &Difference<'_>| differ.iter().any(|other| other.at == one.at);
+    let rest = all.iter().filter(|one| {
+        let is_data = one.is_in(&["data"]) || was.is_none() && !one.is_in(&["source"]);
+        is_data && !is_named(one) && !differs(one)
+    });
+    let changed = (differ.iter()).filter(|one| same_name || !is_named(one));
+    let ((differs, cut), (has, also)) = (places(changed, false), places(rest, true));
+    Told {
+        differs,
+        has,
+        whole: match cut || also {
+            true => shown_whole(key, shows),
+            false => String::new(),
+        },
+    }
 }
 /// One place in a binding, in words.
 struct Place {
@@ -800,14 +833,12 @@ struct Place {
     cut: bool,
 }
 impl Place {
-    /// None for what is said elsewhere: the operation, whose line this is, what
-    /// is there for a reader, and the input of a binding that has no earlier one
-    /// to compare it with.
+    /// None for what is said elsewhere, the operation, whose line this is, and for
+    /// what is there for a reader.
     fn of(difference: &Difference<'_>, is_new: bool) -> Option<Self> {
         let at: Vec<_> = difference.at.iter().map(String::as_str).collect();
         let name = match &at[..] {
             ["operation" | "description", ..] => return None,
-            ["data", "input", ..] if is_new => return None,
             ["source"] => "its source".to_owned(),
             ["data", _, ..] => difference.place(1),
             _ => difference.place(0),

@@ -131,6 +131,10 @@ impl Difference<'_> {
     pub fn now(&self) -> (String, bool) {
         value(self.is, 0)
     }
+    /// Whether the place is this one or within it.
+    pub fn is_in(&self, place: &[&str]) -> bool {
+        self.at.len() >= place.len() && self.at.iter().zip(place).all(|(at, name)| at == name)
+    }
     /// The place, such as `input.query.limit`.
     pub fn place(&self, of: usize) -> String {
         text::cut(&self.at[of..].join("."))
