@@ -683,7 +683,7 @@ def exercise(binary, stack, scenario):
             listed(False)
         return
     if scenario == "oversized_rotation":
-        env["OB_TEST_RECORD_LIMIT"] = "2560"
+        env["OB_TEST_RECORD_LIMIT"] = "2500"
         state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated * 64})
         _, err = ob(*invoke, "--no-input", "-Fjson")
         assert err.count("could not keep the renewal token for api") == 1 and warning not in err

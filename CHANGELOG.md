@@ -718,8 +718,7 @@ and is not kept.
 - Stored context names the source entry it was stored for by a SHA-256
   digest of the entry's kind and data, the data taken as the JSON value it
   is, instead of holding the data itself. A description a source embeds is
-  no longer copied into the system's credential store, where a Windows
-  Credential Manager record takes at most 2,560 bytes. A record written by
+  no longer copied into the system's credential store. A record written by
   an earlier build of this working draft holds no digest, so it matches no
   entry: no call uses it, `ob context list` marks it stale, and storing
   context for its source replaces it.
@@ -1327,6 +1326,16 @@ and is not kept.
 - ob says before it asks whether to store a login that its renewal token does
   not fit beside it. It left the token out in silence.
 
+- On Windows, stored context is a file that Windows encrypts for the user's
+  account (DPAPI), and no longer a record in Credential Manager, which is too
+  small for some logins. A login of any usual size fits, and a file is replaced
+  as a whole. The entries of ob 0.1.0 there are not touched. ob does not read
+  what an earlier build of this draft stored there, and says that it does not
+  know its store. Delete `%APPDATA%\ob\contexts` and the entries of Credential
+  Manager that begin with `org.openbindings.ob.context/`, then store the context
+  again. In a session that gave Windows no password, such as SSH with a key, the
+  keys may be missing. ob then says so and stores nothing.
+
 - On Linux, a record in a Secret Service collection that stays locked is no
   longer taken for a missing one, and is not reported as removed.
 
@@ -1418,7 +1427,7 @@ and is not kept.
   chosen login named by a URI is no longer called one that the description does
   not declare.
 - The Secret Service on Linux holds at most 8,192 bytes for one source of a
-  document, and `ob` refuses to store more, as it does on Windows from 2,560.
+  document, and `ob` refuses to store more.
   Before, `secret-tool` cut a longer record and `ob` said that it was stored.
 - `ob context list` reads the description of a source once, also where a choice
   is stored for each of many operations.

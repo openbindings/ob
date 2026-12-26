@@ -196,15 +196,15 @@ a value --context gives. When the binding wants another, the call stops
 with the challenge (exit 3). See 'ob help openapi' for the built-in kinds'
 credentials and choices.
 
-Stored context lives in the OS keychain where there is one (macOS
-Keychain, Windows Credential Manager, the Secret Service), otherwise in
-files under ob's per-user config directory, for the user alone: directory
-mode 0700, file mode 0600 and no access list, or on Windows a list for
-that user. ob refuses the store, or a file in it, that another user owns
-or that is open to others, with the chmod or icacls that repairs it; it
-checks no directory above. OB_CONFIG_DIR points ob at another directory
-for all its per-user state (stored context, delegate registrations and a
-sign-in's client IDs), such as a throwaway store for a CI job.
+Stored context lives in the OS keychain where there is one (macOS Keychain,
+the Secret Service on Linux), otherwise in files under ob's per-user config
+directory, for the user alone: directory mode 0700, file mode 0600 and no
+access list, or on Windows a list for that user, where Windows also encrypts
+each file (ob help documents). ob refuses the store, or a file in it, that
+another user owns or that is open to others, with the chmod or icacls that
+repairs it; it checks no directory above. OB_CONFIG_DIR points ob at another
+directory for all its per-user state (stored context, delegate registrations
+and a sign-in's client IDs), such as for a CI job.
 
 Stored context and --context are never sent to a delegate, which
 acquires its own context (ob help delegation), so context stored for a
@@ -279,11 +279,10 @@ a credential, is refused (exit 2), as are an empty object, a name that
 identifies no operation, an operation with no binding to <source>, and a
 kind that names no such choice.
 
-Windows Credential Manager holds a record, the source's object and every
-operation's choices together, to 2,560 bytes, and the Secret Service on
-Linux to 8,192: storing more is refused (exit 2) and leaves the record as it
-was. ob context remove --operation makes room, and OB_CONFIG_DIR keeps the
-store in files instead (ob context --help).
+The Secret Service on Linux holds a record, the source's object and every
+operation's choices together, to 8,192 bytes: storing more is refused (exit
+2) and leaves the record as it was. ob context remove --operation makes
+room, and OB_CONFIG_DIR keeps files instead (ob context --help).
 
 The document is identified by its path, made absolute, or by its URL. ob
 reads it for the source's entry, its kind and its data, stores the object
@@ -333,7 +332,8 @@ Exit status:
        has no source <source>; with --operation, a name that identifies no
        operation bound to <source>; with --operation or --all-operations,
        an object with other members than its kind's choices; a record over
-       2,560 bytes on Windows or 8,192 on Linux; nothing was stored
+       8,192 bytes in the Secret Service on Linux; a session in which Windows
+       does not encrypt or decrypt the record; nothing was stored
   3    refused: <obi> declares a version outside the 0.2 line, or
        --operation names several operations (OBI-05); nothing was stored
   See 'ob help exit-codes'."####;

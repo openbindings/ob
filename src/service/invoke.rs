@@ -882,10 +882,6 @@ fn context_locked(deadline: &Deadline) -> Error {
     let (status, effect) = deadline.effect();
     let what = deadline.waiting.get().unwrap_or(LOCK);
     let asking = credentials::ASKING;
-    let (again, longer) = match cfg!(windows) {
-        true => ("Run again", "more time"),
-        false => ("Run again and answer it", "more time to answer it"),
-    };
     let hint = match (what == LOCK, deadline.dispatches.any()) {
         (true, false) => {
             "the context store is busy. Run again when it is free, or give --timeout a longer deadline".to_owned()
@@ -894,10 +890,10 @@ fn context_locked(deadline: &Deadline) -> Error {
             "the context store is busy. A longer --timeout gives ob more time to get the lock".into()
         }
         (false, false) => format!(
-            "{what}{asking}. {again}, or give --context @FILE for this call"
+            "{what}{asking}. Run again and answer it, or give --context @FILE for this call"
         ),
         (false, true) => format!(
-            "{what}{asking}. A longer --timeout gives {longer}"
+            "{what}{asking}. A longer --timeout gives more time to answer it"
         ),
     };
     let mut error = Error::new(
