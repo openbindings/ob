@@ -21,9 +21,10 @@ and is not kept.
   and `ob invoke` calls it like any other operation, as an exposed command does.
   Before the first step `ob` looks through every step, also those of a graph
   within the graph, and refuses the call where a sign-in is missing, a limit is
-  passed or a step could get more values than it takes. `ob validate --kinds` warns
-  where branches meet in a step that takes one value. It asks once about all
-  programs that the steps would start. Each step is called at most once and never
+  passed or one edge is known to bring a step more values than it takes. Other
+  cases show only during the run. `ob validate --kinds` warns where branches meet
+  in a step that takes one value. A call asks once about all programs that the
+  steps would start. Each step is called at most once and never
   again after a failure, and the end says which steps completed and which may have
   acted. With `"each": true` a graph runs once for each value, one after another. A
   graph with a dependency as a step is refused in this version.

@@ -56,10 +56,11 @@ application
 
 1. calls the operation, through a binding of the document or with code of its own, and signs in
 2. says for each operation whether it can be called, without starting or opening anything
-3. reads `--input` and standard input, and sets the limits
-4. writes the outputs, the messages and the exit status as the description promises them
-5. writes its own help page, and escapes text of the document before a terminal shows it
-6. decides what to do when an old description could reach something else. `reused` finds the cases
+3. decides who may run a command: the crate checks no permission
+4. reads `--input` and standard input, and sets the limits
+5. writes the outputs, the messages and the exit status as the description promises them
+6. writes its own help page, and escapes text of the document before a terminal shows it
+7. decides what to do when an old description could reach something else. `reused` finds the cases
 
 The [documentation of the crate](src/lib.rs) has the whole of each promise, a whole program and
 the limits. The crate is not published and is no API commitment.
