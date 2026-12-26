@@ -41,7 +41,9 @@ and is not kept.
   anything, unless `--no-input` is given. What is stored for an interface
   belongs to that registration and goes with it.
   `ob runtime update` reads the document again,
-  says what the new version changes and saves it after a yes to exactly that.
+  says what the new version changes and saves it after a yes to exactly that. It
+  compares each earlier operation and alias with what it calls now, also where two
+  operations became one.
   The name and the commands stay. Each stored key and chosen login goes on by
   itself, and only for the use it had: never to another server or for another
   address to sign in at, its query included, and not where it would newly be

@@ -3051,6 +3051,81 @@ fn an_update_shows_what_it_would_change() {
     assert_eq!(kept(&work), before);
 }
 
+/// Two operations become one: only the last by its key was compared, and the other
+/// was said to work as before.
+#[test]
+fn an_update_tells_what_each_earlier_name_calls_now() {
+    let calls = |of: &str, method: &str| json!({"operation": of, "source": "api", "data": {"method": method, "path": "/t"}});
+    let update = |change: &dyn Fn(&mut Value)| {
+        let work = Work::new();
+        let done = json!({"responses": {"200": {"description": "Done"}}});
+        let api = json!({"openapi": "3.1.0", "info": {"title": "T", "version": "1"},
+            "servers": [{"url": NOWHERE}],
+            "paths": {"/t": {"get": done, "delete": done}}});
+        let mut obi = json!({"openbindings": "0.2.0",
+            "operations": {"a": {}, "list": {"aliases": ["tasks"]}, "z": {}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+            "bindings": {"a": calls("a", "delete"), "list": calls("list", "get"),
+                "z": calls("z", "delete")}});
+        work.file("tasks.obi", obi.to_string());
+        work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
+        change(&mut obi);
+        work.file("new.obi", obi.to_string());
+        work.run(&["runtime", "update", "acme", "new.obi"], 3).err
+    };
+    let as_before = "in another way, and what worked still does";
+    // It is the one by its key, or both have a new one.
+    for (gone, is) in [("a", "list"), ("z", "list"), ("a", "one"), ("z", "one")] {
+        for method in ["get", "delete"] {
+            let said = update(&|new| {
+                let operations = new["operations"].as_object_mut().unwrap();
+                operations.remove(gone);
+                operations.remove("list");
+                operations.insert(is.into(), json!({"aliases": ["tasks", "list", gone]}));
+                if is == "list" {
+                    operations[is]["aliases"] = json!(["tasks", gone]);
+                }
+                let bindings = new["bindings"].as_object_mut().unwrap();
+                bindings.remove(gone);
+                bindings["list"] = calls(is, method);
+            });
+            let (was, line) = match method {
+                "get" => (gone, "DELETE /t becomes GET /t"),
+                _ => ("list", "GET /t becomes DELETE /t"),
+            };
+            let of = match was == is {
+                true => format!("\"{is}\""),
+                false => format!("\"{is}\" (before: \"{was}\")"),
+            };
+            let line = format!("\n  calls {of} in another way: {line}; ");
+            assert!(said.contains(&line), "{line}: {said}");
+            assert!(
+                said.contains(&format!("\n  describes \"{is}\" in another way\n")),
+                "{said}"
+            );
+            assert!(!said.contains(as_before), "{said}");
+        }
+    }
+    // An alias leads to nothing, or to another one.
+    let said = update(&|new| new["operations"]["list"] = json!({}));
+    let line = "\n  \"tasks\" is no longer a name of \"list\"\n";
+    assert!(said.contains(line) && !said.contains(as_before), "{said}");
+    let said = update(&|new| {
+        new["operations"]["list"] = json!({});
+        new["operations"]["z"] = json!({"aliases": ["tasks"]});
+    });
+    let lines = [
+        "\n  a name of \"list\" now means \"z\", another operation\n",
+        "\n  describes \"list\" in another way\n  describes \"z\" in another way, and what worked still does\n",
+    ];
+    for line in lines {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    // Nothing that could be called before does something else.
+    let said = update(&|new| new["operations"]["list"]["aliases"] = json!(["tasks", "all"]));
+    assert!(said.contains(as_before), "{said}");
+}
+
 /// ob reads the place a document came from again, where it kept that.
 #[test]
 fn an_update_reads_the_same_place_again() {
