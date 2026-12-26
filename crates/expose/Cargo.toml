@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 description = "The operations of an interface document as commands, shared in the ob workspace"
 license = "Apache-2.0"
+readme = "README.md"
 publish = false
 
 [dependencies]

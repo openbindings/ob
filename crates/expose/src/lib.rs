@@ -258,6 +258,11 @@
 //!
 //! This crate is not published and is no API commitment.
 #![warn(missing_docs)]
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 mod answer;
 mod command;
 mod describe;

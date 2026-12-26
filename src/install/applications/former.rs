@@ -287,7 +287,7 @@ pub(super) fn concerned(
     }
     let said = |(led, until): &(String, String)| {
         let day = until.split('T').next().unwrap_or_default();
-        format!("{led} until {day}")
+        format!("{led} until {day} (UTC)")
     };
     let led: Vec<_> = led.iter().map(said).collect();
     let why = arrives.map(|arrives| {
@@ -513,7 +513,11 @@ mod tests {
         // And here it only has the old alias.
         let (why, left) = next(had(), &now(&[("first", "x")]), whole);
         let why = why.unwrap();
-        assert!(why.starts_with("ob shop first led to \"one\" of app:it until 2026-12-24, and a "));
+        assert!(
+            why.starts_with(
+                "ob shop first led to \"one\" of app:it until 2026-12-24 (UTC), and a "
+            )
+        );
         assert!(
             why.ends_with(" could now reach \"first\" of the new app:it"),
             "{why}"

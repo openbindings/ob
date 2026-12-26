@@ -6,7 +6,7 @@ use crate::{
     programs::Runs,
     validate,
 };
-use ob_graph::{Gives, Takes};
+use ob_graph::Gives;
 use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
@@ -3529,15 +3529,7 @@ impl Call<'_> {
                 ob_tool::NotStarted::NoTool => unreachable!("no tool is looked for"),
             })?;
         }
-        let built_in = self.provider.origin() == "built-in";
-        let uses = self.provider.used_input(&self.binding);
-        let takes = match self.provider.one_input_per_call() {
-            // Only support that comes with ob says whether it takes one.
-            _ if !built_in => Takes::NotSaid,
-            true if uses.is_some_and(|members| members.is_empty()) => Takes::Nothing,
-            true => Takes::One,
-            false => Takes::Several,
-        };
+        let takes = graph::takes(self.provider, &self.binding);
         let gives = match self.provider.several_outputs(&self.binding) {
             Some(true) => Gives::Several,
             Some(false) => Gives::One,

@@ -21,7 +21,8 @@ and is not kept.
   and `ob invoke` calls it like any other operation, as an exposed command does.
   Before the first step `ob` looks through every step, also those of a graph
   within the graph, and refuses the call where a sign-in is missing, a limit is
-  passed or a step could get more values than it takes. It asks once about all
+  passed or a step could get more values than it takes. `ob validate --kinds` warns
+  where branches meet in a step that takes one value. It asks once about all
   programs that the steps would start. Each step is called at most once and never
   again after a failure, and the end says which steps completed and which may have
   acted. With `"each": true` a graph runs once for each value, one after another. A
@@ -63,8 +64,9 @@ and is not kept.
 - A path that an interface gave up is not given to another one unasked where a
   saved call could now reach it. `ob runtime register`, `expose` and `restore`
   ask at a terminal, and elsewhere refuse with status 3 unless `--reuse` is
-  given. An interface that comes back, from the same place or with the same
-  document, is not asked about.
+  given. A program that calls `exposeApplication` or `restoreBundledApplication` of
+  `app:runtime` gives `"reuse": true` instead. An interface that comes back, from
+  the same place or with the same document, is not asked about.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.

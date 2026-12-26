@@ -54,7 +54,26 @@ impl Reason {
             problem,
         }
     }
+    /// With what goes on after all: an option for whoever gave the
+    /// command, and a member of the input for a program that called the operation.
+    pub fn told(mut self, option: bool) -> Self {
+        let on = match (self.code, option) {
+            (USED_BEFORE, true) => {
+                "the same command with --reuse goes on. Another path avoids this"
+            }
+            (USED_BEFORE, false) => "the same call with \"reuse\": true goes on",
+            (KEPT, true) => "--at takes a path that starts with another word",
+            (KEPT, false) => "give an address that starts with another word",
+            _ => return self,
+        };
+        self.problem.hints.insert(0, on.into());
+        self
+    }
 }
+/// The codes of refusals whose way out has a name of its own in a command.
+const USED_BEFORE: &str = "address-used-before";
+const KEPT: &str = "address-not-allowed";
+
 impl Stopped {
     /// One reason, which concerns `application`.
     pub fn by(code: &'static str, application: &str, problem: Problem) -> Self {
@@ -79,7 +98,7 @@ impl From<Stopped> for Problem {
             Stopped::Failed(problem) => problem,
             Stopped::Refused(reasons) => {
                 let first = reasons.into_iter().next();
-                first.expect("a refusal has a reason").problem
+                first.expect("a refusal has a reason").told(true).problem
             }
         }
     }
@@ -225,12 +244,11 @@ fn settled(
         Status::Refused,
         CODE,
         format!("{why}, and nothing was changed"),
-    )
-    .hint("the same command with --reuse goes on. Another path avoids this".into());
+    );
     problem.hints.extend(repair);
     Err(Stopped::Refused(vec![Reason {
         address: Some(first.address.to_string()),
-        ..Reason::of("address-used-before", problem)
+        ..Reason::of(USED_BEFORE, problem)
     }]))
 }
 /// The registration is saved by now, and an old path that stays on record only
@@ -380,12 +398,11 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> C
         Conflict::Reserved(path) => Reason {
             address: Some(path.to_string()),
             ..Reason::of(
-                "address-not-allowed",
+                KEPT,
                 refused(format!(
                     "{path} cannot lead to a registered interface: ob keeps the word {} for itself",
                     path.words()[0]
-                ))
-                .hint("--at takes a path that starts with another word".into()),
+                )),
             )
         },
         Conflict::Overlaps(path, other) => {

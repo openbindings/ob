@@ -212,6 +212,7 @@ impl Checks {
         let mut cache = HashMap::new();
         let mut checks = Self::default();
         let mut unread: Vec<Unread> = Vec::new();
+        let mut take_one = crate::service::TakeOne::new();
         for item in kind_data::entries(doc) {
             run.going_on()?;
             let (key, kind) = (item.key(), item.kind());
@@ -252,7 +253,12 @@ impl Checks {
             if let Entry::Binding(binding) = &item
                 && let (Some(provider), Some(data)) = (provider, entry.get("data"))
             {
-                for (node, message) in provider.binding_notes(binding, data) {
+                let mut notes = provider.binding_notes(binding, data);
+                if provider.makes_calls() {
+                    let found = crate::service::meetings(binding, data, registry, &mut take_one);
+                    notes.extend(found);
+                }
+                for (node, message) in notes {
                     let place = loaded.place(&node.location());
                     let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                     checks.warnings.push(Warning::new(format!(
