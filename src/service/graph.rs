@@ -638,11 +638,15 @@ impl Graphs {
             return Err(refused(Cause::Host, why));
         }
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
-        #[cfg(test)]
-        if env::var_os("OB_SERVICE_FIXTURE_PAUSED").is_some_and(|it| it == "look") {
-            tokio::time::pause();
-        }
-        let looked = look(&session.binding, graph, session, limits());
+        let looked = async {
+            // A look that takes a day, on a clock that jumps.
+            #[cfg(test)]
+            if env::var_os("OB_SERVICE_FIXTURE_PAUSED").is_some_and(|it| it == "look") {
+                tokio::time::pause();
+                tokio::time::sleep(TIME.0).await;
+            }
+            look(&session.binding, graph, session, limits()).await
+        };
         let looked = in_time(looked, (!invoke::has_deadline()).then_some(LOOK)).await;
         let nest = looked.map_err(|report| {
             let ending = match report.challenge() {

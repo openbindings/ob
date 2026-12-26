@@ -4954,7 +4954,7 @@ fn a_graph_that_needs_more_open_steps_than_ob_has_begins_none() {
     }
 }
 
-/// The clock is paused before ob looks through the graph.
+/// The look takes a day here, on a clock that jumps.
 #[test]
 fn a_look_at_a_graph_has_a_limit_of_time() {
     let d = Dir::new();
