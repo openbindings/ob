@@ -1532,11 +1532,11 @@ fn route_diagnostic(
             fields.insert("proxy".into(), mask.words(proxy).into());
         }
         if let Some(bound) = hop.bound {
-            if let crate::kinds::Bound::Request(deadline) = bound {
+            if let crate::kinds::Bound::Answer(deadline) = bound {
                 fields.insert("limit".into(), "request-deadline".into());
                 fields.insert("limitSeconds".into(), deadline.as_secs_f64().into());
             }
-            fields.insert("hostLimit".into(), bound.words(hop.status.is_some()).into());
+            fields.insert("hostLimit".into(), bound.words().into());
         }
     }
     fields
@@ -1558,7 +1558,7 @@ fn stopped_redirect(
         ),
         None => {
             let cause = match (last.and_then(|hop| hop.bound), failure) {
-                (Some(bound), _) => bound.words(false),
+                (Some(bound), _) => bound.words(),
                 (_, Some("connection-refused")) if last.is_some_and(|hop| hop.proxy.is_some()) => {
                     "the proxy refused the connection".into()
                 }
@@ -2304,7 +2304,7 @@ mod tests {
 
     #[test]
     fn only_a_request_deadline_sets_the_host_deadline_fields() {
-        for bound in [None, Some(Bound::Request(Duration::from_secs(30)))] {
+        for bound in [None, Some(Bound::Answer(Duration::from_secs(30)))] {
             let exchange = Exchange {
                 hops: vec![Hop {
                     origin: "https://api.test".into(),

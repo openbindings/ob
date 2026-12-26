@@ -1580,7 +1580,26 @@ fn a_binding_timeout_offers_another_binding_without_a_call_deadline() {
         serde_json::from_str(timed.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["mayHaveTakenEffect"], false);
     assert_eq!(report["candidates"], json!(["fallback"]));
-    timed.says(&["ob's limit on a request", "--binding fallback"]);
+    timed.says(&["ob's limit on waiting for a", "--binding fallback"]);
+    j.finish();
+}
+
+/// ob waits for a response that has begun, for as long as --timeout allows.
+#[test]
+#[ignore = "waits longer than ob does for a response"]
+fn a_response_that_has_begun_can_take_longer_than_the_limit() {
+    let j = Journey::new("read a response that is slow to end", 1);
+    let host = &j.servers[0];
+    let read = output("read", JSON, json!({}));
+    add(&j, &api("3.1.1", &host.url, json!({"/read":{"get":read}})));
+    for (seconds, flags, code) in [(32, &[][..], 0), (3, &["--timeout", "1s"], 1)] {
+        host.expect(
+            Wire::new("GET", "/read", JSON),
+            json_reply(&json!("done")).body_delayed(Duration::from_secs(seconds)),
+        );
+        let report = call(&j, "read", flags, code);
+        assert_eq!(report.out, ["\"done\"\n", ""][usize::from(code != 0)]);
+    }
     j.finish();
 }
 
