@@ -3,7 +3,8 @@
 use super::*;
 use crate::service::sealed;
 
-const DOCUMENT: &str = "/a.obi.json";
+/// As a person can type it: nowhere is that the key it is stored by.
+const DOCUMENT: &str = "/./a.obi.json";
 
 fn store(root: &Path) -> Store {
     Store {
@@ -89,8 +90,14 @@ fn without_the_keys_a_record_can_be_removed() {
     let by_itself = |store: &Store| assert!(store.remove(DOCUMENT, "s").ok().unwrap());
     let with_its_interface = |store: &Store| {
         let sources = std::collections::BTreeSet::from(["s".to_owned()]);
-        let (count, left) = store.leave(DOCUMENT, &sources, || Ok(())).ok().unwrap();
-        assert!(count == 1 && left.is_ok());
+        let left = store.leave(&key().document, &sources, || Ok(()));
+        let (count, left) = left.unwrap_or_else(|error| panic!("{}", error.message));
+        let why = left.err().map(|error| error.message);
+        assert_eq!(
+            (count, why),
+            (1, None),
+            "records removed, and why one is left"
+        );
         // The note stays here, since no interface is registered by that name.
         let next = fs::read_dir(store.dir.join("next")).unwrap();
         let notes: Vec<_> = (next.map(|it| fs::read(it.unwrap().path()).unwrap()))

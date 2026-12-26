@@ -4221,6 +4221,37 @@ impl ByWindows {
             .filter(|path| !path.ends_with(".lock"))
             .collect()
     }
+    /// Registers the document, stores a login for it as `store` does, changes
+    /// its file by `change`, and removes the interface. Nothing of it stays.
+    fn goes_with_its_interface(
+        &self,
+        store: impl Fn(&[&str]),
+        change: impl Fn(Vec<u8>) -> Vec<u8>,
+    ) {
+        let does = |args: &[&str]| {
+            let out = self.ob(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            text(&out.stderr).to_owned()
+        };
+        let before = self.records();
+        does(&["runtime", "register", "acme", "d.obi.json"]);
+        store(&["context", "set", "app:acme", "s0", "@login.json"]);
+        let mut new = self.records();
+        new.retain(|record| !before.contains(record));
+        assert_eq!(new.len(), 1, "{new:?}");
+        let stored = fs::read(&new[0]).unwrap();
+        assert!(stored.starts_with(ByWindows::MARK));
+        let changed = change(stored.clone());
+        fs::write(&new[0], &changed).unwrap();
+        let said = self.ob(&["context", "list", "app:acme"]).output().unwrap();
+        let shut = text(&said.stderr).contains("Windows does not decrypt");
+        assert_eq!(shut, changed != stored, "{said:?}");
+        assert_eq!(
+            does(&["runtime", "remove", "acme"]),
+            "removed interface acme and the context stored for it\n"
+        );
+        assert_eq!(self.records(), before);
+    }
     /// The record in a file, as .NET opens it: ob adds no secret of its own.
     fn opened(&self, record: &std::path::Path) -> Vec<u8> {
         let copy = self.0.0.join("record");
@@ -4303,8 +4334,44 @@ fn windows_encrypts_a_stored_login_for_its_user() {
     }
 }
 
+/// A registered interface can go with the login that Windows encrypted for it, also
+/// where Windows does not decrypt that. A plain file from before is encrypted by the
+/// next write.
+#[cfg(windows)]
+#[test]
+fn what_windows_encrypted_goes_with_its_interface() {
+    let (s, _) = ByWindows::new(1);
+    assert!(s.set("s0").status().unwrap().success());
+    let sets = |args: &[&str]| {
+        let out = s.ob(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    s.goes_with_its_interface(sets, |stored| stored);
+    s.goes_with_its_interface(sets, |mut stored| {
+        *stored.last_mut().unwrap() ^= 1;
+        stored
+    });
+    let plain_before = |args: &[&str]| {
+        s.0.file("earlier.json", r#"{"token":"earlier"}"#);
+        let earlier = [&args[..4], &["@earlier.json"]].concat();
+        let mut command = s.ob(&earlier);
+        command.env("OB_CONFIG_DIR", s.0.0.join(r"roaming\ob"));
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let has = |part: &PathBuf| {
+            let bytes = fs::read(part).unwrap_or_default();
+            bytes.windows(7).any(|it| it == b"earlier")
+        };
+        assert_eq!(s.records().iter().filter(|it| has(it)).count(), 1);
+        sets(args);
+        assert_eq!(s.records().iter().filter(|it| has(it)).count(), 0);
+    };
+    s.goes_with_its_interface(plain_before, |stored| stored);
+}
+
 /// The very same record, encrypted for another account of this machine. ob says
-/// that Windows does not decrypt it and how to remove it, and leaves it there.
+/// that Windows does not decrypt it and how to remove it, and leaves it there. In
+/// the place of what is stored for a registered interface, it goes with that.
 #[cfg(windows)]
 #[test]
 #[ignore = "runs a task as the system's own account, which only an administrator can"]
@@ -4350,6 +4417,9 @@ Move-Item \"$PSScriptRoot\\sealed.part\" \"$PSScriptRoot\\sealed\"
         assert!(said.contains("Windows does not decrypt"), "{said}");
         assert!(said.contains(" removes it"), "{said}");
     }
+    assert!(fs::read(&record).unwrap() == others);
+    let sets = |args: &[&str]| assert!(s.ob(args).status().unwrap().success());
+    s.goes_with_its_interface(sets, |_| others.clone());
     assert!(fs::read(&record).unwrap() == others);
     // It was the encryption alone.
     fs::write(&record, own).unwrap();
