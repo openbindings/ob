@@ -1,17 +1,16 @@
-//! Asks a person at a terminal for what the words of a registered interface's
-//! command leave out. An answer becomes the word that they could have typed, so
-//! one reader judges both. All of it is before the call, which starts whole or
-//! not at all.
-use super::{Registration, commands::registered, run};
+//! Asks a person at a terminal for what the words of a command leave out. An
+//! answer becomes the word that they could have typed, so one reader judges both.
+//! All of it is before the call, which starts whole or not at all.
+use super::operations;
 use crate::{output, service, text};
 use ob_expose::{Command, Opt, Read, Refusal};
 use std::io::Write;
 
 /// Reads the words after the command `shown`, and asks for each option that is
 /// required and missing. Where a value is not given, the refusal is the one that
-/// a script gets.
+/// a script gets. `from` says where the document came from.
 pub(super) fn read(
-    registration: &Registration,
+    from: Option<&str>,
     shown: &str,
     command: &Command,
     words: &[String],
@@ -27,9 +26,9 @@ pub(super) fn read(
     };
     let named: Vec<_> = names.iter().map(|name| format!("--{name}")).collect();
     say(&format!(
-        "ob {shown} lacks {}. {}",
+        "ob {shown} lacks {}.{}",
         text::series(&named, "and"),
-        registered(registration)
+        from.map_or(String::new(), |from| format!(" {from}"))
     ));
     let mut words = words.to_vec();
     for option in &options {
@@ -57,7 +56,7 @@ fn answered(command: &Command, option: &Opt, words: &mut Vec<String>) -> bool {
         (false, true) => format!("  {name} (Enter ends the list): "),
         (false, false) => format!("  {name}: "),
     };
-    let row = run::row(option, false);
+    let row = operations::row(option, false);
     say(&format!("  {}  {}", row[0].trim(), row[1]));
     let (before, mut warned) = (words.len(), false);
     loop {

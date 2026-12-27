@@ -1,45 +1,45 @@
-//! The commands of registered interfaces. The words a person gives are
-//! looked up once, here, among the accepted paths. A call then becomes the
-//! words of the compiled `ob invoke` it stands for, which knows no paths, so
-//! there is one way to call, and each of ob's own options, messages and exit
-//! statuses is that command's. Help and refusals are given here, and need no
-//! more than the document.
+//! The commands of a file, of the document at an address and of registered
+//! interfaces. The first word that a person gives is one of the first two, or is
+//! looked up once, here, among the accepted paths. A call then becomes the words
+//! of the compiled `ob invoke` it stands for, which knows no paths, so there is one
+//! way to call, and each of ob's own options, messages and exit statuses is that
+//! command's. Help and refusals are given by [super::operations], and need no more
+//! than the document.
 use super::{
-    Registration, Store, Taken, Unreadable, argument, ask, bundled,
-    commands::{leads, registered},
+    Registration, Store, Taken, Unreadable, argument, bundled,
+    commands::{leads, registered, title},
     exactly,
     exposure::{Address, Exposure as Exposed},
     former::Names,
     key_of, names,
+    operations::{
+        Asked, Place, Supported, command, conformant, line, own_option, refused, rows_of, typed,
+        usable,
+    },
     paths::{self, Path},
     review::{Command as Called, Through, Unoffered, Use, Version},
     store::Facts,
 };
 use crate::{
-    commands, document_limits, inside, installed_kinds,
-    kinds::{
-        BindingCheck, CallEnd, InvocationBindingCheck, KeptContext, Provider, Recalled, Registry,
-    },
+    commands, document_limits, installed_kinds,
+    kinds::{KeptContext, Provider, Recalled, Registry},
+    obi,
+    output::Warnings,
     service::{carry::Stored, prompt, store as contexts},
-    syntax::Usage,
+    syntax::{self, Usage},
     text,
 };
 use clap::Command;
-use ob_expose::{Candidate, EXACT, Exposure, Input, Opt, Read, Refusal, Takes};
+use ob_expose::{Candidate, EXACT, Exposure};
 use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
-use openbindings_invocation::{BindingRequest, CancellationToken};
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
-};
+use std::{cell::RefCell, collections::BTreeMap, ffi::OsString, time::Duration};
 
 /// What ob's words are, once those of an interface are read.
 pub(crate) enum Words {
     /// Words for ob's own commands.
     Ob(Vec<OsString>),
-    /// Words of `ob invoke` for a registered interface's own command, and the
-    /// document that they were read with, or why ob could not read it.
+    /// Words of `ob invoke` for a command of a document, and the document that
+    /// they were read with, or why ob could not read it.
     Call(Vec<OsString>, Option<Box<Taken>>),
     /// Help to print.
     Page(String),
@@ -48,7 +48,7 @@ pub(crate) enum Words {
     Refused { usage: Usage, invoke: Vec<String> },
 }
 
-/// Finds the command of an interface that ob's words name.
+/// Finds the command of a document that ob's words name.
 pub(crate) fn words(root: &Command, args: Vec<OsString>) -> Words {
     among(root, args, interfaces)
 }
@@ -85,15 +85,21 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
     let Some(first) = named.first() else {
         return Words::Ob(args);
     };
-    if paths::fixed(first) || !names::shaped(first) {
+    let file = paths::is_file(first);
+    if !file && (paths::fixed(first) || !names::shaped(first)) {
         return Words::Ob(args);
     }
     let mut invoke = vec!["invoke".to_owned()];
     invoke.extend_from_slice(options);
-    let refused = |message: String, hint: String| Usage {
-        message: text::visible(&message).into_owned(),
-        hint: Some(text::visible(&hint).into_owned()),
-    };
+    let asks = prompt::interactive() && !options.iter().any(|it| it == "--no-input");
+    let native = options.iter().any(|it| it == "--native");
+    if file {
+        let asked = match all_unicode(&args, &text::shell(obi::typed(first))) {
+            Ok(()) => of_a_file(root, options, first, &named[1..], help, (asks, native)),
+            Err(usage) => Err(usage),
+        };
+        return asked_for(args, invoke, asked);
+    }
     let (all, unread) = interfaces();
     let asked = match find(&all, named) {
         Found::Nothing => {
@@ -179,12 +185,8 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
         )),
         Found::One(facts, exposed) => {
             let after = &named[exposed.address.words().len()..];
-            if args.iter().any(|word| word.to_str().is_none()) {
-                let path = &exposed.address;
-                Err(Usage::named(
-                    "an argument is not valid Unicode",
-                    &format!("ob {path}"),
-                ))
+            if let Err(usage) = all_unicode(&args, &exposed.address.to_string()) {
+                Err(usage)
             } else {
                 let taken = Taken::by(&exactly(&facts.registration));
                 let bytes = taken.as_ref().and_then(Taken::document);
@@ -194,19 +196,106 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                     return among(root, args, interfaces);
                 }
                 let document = bytes.and_then(conformant);
-                let asks = prompt::interactive() && !options.iter().any(|it| it == "--no-input");
-                command(facts, document, exposed, own, after, help, asks)
+                let how = (asks, native && bytes.is_some());
+                command(&place(facts, exposed), document, root, after, help, how)
                     .map(|asked| (asked, exactly(&facts.registration), taken))
             }
         }
     };
+    asked_for(args, invoke, asked)
+}
+fn all_unicode(args: &[OsString], path: &str) -> Result<(), Usage> {
+    match args.iter().all(|word| word.to_str().is_some()) {
+        true => Ok(()),
+        false => Err(Usage::named(
+            "an argument is not valid Unicode",
+            &format!("ob {path}"),
+        )),
+    }
+}
+/// What the words after a file or an address ask for. The document is read once:
+/// for its help and options here, and for the call. With no words after it, that is
+/// its help.
+fn of_a_file(
+    root: &Command,
+    options: &[String],
+    file: &str,
+    after: &[String],
+    help: bool,
+    (asks, native): (bool, bool),
+) -> Result<(Asked, String, Option<Taken>), Usage> {
+    let is_url = obi::is_url(file);
+    let mut taken = if !is_url {
+        Taken::of_file(file)
+    } else if let Some(timeout) = timeout(root, options) {
+        Taken::of_address(file, timeout)
+    } else {
+        // Nothing is fetched: ob invoke says what is wrong with the options.
+        let asked = Asked::Call(after.first().cloned(), vec![]);
+        return Ok((asked, file.to_owned(), None));
+    };
+    let document = taken.conformant();
+    let name = document.as_ref().and_then(|document| document.name());
+    let claimed = name.map_or(String::new(), |name| {
+        let name = crate::json::quoted(&name);
+        format!(", which calls itself {}", text::visible(&name))
+    });
+    let at = if is_url { "at" } else { "in" };
+    let typed = obi::typed(file);
+    let place = Place {
+        path: text::shell(typed).into_owned(),
+        name: typed.to_owned(),
+        title: format!("The interface {at} {}{claimed}", obi::label(file)),
+        from: None,
+        operation: None,
+        support: Supported::new(file.to_owned(), None),
+    };
+    let help = help || after.is_empty();
+    let how = (asks, native && taken.document().is_some());
+    let asked = command(&place, document, root, after, help, how)?;
+    // A call takes what was served itself, with its warnings.
+    if matches!(asked, Asked::Page(_))
+        && let Some(Ok(served)) = taken.served()
+    {
+        let warnings = Warnings::default();
+        for warning in served.warnings() {
+            warnings.warn(warning);
+        }
+    }
+    Ok((asked, file.to_owned(), Some(taken)))
+}
+/// The place of a registered interface's commands.
+fn place<'a>(facts: &Facts, exposed: &'a Exposed<Path>) -> Place<'a> {
+    let its = &facts.registration;
+    let claimed = title(its).map_or(String::new(), |title| {
+        format!(", which calls itself {title}")
+    });
+    Place {
+        path: exposed.address.to_string(),
+        name: argument(&its.name),
+        title: format!("The registered interface {}{claimed}", its.name),
+        from: Some(registered(its)),
+        operation: exposed.operation.as_deref(),
+        support: supported(its),
+    }
+}
+fn supported(its: &Registration) -> Supported {
+    Supported::new(key_of(&its.id), bundled::shipped(its))
+}
+
+/// A place's words as those of the `ob invoke` that they stand for.
+fn asked_for(
+    args: Vec<OsString>,
+    mut invoke: Vec<String>,
+    asked: Result<(Asked, String, Option<Taken>), Usage>,
+) -> Words {
     match asked {
         Err(usage) => Words::Refused { usage, invoke },
         Ok((Asked::Page(page), ..)) => Words::Page(page),
-        Ok((Asked::Call(operation, inputs), registration, taken)) => {
+        Ok((Asked::Call(operation, inputs), document, taken)) => {
             invoke.extend(inputs.iter().map(|input| format!("--input={input}")));
             // What follows is a name, whatever it starts with.
-            invoke.extend(["--".to_owned(), registration]);
+            invoke.extend(["--".to_owned(), document]);
             invoke.extend(operation);
             let program = args.into_iter().take(1);
             Words::Call(
@@ -237,7 +326,7 @@ fn after_help<'a>(options: &[String], named: &'a [String]) -> (bool, &'a [String
 /// What can stand in place of `last` after the words `before` it, from the
 /// paths and the documents that help and a call read, and whether a word of
 /// ob's own can stand there too. It asks no service and no program, and what
-/// ob cannot read gives no word.
+/// ob cannot read gives no word. Nor does a file that is not at hand.
 pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Candidate>, bool) {
     let own = root.find_subcommand("invoke").expect("invoke command");
     let at = own_options(own, before);
@@ -248,6 +337,16 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
     let (options, named) = before.split_at(at);
     let (help, named) = after_help(options, named);
     let first = named.first();
+    if let Some(file) = first.filter(|first| paths::is_file(first)) {
+        // As a shell passes it on where it does not say what it stands for.
+        let home = file.strip_prefix("~/").zip(std::env::home_dir());
+        let path = home.map_or_else(|| file.into(), |(rest, home)| home.join(rest));
+        let mut words = named[1..].to_vec();
+        words.push(last.to_owned());
+        // To press Tab fetches nothing.
+        let bytes = (!obi::is_url(file)).then(|| obi::at_hand(&path)).flatten();
+        return (within(bytes.as_deref(), None, words, help), false);
+    }
     if first.is_some_and(|first| paths::fixed(first) || !names::shaped(first)) {
         return (vec![], true);
     }
@@ -260,7 +359,10 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
         Found::One(facts, exposed) => {
             let mut words = named[exposed.address.words().len()..].to_vec();
             words.push(last.to_owned());
-            return (within(facts, exposed, words, help), false);
+            let taken = Taken::by(&exactly(&facts.registration));
+            let bytes = taken.as_ref().and_then(Taken::document);
+            let operation = exposed.operation.as_deref();
+            return (within(bytes, operation, words, help), false);
         }
     }
     let mut next = BTreeMap::new();
@@ -278,32 +380,27 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
         .map(|(word, description)| Candidate { word, description });
     (next.collect(), first.is_none())
 }
-/// The same after an accepted path. A command that ob cannot call is offered
-/// too, as the listing names it.
+/// The same after the words that lead to a document or one operation of it. A
+/// command that ob cannot call is offered too, as the listing names it.
 fn within(
-    facts: &Facts,
-    exposed: &Exposed<Path>,
+    bytes: Option<&[u8]>,
+    operation: Option<&str>,
     words: Vec<String>,
     help: bool,
 ) -> Vec<Candidate> {
-    let group = exposed.operation.is_none();
+    let group = operation.is_none();
     // Help takes the command's name and nothing after it.
     let before_name = |word: &&String| *word == EXACT || *word == "--";
     let before = words.iter().take_while(before_name).count();
     if help && !(group && words.len() <= before + 1) {
         return vec![];
     }
-    let taken = Taken::by(&exactly(&facts.registration));
-    let Some(document) = taken
-        .as_ref()
-        .and_then(Taken::document)
-        .and_then(conformant)
-    else {
+    let Some(document) = bytes.and_then(conformant) else {
         return vec![];
     };
     let limits = document_limits::preparation();
     let any = |_: &Operation| Ok(());
-    match &exposed.operation {
+    match operation {
         Some(key) => ob_expose::Command::new(&document, key, &limits, any)
             .map_or_else(Vec::new, |command| command.complete(&words)),
         None => Exposure::new(&document, limits, any).complete(&words),
@@ -473,25 +570,36 @@ fn own_options(invoke: &Command, given: &[String]) -> usize {
     }
     at
 }
-/// The option of a call that ob has under this name. The input is the
-/// operation's, so it is none of ob's here.
-fn own_option<'a>(invoke: &'a Command, written: &str) -> Option<&'a clap::Arg> {
-    (invoke.get_arguments())
-        .find(|option| match written.strip_prefix("--") {
-            Some(long) => option.get_long() == Some(long),
-            None => (written.chars().nth(1)).is_some_and(|c| option.get_short() == Some(c)),
-        })
-        .filter(|option| option.get_id() != "input")
+
+/// The time that ob's own `options` give a call of the document at an address. None
+/// where `ob invoke` refuses them before it reads anything, and --native always.
+fn timeout(root: &Command, options: &[String]) -> Option<Option<Duration>> {
+    let before = ["ob", "invoke"].into_iter();
+    let words =
+        (before.chain(options.iter().map(String::as_str))).chain(["--", "obi", "operation"]);
+    let given = root.clone().try_get_matches_from(words).ok()?;
+    let (_, given) = given.subcommand()?;
+    if crate::native::enabled(given) {
+        return None;
+    }
+    let Some(timeout) = given.get_one::<String>("timeout") else {
+        return Some(None);
+    };
+    let nanos = u64::try_from(syntax::duration_nanos(timeout).ok()?).ok()?;
+    (nanos > 0).then(|| Some(Duration::from_nanos(nanos)))
 }
 
-enum Asked {
-    Page(String),
-    /// The operation, and the values of `--input`.
-    Call(Option<String>, Vec<String>),
-}
-
-pub(super) fn conformant(bytes: &[u8]) -> Option<ConformantDocument> {
-    document_limits::validate(bytes).ok()?.conformant()
+/// Whether the first of ob's `words` after its options is a file or an address. This
+/// reads neither.
+pub(crate) fn leads_to_a_document(words: &[String]) -> bool {
+    // To know the options takes ob's commands, and few words need that.
+    words.iter().any(|word| paths::is_file(word)) && {
+        let root = commands::root();
+        let own = root.find_subcommand("invoke").expect("invoke command");
+        let (options, named) = words.split_at(own_options(own, words).min(words.len()));
+        let (_, named) = after_help(options, named);
+        named.first().is_some_and(|first| paths::is_file(first))
+    }
 }
 
 /// The exact key of an operation of a document, and why ob cannot call it if
@@ -503,7 +611,7 @@ pub(super) fn operation(
 ) -> Option<(String, Option<String>)> {
     let document = conformant(bytes)?;
     let key = document.operation_identified_by(wanted)?.key().to_owned();
-    let supported = Supported::new(registration);
+    let supported = supported(registration);
     let command = ob_expose::Command::new(
         &document,
         &key,
@@ -541,7 +649,7 @@ pub(super) fn described(
     bytes: &[u8],
 ) -> Result<(ConformantDocument, Vec<String>), String> {
     let document = conformant(bytes).ok_or("its document cannot be read")?;
-    let supported = Supported::new(registration);
+    let supported = supported(registration);
     let limits = document_limits::preparation();
     let commands = Exposure::new(&document, limits, |operation| {
         supported.operation(operation)
@@ -566,151 +674,6 @@ pub(super) fn described(
     Ok((told.document, told.left_out))
 }
 
-/// Reads the words after an accepted path. `help` is for `ob help <path>`: no
-/// word of it, which could also be a command's name, says that it asks. With
-/// `asks`, a person at a terminal is asked for what the words leave out.
-fn command(
-    facts: &Facts,
-    document: Option<ConformantDocument>,
-    exposed: &Exposed<Path>,
-    invoke: &Command,
-    words: &[String],
-    help: bool,
-    asks: bool,
-) -> Result<Asked, Usage> {
-    let path = &exposed.address;
-    let key = exposed.operation.as_ref();
-    let given = words;
-    let (exact, words) = match words {
-        [first, rest @ ..] if key.is_none() && first == EXACT => (true, rest),
-        _ => (false, words),
-    };
-    // After either of the two a word names a command, whatever it starts with.
-    let (named, words) = match words {
-        [first, rest @ ..] if key.is_none() && first == "--" => (true, rest),
-        _ => (exact, words),
-    };
-    let Some(document) = document else {
-        // ob invoke has what was read here, and says what is wrong with it.
-        // It calls nothing, so the words after the command are not missed.
-        return Ok(Asked::Call(key.or(words.first()).cloned(), vec![]));
-    };
-    let supported = Supported::new(&facts.registration);
-    // A call asks no more than this: ob invoke has more to go by, such as a
-    // context that names the program, and says or asks what is missing.
-    let callable = |operation: &Operation| {
-        let kind = |binding: &Binding| supported.kind(&binding.source().kind()).map(drop);
-        usable(operation, kind)
-    };
-    let limits = document_limits::preparation();
-    let refused = |message: String, hint: String| Usage {
-        message: text::visible(&message).into_owned(),
-        hint: Some(text::visible(&hint).into_owned()),
-    };
-    let own = |written: &str| {
-        let written = written.split_once('=').map_or(written, |(name, _)| name);
-        own_option(invoke, written).map(|_| written.to_owned())
-    };
-    let first_of_all = |option: &str| format!("ob's own options go first: ob {option} ... {path}");
-    // The one operation, or the one of the group that the first word names.
-    let (command, shown, words) = if let Some(key) = key {
-        // A document can have the key as an alias by now.
-        let now = document.operation_identified_by(key);
-        let command = now.and_then(|operation| {
-            ob_expose::Command::new(&document, operation.key(), &limits, callable)
-        });
-        let Some(command) = command else {
-            // ob invoke says that the document has no such operation.
-            return Ok(Asked::Call(Some(key.clone()), vec![]));
-        };
-        (command.bare_is_no_input(), path.to_string(), words)
-    } else {
-        let lists = format!("ob {path} --help lists the commands");
-        // A binding can pass the whole input on, where {} is not no input.
-        let exposure = Exposure::new(&document, limits, callable).bare_is_no_input();
-        match words.first().map(String::as_str) {
-            word if (word.is_none() && help)
-                || (matches!(word, Some("--help" | "-h")) && !named) =>
-            {
-                let exposure = Exposure::new(&document, limits, |o| supported.operation(o));
-                return Ok(Asked::Page(listing(facts, path, invoke, &exposure)));
-            }
-            None => return Err(refused(format!("ob {path} needs a command"), lists)),
-            Some(word) if !named && like_an_option(word) => {
-                let message = format!("ob {path} takes only {EXACT} before the command");
-                let hint = match own(word) {
-                    Some(option) => first_of_all(&option),
-                    None if exposure.command(word).is_some() => {
-                        format!("{word} is also a command: ob {path} {}", typed(word))
-                    }
-                    None => format!("a command's own options follow it: ob {path} <command> ..."),
-                };
-                return Err(refused(message, hint));
-            }
-            Some(word) => {
-                let command = match exact {
-                    true => exposure.exact(word),
-                    false => exposure.command(word),
-                };
-                let Some(command) = command else {
-                    let refusal = exposure.read(given).err();
-                    let refusal = refusal.map_or(String::new(), |refusal| refusal.to_string());
-                    return Err(refused(format!("ob {path}: {refusal}"), lists));
-                };
-                (command, format!("{path} {}", typed(word)), &words[1..])
-            }
-        }
-    };
-    let key = command.entry.key.clone();
-    let read = if help {
-        Ok(Read::Help(key.clone()))
-    } else if asks {
-        ask::read(&facts.registration, &shown, &command, words)
-    } else {
-        command.read(words)
-    };
-    match read {
-        Ok(Read::Help(_)) => {
-            let shown = match exposed.operation {
-                Some(_) => shown,
-                None => format!("{path} {}", typed(&command.entry.name)),
-            };
-            let command =
-                ob_expose::Command::new(&document, &key, &limits, |o| supported.operation(o))
-                    .unwrap_or(command)
-                    .bare_is_no_input();
-            let used = supported.used(&document, &key);
-            Ok(Asked::Page(page(
-                &facts.registration,
-                &shown,
-                &command,
-                used.as_ref(),
-            )))
-        }
-        Ok(Read::Call(key, input)) => {
-            let inputs = match input {
-                Input::None => vec![],
-                Input::Value(value) => vec![value.text().to_string()],
-                Input::Structured(words) => words,
-            };
-            Ok(Asked::Call(Some(key), inputs))
-        }
-        // ob invoke gives the reason, and the way out where there is one.
-        Err(Refusal::Unavailable(_)) => Ok(Asked::Call(Some(key), vec![])),
-        Err(refusal) => {
-            let misplaced = match &refusal {
-                Refusal::Option(option, _) => own(&format!("--{option}")),
-                _ => None,
-            };
-            let hint = match misplaced {
-                Some(option) => first_of_all(&option),
-                None => format!("ob {shown} --help shows its options"),
-            };
-            Err(refused(format!("ob {shown}: {refusal}"), hint))
-        }
-    }
-}
-
 /// What a document's commands lead to where a registration has these paths,
 /// and what ob and each kind can tell of it. Nothing is called or asked.
 pub(super) fn version(
@@ -718,7 +681,7 @@ pub(super) fn version(
     exposures: &[Exposed<Path>],
     document: &ConformantDocument,
 ) -> Version {
-    let supported = Supported::new(registration);
+    let supported = supported(registration);
     let limits = document_limits::preparation();
     let callable = RefCell::new(BTreeMap::new());
     let commands = Exposure::new(document, limits, |operation| {
@@ -926,315 +889,6 @@ pub(super) fn call_name(
     (builtins.for_invoke(&binding.source().kind())?).call_name(data.view())
 }
 
-/// Whether one of an operation's bindings can be called, or why none can.
-fn usable(
-    operation: &Operation,
-    callable: impl Fn(&Binding) -> Result<(), String>,
-) -> Result<(), String> {
-    let mut reasons: Vec<String> = vec![];
-    for binding in operation.bindings() {
-        match callable(&binding) {
-            Ok(()) => return Ok(()),
-            Err(reason) if reasons.contains(&reason) => {}
-            Err(reason) => reasons.push(reason),
-        }
-    }
-    if reasons.is_empty() {
-        reasons.push("the document has no binding for it".into());
-    }
-    Err(reasons.join("; "))
-}
-
-/// What ob can say of a binding without starting or asking anything.
-struct Supported<'a> {
-    registration: &'a Registration,
-    builtins: crate::kinds::Registry,
-    /// A delegate that takes calls may support any kind, and only a call asks
-    /// it.
-    delegates: bool,
-}
-impl<'a> Supported<'a> {
-    fn new(registration: &'a Registration) -> Self {
-        Self {
-            registration,
-            builtins: installed_kinds::builtins(),
-            delegates: crate::install::resolve::may_invoke(),
-        }
-    }
-    /// ob's own support for a kind. None where a delegate may have it instead.
-    fn kind(&self, kind: &str) -> Result<Option<&Provider>, String> {
-        if self.delegates {
-            return Ok(None);
-        }
-        let provider = self.builtins.for_invoke(kind);
-        let none = || {
-            let kind = text::excerpt(kind);
-            format!("this ob does not support the kind {kind}")
-        };
-        provider.map(Some).ok_or_else(none)
-    }
-    /// The same, and what the kind says of the binding itself. Context can
-    /// change some of what it says, and that is no reason here.
-    fn binding(&self, binding: &Binding) -> Result<(), String> {
-        let Some(provider) = self.kind(&binding.source().kind())? else {
-            return Ok(());
-        };
-        let check = provider.check_invocation_binding(binding.document(), binding.key(), None);
-        match check {
-            InvocationBindingCheck::Checked(BindingCheck::Problem(problem))
-            | InvocationBindingCheck::Refused(BindingCheck::Problem(problem)) => {
-                Err(problem.message().to_owned())
-            }
-            InvocationBindingCheck::Checked(BindingCheck::Uncallable(why))
-            | InvocationBindingCheck::Refused(BindingCheck::Uncallable(why)) => {
-                Err(match &why.problem {
-                    Some(problem) => problem.message().to_owned(),
-                    None => why.reason,
-                })
-            }
-            // A Usage file may be unread because of the others: a call reads its
-            // own alone, and only then is a program known.
-            InvocationBindingCheck::Checked(BindingCheck::NotChecked(_))
-            | InvocationBindingCheck::Refused(BindingCheck::NotChecked(_)) => Ok(()),
-            InvocationBindingCheck::Checked(BindingCheck::Met)
-            | InvocationBindingCheck::Refused(BindingCheck::Met)
-            | InvocationBindingCheck::NeedsContext { .. } => self.program(provider, binding),
-        }
-    }
-    /// The same of an operation, which one such binding is enough for.
-    fn operation(&self, operation: &Operation) -> Result<(), String> {
-        usable(operation, |binding| self.binding(binding))
-    }
-    /// The input members that some binding ob can call uses, or none where one
-    /// uses all of them, ob cannot tell, or there is no such binding.
-    fn used(&self, document: &ConformantDocument, key: &str) -> Option<BTreeSet<String>> {
-        let mut all: Option<BTreeSet<String>> = None;
-        for binding in document.operation(key)?.bindings() {
-            if self.binding(&binding).is_ok() {
-                let provider = self.kind(&binding.source().kind()).ok()??;
-                all.get_or_insert_default()
-                    .extend(provider.used_input(&binding)?);
-            }
-        }
-        all
-    }
-    /// Whether the program of a binding that runs one is there. This ob is,
-    /// and context stored for the source may name another file.
-    fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
-        let (key, source) = (key_of(&self.registration.id), binding.source());
-        if !provider.runs_programs()
-            || bundled::shipped(self.registration)
-                .is_some_and(|bundled| bundled.is_run_by(&source) && inside::file().is_some())
-            || contexts::may_hold(&key, &source)
-        {
-            return Ok(());
-        }
-        let request = BindingRequest::new(binding.document().clone(), binding.key());
-        let end = CallEnd::Preflight(&request, &CancellationToken::new());
-        provider.explain(end, None).words.map_or(Ok(()), Err)
-    }
-}
-
-/// Whether a word in a command's place is read as an option.
-fn like_an_option(word: &str) -> bool {
-    word.starts_with('-') && word.len() > 1
-}
-/// The name of a command as a person types it after an interface's path.
-fn typed(name: &str) -> String {
-    let dashes = if like_an_option(name) { "-- " } else { "" };
-    format!("{dashes}{}", text::shell(name))
-}
-
-/// The first line of a text the document's author wrote, as one line of a
-/// page: nothing in it reaches the terminal raw, or makes a second line.
-pub(crate) fn line(description: Option<&str>) -> String {
-    const LONG: usize = 100;
-    let first = (description.unwrap_or_default().lines())
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    match first.char_indices().nth(LONG) {
-        Some((end, _)) => format!("{}...", text::visible(&first[..end])),
-        None => text::visible(first).into_owned(),
-    }
-}
-
-fn listing(facts: &Facts, path: &Path, invoke: &Command, exposure: &Exposure) -> String {
-    let name = &facts.registration.name;
-    let claimed = super::commands::title(&facts.registration).map_or(String::new(), |title| {
-        format!(", which calls itself {title}")
-    });
-    let mut page = format!(
-        "The registered interface {name}{claimed}\n{}\n\nUsage: ob [ob's options] {path} [{EXACT}] <command> [options]\n",
-        registered(&facts.registration)
-    );
-    let (can, cannot): (Vec<_>, Vec<_>) =
-        (exposure.entries().iter()).partition(|entry| entry.unavailable.is_none());
-    for (heading, entries) in [("Commands", can), ("Commands ob cannot call", cannot)] {
-        if entries.is_empty() {
-            continue;
-        }
-        page.push_str(&format!("\n{heading}:\n"));
-        let rows = entries.into_iter().map(|entry| {
-            let names: Vec<_> = std::iter::once(&entry.name)
-                .chain(entry.aliases.iter().filter(|alias| **alias != entry.name))
-                .map(|name| text::visible(&typed(name)).into_owned())
-                .collect();
-            let mut said = match &entry.unavailable {
-                Some(reason) => text::visible(reason).into_owned(),
-                None => line(entry.description.as_deref()),
-            };
-            if entry.deprecated {
-                said = format!("(deprecated) {said}");
-            }
-            vec![format!("  {}", names.join(", ")), said]
-        });
-        page.push_str(&rows_of(rows.collect()));
-    }
-    let own: Vec<_> = (invoke.get_arguments())
-        .filter_map(|option| option.get_long())
-        .filter(|option| !matches!(*option, "input" | "native") && !option.starts_with("native-"))
-        .map(|option| format!("--{option}"))
-        .collect();
-    page.push_str(
-        "\nBefore the command:
-  --exact   Take the name only as an operation's exact key or alias. Use it in
-            scripts: a changed interface may give a spelled name to another
-            operation.\n",
-    );
-    page.push_str(&format!(
-        "\nob's options go first, and 'ob invoke --help' describes them:\n  {}\n\nRun 'ob {path} <command> --help' for the options of a command.\n",
-        own.join(", ")
-    ));
-    page
-}
-
-/// `used` holds the input members that a call uses, if ob can tell.
-fn page(
-    registration: &Registration,
-    shown: &str,
-    command: &ob_expose::Command,
-    used: Option<&BTreeSet<String>>,
-) -> String {
-    let entry = &command.entry;
-    let mut page = match line(entry.description.as_deref()) {
-        described if described.is_empty() => text::visible(&entry.name).into_owned(),
-        described => described,
-    };
-    page.push_str(&format!(
-        "\n\nUsage: ob [ob's options] {} [options]\n\nIt calls {}.\n{}\n",
-        text::visible(shown),
-        leads(Some(&entry.key), &registration.name),
-        registered(registration)
-    ));
-    if entry.deprecated {
-        page.push_str("\nIts author advises against using it.\n");
-    }
-    if let Some(reason) = &entry.unavailable {
-        page.push_str(&format!("\nob cannot call it: {}\n", text::visible(reason)));
-    }
-    if let Some(reason) = &command.unread {
-        page.push_str(&format!(
-            "\nob cannot read what its input takes, so only --input gives one: {}\n",
-            text::visible(reason)
-        ));
-    }
-    let mut rows = Vec::new();
-    let mut without = Vec::new();
-    let (members, below) = command.two_levels(None);
-    let cut = members.cut || below.iter().any(|below| below.cut);
-    without.extend(members.others);
-    for (option, below) in members.options.iter().zip(&below) {
-        let unused = used.is_some_and(|used| !used.contains(&option.exact));
-        rows.push(row(option, unused));
-        rows.extend(below.options.iter().map(|below| row(below, unused)));
-    }
-    rows.push(vec![
-        "      --input <value>".into(),
-        "The whole input as JSON, @FILE or -, in place of the options above".into(),
-    ]);
-    page.push_str("\nOptions:\n");
-    page.push_str(&rows_of(rows));
-    let bare = matches!(command.read(&[]), Ok(Read::Call(_, Input::None)));
-    if bare && !(members.options.is_empty() && without.is_empty()) {
-        page.push_str(&format!(
-            "\nWithout options the call has no input. --input {} gives an empty object.\n",
-            text::shell("{}")
-        ));
-    }
-    if cut {
-        page.push_str("\nThere are more options than these, and each of them works.\n");
-    }
-    if !without.is_empty() {
-        let names: Vec<_> = (without.iter())
-            .map(|(name, required)| {
-                let required = if *required { " (required)" } else { "" };
-                format!("{}{required}", crate::json::quoted(name))
-            })
-            .collect();
-        page.push_str(&format!(
-            "\nOnly --input can give {}.\n",
-            text::series(&names, "and")
-        ));
-    }
-    page
-}
-
-pub(super) fn row(option: &Opt, unused: bool) -> Vec<String> {
-    let takes = match option.takes {
-        Takes::Boolean if !option.many => "[=true|false]",
-        Takes::Boolean => " <true|false>",
-        Takes::Text => " <text>",
-        Takes::TextOrNumber => " <text or number>",
-        Takes::Number => " <number>",
-        Takes::Json => " <json>",
-    };
-    let mut notes = Vec::new();
-    if option.required {
-        notes.push("required".to_owned());
-    }
-    if unused {
-        notes.push("a call does not use it".into());
-    }
-    if option.deprecated {
-        notes.push("deprecated".into());
-    }
-    if option.many {
-        notes.push("repeat for each item".into());
-    }
-    if option.members {
-        notes.push("or the options below it".into());
-    }
-    if !option.choices.is_empty() && option.takes != Takes::Boolean {
-        let (choices, more) = crate::output::shown_items(&option.choices);
-        let more = if more > 0 { ", ..." } else { "" };
-        notes.push(format!("such as {}{more}", choices.join(", ")));
-    }
-    if let Some(default) = &option.default {
-        notes.push(format!(
-            "default {}, which ob does not send",
-            default.text()
-        ));
-    }
-    let mut said = line(option.description.as_deref());
-    if !notes.is_empty() {
-        let gap = if said.is_empty() { "" } else { " " };
-        said = format!("{said}{gap}({})", text::visible(&notes.join("; ")));
-    }
-    vec![
-        format!("      --{}{takes}", text::visible(&option.name)),
-        said,
-    ]
-}
-
-/// Two columns, with nothing after an empty second one.
-fn rows_of(rows: Vec<Vec<String>>) -> String {
-    let table = crate::install::table(&rows, &[]);
-    (table.lines())
-        .map(|line| format!("{}\n", line.trim_end()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,7 +922,6 @@ mod tests {
     fn a_saved_key_that_is_an_alias_keeps_the_input() {
         let (all, _) = interfaces();
         let root = commands::root();
-        let invoke = root.find_subcommand("invoke").unwrap();
         let called = |key: &str, words: &[&str]| {
             let document = conformant(
                 br#"{"openbindings":"0.2.0","operations":{"new":{"aliases":["old"],"input":{}}},
@@ -1280,7 +933,8 @@ mod tests {
                 operation: Some(key.into()),
             };
             let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
-            match command(&all[0], document, &exposed, invoke, &words, false, false) {
+            let place = place(&all[0], &exposed);
+            match command(&place, document, &root, &words, false, (false, false)) {
                 Ok(Asked::Call(key, input)) => (key.unwrap(), input),
                 Ok(Asked::Page(page)) => panic!("{page}"),
                 Err(refused) => panic!("{}", refused.message),

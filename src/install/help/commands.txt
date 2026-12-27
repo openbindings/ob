@@ -1,0 +1,72 @@
+The operations of a file or an address as commands
+
+Give a document's file or address as the first word, and its operations are
+commands.
+Nothing is saved or registered for it:
+
+  ob tasks.obi.json                                  list the commands
+  ob tasks.obi.json list-tasks --help                show the options of one
+  ob tasks.obi.json list-tasks --status open         call it
+
+The last one is this call, with the same output, exit status and sign-in:
+
+  ob invoke tasks.obi.json listTasks --input '{"status":"open"}'
+
+Which first words are files or addresses
+A word that begins with https:// or http:// is an address. Any other word with a
+dot or a slash is a file, such as tasks.obi.json, ./tasks or api/tasks. On
+Windows a backslash or a drive makes it one too, such as api\tasks and C:tasks.
+Any other word is a command, also where a file has that name: ob validate is the
+command, and ob ./validate the file. Neither - nor a pipe can go first. Use ob
+invoke for those.
+
+An address
+ob reads the JSON at an address afresh for each command line and keeps no copy.
+For a service's origin it asks where the service publishes its document:
+
+  ob https://api.example.com                         list the commands
+  ob https://api.example.com list-tasks              call one
+
+All else is as with a file. --help fetches the document too, and calls nothing.
+Without a connection ob says that it cannot read the address. ob asks before it
+starts a program that such a document names ('ob help programs'). A stored
+sign-in belongs to the address, as with ob invoke.
+
+Names
+An operation has the name that commands usually have, so listTasks is also
+list-tasks. Its key and its aliases work as they are written. If two operations
+would have the same such name, neither has it, and ob names the exact ones.
+--exact before the command takes only an exact key or alias. Use it in scripts:
+a changed document may give a spelled name to another operation.
+
+  ob tasks.obi.json --exact listTasks --status open
+
+The words after the file are the document's own. ob my.obi.json validate calls
+an operation named validate. To check that file, use ob validate my.obi.json.
+
+Options
+Each member of an operation's input is an option after the command. --input
+gives the whole input as JSON, @FILE or - in their place. At a terminal ob asks
+for each required option that you leave out, unless --no-input is given.
+
+ob's own options go before the file, so that they never take the name of an
+option of the operation. 'ob invoke --help' describes them:
+
+  ob --timeout 30s --format json tasks.obi.json list-tasks --status open
+
+What a call uses
+ob reads the file once for each command line, and never writes to it. So an edit
+counts at the next call, and a call that runs ends with what it began with. A
+stored sign-in belongs to the file's full path, as with ob invoke: a copy at
+another path has none, and ob context set tasks.obi.json works for both.
+
+ob starts the programs that a file names without a question, also those of a
+file that somebody gave you. Look at one before you call it, or put --preflight
+before it to see what would run ('ob help programs').
+
+The Tab key completes the commands of a file, their options and the values a
+schema lists ('ob completion --help'). It only reads the file. After an address
+it offers nothing, since that would need the network.
+
+A registered interface can have such commands at a path without a dot or a
+slash, in any folder. This is a preview ('ob runtime --help').

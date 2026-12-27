@@ -759,7 +759,8 @@ pub(super) fn removed(key: &Key, operation: &str, found: &Found) -> bool {
     let removed = || -> Result<bool> {
         let store = Store::configured()?;
         let _lock = store.lock(false)?;
-        let by_a_person = match Run::here().taken() {
+        let run = Run::here();
+        let by_a_person = match run.taken().filter(|taken| !taken.is_file()) {
             Some(taken) => taken.since() != Since::Changed,
             None => key.current(),
         };
@@ -1319,9 +1320,11 @@ impl Store {
                     "the call was not sent",
                 ));
             }
-            // A graph goes on with the document that it has looked through.
+            // A graph goes on with the document that it has looked through, and
+            // a command with the one that its words were read with.
             if matches!(found, Lookup::OtherEntry)
                 && run.step().is_none()
+                && !run.taken().is_some_and(|taken| taken.is_file())
                 && let Some(new) = store.replacement(&key)?
             {
                 return Ok(CallLookup::Replaced(new));

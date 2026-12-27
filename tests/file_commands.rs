@@ -1,0 +1,884 @@
+//! A file or an address as the first word of ob: its operations are commands, with nothing
+//! saved. Each is compared with the `ob invoke` that it stands for: what is
+//! printed, how it ends, and what the service gets.
+use openbindings_openapi::KIND_31;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    net::TcpListener,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+#[path = "support/http_request.rs"]
+mod http_request;
+#[path = "support/programs.rs"]
+#[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
+mod programs;
+#[path = "support/warnings.rs"]
+mod warnings;
+use http_request::Request;
+
+struct Work(tempfile::TempDir);
+impl Work {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        // As ob names it: macOS keeps temporary files behind a link, and
+        // Windows answers with a prefix that ob does not show.
+        let folder = self.0.path().canonicalize().unwrap();
+        let folder = folder.to_str().unwrap();
+        PathBuf::from(folder.strip_prefix(r"\\?\").unwrap_or(folder)).join(name)
+    }
+    fn file(&self, name: &str, text: impl AsRef<[u8]>) {
+        fs::write(self.path(name), text).unwrap();
+    }
+    fn ob(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
+        command
+            .current_dir(self.path(""))
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .env("COLUMNS", "1000")
+            .stdin(Stdio::null())
+            .args(args);
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+            command.env_remove(key).env_remove(key.to_lowercase());
+        }
+        command
+    }
+    fn run(&self, args: &[&str]) -> Run {
+        Run::of(self.ob(args).output().unwrap())
+    }
+    #[track_caller]
+    fn ends(&self, args: &[&str], code: i32) -> Run {
+        let run = self.run(args);
+        assert_eq!(run.code, Some(code), "{args:?}: {run:?}");
+        run
+    }
+    /// A refusal of the words themselves: nothing is on standard output.
+    #[track_caller]
+    fn refuses(&self, args: &[&str], message: &str, hint: &str) {
+        let run = self.ends(args, 2);
+        let expected = format!("error: {message}\nhint: {hint}\n");
+        assert_eq!((&*run.err, &*run.out), (&*expected, ""), "{args:?}");
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Run {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+impl Run {
+    fn of(output: Output) -> Self {
+        warnings::check(&output.stdout, &output.stderr);
+        Self {
+            code: output.status.code(),
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+}
+
+/// What the service does once it has a request, before it answers.
+type Before = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+type Text = Arc<Mutex<Option<String>>>;
+
+/// Answers `/open` with its query, `/secret` to those with its key, and `/broken`
+/// with a failure. It publishes `document`, and `/moved` is now at `moved`.
+struct Service {
+    origin: String,
+    seen: mpsc::Receiver<Request>,
+    before: Before,
+    document: Text,
+    moved: Text,
+}
+impl Service {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (send, seen) = mpsc::channel();
+        let before = Before::default();
+        let first = before.clone();
+        let (document, moved) = (Text::default(), Text::default());
+        let (its, to) = (document.clone(), moved.clone());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let request = Request::read(&stream);
+                if let Some(act) = first.lock().unwrap().take() {
+                    act();
+                }
+                let target = request.line.split(' ').nth(1).unwrap().to_owned();
+                let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+                let mut place = String::new();
+                let (status, body) = match path {
+                    "/.well-known/openbindings" | "/tasks.obi.json" => {
+                        match its.lock().unwrap().clone() {
+                            Some(document) => (200, document),
+                            None => (404, String::new()),
+                        }
+                    }
+                    "/moved" => {
+                        let to = to.lock().unwrap().clone().unwrap();
+                        place = format!("Location: {to}\r\n");
+                        (302, String::new())
+                    }
+                    "/none.obi.json" => (404, String::new()),
+                    "/open" | "/other" => (200, json!([path, query]).to_string()),
+                    "/secret" if request.field("x-key") == Some("k-1") => (200, "\"told\"".into()),
+                    "/secret" => (401, String::new()),
+                    _ => (500, r#"{"why":"broken"}"#.into()),
+                };
+                let _ = send.send(request);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n{place}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        Self {
+            origin,
+            seen,
+            before,
+            document,
+            moved,
+        }
+    }
+    /// Publishes this document, at a path of its own and for the origin.
+    fn gives(&self, document: &str) {
+        *self.document.lock().unwrap() = Some(document.to_owned());
+    }
+    /// What arrived since the last look: the first line, the fields and the body.
+    fn arrived(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        while let Ok(request) = self.seen.recv_timeout(Duration::from_millis(100)) {
+            found.push(format!(
+                "{} {:?} {:?}",
+                request.line, request.fields, request.body
+            ));
+        }
+        found
+    }
+}
+const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// Operations that take input, need a key, fail, have no kind here and are named
+/// as a command of ob.
+fn tasks(origin: &str) -> Value {
+    let query =
+        |name: &str, kind: &str| json!({"name": name, "in": "query", "schema": {"type": kind}});
+    let done =
+        json!({"200": {"description": "Done", "content": {"application/json": {"schema": {}}}}});
+    let api = json!({
+        "openapi": "3.1.0", "info": {"title": "Tasks", "version": "1"},
+        "servers": [{"url": origin}],
+        "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}}},
+        "paths": {
+            "/open": {"get": {
+                "parameters": [query("status", "string"), query("limit", "integer")],
+                "responses": done
+            }},
+            "/other": {"get": {"responses": done}},
+            "/broken": {"get": {"responses": done}},
+            "/secret": {"get": {"security": [{"key": []}], "responses": done}}
+        }
+    });
+    let bind = |operation: &str, path: &str| json!({"operation": operation, "source": "api", "data": {"path": path, "method": "get"}});
+    json!({
+        "openbindings": "0.2.0", "name": "Tasks",
+        "operations": {
+            "listTasks": {
+                "aliases": ["all-tasks"],
+                "description": "List the tasks.\nMore about it.",
+                "input": {"type": "object", "required": ["status"], "properties": {
+                    "status": {"type": "string", "enum": ["open", "done"], "description": "Which ones"},
+                    "limit": {"type": "integer"}
+                }}
+            },
+            "broken": {}, "secret": {}, "elsewhere": {}, "show": {}
+        },
+        "sources": {
+            "api": {"kind": KIND_31, "data": {"document": api}},
+            "other": {"kind": "example.other"}
+        },
+        "bindings": {
+            "listTasks.http": {"operation": "listTasks", "source": "api", "data": {
+                "path": "/open", "method": "get",
+                "input": {"query": {"status": "status", "limit": "limit"}}
+            }},
+            "broken.http": bind("broken", "/broken"),
+            "secret.http": bind("secret", "/secret"),
+            "show.http": bind("show", "/other"),
+            "elsewhere.other": {"operation": "elsewhere", "source": "other"}
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_command_of_a_file_is_the_call_it_stands_for() {
+    let work = Work::new();
+    let service = Service::new();
+    let text = tasks(&service.origin).to_string();
+    fs::create_dir(work.path("api")).unwrap();
+    let whole = work.path("tasks.obi.json").to_str().unwrap().to_owned();
+    for name in ["tasks.obi.json", "api/tasks", "my tasks.json"] {
+        work.file(name, &text);
+    }
+    let files = [
+        "tasks.obi.json",
+        "./tasks.obi.json",
+        "api/../tasks.obi.json",
+        "api/tasks",
+        "my tasks.json",
+        &whole,
+    ];
+    let none: &[&str] = &[];
+    let open = r#"{"status":"open","limit":5}"#;
+    let mut sent = 0;
+    for (options, commands, after, call, code) in [
+        (
+            none,
+            &["list-tasks", "listTasks", "all-tasks"][..],
+            &["--status", "open", "--limit", "5"][..],
+            &["listTasks", "--input", open][..],
+            0,
+        ),
+        (
+            &["--timeout", "9s", "--frames"],
+            &["list-tasks"],
+            &["--input", open],
+            &["listTasks", "--input", open],
+            0,
+        ),
+        (&["-Fjson"], &["broken"], none, &["broken"], 1),
+        (none, &["show"], none, &["show"], 0),
+        (&["--no-input"], &["secret"], none, &["secret"], 3),
+        (
+            &["--context", "@key.json"],
+            &["secret"],
+            none,
+            &["secret"],
+            0,
+        ),
+        (
+            &["--preflight", "--no-input"],
+            &["secret"],
+            none,
+            &["secret"],
+            3,
+        ),
+        (none, &["elsewhere"], none, &["elsewhere"], 2),
+    ] {
+        let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+        work.file("key.json", key.to_string());
+        for file in files {
+            let by_invoke = work.ends(&[&["invoke"], options, &[file], call].concat(), code);
+            let requests = service.arrived();
+            for command in commands {
+                let by_file = work.run(&[options, &[file, command], after].concat());
+                assert_eq!(by_file, by_invoke, "{file} {command}");
+                assert_eq!(service.arrived(), requests, "{file} {command}");
+            }
+            sent += requests.len();
+        }
+    }
+    assert!(sent >= 4 * files.len(), "{sent}");
+    // Nothing is saved, and what is registered is not even looked at.
+    assert!(!work.path("config").exists());
+    fs::create_dir(work.path("config")).unwrap();
+    work.file("config/interfaces", "no folder");
+    work.ends(&["tasks.obi.json", "show"], 0);
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_command_of_a_file_uses_the_sign_in_of_that_file() {
+    let work = Work::new();
+    let service = Service::new();
+    let text = tasks(&service.origin).to_string();
+    fs::create_dir(work.path("api")).unwrap();
+    work.file("tasks.obi.json", &text);
+    work.file("copy.obi.json", &text);
+    let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.ends(&["context", "set", "tasks.obi.json", "api", "@key.json"], 0);
+    let whole = work.path("tasks.obi.json").to_str().unwrap().to_owned();
+    for file in ["tasks.obi.json", "api/../tasks.obi.json", &whole] {
+        let by_invoke = work.ends(&["invoke", "--no-input", file, "secret"], 0);
+        let requests = service.arrived();
+        assert!(requests[0].contains("k-1"), "{requests:?}");
+        let by_file = work.run(&["--no-input", file, "secret"]);
+        assert_eq!((by_file, service.arrived()), (by_invoke, requests));
+    }
+    // The same bytes at another path are another document.
+    let by_invoke = work.ends(&["invoke", "--no-input", "copy.obi.json", "secret"], 3);
+    let by_file = work.run(&["--no-input", "copy.obi.json", "secret"]);
+    assert_eq!(by_file, by_invoke);
+    // What is stored was given for another version of the source.
+    let moved = text.replace("\"version\":\"1\"", "\"version\":\"2\"");
+    assert_ne!(moved, text);
+    work.file("tasks.obi.json", moved);
+    let by_invoke = work.ends(&["invoke", "--no-input", "tasks.obi.json", "secret"], 3);
+    let by_file = work.run(&["--no-input", "tasks.obi.json", "secret"]);
+    assert_eq!(by_file, by_invoke);
+    assert!(service.arrived().is_empty());
+}
+
+/// The questions at a terminal are those of `ob invoke`, and so is what an answer
+/// is stored under. An option that is left out is asked for before the call.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_command_of_a_file_asks_as_ob_invoke_does() {
+    let work = Work::new();
+    let service = Service::new();
+    work.file("tasks.obi.json", tasks(&service.origin).to_string());
+    let asked = |store: &str, args: &[&str], steps: Value| {
+        let mut command = programs::at_a_terminal();
+        command
+            .arg(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .current_dir(work.path(""))
+            .env("OB_CONFIG_DIR", work.path(store))
+            .env("OB_SERVICE_TTY_COLUMNS", "1000")
+            .env("OB_SERVICE_TTY_STEPS", steps.to_string());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        (output.stdout, String::from_utf8(output.stderr).unwrap())
+    };
+    let steps = || json!([["(not echoed):", "k-1"], ["[Y/n] ", "y"]]);
+    let by_invoke = asked("one", &["invoke", "tasks.obi.json", "secret"], steps());
+    let requests = service.arrived();
+    let by_file = asked("two", &["tasks.obi.json", "secret"], steps());
+    // The question names the folder of the store, which each has for itself.
+    let store = |name: &str| work.path(name).join("contexts").display().to_string();
+    let said = by_file.1.replace(&store("two"), &store("one"));
+    assert_eq!((by_file.0, said), by_invoke);
+    assert_eq!(service.arrived(), requests);
+    // Each finds what the other has stored.
+    for (store, args) in [
+        ("one", &["tasks.obi.json", "secret"][..]),
+        ("two", &["invoke", "tasks.obi.json", "secret"]),
+    ] {
+        asked(store, args, json!([]));
+        assert_eq!(service.arrived().len(), 1);
+    }
+    let (out, said) = asked(
+        "one",
+        &["tasks.obi.json", "list-tasks"],
+        json!([["--status: ", "open"]]),
+    );
+    assert_eq!(out, b"[\"/open\",\"status=open\"]\n", "{said}");
+    assert!(
+        said.starts_with("ob tasks.obi.json list-tasks lacks --status.\r\n")
+            || said.starts_with("ob tasks.obi.json list-tasks lacks --status.\n"),
+        "{said}"
+    );
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn the_help_of_a_file_calls_nothing() {
+    let work = Work::new();
+    let service = Service::new();
+    work.file("my tasks.json", tasks(&service.origin).to_string());
+    let list = work.ends(&["my tasks.json"], 0).out;
+    let start = "The interface in my tasks.json, which calls itself \"Tasks\"\n\nUsage: ob [ob's options] 'my tasks.json' [--exact] <command> [options]\n\nCommands:\n";
+    assert!(list.starts_with(start), "{list}");
+    assert!(
+        list.contains("\n  list-tasks, all-tasks   List the tasks.\n")
+            && list.contains("\nCommands ob cannot call:\n  elsewhere "),
+        "{list}"
+    );
+    for args in [
+        &["my tasks.json", "--help"][..],
+        &["my tasks.json", "-h"],
+        &["help", "my tasks.json"],
+        &["--preflight", "my tasks.json"],
+    ] {
+        assert_eq!(work.ends(args, 0).out, list, "{args:?}");
+    }
+    let page = work.ends(&["my tasks.json", "list-tasks", "--help"], 0).out;
+    assert!(
+        page.starts_with("List the tasks.\n\nUsage: ob [ob's options] ")
+            && page.contains("\nIt calls \"listTasks\" of ")
+            && page.contains("--status <text>    Which ones (required; such as open, done)\n")
+            && !page.contains("registered"),
+        "{page}"
+    );
+    for args in [
+        &["my tasks.json", "all-tasks", "-h"][..],
+        &["my tasks.json", "listTasks", "--status", "open", "--help"],
+        &["help", "my tasks.json", "list-tasks"],
+    ] {
+        assert_eq!(work.ends(args, 0).out, page, "{args:?}");
+    }
+    assert!(service.arrived().is_empty());
+}
+
+/// The words are refused as those of an exposed command are, with the file as a
+/// shell takes it.
+#[test]
+fn words_that_a_file_has_no_use_for_are_refused() {
+    let work = Work::new();
+    work.file("tasks.obi.json", tasks(NOWHERE).to_string());
+    let file = "tasks.obi.json";
+    let lists = "ob tasks.obi.json --help lists the commands";
+    for (args, message, hint) in [
+        (
+            &[file, "nope"][..],
+            "ob tasks.obi.json: there is no command \"nope\"",
+            lists,
+        ),
+        (
+            &[file, "validate"],
+            "ob tasks.obi.json: there is no command \"validate\"",
+            "validate is a command of ob, which goes first: ob validate tasks.obi.json",
+        ),
+        (
+            &[file, "source", "pull"],
+            "ob tasks.obi.json: there is no command \"source\"",
+            "source is a command of ob, which goes first: ob source --help",
+        ),
+        (
+            &[file, "--exact"],
+            "ob tasks.obi.json needs a command",
+            lists,
+        ),
+        (
+            &[file, "--exact", "list-tasks"],
+            "ob tasks.obi.json: no operation has the exact key or alias \"list-tasks\", so nothing was called. There is listTasks",
+            lists,
+        ),
+        (
+            &[file, "list-tasks"],
+            "ob tasks.obi.json list-tasks: missing --status. --input gives an input without this check",
+            "ob tasks.obi.json list-tasks --help shows its options",
+        ),
+        (
+            &[file, "list-tasks", "--status", "open", "--timeout", "5s"],
+            "ob tasks.obi.json list-tasks: this command has no option \"--timeout\"",
+            "ob's own options go first: ob --timeout ... tasks.obi.json",
+        ),
+        (
+            &[file, "--timeout", "5s", "list-tasks"],
+            "ob tasks.obi.json takes only --exact before the command",
+            "ob's own options go first: ob --timeout ... tasks.obi.json",
+        ),
+    ] {
+        work.refuses(args, message, hint);
+    }
+    let run = work.ends(&["-F", "json", file, "nope"], 2);
+    let report: Value = serde_json::from_str(run.err.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false);
+}
+
+/// Two operations whose names would be spelled the same have no such command, and
+/// each has its exact name.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_exact_name_tells_two_operations_apart() {
+    let work = Work::new();
+    let service = Service::new();
+    let mut document = tasks(&service.origin);
+    for (operation, path) in [
+        ("getTask", "/open"),
+        ("GetTask", "/other"),
+        ("validate", "/other"),
+    ] {
+        document["operations"][operation] = json!({});
+        document["bindings"][format!("{operation}.http")] = json!({
+            "operation": operation, "source": "api", "data": {"path": path, "method": "get"}
+        });
+    }
+    work.file("tasks.obi.json", document.to_string());
+    let run = work.ends(&["tasks.obi.json", "get-task"], 2);
+    assert!(
+        run.err.contains("getTask") && run.err.contains("GetTask"),
+        "{run:?}"
+    );
+    assert!(service.arrived().is_empty());
+    for (words, path) in [
+        (&["--exact", "getTask"][..], "/open"),
+        (&["--exact", "GetTask"], "/other"),
+        // The operation of that name, and no command of ob.
+        (&["validate"], "/other"),
+    ] {
+        let run = work.ends(&[&["tasks.obi.json"], words].concat(), 0);
+        assert_eq!(run.out, format!("[\"{path}\",\"\"]\n"), "{words:?}");
+    }
+}
+
+/// What is wrong with a file is what `ob invoke` says of it, whatever is asked of
+/// the file.
+#[test]
+fn a_file_that_is_no_usable_document_calls_nothing() {
+    let work = Work::new();
+    let whole = tasks(NOWHERE).to_string();
+    fs::create_dir(work.path("folder.d")).unwrap();
+    work.file("half.obi.json", &whole[..whole.len() / 2]);
+    work.file("empty.obi.json", "");
+    work.file("package.json", r#"{"name": "app", "version": "1.0.0"}"#);
+    work.file("list.json", "[1]");
+    work.file("notes.txt", "- buy milk\n");
+    let wrong = whole.replace("\"source\":\"api\"", "\"source\":\"gone\"");
+    work.file("wrong.obi.json", wrong);
+    let later = whole.replacen("0.2.0", "9.0.0", 1);
+    work.file("later.obi.json", later);
+    for (file, code) in [
+        ("missing.obi.json", 2),
+        ("no/such/folder", 2),
+        ("folder.d", 2),
+        ("./folder.d/", 2),
+        ("half.obi.json", 3),
+        ("empty.obi.json", 3),
+        ("package.json", 3),
+        ("list.json", 3),
+        ("notes.txt", 3),
+        ("wrong.obi.json", 3),
+        ("later.obi.json", 3),
+        ("ftp://a.test/tasks.obi.json", 2),
+    ] {
+        let by_invoke = work.run(&["invoke", file, "list-tasks"]);
+        assert_eq!(by_invoke.code, Some(code), "{by_invoke:?}");
+        for after in [
+            &["list-tasks"][..],
+            &["list-tasks", "--status", "open"],
+            &["list-tasks", "--help"],
+            &["--help"],
+            &[],
+        ] {
+            let args = [&[file], after].concat();
+            assert_eq!(work.run(&args), by_invoke, "{args:?}");
+        }
+        assert_eq!(work.run(&["help", file]), by_invoke, "{file}");
+        let json = |start: &[&str]| work.run(&[start, &[file, "list-tasks"]].concat());
+        assert_eq!(json(&["-Fjson"]), json(&["invoke", "-Fjson"]), "{file}");
+    }
+}
+
+/// Standard input and the name of a registered interface are no first word.
+#[test]
+fn what_is_no_file_and_no_address_is_not_read() {
+    let work = Work::new();
+    work.file("tasks.obi.json", tasks(NOWHERE).to_string());
+    for word in ["-", "interface:none.obi"] {
+        let run = work.ends(&[word, "show"], 2);
+        assert!(!run.err.contains("is a pipe"), "{run:?}");
+    }
+}
+
+/// An address is used as a file is. The document is fetched once for each command
+/// line, as `ob invoke` does, and the services get the same requests.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_command_of_an_address_is_the_call_it_stands_for() {
+    let work = Work::new();
+    let service = Service::new();
+    service.gives(&tasks(&service.origin).to_string());
+    let whole = format!("{}/tasks.obi.json", service.origin);
+    let secret = format!("{whole}?token=SECRET");
+    let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let upper = service.origin.replace("http", "HTTP");
+    for (address, path) in [
+        (service.origin.as_str(), "/.well-known/openbindings"),
+        (
+            format!("{}/", service.origin).as_str(),
+            "/.well-known/openbindings",
+        ),
+        (upper.as_str(), "/.well-known/openbindings"),
+        (whole.as_str(), "/tasks.obi.json"),
+        (secret.as_str(), "/tasks.obi.json?token=SECRET"),
+    ] {
+        let fetch = format!("GET {path} HTTP/1.1");
+        let open = r#"{"status":"open","limit":5}"#;
+        for (options, after, call, code, count) in [
+            (
+                &[][..],
+                &["list-tasks", "--status", "open", "--limit", "5"][..],
+                &["listTasks", "--input", open][..],
+                0,
+                2,
+            ),
+            (&["--timeout", "9s"], &["show"], &["show"], 0, 2),
+            (&["-Fjson"], &["broken"], &["broken"], 1, 2),
+            (&["--no-input"], &["secret"], &["secret"], 3, 1),
+            (&["--context", "@key.json"], &["secret"], &["secret"], 0, 2),
+            // These are refused before anything is fetched.
+            (&["--native"], &["show"], &["show"], 2, 0),
+            (&["--timeout", "nope"], &["show"], &["show"], 2, 0),
+            (&["--timeout=0s"], &["show"], &["show"], 2, 0),
+            (&["--timeout", "-1s"], &["show"], &["show"], 2, 0),
+            (&["--format", "bogus"], &["show"], &["show"], 2, 0),
+        ] {
+            let by_invoke = work.ends(&[&["invoke"], options, &[address], call].concat(), code);
+            let requests = service.arrived();
+            let by_address = work.run(&[options, &[address], after].concat());
+            assert_eq!(by_address, by_invoke, "{address} {after:?}");
+            assert_eq!(service.arrived(), requests, "{address} {after:?}");
+            assert_eq!(requests.len(), count, "{requests:?}");
+            let mut first = requests.iter().take(1);
+            assert!(first.all(|it| it.starts_with(&fetch)), "{requests:?}");
+        }
+        for args in [
+            &[address][..],
+            &[address, "--help"],
+            &["help", address],
+            &[address, "list-tasks", "--help"],
+            &["help", address, "list-tasks"],
+        ] {
+            let page = work.ends(args, 0);
+            let start = match args.contains(&"list-tasks") {
+                true => "List the tasks.\n\nUsage: ob [ob's options] ".to_owned(),
+                false => format!(
+                    "The interface at {}, which calls itself \"Tasks\"\n\nUsage: ob [ob's options] ",
+                    address.split('?').next().unwrap()
+                ),
+            };
+            assert!(page.out.starts_with(&start), "{page:?}");
+            assert!(!page.out.contains("SECRET") && page.err.is_empty());
+            let requests = service.arrived();
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert!(requests[0].starts_with(&fetch), "{requests:?}");
+        }
+        let run = work.ends(&[address, "list-tasks"], 2);
+        assert!(run.err.contains("missing --status") && !run.err.contains("SECRET"));
+        let run = work.ends(&[address, "validate"], 2);
+        let typed = if address == secret {
+            "'<url>'"
+        } else {
+            address
+        };
+        let hint =
+            format!("hint: validate is a command of ob, which goes first: ob validate {typed}\n");
+        assert!(run.err.ends_with(&hint), "{run:?}");
+        assert_eq!(service.arrived().len(), 2);
+    }
+    // Nothing is saved.
+    assert!(!work.path("config").exists());
+}
+
+/// A sign-in that is stored for an address is used only for the document that it
+/// was given for. Each command fetches the address anew.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_command_of_an_address_uses_the_sign_in_of_that_address() {
+    let work = Work::new();
+    let service = Service::new();
+    let text = tasks(&service.origin).to_string();
+    service.gives(&text);
+    let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    let address = &*service.origin;
+    work.ends(&["context", "set", address, "api", "@key.json"], 0);
+    service.arrived();
+    let both = |code| {
+        let by_invoke = work.ends(&["invoke", "--no-input", address, "secret"], code);
+        let requests = service.arrived();
+        let by_address = work.run(&["--no-input", address, "secret"]);
+        assert_eq!(
+            (by_address, service.arrived()),
+            (by_invoke, requests.clone())
+        );
+        requests
+    };
+    let requests = both(0);
+    assert!(requests[1].contains("k-1"), "{requests:?}");
+    let moved = text.replace("\"version\":\"1\"", "\"version\":\"2\"");
+    assert_ne!(moved, text);
+    service.gives(&moved);
+    assert_eq!(both(3).len(), 1);
+    // The same document at another address has none.
+    service.gives(&text);
+    let other = format!("{address}/tasks.obi.json");
+    work.ends(&["--no-input", &other, "secret"], 3);
+}
+
+/// What is wrong with an address is what `ob invoke` says of it. So is what a
+/// redirect to another service gives.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn an_address_that_gives_no_usable_document_calls_nothing() {
+    let work = Work::new();
+    let service = Service::new();
+    let address = |path: &str| format!("{}{path}", service.origin);
+    // Takes the connection and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("http://{}", listener.local_addr().unwrap());
+    let same = |options: &[&str], address: &str, code| {
+        let by_invoke = work.ends(&[&["invoke"], options, &[address, "show"]].concat(), code);
+        let requests = service.arrived();
+        for after in [&["show"][..], &["show", "--help"], &["--help"], &[]] {
+            let args = [options, &[address], after].concat();
+            assert_eq!(work.run(&args), by_invoke, "{args:?}");
+            assert_eq!(service.arrived(), requests, "{args:?}");
+        }
+        by_invoke
+    };
+    for options in [&[][..], &["-Fjson"]] {
+        // An origin that publishes nothing is an answer.
+        same(options, &service.origin, 1);
+        same(options, &address("/none.obi.json"), 2);
+        same(options, &address("/broken"), 2);
+        same(options, &address("/open"), 3);
+        same(options, NOWHERE, 2);
+        same(options, "https://user:pw@a.test/tasks.obi.json", 2);
+        same(options, "https://", 2);
+        let limited = [&["--timeout", "300ms"], options].concat();
+        let late = same(&limited, &silent, 2);
+        assert!(
+            late.err.contains("the --timeout deadline passed"),
+            "{late:?}"
+        );
+        let late = same(&limited, &format!("{silent}/tasks.obi.json"), 2);
+        assert!(
+            late.err.contains("the --timeout deadline passed"),
+            "{late:?}"
+        );
+    }
+    let other = Service::new();
+    other.gives(&tasks(&other.origin).to_string());
+    *service.moved.lock().unwrap() = Some(format!("{}/tasks.obi.json", other.origin));
+    let moved = address("/moved");
+    let by_invoke = work.ends(&["invoke", &moved, "show"], 0);
+    let requests = (service.arrived(), other.arrived());
+    assert!(by_invoke.err.starts_with("warning: "), "{by_invoke:?}");
+    assert_eq!(work.run(&[&moved, "show"]), by_invoke);
+    assert_eq!((service.arrived(), other.arrived()), requests);
+    // Whoever reads the help hears of it too.
+    let page = work.ends(&[&moved], 0);
+    let warning = by_invoke.err.lines().next().unwrap();
+    assert!(page.err.starts_with(warning), "{page:?}");
+    assert_eq!((service.arrived().len(), other.arrived().len()), (1, 1));
+}
+
+/// A pipe is refused before anyone opens it: nobody writes to this one, so to open
+/// it would wait for ever.
+#[cfg(unix)]
+#[test]
+fn a_pipe_or_a_device_is_not_opened() {
+    let work = Work::new();
+    let made = Command::new("mkfifo").arg(work.path("pipe.obi")).status();
+    assert!(made.unwrap().success());
+    for file in ["pipe.obi", "/dev/null", "/dev/stdin"] {
+        for after in [&["show"][..], &["--help"], &[]] {
+            let run = work.ends(&[&[file], after].concat(), 2);
+            let expected = format!(
+                "error: cannot read {file}: it is a pipe or a device, and no file (ERR_DOCUMENT_UNREADABLE)\nhint: save the document to a file, or give the pipe to ob invoke\n"
+            );
+            assert!(run.err.starts_with(&expected), "{run:?}");
+        }
+    }
+    let asked = work.ends(&["ob-complete", "--last=", "pipe.obi"], 0);
+    assert_eq!((&*asked.out, &*asked.err), ("", ""));
+}
+
+/// Only a dot or a slash makes a word a file, so a file never takes the place of a
+/// command.
+#[test]
+fn a_file_hides_no_command() {
+    let work = Work::new();
+    let text = tasks(NOWHERE).to_string();
+    for name in ["validate", "tasks", "help"] {
+        work.file(name, &text);
+    }
+    let run = work.ends(&["validate"], 2);
+    assert!(run.err.contains("<obi>"), "{run:?}");
+    let run = work.ends(&["tasks", "show"], 2);
+    assert!(run.err.contains("ob has no tasks command"), "{run:?}");
+    assert!(work.ends(&["help"], 0).out.starts_with("ob works with"));
+    for file in ["./validate", "./tasks", "./help"] {
+        let page = work.ends(&[file], 0).out;
+        assert!(page.contains("\n  list-tasks, all-tasks "), "{page}");
+    }
+}
+
+/// With --native, `ob invoke` can call a document that has no commands here. The
+/// words after a command would be lost, so ob does not call then.
+#[test]
+fn no_word_after_a_command_is_lost_with_native() {
+    let work = Work::new();
+    let mut document = tasks(NOWHERE);
+    document["operations"]["listTasks"] = json!({"$ref": "https://a.test/more#/op"});
+    work.file("tasks.obi.json", document.to_string());
+    for after in [
+        &["listTasks", "--status", "open"][..],
+        &["listTasks", "--help"],
+        &["--help"],
+        &[],
+    ] {
+        let run = work.ends(&[&["--native", "tasks.obi.json"], after].concat(), 2);
+        assert!(
+            run.err
+                .contains("\nhint: ob invoke --native tasks.obi.json <operation> --input <value> "),
+            "{run:?}"
+        );
+    }
+    // With nothing to call there is nothing to lose, and ob says what is wrong.
+    let by_invoke = work.ends(&["invoke", "--native", "none.obi.json", "listTasks"], 2);
+    let by_file = work.run(&["--native", "none.obi.json", "listTasks", "--status", "open"]);
+    assert_eq!(by_file, by_invoke);
+    let by_invoke = work.run(&["invoke", "--native", "tasks.obi.json", "listTasks"]);
+    let by_file = work.run(&["--native", "tasks.obi.json", "listTasks"]);
+    assert_eq!(by_file, by_invoke);
+}
+
+/// An edit counts at the next call, and a call goes on with what it read: here a
+/// graph whose file is changed, and then taken away, during its first step.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_call_ends_with_the_document_that_it_began_with() {
+    let work = Work::new();
+    let service = Service::new();
+    let mut document = tasks(&service.origin);
+    document["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    for binding in ["show.http", "listTasks.http"] {
+        document["bindings"][binding]["data"]["input"] = json!({});
+    }
+    document["operations"]["listTasks"]["input"] = json!({});
+    document["operations"]["both"] = json!({});
+    document["bindings"]["both.graph"] = json!({
+        "operation": "both", "source": "graphs",
+        "data": {"nodes": {"first": "show", "last": "listTasks"},
+            "edges": [["$input", "first"], ["first", "last"], ["last", "$output"]]}
+    });
+    let text = document.to_string();
+    let edited = text.replace("\"path\":\"/open\"", "\"path\":\"/broken\"");
+    assert_ne!(edited, text);
+    let paths = || -> Vec<_> {
+        let lines = service.arrived().into_iter();
+        lines
+            .map(|line| line.split(' ').nth(1).unwrap().to_owned())
+            .collect()
+    };
+    let file = work.path("tasks.obi.json");
+    for gone in [false, true] {
+        work.file("tasks.obi.json", &text);
+        let (file, edited) = (file.clone(), edited.clone());
+        *service.before.lock().unwrap() = Some(Box::new(move || match gone {
+            true => fs::remove_file(file).unwrap(),
+            false => fs::write(file, edited).unwrap(),
+        }));
+        work.ends(&["tasks.obi.json", "both"], 0);
+        assert_eq!(paths(), ["/other", "/open"]);
+        work.ends(&["tasks.obi.json", "both"], if gone { 2 } else { 1 });
+        let next: &[&str] = if gone { &[] } else { &["/other", "/broken"] };
+        assert_eq!(paths(), next);
+    }
+    // Help and Tab have the new words at once too.
+    work.file("tasks.obi.json", text.replace("listTasks", "findTasks"));
+    let page = work.ends(&["tasks.obi.json"], 0).out;
+    assert!(page.contains("\n  find-tasks, all-tasks "), "{page}");
+    let tab = work.ends(&["ob-complete", "--last=fi", "tasks.obi.json"], 0);
+    assert_eq!(tab.out, "find-tasks\tList the tasks.\n");
+}

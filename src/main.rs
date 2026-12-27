@@ -391,7 +391,7 @@ struct Asked {
     id: CommandId,
     path: String,
     leaf: clap::ArgMatches,
-    /// What a call read of the registration that it is of.
+    /// What a call read of the document that its words lead to.
     taken: Option<Taken>,
     #[cfg(test)]
     words: Vec<OsString>,

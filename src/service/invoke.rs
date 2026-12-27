@@ -251,6 +251,9 @@ pub(super) fn run(
     if let Some(step) = Run::here().step() {
         let acts = step.starts(deadline.waiting.clone());
         deadline.dispatches.tell(acts);
+    } else if let Some((took, status)) = (Run::here().taken()).and_then(interfaces::Taken::fetching)
+    {
+        deadline.has_read(took, status);
     }
     let runtime = runtime()?;
     let ended = runtime
@@ -1527,6 +1530,14 @@ impl Deadline {
             denied: Cell::default(),
             dispatches: Default::default(),
         }
+    }
+    /// The words of the call were read with the document of an address. That took
+    /// some of the time, and where it took all of it the document is not read.
+    fn has_read(&self, took: Duration, status: Option<u16>) {
+        self.end
+            .set((self.duration).map(|duration| Instant::now() + duration.saturating_sub(took)));
+        self.reading.set(true);
+        self.read_status.set(status);
     }
     /// What is left of the deadline, for a network read that takes one.
     fn remaining(&self) -> Option<Duration> {
@@ -5661,6 +5672,23 @@ mod tests {
             .unwrap()
             .block_on(dispatches.observe(dispatches.telling(call, say)));
         assert_eq!(*order.borrow(), ["left out", "request"]);
+    }
+
+    /// The time that the words of a call took to read an address counts for its
+    /// deadline, and the status of the answer is kept.
+    #[test]
+    fn the_deadline_covers_a_read_before_the_call() {
+        let whole = Duration::from_secs(60);
+        let deadline = Deadline::new(Some(whole));
+        deadline.has_read(whole / 2, None);
+        assert!(deadline.remaining().unwrap() <= whole / 2);
+        deadline.has_read(whole * 2, Some(200));
+        assert_eq!(deadline.remaining(), Some(Duration::ZERO));
+        assert!(deadline.reading.get());
+        assert_eq!(deadline.read_status.get(), Some(200));
+        let without = Deadline::new(None);
+        without.has_read(whole, None);
+        assert_eq!(without.remaining(), None);
     }
 
     #[test]

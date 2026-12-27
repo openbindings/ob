@@ -16,6 +16,15 @@ and is not kept.
 
 ### Added
 
+- A file can be the first word of `ob`, and its operations are then commands:
+  `ob tasks.obi.json list-tasks --status open` is the call `ob invoke
+  tasks.obi.json listTasks --input '{"status":"open"}'`, with the same output,
+  exit status and stored sign-in. `ob tasks.obi.json` lists the commands. Nothing
+  is saved for it. A word with a dot or a slash is a file, on Windows also one with
+  a backslash or a drive, so a file never hides a command. Tab completes the
+  commands and options of the file. An address works in the same way, as in `ob
+  https://api.example.com list-tasks`: `ob` fetches the document for each command
+  line, and Tab fetches nothing. `ob help commands` has the rules.
 - `local.operation-graph.r1` (a preview) makes one operation out of others of the
   same document. The binding's data names the steps and the edges between them,
   and `ob invoke` calls it like any other operation, as an exposed command does.

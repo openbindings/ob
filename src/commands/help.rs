@@ -5,6 +5,7 @@ compare them with shared contracts, pull operations in from their
 sources, and call the operations they describe.
 
 Usage: ob <command> [options]
+       ob <file or address> [<operation>] [options]
 
 Start here:
   ob init tasks.obi.json --name "Task Manager"
@@ -47,6 +48,7 @@ Shell:
 Help topics:
   obi              Document parts and how to edit them
   documents        Paths, standard input, and URLs
+  commands         A file or an address as the first word
   exit-codes       What each exit status means
   output           Text and JSON output
   interfaces       The specification and interfaces ob follows

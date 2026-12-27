@@ -9,9 +9,10 @@ Register-ArgumentCompleter -Native -CommandName 'ob' -ScriptBlock ({
     $expect = $null
     $positionals = $false
     $start = $cursorPosition - $wordToComplete.Length
-    # The words of registered interfaces, which only ob can tell: a line for
-    # each, with a tab between the word and what it is. The status is 0 where
-    # only these can stand there.
+    # The words of files and registered interfaces, which only ob can tell: a
+    # line for each, with a tab between the word and what it is. The status is 0
+    # where only these can stand there. Where nothing is given, PowerShell itself
+    # offers the names of files.
     $before = @(foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1)) {
         if ($element.Extent.EndOffset -gt $start) { break }
         if ($element -is [StringConstantExpressionAst]) { $element.Value } else { $element.Extent.Text }
