@@ -103,6 +103,8 @@ pub(crate) struct Step {
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
     taken: AtomicUsize,
+    /// What the kind had to say of a call that ended well, and how to go on.
+    notes: Mutex<(Vec<String>, Vec<String>)>,
     /// Whether the call gave up on something that it tried to stop. It says so as
     /// it ends, and says nothing if it goes on after its own stop.
     gave_up: OnceLock<bool>,
@@ -121,6 +123,7 @@ impl Step {
             acted: Arc::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
+            notes: Mutex::default(),
             gave_up: OnceLock::new(),
         }
     }
@@ -186,6 +189,10 @@ impl Step {
                 format!("{name} was still waiting: {asks}{asking}{sent}")
             }
         })
+    }
+    pub(super) fn notes(&self, of: &Explanation) {
+        *self.notes.lock().unwrap_or_else(PoisonError::into_inner) =
+            (of.notes.clone(), of.hints.clone());
     }
     pub(super) fn ended_well(&self, untaken: usize) {
         let accepted = self.accepted.load(Ordering::Relaxed);
@@ -1052,7 +1059,7 @@ impl Session {
             values: stdin,
             line: io::Cursor::default(),
         };
-        let (mut line, mut unread) = (Vec::new(), None);
+        let (mut line, mut unread, mut gave) = (Vec::new(), None, false);
         // ob wrote it from a value that it had. As JSON, a text can be longer than
         // what ob takes from others.
         let mut limits = JsonLimits::default();
@@ -1070,6 +1077,7 @@ impl Session {
                         return Break(());
                     }
                 };
+                gave = true;
                 if give(value).await.is_break() {
                     return Break(());
                 }
@@ -1100,8 +1108,21 @@ impl Session {
             let why = format!("ob cannot hand on what it gave: {why}");
             return Err(Stop::said(Cause::Host, why));
         }
-        let name = format!("step {}", quoted(&node.name));
-        invoke::step_warns(ended.warnings.into_iter().map(|it| it.of(&name)).collect());
+        let mut warnings = ended.warnings;
+        let (notes, hints) =
+            std::mem::take(&mut *step.notes.lock().unwrap_or_else(PoisonError::into_inner));
+        warnings.extend(notes.into_iter().enumerate().map(|(at, note)| {
+            let mut note = text::visible(&note).into_owned();
+            if !gave && !node.feeds.is_empty() {
+                note.push_str(". No step after it got a value from it");
+            }
+            // The hints are of all the notes together.
+            let hints = hints.iter().filter(|_| at == 0);
+            let hints = hints.map(|hint| text::visible(hint).into_owned());
+            Warning::new(note).hints(hints.collect())
+        }));
+        let name = &step.name;
+        invoke::step_warns(warnings.into_iter().map(|it| it.of(name)).collect());
         match ended.failed {
             None if given > step.taken.load(Ordering::Relaxed) => Err(Stop::said(
                 Cause::NotTaken,

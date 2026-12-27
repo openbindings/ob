@@ -106,6 +106,10 @@ expression:
 "output": "digest != current ? $"
 ```
 
+`ob` mentions it when an `output` expression gives nothing although the step's
+answer had content, since a wrong name in it has the same effect. That is a warning
+and changes nothing, so a condition can go on as it is.
+
 Guard a step that changes something with an operation that gives a value only for
 a clear yes.
 

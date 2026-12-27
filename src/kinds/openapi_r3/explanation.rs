@@ -136,6 +136,15 @@ pub(super) fn explain<T: Transport>(
                 explanation.success_note = Some(fields);
                 explanation.hints.push("check the service response or update the description if an empty response is intended".into());
             }
+            if completed_without_output
+                && let Some(status) = facts.content
+                && let Some(binding) = hints.and_then(CallHints::binding)
+            {
+                let had = format!("status {status} came with content");
+                if let Some(fields) = explanation.left_out(binding, &had) {
+                    fields.insert("status".into(), status.into());
+                }
+            }
             if error.is_some() {
                 transport_hint(&exchange, hints, &mut explanation);
             }

@@ -8,6 +8,10 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -973,6 +977,12 @@ fn serve(body: String) -> String {
 }
 /// Answer every request with `status` and `body` until the test process ends.
 fn answers(status: &'static str, body: String) -> String {
+    counted(status, body).0
+}
+/// The same, with the number of requests that came.
+fn counted(status: &'static str, body: String) -> (String, Arc<AtomicUsize>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/shop.obi.json", listener.local_addr().unwrap());
     thread::spawn(move || {
@@ -986,6 +996,15 @@ fn answers(status: &'static str, body: String) -> String {
                     _ => break,
                 }
             }
+            // A connection that closes with a body unread is reset.
+            let head = String::from_utf8_lossy(&request).to_lowercase();
+            let length = head
+                .split_once("content-length: ")
+                .map_or("0", |(_, it)| it);
+            let length = length.lines().next().unwrap().parse().unwrap();
+            let mut taken = vec![0; length];
+            stream.read_exact(&mut taken).unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -993,7 +1012,7 @@ fn answers(status: &'static str, body: String) -> String {
             );
         }
     });
-    url
+    (url, requests)
 }
 
 /// Somebody else's graph needs one yes, before its first step.
@@ -1117,6 +1136,119 @@ fn a_binding_can_leave_a_part_of_a_value_out() {
     let refund = r#"{"id":"r1","note":"a gift"}"#;
     let out = desk.done(&["invoke", "shop.obi.json", "order", "--input", refund]);
     assert_eq!((&*out, desk.log()), ("\"r1\"\n", vec!["pay r1".to_owned()]));
+}
+
+/// Whether somebody hears of it when the payment is made and the next step is never
+/// called, since the binding's `output` gives nothing. The program's log counts what
+/// was done.
+#[test]
+fn an_answer_that_a_binding_leaves_out_is_told() {
+    let steps = [
+        ("$input", "reserve"),
+        ("reserve", "pay"),
+        ("pay", "tell"),
+        ("tell", "$output"),
+    ];
+    let note = "binding pay.cli gave no output value, although shop wrote to its standard output. Its output expression gave none, which can be intended";
+    let with = |output: &str, declared: Option<Value>, each: bool| {
+        let mut order = graph(&steps);
+        order["each"] = json!(each);
+        let mut obi = obi(&[("order", order)]);
+        obi["bindings"]["pay.cli"]["data"]["output"] = json!(output);
+        if let Some(declared) = declared {
+            obi["operations"]["pay"]["output"] = declared;
+        }
+        Shop::of(&obi)
+    };
+    // A wrong name. It is told whether or not the operation declares an output.
+    for declared in [Some(json!({"type": "string"})), None] {
+        let desk = with("recipt", declared, false);
+        let end = desk.order(&[]);
+        let said = format!("step \"pay\": {note}. No step after it got a value from it");
+        let using = "using binding order.graph\n";
+        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+        assert_eq!(end.err, format!("{using}warning: {said}\n"));
+        assert_eq!(desk.log(), ["reserve o1", "pay o1"]);
+        // A call of its own, for a person and for a program.
+        let call = ["invoke", "shop.obi.json", "pay", "--input", "\"o2\""];
+        let end = desk.run(&call);
+        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+        assert_eq!(end.err, format!("using binding pay.cli\n{note}\n"));
+        let end = desk.run(&[&call[..], &["-F", "json"]].concat());
+        let report = json!({"formatVersion": 1, "binding": "pay.cli",
+            "diagnostic": {"kind": "local.usage-7.7.r1", "note": note}});
+        assert_eq!((end.code, end.json()), (Some(0), report));
+        assert_eq!(desk.log()[2..], ["pay o2", "pay o2"]);
+    }
+    // With `each`, once for all the values.
+    let desk = with("recipt", None, true);
+    desk.write("words", "\"o1\"\n\"o2\"\n");
+    let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "@words"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(end.err.matches(note).count(), 1, "{end:?}");
+    assert_eq!(desk.log().len(), 4);
+
+    // The document says that nothing comes out, or something did, or nothing was there.
+    let nothing = with("()", Some(json!(false)), false);
+    let undeclared = with("()", None, false);
+    let gives = with("$ & \"\"", None, false);
+    let empty = with("recipt", None, false);
+    empty.write("pay.out", "\n");
+    for (desk, calls) in [(nothing, 2), (undeclared, 2), (gives, 3), (empty, 2)] {
+        let end = desk.order(&[]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        assert_eq!(end.err, "using binding order.graph\n");
+        assert_eq!(desk.log().len(), calls);
+    }
+    // An expression for a result that the operation does declare.
+    let end = with("()", Some(json!({})), false).order(&[]);
+    assert!(end.err.contains(note), "{end:?}");
+}
+
+/// The same for what a service answers, and for lines of which none gives a value.
+#[test]
+fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
+    let (url, requests) = counted("200 OK", r#"{"id":7,"receipt":"r1"}"#.into());
+    let origin = url.strip_suffix("/shop.obi.json").unwrap();
+    let mut obi = obi(&[("order", graph(&[("$input", "pay"), ("pay", "tell")]))]);
+    obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+        "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
+        "servers": [{"url": origin}],
+        "paths": {"/pay": {"post": {"responses": {"200": {"description": "Paid",
+            "content": {"application/json": {"schema": {}}}}}}}}
+    }}});
+    let bindings = obi["bindings"].as_object_mut().unwrap();
+    bindings.remove("pay.cli");
+    let data = json!({"path": "/pay", "method": "post", "input": {}, "output": "recipt"});
+    let bank = json!({"operation": "pay", "source": "bank", "data": data});
+    bindings.insert("pay.bank".into(), bank);
+    obi["bindings"]["feed.cli"]["data"]["output"] = json!("$[kind = \"none\"]");
+    let desk = Shop::of(&obi);
+    let note = "binding pay.bank gave no output value, although status 200 came with content. Its output expression gave none, which can be intended";
+    let end = desk.order(&[]);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    let said = format!("warning: step \"pay\": {note}. No step after it got a value from it\n");
+    assert!(end.err.contains(&said), "{end:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(desk.log().is_empty());
+    let end = desk.run(&["invoke", "shop.obi.json", "pay", "-F", "json"]);
+    let told = end.json();
+    assert_eq!(told["diagnostic"]["note"], note, "{end:?}");
+    assert_eq!(told["diagnostic"]["status"], 200, "{end:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+    desk.write("feed.out", "{\"kind\":\"a\"}\n{\"kind\":\"b\"}\n");
+    let feed = ["invoke", "shop.obi.json", "feed", "--input", "\"o1\""];
+    let note = "binding feed.cli gave no output value, although shop wrote";
+    let end = desk.run(&feed);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    assert!(end.err.contains(note), "{end:?}");
+    // One line with a value is enough.
+    desk.write("feed.out", "{\"kind\":\"a\"}\n{\"kind\":\"none\"}\n");
+    let end = desk.run(&feed);
+    assert_eq!(end.out, "{\"kind\":\"none\"}\n", "{end:?}");
+    assert!(!end.err.contains("gave no output"), "{end:?}");
+    assert_eq!(desk.log(), ["feed o1", "feed o1"]);
 }
 
 /// The same for the description of what a step needs, with a schema that is dropped

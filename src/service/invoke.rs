@@ -1086,8 +1086,17 @@ pub(super) fn steps_outlive(steps: Vec<String>) {
     Run::here().gives_up();
     let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.outlived.replace(steps));
 }
+/// Keeps what the steps of a graph warn of. A step that is called once for each of many
+/// values says the same thing once.
 pub(super) fn step_warns(warnings: Vec<Warning>) {
-    INVOKE_DEADLINE.with(|deadline| deadline.relayed.borrow_mut().extend(warnings));
+    INVOKE_DEADLINE.with(|deadline| {
+        let mut relayed = deadline.relayed.borrow_mut();
+        for warning in warnings {
+            if !relayed.contains(&warning) {
+                relayed.push(warning);
+            }
+        }
+    });
 }
 fn relay(deadline: &Deadline, warnings: &Warnings) {
     for warning in deadline.relayed.take() {
@@ -2035,6 +2044,8 @@ async fn execute(
             None => {
                 if let Some(step) = run.step() {
                     step.ended_well(observed.undelivered_inputs().unwrap_or(0));
+                    // Nobody reads what a step writes to standard error.
+                    step.notes(&explanation);
                 }
                 relay(call.deadline, call.warnings);
                 for hint in &explanation.hints {
