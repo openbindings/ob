@@ -6,7 +6,7 @@ use crate::{
     programs::Runs,
     validate,
 };
-use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
+use openbindings::{Binding, ConformantDocument, JsonValue, Operation, ValueOutcome};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
     BindingRequest, CanActOnKind, CancellationToken, DefaultOperationInvoker, Invocation,
@@ -1773,7 +1773,7 @@ impl<'a> StartingContext<'a> {
                 }
             }
         };
-        Ok(Unavailable::from_check(binding, check))
+        Ok(Unavailable::from_check(provider, binding, check))
     }
 }
 
@@ -2466,13 +2466,88 @@ enum Unavailable {
         source: String,
         location: Option<String>,
         why: kinds::Uncallable,
+        form: Form,
     },
     Problem {
         key: String,
         source: String,
         location: Option<String>,
         problem: kinds::BindingProblem,
+        form: Form,
     },
+}
+
+/// What the schema that a kind gives for binding data says of the data of one
+/// binding. A call has no need of it, so ob asks only once the kind's rule has
+/// ruled the binding out, to tell wrong data from data that it cannot use.
+enum Form {
+    Accepted,
+    /// Why not, in the words of `ob validate --kinds`, and where in the data.
+    Refused {
+        at: String,
+        why: String,
+        /// The words are the kind's own, about the same member.
+        explained: bool,
+    },
+    /// There is no data, or no verdict on it.
+    Untold,
+}
+
+impl Form {
+    fn of(provider: &Provider, binding: &Binding, problem: Option<&kinds::BindingProblem>) -> Self {
+        Self::told(provider, binding, problem).unwrap_or(Self::Untold)
+    }
+
+    fn told(
+        provider: &Provider,
+        binding: &Binding,
+        problem: Option<&kinds::BindingProblem>,
+    ) -> Option<Self> {
+        let data = binding.data()?;
+        let request = DescribeKindRequest::new(provider.kind()).ok()?;
+        let describer = provider.descriptor();
+        let described = describer.describe_kind(request, CancellationToken::new());
+        // Only a kind that ob has itself has such a rule, and it answers at once.
+        let mut now = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(Ok(described)) = std::pin::pin!(described).poll(&mut now) else {
+            return None;
+        };
+        let schema = crate::kind_data::prepare(described.binding_data()?).ok()?;
+        match schema.explain(&data) {
+            ValueOutcome::Satisfies => Some(Self::Accepted),
+            ValueOutcome::Fails { problems, .. } => {
+                // The kind explains the same member better than its schema does.
+                let explained = problem.filter(|problem| {
+                    let here =
+                        |p: &openbindings::ValueProblem| p.instance.as_str() == Some(problem.at());
+                    problem.remedy().is_some() && problems.iter().any(here)
+                });
+                Some(match explained {
+                    Some(problem) => Self::Refused {
+                        at: problem.at().to_owned(),
+                        why: kinds::openapi_invocation_problem_message(problem).into_owned(),
+                        explained: true,
+                    },
+                    None => Self::Refused {
+                        at: problems.first()?.instance.to_string(),
+                        why: crate::kind_data::detail(problems.first()?),
+                        explained: false,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the schema refuses the data, and the sentence about `subject`, such as
+    /// `binding echo.cli's data`.
+    fn refusal(&self, subject: &str) -> Option<(&str, String)> {
+        let Self::Refused { at, why, .. } = self else {
+            return None;
+        };
+        let said = format!("{subject} does not satisfy its kind's schema: {why}");
+        Some((at, said))
+    }
 }
 
 impl Unavailable {
@@ -2483,7 +2558,11 @@ impl Unavailable {
         }
     }
 
-    fn from_check(binding: &Binding, check: kinds::BindingCheck) -> Option<Self> {
+    fn from_check(
+        provider: &Provider,
+        binding: &Binding,
+        check: kinds::BindingCheck,
+    ) -> Option<Self> {
         let key = binding.key().to_owned();
         let source = binding.source_key().into_owned();
         let location = || {
@@ -2502,11 +2581,13 @@ impl Unavailable {
                 source,
                 location: location(),
                 why,
+                form: Form::of(provider, binding, None),
             }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
                 key,
                 source,
                 location: location(),
+                form: Form::of(provider, binding, Some(&problem)),
                 problem,
             }),
             _ => None,
@@ -2551,11 +2632,28 @@ impl Unavailable {
         })
     }
 
+    fn form(&self) -> &Form {
+        match self {
+            Self::Unsupported(_) => &Form::Untold,
+            Self::Problem { form, .. } | Self::Uncallable { form, .. } => form,
+        }
+    }
+
     fn describe(&self, selecting: bool) -> String {
+        let subject = format!("binding {}'s data", text::visible(self.key()));
+        if let Some((at, said)) = self.form().refusal(&subject) {
+            let said = text::visible(&said);
+            return match &*text::visible(at) {
+                "" => said.into_owned(),
+                at => format!("{said} (at {at})"),
+            };
+        }
         match self {
             Self::Unsupported(binding) => unsupported_binding(binding),
-            Self::Uncallable { key, why, .. } => {
+            Self::Uncallable { key, why, form, .. } => {
                 let key = text::visible(key);
+                // Only the schema's own verdict lets ob say that the data satisfies it.
+                let selecting = selecting || !matches!(form, Form::Accepted);
                 match &why.problem {
                     Some(problem) if selecting && problem.source_remedy().is_none() => {
                         let message = text::visible(problem.message());
@@ -2568,11 +2666,9 @@ impl Unavailable {
                         let message = located_problem(problem, problem.message());
                         format!("this ob cannot call {key}: {message}")
                     }
-                    Some(problem) => {
-                        located_problem(problem, &why.sentence(&format!("binding {key}'s data")))
-                    }
+                    Some(problem) => located_problem(problem, &why.sentence(&subject)),
                     None if selecting => format!("this ob cannot call {key} ({})", why.reason),
-                    None => why.sentence(&format!("binding {key}'s data")),
+                    None => why.sentence(&subject),
                 }
             }
             Self::Problem { key, problem, .. } => {
@@ -2608,7 +2704,11 @@ impl Unavailable {
                 Some(problem),
             ),
             Self::Uncallable {
-                key, source, why, ..
+                key,
+                source,
+                why,
+                form,
+                ..
             } => match &why.problem {
                 Some(problem) => (
                     key,
@@ -2623,10 +2723,26 @@ impl Unavailable {
                     source,
                     why.at,
                     why.reason.as_str(),
-                    why.sentence("the binding's data"),
+                    match form {
+                        Form::Accepted => why.sentence("the binding's data"),
+                        _ => format!("this ob cannot call the binding ({})", why.reason),
+                    },
                     None,
                 ),
             },
+        };
+        let (at, message, problem) = match self.form().refusal("the binding's data") {
+            Some((at, said)) => {
+                let explained = matches!(
+                    self.form(),
+                    Form::Refused {
+                        explained: true,
+                        ..
+                    }
+                );
+                (at, said, problem.filter(|_| explained))
+            }
+            None => (at, message, problem),
         };
         let pointer = |to: String| Json::Line(vec![("pointer", Json::string(to))]);
         let location = match problem.and_then(kinds::BindingProblem::remedy) {
@@ -2724,7 +2840,7 @@ impl Candidates {
                 continue;
             };
             let check = provider.check_binding(binding.document(), binding.key());
-            if let Some(reason) = Unavailable::from_check(&binding, check) {
+            if let Some(reason) = Unavailable::from_check(provider, &binding, check) {
                 result.unavailable.push(reason);
             } else {
                 result.callable.push(binding);
