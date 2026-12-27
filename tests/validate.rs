@@ -2815,7 +2815,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(
         run.stderr,
         format!(
-            "error: {gated}/.well-known/openbindings refused access (HTTP 401) (ERR_DOCUMENT_UNREADABLE)\nhint: check your access to the document, or give ob a readable local document\n"
+            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply (ERR_DOCUMENT_UNREADABLE)\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
         )
     );
     let failing = serve(500, "");

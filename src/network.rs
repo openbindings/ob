@@ -317,7 +317,7 @@ impl Failure {
                 "the server reported an error; try again later".into()
             }
             (Reason::TimedOut, _) => "try again later".into(),
-            (Reason::Other(Unread::HttpStatus), Some(401 | 403)) => {
+            (Reason::Other(Unread::HttpStatus), Some(403)) => {
                 "check your access to the description".into()
             }
             (Reason::Other(Unread::NotFound), _)
@@ -360,12 +360,12 @@ impl From<Failure> for obi::Problem {
                 | Reason::Other(Unread::Redirect | Unread::NotFound | Unread::NotAUrl),
             ) => Some("give the document's final URL or a local document file".into()),
             (Purpose::Document, Reason::Other(Unread::HttpStatus))
-                if matches!(failure.status, Some(401 | 403)) =>
+                if failure.status == Some(403) =>
             {
-                Some(
-                    "check your access to the document, or give ob a readable local document"
-                        .into(),
-                )
+                Some(format!(
+                    "a sign-in may be needed, which ob does not supply: {}",
+                    obi::HAND_OVER
+                ))
             }
             (Purpose::Document, Reason::TimedOut | Reason::Other(_) | Reason::Proxy(_)) => Some(
                 "check the service and retry the read, or give ob a readable local document".into(),
@@ -430,6 +430,12 @@ impl From<Failure> for error::Error {
 /// A URL ob fetches: http or https, with a host and without userinfo.
 pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>, Failure> {
     fetchable(uri).ok_or_else(|| unfetchable(uri, Purpose::Document))
+}
+
+/// The URL at which a document is asked for, as it is sent.
+pub(crate) fn document_url(address: &str) -> Result<reqwest::Url, Failure> {
+    let sent = wire(checked_url(address)?.as_str(), Purpose::Document)?;
+    Ok(reqwest::Url::parse(&sent).expect("a URL's own text"))
 }
 
 /// Why ob does not fetch `uri`, a URL it was given: one of another scheme or
@@ -983,7 +989,14 @@ fn access_failure(hops: &Hops, purpose: Purpose, status: u16, headers: &[Header]
         .filter(|header| header.name.eq_ignore_ascii_case("www-authenticate"))
         .flat_map(|header| challenge_schemes(&header.value))
         .peekable();
-    if purpose == Purpose::Schema || schemes.peek().is_some() {
+    // A 403 can refuse a caller that did sign in. Only the reader of a
+    // description says how to answer its challenge.
+    let asks = match purpose {
+        Purpose::Document => false,
+        Purpose::Description(_) => schemes.peek().is_some(),
+        Purpose::Schema => true,
+    };
+    if status == 401 || asks {
         hops.gated(
             purpose,
             status,
@@ -1873,15 +1886,19 @@ mod tests {
             .map(|_| ())
             .map_err(obi::Problem::from)
         };
-        for code in [401, 403] {
-            let denied = status(code, false).unwrap_err();
+        // With a challenge or without one.
+        for challenge in [false, true] {
+            let asks = status(401, challenge).unwrap_err();
+            assert_eq!(asks.status.code(), 2);
+            assert!(asks.message.contains("asks for sign-in (401)"));
+            assert_eq!(asks.unread.unwrap().reason, Unread::SignIn);
+            assert!(asks.hints[0].contains("standard input"));
+            let denied = status(403, challenge).unwrap_err();
             assert_eq!(denied.status.code(), 2);
-            assert!(denied.message.contains("refused access"));
+            assert!(denied.message.contains("refused access (HTTP 403)"));
             assert_eq!(denied.unread.unwrap().reason, Unread::HttpStatus);
-            let challenged = status(code, true).unwrap_err();
-            assert_eq!(challenged.status.code(), 2);
-            assert!(challenged.message.contains("asks for sign-in"));
-            assert!(challenged.hints[0].contains("standard input"));
+            assert!(denied.hints[0].starts_with("a sign-in may be needed"));
+            assert!(denied.hints[0].contains("standard input"));
         }
         let problem = status(404, false).unwrap_err();
         assert_eq!(problem.status.code(), 2);
@@ -1931,13 +1948,12 @@ mod tests {
             read(500).unwrap_err().message,
             "https://test/openapi.yaml answered HTTP 500"
         );
-        for status in [401, 403] {
+        for (status, words) in [
+            (401, "asks for sign-in (401)"),
+            (403, "refused access (HTTP 403)"),
+        ] {
             let problem = obi::Problem::from(read(status).unwrap_err());
-            assert!(
-                problem
-                    .message
-                    .contains(&format!("refused access (HTTP {status})"))
-            );
+            assert!(problem.message.contains(words), "{}", problem.message);
         }
     }
 

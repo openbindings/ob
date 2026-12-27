@@ -425,16 +425,23 @@ fn url_read_errors_match_the_published_reports() {
                 super::runner::check_report_schema(&report, "command-error.json");
                 report
             };
-            assert_eq!(report["reason"], "http-status");
+            let asks = status == 401;
+            let reason = if asks { "sign-in" } else { "http-status" };
+            assert_eq!(report["reason"], reason);
             assert_eq!(report["status"], status);
             if wait {
                 assert_eq!(report["retryAfter"], "5");
+            } else if asks {
+                assert!(report.get("retryAfter").is_none());
+                result.says(&["asks for sign-in (401)", "with a tool that"]);
+                assert!(!result.err.contains("Bearer"));
             } else {
                 assert!(report.get("retryAfter").is_none());
-                result.says(&[
-                    &format!("refused access (HTTP {status})"),
-                    "check your access to the",
-                ]);
+                let access = match args[0] {
+                    "source" => "check your access to the",
+                    _ => "a sign-in may be needed",
+                };
+                result.says(&[&format!("refused access (HTTP {status})"), access]);
                 assert!(!result.err.contains("retry the read"));
                 assert!(!result.err.contains("asks for sign-in"));
             }

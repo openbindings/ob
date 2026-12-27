@@ -75,6 +75,7 @@ Some commands print a value rather than a report, whatever -F says:
   ob invoke             output values, or frames
   ob fmt --canonical    the RFC 8785 bytes
   ob init -             the new document
+  ob get <address> -    the document as it was served
 
 At a terminal, the hidden characters of a value or a diff (control,
 bidirectional, tag and zero-width space characters) are shown as JSON

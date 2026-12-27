@@ -726,19 +726,6 @@ pub(super) fn version(
             );
         }
     }
-    let mut used: BTreeMap<String, Vec<_>> = BTreeMap::new();
-    for binding in document.bindings().into_iter().flatten() {
-        let data = used.entry(binding.source_key().into_owned()).or_default();
-        data.extend(binding.data());
-    }
-    let reach = |(key, bindings): (String, Vec<openbindings::JsonValue>)| {
-        let source = document.source(&key).expect("a binding's source");
-        let bindings: Vec<_> = bindings.iter().map(openbindings::JsonValue::view).collect();
-        let provider = supported.builtins.for_invoke(&source.kind());
-        let told =
-            |provider: &Provider| provider.reach(source.value().get("data"), Some(&bindings));
-        (key, provider.map_or_else(Default::default, told))
-    };
     Version {
         document: document.clone(),
         groups,
@@ -746,7 +733,7 @@ pub(super) fn version(
         unavailable: (commands.entries().iter())
             .filter_map(|entry| Some((entry.key.clone(), entry.unavailable.clone()?)))
             .collect(),
-        reach: used.into_iter().map(reach).collect(),
+        reach: installed_kinds::reach(&supported.builtins, document),
         used: taken,
     }
 }

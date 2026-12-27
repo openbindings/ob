@@ -1031,10 +1031,7 @@ fn a_long_value_is_shown_whole_or_ob_says_that_it_is_not() {
         shown.contains("... (2,001 characters); not all of it is shown\n"),
         "{end:?}"
     );
-    let save = format!(
-        "save the OBI with ob show {} -F json > saved.obi.json,",
-        world.url
-    );
+    let save = format!("save the OBI with ob get {} saved.obi.json,", world.url);
     assert!(
         shown.contains("not all of the call is shown. ") && shown.contains(&save),
         "{end:?}"

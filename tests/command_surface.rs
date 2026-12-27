@@ -276,7 +276,7 @@ fn removed_service_commands_get_the_drafted_hint() {
         ),
         (
             vec!["fetch", "https://api.example.com"],
-            "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
+            "ob get <url> <file> saves a copy; every command reads a URL",
         ),
         (
             vec!["describe"],

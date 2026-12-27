@@ -10,7 +10,7 @@ A binding names its body's media type in `media` where the type decides what the
 
 The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/621179bf08352beb7f6f96578211402870a7bb68/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/621179bf08352beb7f6f96578211402870a7bb68/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/621179bf08352beb7f6f96578211402870a7bb68/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
-`ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full.
+`ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full. `ob get <address> [<file>]` saves a published document exactly as it was served, and says which servers and programs its calls lead to.
 
 `ob invoke` routes the supplied JSON values and prints each output as it arrives. It does not check the values against the operation's schemas. A binding can still refuse an input it cannot map or send. A completed call does not establish that a value meets the declared contract.
 

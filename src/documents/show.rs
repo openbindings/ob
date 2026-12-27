@@ -23,13 +23,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         return Ok(Status::Done);
     }
     let input = source.loaded(path)?;
-    let doc = readable(&input, path).map_err(|error| match error {
-        Error::Problem(mut problem) => {
-            problem.hints.extend(description_hint(&input, path));
-            Error::Problem(problem)
-        }
-        other => other,
-    })?;
+    let doc = readable(&input, path).map_err(|error| described(error, &input, path))?;
     if let Some(warning) = diagnosis(&input, path) {
         warnings.warn(warning);
     }
@@ -70,7 +64,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
 
 /// The warning about a document that is shown although it does not conform
 /// (R3).
-fn diagnosis(input: &Loaded, path: &str) -> Option<String> {
+pub(super) fn diagnosis(input: &Loaded, path: &str) -> Option<String> {
     let report = input.validation.report();
     let state = match report.conclusion {
         Conformance::Conformant => return None,

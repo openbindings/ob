@@ -247,7 +247,7 @@ const REMOVED: &[(&str, &str)] = &[
     ("call", "ob invoke <obi> <operation> calls an operation"),
     (
         "fetch",
-        "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
+        "ob get <url> <file> saves a copy; every command reads a URL",
     ),
     (
         "describe",
@@ -593,7 +593,10 @@ fn dispatch(
     if let Some(result) = install::dispatch(id, leaf, warnings) {
         return result;
     }
-    if matches!(id, CommandId::Init | CommandId::Show | CommandId::Fmt) {
+    if matches!(
+        id,
+        CommandId::Init | CommandId::Get | CommandId::Show | CommandId::Fmt
+    ) {
         return documents::run(id, leaf, warnings);
     }
     if id == CommandId::Validate {

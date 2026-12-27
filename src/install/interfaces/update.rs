@@ -19,7 +19,7 @@ use crate::{
     exit::Status,
     install::{Answer, arg, read, uncoded},
     installed_kinds,
-    kinds::{Destination, Held, Recalled, Then},
+    kinds::{Destination, Held, Recalled, Then, located},
     obi::Problem,
     output::{self, Warning, Warnings},
     service::{
@@ -864,12 +864,7 @@ fn destination(found: &Destinations) -> Vec<String> {
     let mut lines: Vec<_> = (found.new.iter())
         .map(|to| match to {
             Destination::Program { name, file } => {
-                let file = match file {
-                    Some(file) => {
-                        format!("which is {} now", text::visible(&file.to_string_lossy()))
-                    }
-                    None => "which ob does not find now".into(),
-                };
+                let file = located(file.as_deref());
                 format!(
                     "starts a program it did not: {}, {file}, for the source {source}",
                     text::excerpt(name)
