@@ -684,7 +684,6 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 let names = takes.names.into_iter().map(|name| name.into_owned());
                 (!takes.rest).then(|| names.collect())
             }))
-            .with_name_notes(Rc::new(description::name_notes))
             .with_binding_check(check.clone())
             .with_reach(Rc::new(description::reach))
             .with_held(description::held)

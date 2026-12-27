@@ -1065,7 +1065,7 @@ impl Session {
             values: stdin,
             line: io::Cursor::default(),
         };
-        let (mut line, mut unread, mut gave) = (Vec::new(), None, false);
+        let (mut line, mut unread) = (Vec::new(), None);
         // ob wrote it from a value that it had. As JSON, a text can be longer than
         // what ob takes from others.
         let mut limits = JsonLimits::default();
@@ -1083,7 +1083,6 @@ impl Session {
                         return Break(());
                     }
                 };
-                gave = true;
                 if give(value).await.is_break() {
                     return Break(());
                 }
@@ -1118,14 +1117,10 @@ impl Session {
         let (notes, hints) =
             std::mem::take(&mut *step.notes.lock().unwrap_or_else(PoisonError::into_inner));
         warnings.extend(notes.into_iter().enumerate().map(|(at, note)| {
-            let mut note = text::visible(&note).into_owned();
-            if !gave && !node.feeds.is_empty() {
-                note.push_str(". No step after it got a value from it");
-            }
             // The hints are of all the notes together.
             let hints = hints.iter().filter(|_| at == 0);
             let hints = hints.map(|hint| text::visible(hint).into_owned());
-            Warning::new(note).hints(hints.collect())
+            Warning::new(text::visible(&note).into_owned()).hints(hints.collect())
         }));
         let name = &step.name;
         invoke::step_warns(warnings.into_iter().map(|it| it.of(name)).collect());

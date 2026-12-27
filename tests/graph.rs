@@ -1005,9 +1005,15 @@ fn counted(status: &'static str, body: String) -> (String, Arc<AtomicUsize>) {
             let mut taken = vec![0; length];
             stream.read_exact(&mut taken).unwrap();
             count.fetch_add(1, Ordering::SeqCst);
+            // What has no content has no type.
+            let of = if body.is_empty() {
+                ""
+            } else {
+                "content-type: application/json\r\n"
+            };
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\n{of}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -1164,7 +1170,7 @@ fn an_answer_that_a_binding_leaves_out_is_told() {
     for declared in [Some(json!({"type": "string"})), None] {
         let desk = with("recipt", declared, false);
         let end = desk.order(&[]);
-        let said = format!("step \"pay\": {note}. No step after it got a value from it");
+        let said = format!("step \"pay\": {note}");
         let using = "using binding order.graph\n";
         assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
         assert_eq!(end.err, format!("{using}warning: {said}\n"));
@@ -1205,10 +1211,8 @@ fn an_answer_that_a_binding_leaves_out_is_told() {
     assert!(end.err.contains(note), "{end:?}");
 }
 
-/// The same for what a service answers, and for lines of which none gives a value.
-#[test]
-fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
-    let (url, requests) = counted("200 OK", r#"{"id":7,"receipt":"r1"}"#.into());
+/// A graph that pays at a service, whose description declares content, and then tells.
+fn paid_at(url: &str, output: &str) -> Value {
     let origin = url.strip_suffix("/shop.obi.json").unwrap();
     let mut obi = obi(&[("order", graph(&[("$input", "pay"), ("pay", "tell")]))]);
     obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
@@ -1219,15 +1223,23 @@ fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
     }}});
     let bindings = obi["bindings"].as_object_mut().unwrap();
     bindings.remove("pay.cli");
-    let data = json!({"path": "/pay", "method": "post", "input": {}, "output": "recipt"});
+    let data = json!({"path": "/pay", "method": "post", "input": {}, "output": output});
     let bank = json!({"operation": "pay", "source": "bank", "data": data});
     bindings.insert("pay.bank".into(), bank);
+    obi
+}
+
+/// The same for what a service answers, and for lines of which none gives a value.
+#[test]
+fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
+    let (url, requests) = counted("200 OK", r#"{"id":7,"receipt":"r1"}"#.into());
+    let mut obi = paid_at(&url, "recipt");
     obi["bindings"]["feed.cli"]["data"]["output"] = json!("$[kind = \"none\"]");
     let desk = Shop::of(&obi);
     let note = "binding pay.bank gave no output value, although status 200 came with content. Its output expression gave none, which can be intended";
     let end = desk.order(&[]);
     assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-    let said = format!("warning: step \"pay\": {note}. No step after it got a value from it\n");
+    let said = format!("warning: step \"pay\": {note}\n");
     assert!(end.err.contains(&said), "{end:?}");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(desk.log().is_empty());
@@ -1249,6 +1261,48 @@ fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
     assert_eq!(end.out, "{\"kind\":\"none\"}\n", "{end:?}");
     assert!(!end.err.contains("gave no output"), "{end:?}");
     assert_eq!(desk.log(), ["feed o1", "feed o1"]);
+}
+
+/// Whether what a kind says of an answer without content, with its advice, comes out
+/// of a graph, where the payment is made and the next step is never called.
+#[test]
+fn a_graph_passes_on_what_is_said_of_an_empty_answer() {
+    let (url, requests) = counted("200 OK", String::new());
+    let desk = Shop::of(&paid_at(&url, "$"));
+    let note = "POST /pay: status 200 returned no content (the description declares content for this status)\n";
+    let hint = "hint: check the service response or update the description if an empty response is intended\n";
+    let alone = desk.run(&["invoke", "shop.obi.json", "pay"]);
+    assert_eq!((alone.code, &*alone.out), (Some(0), ""), "{alone:?}");
+    assert!(alone.err.contains(note), "{alone:?}");
+    assert!(alone.err.contains(hint), "{alone:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let end = desk.order(&[]);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    let said = format!("warning: step \"pay\": {note}{hint}");
+    assert!(end.err.contains(&said), "{end:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert!(desk.log().is_empty());
+}
+
+/// With `each`, a step can end one value and pass another on. What is said of it must
+/// hold for both.
+#[test]
+fn a_condition_that_ends_some_of_the_values_is_told_truly() {
+    let mut order = graph(&[("$input", "check"), ("check", "pay")]);
+    order["each"] = json!(true);
+    let mut obi = obi(&[("order", order)]);
+    obi["bindings"]["check.cli"]["data"]["output"] = json!("$contains($, \"o2\") ? $");
+    let desk = Shop::of(&obi);
+    desk.write("words", "\"o1\"\n\"o2\"\n\"o3\"\n");
+    let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "@words"]);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    let said = "using binding order.graph\nwarning: step \"check\": binding check.cli gave no output value, although shop wrote to its standard output. Its output expression gave none, which can be intended\n";
+    assert_eq!(end.err, said);
+    let log = desk.log();
+    assert_eq!(log.iter().filter(|it| it.starts_with("check")).count(), 3);
+    let paid: Vec<_> = log.iter().filter(|it| it.starts_with("pay")).collect();
+    assert_eq!(paid, ["pay o2"]);
 }
 
 /// Whether somebody hears that a step does not go the way that its document prefers.
@@ -1293,107 +1347,6 @@ fn a_graph_says_which_binding_a_step_uses_if_another_was_passed_over() {
         }
         assert!(!end.err.contains("operation \"reserve\""), "{end:?}");
     }
-}
-
-/// Whether an author hears of a wrong name before a call loses the answer over it. The
-/// service counts what it gets: nothing from the check, and one payment from the call.
-#[test]
-fn a_name_that_no_schema_has_gets_a_warning_before_a_call() {
-    let (url, requests) = counted("200 OK", r#"{"id":7,"receipt":"r1"}"#.into());
-    let origin = url.strip_suffix("/shop.obi.json").unwrap();
-    let closed = |names: &[&str]| {
-        let own: serde_json::Map<_, _> = names.iter().map(|it| ((*it).into(), json!({}))).collect();
-        json!({"type": "object", "properties": own, "additionalProperties": false})
-    };
-    let with = |data: Value, input: Value, output: Value, answer: Value| {
-        let document = json!({
-            "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
-            "servers": [{"url": origin}],
-            "paths": {"/pay": {"post": {
-                "parameters": [{"name": "note", "in": "query", "schema": {}}],
-                "requestBody": {"content": {"application/json": {"schema": {}}}},
-                "responses": {"200": {"$ref": "#/components/responses/Paid"}}
-            }}},
-            "components": {
-                "responses": {"Paid": {"description": "Paid",
-                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Paid"}}}}},
-                "schemas": {"Paid": answer}
-            }
-        });
-        let mut data = data;
-        data["path"] = json!("/pay");
-        data["method"] = json!("post");
-        let desk = Desk::new();
-        desk.write("bank.obi.json", &json!({
-            "openbindings": "0.2.0",
-            "operations": {"pay": {"input": {"$ref": "#/schemas/In"}, "output": output}},
-            "schemas": {"In": input},
-            "sources": {"bank": {"kind": "local.openapi-3.1.r3", "data": {"document": document}}},
-            "bindings": {"pay.bank": {"operation": "pay", "source": "bank", "data": data}}
-        }).to_string());
-        desk
-    };
-    let warns = |desk: &Desk| {
-        let end = desk.run(&["validate", "bank.obi.json", "--kinds"]);
-        assert_eq!(end.code, Some(0), "{end:?}");
-        end.err
-    };
-    let (amount, paid) = (closed(&["amount"]), closed(&["id", "receipt"]));
-
-    let data = json!({"input": {"body": "amount"}, "output": "recipt"});
-    let desk = with(data, amount.clone(), json!({}), paid.clone());
-    let err = warns(&desk);
-    let said = "the output of this binding reads member \"recipt\" (did you mean \"receipt\"?), and the description of the answer allows no such member (at /bindings/pay.bank/data/output)";
-    assert!(err.contains(said), "{err}");
-    assert_eq!(err.matches("no such member").count(), 1, "{err}");
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
-    let call = [
-        "invoke",
-        "bank.obi.json",
-        "pay",
-        "--input",
-        r#"{"amount":1}"#,
-    ];
-    let end = desk.run(&call);
-    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-    assert!(end.err.contains("gave no output value"), "{end:?}");
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
-
-    let data = json!({
-        "input": {"body": "amuont", "query": {"note": "amount"}},
-        "output": {"body": "paid", "header": {"x-id": "idd"}}
-    });
-    let err = warns(&with(
-        data,
-        amount.clone(),
-        closed(&["id", "paid"]),
-        paid.clone(),
-    ));
-    let input = "this binding uses input member \"amuont\" (did you mean \"amount\"?), and the operation's input schema allows no such member (at /bindings/pay.bank/data/input)";
-    let output = "this binding gives output member \"idd\" (did you mean \"id\"?), and the operation's output schema allows no such member (at /bindings/pay.bank/data/output)";
-    assert!(err.contains(input) && err.contains(output), "{err}");
-    assert_eq!(err.matches("no such member").count(), 2, "{err}");
-
-    // Names that exist, a schema with room for others, and names that are computed.
-    let open = |schema: &Value| {
-        let mut open = schema.clone();
-        open.as_object_mut().unwrap().remove("additionalProperties");
-        open
-    };
-    let right = json!({"input": {"body": "amount"}, "output": "{'id': receipt}"});
-    let wrong = json!({"input": {"body": "amuont"}, "output": "{'idd': recipt}"});
-    let computed = json!({"input": {"body": "amount"}, "output": "$uppercase(recipt)"});
-    let id = closed(&["id"]);
-    for (data, input, output, answer) in [
-        (right, amount.clone(), id.clone(), paid.clone()),
-        (wrong.clone(), open(&amount), open(&id), open(&paid)),
-        (wrong, json!({}), json!({}), json!({})),
-        (computed, amount, id, paid),
-    ] {
-        let err = warns(&with(data, input, output, answer));
-        assert!(!err.contains("no such member"), "{err}");
-    }
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 /// The same for the description of what a step needs, with a schema that is dropped

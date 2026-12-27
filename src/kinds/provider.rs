@@ -1,4 +1,4 @@
-use super::{SourceNote, declared::Declared, names::Meant};
+use super::{SourceNote, declared::Declared};
 
 use openbindings::{Binding, ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
@@ -112,9 +112,6 @@ type BindingNote = fn(&Binding) -> Option<String>;
 /// Binding data a kind can explain regardless of its verdict. Each note
 /// identifies the value it describes within that data.
 type BindingNotes = for<'a> fn(JsonRef<'a>) -> Vec<(JsonRef<'a>, String)>;
-/// What to say of names that no schema has, each with the member of the binding's data
-/// that holds them.
-type NameNotes = Rc<dyn Fn(&Binding, Meant<'_>) -> Vec<(&'static str, String)>>;
 type BindingDiagnostic = fn(JsonRef<'_>) -> Option<serde_json::Map<String, serde_json::Value>>;
 /// What a kind shows of its choices, for the source that they are stored for.
 type PublicChoices = for<'a> fn(Option<JsonRef<'a>>) -> ShownChoice<'a>;
@@ -477,7 +474,6 @@ pub struct Provider {
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
     media_note: Option<BindingNote>,
-    name_notes: Option<NameNotes>,
     preflight_note: Option<BindingNote>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
@@ -630,7 +626,6 @@ impl Provider {
             invocation_binding_check: None,
             binding_notes: None,
             media_note: None,
-            name_notes: None,
             preflight_note: None,
             binding_diagnostic: None,
             explain: None,
@@ -970,12 +965,6 @@ impl Provider {
     }
 
     #[must_use]
-    pub(super) fn with_name_notes(mut self, notes: NameNotes) -> Self {
-        self.name_notes = Some(notes);
-        self
-    }
-
-    #[must_use]
     pub(super) fn with_preflight_note(mut self, note: BindingNote) -> Self {
         self.preflight_note = Some(note);
         self
@@ -987,13 +976,11 @@ impl Provider {
     }
 
     /// What an author may want to know of `binding`, whose data is `data`.
-    /// It changes no result and makes no binding unusable. `meant` picks the name that
-    /// an unknown one is close to.
+    /// It changes no result and makes no binding unusable.
     pub fn binding_notes<'a>(
         &self,
         binding: &Binding,
         data: JsonRef<'a>,
-        meant: Meant<'_>,
     ) -> Vec<(JsonRef<'a>, String)> {
         let mut notes = self
             .binding_notes
@@ -1005,10 +992,6 @@ impl Provider {
             && let Some(unused) = self.declared.unused(binding, &used)
         {
             notes.push((data.get("input").unwrap_or(data), unused));
-        }
-        let names = self.name_notes.as_ref().map(|notes| notes(binding, meant));
-        for (at, note) in names.into_iter().flatten() {
-            notes.push((data.get(at).unwrap_or(data), note));
         }
         notes
     }

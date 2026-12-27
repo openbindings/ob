@@ -42,7 +42,6 @@ mod finding;
 pub use finding::*;
 mod input;
 mod invoke;
-mod names;
 mod openapi_r3;
 mod provider;
 mod reach;
@@ -66,7 +65,6 @@ pub use exchange::{
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
-pub use names::Meant;
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;
 pub use openapi_r3::keys::protect_prepared;
 pub use openapi_r3::operation_lookup as openapi_operation_lookup;

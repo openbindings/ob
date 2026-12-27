@@ -165,13 +165,13 @@ impl Declared {
 }
 
 /// A name of somebody else's, never so long that it hides the rest.
-pub(super) fn shown(name: &str) -> String {
+fn shown(name: &str) -> String {
     match name.char_indices().nth(64) {
         Some((end, _)) => crate::text::quoted(&format!("{}...", &name[..end])),
         None => crate::text::quoted(name),
     }
 }
-pub(super) fn listed(names: &BTreeSet<String>, say: impl Fn(&str) -> String) -> String {
+fn listed(names: &BTreeSet<String>, say: impl Fn(&str) -> String) -> String {
     let mut said: Vec<_> = names.iter().take(3).map(|name| say(name)).collect();
     if names.len() > said.len() {
         said.push(format!("{} more", names.len() - said.len()));
