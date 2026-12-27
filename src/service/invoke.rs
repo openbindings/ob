@@ -1806,8 +1806,12 @@ async fn select<'a, 'ctx: 'a>(
             .any(|b| registry.can_act_on(&b.source().kind()))
     {
         let mut candidates = Candidates::default();
+        // For a step of a graph, only the kind of a binding counts. None is passed over
+        // for what it lacks, because then the graph would call another one (OG-017).
+        let for_step = Run::here().step().is_some();
         for binding in bindings {
             match invoke_provider(registry, &binding) {
+                Some(_) if for_step => candidates.callable.push(binding),
                 Some(provider) => match context.unavailable(&binding, provider, true).await? {
                     Some(reason) => candidates.unavailable.push(reason),
                     None => candidates.callable.push(binding),
@@ -4412,6 +4416,15 @@ impl Call<'_> {
             store.discard(key, &retry, self.warnings)?;
             return Ok(None);
         };
+        // A renewal can give the same credential again. A graph lets nobody ask a
+        // service twice with one that it has just rejected (OG-033).
+        let rejected = sent.value().value().at(&retry.place);
+        if Run::here().step().is_some()
+            && rejected.and_then(|it| it.as_str()).as_deref() == Some(&*retry.access)
+        {
+            store.discard(key, &retry, self.warnings)?;
+            return Ok(None);
+        }
         held.values = Some(values);
         held.renewed = Some((retry, challenge.clone()));
         Ok(Some(next))

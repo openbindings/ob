@@ -284,7 +284,7 @@ impl From<Error> for Failed {
 impl Failed {
     fn stop(self) -> Stop {
         if self.not_begun {
-            // That is no word of the call's own (OG-018, OG-044).
+            // That is no word of the call's own (OG-018, OG-045).
             return Stop::not_begun(self.said.message);
         }
         let stop = match (&*self.code, self.data) {
@@ -1170,7 +1170,16 @@ impl Suppliers for Session {
         // Why a call would not do, if ob knows that already.
         let trouble = match ended.failed {
             None => None,
-            Some(failed) => {
+            Some(mut failed) => {
+                if failed.code == "ERR_BINDING_SELECTION_REQUIRED" {
+                    // Nothing that a person gives ob invoke chooses for a step.
+                    failed.said.message = format!(
+                        "operation {} has several bindings of kinds that ob can call, and a graph cannot say which",
+                        quoted(operation)
+                    );
+                    let hint = "leave only one of them in the OBI";
+                    failed.said.hints = vec![hint.into()];
+                }
                 self.failed.borrow_mut().push((None, failed.said.clone()));
                 Some(match &*failed.code {
                     "CONTEXT_REQUIRED" => failed.stop(),

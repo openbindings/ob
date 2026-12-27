@@ -4,6 +4,7 @@
    "id": "one-place-and-two-branches",
    "about": "Two operations could work at the same time, but the host has one place. So they work one after the other, and `combine` begins when both are over. If it began with the first answer, it would keep the place that the other operation needs.",
    "rules": ["OG-028", "OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -88,6 +89,7 @@
    "id": "one-place-and-a-longer-branch",
    "about": "One branch has one operation, the other has two. `combine` may take the only place when both branches are over, and not before.",
    "rules": ["OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -135,6 +137,7 @@
    "id": "two-live-answers",
    "about": "Two logs that never end, and two places. Both must give their value. One log after the other would give only one.",
    "rules": ["OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -177,6 +180,7 @@
    "id": "one-place-and-two-that-read-the-caller",
    "about": "Two operations take the values of the caller as they come. As long as the caller can still give one, both must be open. If the whole input is there before the run begins, one can follow the other.",
    "rules": ["OG-029", "OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -226,6 +230,7 @@
    "id": "two-places-and-a-run-that-needs-both",
    "about": "In a run of `readBoth`, `sum` works while `pages` still gives. That takes two places. `note` takes values from the open caller, and needs a third.",
    "rules": ["OG-027", "OG-032"],
+   "tests": "pattern",
    "open": [1],
    "documents": {
     "main": {
@@ -282,6 +287,7 @@
    "id": "two-places-and-a-value-straight-through",
    "about": "`passOn` logs each value and hands it on as it is. What reaches `show` comes straight from the feed. With two places, the host can refuse the graph beforehand, or let `show` wait until the feed and all runs of `passOn` are over. It may not begin and then stop on the way.",
    "rules": ["OG-027", "OG-032"],
+   "tests": "pattern",
    "open": [1],
    "documents": {
     "main": {
@@ -338,6 +344,7 @@
    "id": "two-places-and-the-next-run",
    "about": "Each run of `readBoth` needs two places. At the end of the first run one is free. If `join` took it, the second run could not go on. A host may refuse this graph beforehand, but it may not begin and then stop on the way.",
    "rules": ["OG-027", "OG-032", "OG-046"],
+   "tests": "pattern",
    "open": [1],
    "documents": {
     "main": {
@@ -396,6 +403,7 @@
    "id": "two-places-and-a-graph-that-has-stopped",
    "about": "The graph within has two calls open, and one fails. The other is cancelled, but needs a moment to end, and until then it keeps its place. The run fails because of the failure within, and not because a place is missing.",
    "rules": ["OG-032", "OG-033", "OG-053"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -478,6 +486,7 @@
    "id": "one-place-and-no-limit-given",
    "about": "The only place is taken by a call that never ends. The case names no limit of time, but a host with few places has to have one of its own.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -520,6 +529,7 @@
    "id": "one-place-and-three-levels",
    "about": "Graphs within graphs take no place, however deep they are. The two calls in the innermost one follow each other.",
    "rules": ["OG-019", "OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -556,6 +566,7 @@
    "id": "two-places-and-nothing-known",
    "about": "Nothing is known about three bindings in a row. Each waits until the one before has ended. So no two are ever open together, however many places there are.",
    "rules": ["OG-029", "OG-032", "OG-051"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",

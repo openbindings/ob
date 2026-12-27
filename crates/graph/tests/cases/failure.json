@@ -887,7 +887,7 @@
   {
    "id": "consent-refused-on-the-way",
    "about": "The host asks for a consent only when the payment is about to begin, and the answer is no.",
-   "rules": ["OG-036", "OG-037", "OG-044"],
+   "rules": ["OG-033", "OG-036", "OG-045"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -932,7 +932,7 @@
   {
    "id": "time-is-up",
    "about": "The host allows a run only so much time, and the payment does not end. The run fails. It is not a success, and not a cancelling by the caller.",
-   "rules": ["OG-037", "OG-045", "OG-053"],
+   "rules": ["OG-036", "OG-045", "OG-053"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",

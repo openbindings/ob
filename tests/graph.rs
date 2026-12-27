@@ -197,6 +197,83 @@ fn a_graph_that_cannot_run_starts_nothing() {
     assert!(desk.log().is_empty());
 }
 
+/// OG-009, OG-017: with several bindings and no choice nothing begins, whatever one of
+/// them lacks. The other one is not taken in its place.
+#[test]
+fn no_binding_is_chosen_because_another_one_lacks_something() {
+    let payment = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Bank", "version": "1"},
+        "servers": [{"url": "https://bank.invalid"}],
+        "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "header", "name": "key"}}},
+        "paths": {"/pay": {"post": {
+            "operationId": "pay",
+            "security": [{"key": []}],
+            "responses": {"204": {"description": "Paid"}}
+        }}}
+    });
+    let usage =
+        |document: &str| json!({"kind": "local.usage-7.7.r1", "data": {"document": document}});
+    let absent = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
+    let pay =
+        |source: &str, data: Value| json!({"operation": "pay", "source": source, "data": data});
+    let one_that = [
+        // Needs a sign-in.
+        (
+            json!({"kind": "local.openapi-3.1.r3", "data": {"document": payment}}),
+            pay("other", json!({"path": "/pay", "method": "post"})),
+            Some(true),
+        ),
+        // Calls a program that is not there.
+        (
+            usage(&absent),
+            pay("other", json!({"command": "pay"})),
+            Some(true),
+        ),
+        // Names a command that the program does not have.
+        (
+            usage(USAGE),
+            pay("other", json!({"command": "gone"})),
+            Some(true),
+        ),
+        // Is a graph that is not valid.
+        (
+            json!({"kind": KIND}),
+            pay("other", json!({"nodes": {}})),
+            Some(true),
+        ),
+        // Has a kind that ob cannot call: then the other one is the only one.
+        (
+            json!({"kind": "example.other@1"}),
+            pay("other", json!({})),
+            Some(false),
+        ),
+        // Cannot be read. Such a document starts nothing at all.
+        (usage(USAGE), json!({"$ref": "#/x-gone"}), None),
+    ];
+    for (source, binding, several) in one_that {
+        let mut whole = obi(&[("order", graph(ORDER))]);
+        whole["sources"]["other"] = source;
+        whole["bindings"]["pay.other"] = binding.clone();
+        let desk = Shop::of(&whole);
+        let end = desk.order(&["-F", "json"]);
+        match several {
+            Some(true) => {
+                assert_eq!(end.code, Some(3), "{binding}: {end:?}");
+                let report = json!({"cause": "supplier", "node": "pay"});
+                assert_eq!(end.graph(), report, "{binding}: {end:?}");
+                assert!(!end.err.contains("--binding"), "{end:?}");
+            }
+            Some(false) => {
+                assert_eq!((end.code, desk.log().len()), (Some(0), 3), "{end:?}");
+                continue;
+            }
+            None => assert_eq!(end.json()["code"], "ERR_DOCUMENT_NON_CONFORMANT", "{end:?}"),
+        }
+        assert!(desk.log().is_empty(), "{binding}");
+    }
+}
+
 /// Cases of the kind's own set that only a reader of whole documents can play.
 #[test]
 fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
@@ -496,8 +573,9 @@ fn with_each_a_graph_without_input_ends_well() {
     assert!(desk.log().is_empty());
 }
 
-/// Input that cannot be read further lets nothing new begin, and cuts off nothing
-/// that is at work: it could be a payment.
+/// Input that cannot be read further lets nothing new begin, and the run at work of
+/// the graph that was called goes on to its end: it could be a payment (OG-027). A graph
+/// within could still get values, so it is cancelled as a whole (OG-033).
 #[test]
 fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
     let mut each = graph(&[("$input", "pay"), ("pay", "tell"), ("tell", "$output")]);
@@ -521,7 +599,7 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
         input.write_all(b"\"r2\" no JSON\n").unwrap();
         let end = End::of(ob.wait_with_output().unwrap());
         assert_eq!(end.code, Some(1), "{end:?}");
-        assert!(desk.path("paid").exists(), "the payment was cut off");
+        assert_eq!(desk.path("paid").exists(), outside == 0, "{end:?}");
         assert_eq!(end.json()["code"], "local.operation-graph.r1.failed");
         assert!(end.err.contains("--input"), "{end:?}");
         let report = end.graph();
@@ -532,9 +610,12 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
             assert_eq!(end.out, "\"r1\"\n");
             assert_eq!(desk.log(), ["pay r1", "tell r1"]);
         } else {
+            assert_eq!(report["calls"], json!({"pay": {"mayHaveActed": 1}}));
             assert_eq!(report["within"][0]["node"], "pay", "{end:?}");
-            let paid = &report["within"][0]["report"]["calls"]["pay"];
-            assert_eq!(paid, &own["pay"], "{end:?}");
+            let within = &report["within"][0]["report"];
+            assert_eq!(within["cause"], "cancelled", "{end:?}");
+            assert_eq!(within["calls"], json!({"pay": {"mayHaveActed": 1}}));
+            assert_eq!(desk.log(), ["pay r1"]);
         }
         drop(input);
     }
@@ -801,6 +882,46 @@ fn a_step_at_work_ends_when_another_branch_fails() {
     assert!(desk.path("paid").exists());
 }
 
+/// OG-019: a graph within is such a step, and goes on with its own next step. The
+/// caller's deadline still ends it, with the program that is at work then.
+#[test]
+fn a_graph_within_goes_on_when_another_branch_fails() {
+    let mut outer = graph(&[("$input", "check"), ("$input", "pay"), ("pay", "$output")]);
+    outer["nodes"]["pay"] = json!("settle");
+    let settle = graph(&[("$input", "reserve"), ("reserve", "tell")]);
+    let desk = Shop::of(&obi(&[("order", outer), ("settle", settle)]));
+    let wait = |it| format!("until [ -f \"$here/{it}\" ]; do sleep 0.02; done");
+    desk.write("check.before", &format!("{}; exit 4", wait("reserving")));
+    desk.write("reserve.before", "touch \"$here/reserving\"; sleep 1");
+    let report = desk.fails(1);
+    let calls = json!({"check": {"mayHaveActed": 1}, "pay": {"completed": 1}});
+    assert_eq!(report["calls"], calls);
+    assert!(report.get("within").is_none(), "{report}");
+    let log = desk.log();
+    assert!(log.last().unwrap().starts_with("tell "), "{log:?}");
+
+    fs::remove_file(desk.path("reserving")).unwrap();
+    desk.write(
+        "tell.before",
+        "trap 'touch \"$here/stopped\"; exit 1' TERM; while :; do sleep 0.05; done",
+    );
+    let end = desk.order(&["-F", "json", "--timeout", "4s"]);
+    let report = end.graph();
+    assert_eq!((end.code, &report["cause"]), (Some(1), &json!("cancelled")));
+    let calls = json!({"check": {"mayHaveActed": 1}, "pay": {"mayHaveActed": 1}});
+    assert_eq!(report["calls"], calls);
+    assert_eq!(report["within"].as_array().unwrap().len(), 1, "{report}");
+    let within = &report["within"][0];
+    assert_eq!(within["node"], "pay");
+    assert_eq!(within["report"]["cause"], "cancelled");
+    let calls = json!({"reserve": {"completed": 1}, "tell": {"mayHaveActed": 1}});
+    assert_eq!(within["report"]["calls"], calls);
+    assert!(
+        desk.path("stopped").exists(),
+        "its program is stopped as well"
+    );
+}
+
 #[test]
 fn a_cancelled_graph_stops_its_programs_and_says_what_was_done() {
     let desk = Shop::new(&graph(ORDER));
@@ -906,7 +1027,7 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
     let (end, log) = then("runtime remove store");
     assert_eq!(end.code, Some(1), "{end:?} {}", desk.read("did"));
     assert_eq!(log, ["check o1"]);
-    // It is ob that lets it not begin, and no word of the step (OG-018, OG-037).
+    // It is ob that lets it not begin, and no word of the step (OG-018, OG-036).
     let report = json!({"cause": "host", "node": "reserve", "calls": {"check": {"completed": 1}}});
     assert_eq!(end.graph(), report, "{end:?}");
     let error = end.json();

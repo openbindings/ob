@@ -353,8 +353,8 @@
   },
   {
    "id": "not-known-within-behind-a-feed-that-fails",
-   "about": "The feed fails after its first value. Inside the graph that it feeds, nothing is known about `pay`. It waits until the feed has ended, as it would outside.",
-   "rules": ["OG-019", "OG-029"],
+   "about": "The feed fails after its first value. Inside the graph that it feeds, nothing is known about `pay`. It waits until the feed has ended, as it would outside, and is never called. `order` is cancelled. It may have acted, unless it still says that it did nothing.",
+   "rules": ["OG-019", "OG-029", "OG-035"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -389,20 +389,24 @@
      "run": {"document": "main", "binding": "main"},
      "late": ["feed"],
      "input": ["x"],
-     "expect": {
-      "end": "failed",
-      "outputs": [],
-      "calls": {"feed": [["x"]]},
-      "effects": {},
-      "named": ["order/pay"],
-      "report": {
-       "cause": "call",
-       "node": "feed",
-       "outcome": "failed",
-       "calls": {"feed": {"mayHaveActed": 1}, "order": {"noEffect": 1}},
-       "within": [{"node": "order", "report": {"cause": "cancelled"}}]
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["x"]]},
+       "effects": {},
+       "named": ["order/pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}, "order": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"feed": [["x"]]},
+       "effects": {},
+       "named": ["order/pay"],
+       "report": {"cause": "call", "node": "feed", "outcome": "failed", "calls": {"feed": {"mayHaveActed": 1}, "order": {"noEffect": 1}}}
       }
-     }
+     ]
     }
    ]
   },
@@ -437,6 +441,7 @@
    "runs": [
     {
      "name": "not known",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 2, "waitLimit": 500, "waitAfterStop": 200},
      "input": ["x"],
@@ -470,8 +475,9 @@
   },
   {
    "id": "a-live-log-beside-a-value-that-is-held-back",
-   "about": "The caller reads a log that goes on without end. Beside it, `check` has given a value and does not end. The kind does not say how many it can give, so the value is held back, and `file` waits for it. The host's limit for waiting ends the run, although the log still delivers.",
+   "about": "The caller reads a log that goes on without end. Beside it, `check` has given a value and does not end. The kind does not say how many it can give, so the value is held back, and `file` waits for it. The host's limit for waiting ends the run, although the log still delivers. That limit is the pattern's. That `file` is never called is the kind's (OG-031).",
    "rules": ["OG-031", "OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -520,6 +526,7 @@
    "id": "a-log-that-delivers",
    "about": "The host has few places, and nothing may wait longer than a second. The log gives a value every 300 milliseconds and works for more than two seconds. Nothing waits, so the run goes on to its end.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -550,6 +557,7 @@
    "id": "a-log-that-is-silent-at-first",
    "about": "Two logs say nothing for longer than the host lets anything wait. The first shows that its answer has begun, as a service does with the status and headers of a response. So nothing waits for an answer, and the run goes on. The second shows nothing, and the host's limit ends the run.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -772,8 +780,8 @@
   },
   {
    "id": "a-graph-within-is-at-work-when-the-outer-one-stops",
-   "about": "`check` fails while `pay` works in a graph within. The payment is left to end. `book` would come next in that graph and does not begin.",
-   "rules": ["OG-033", "OG-035", "OG-036"],
+   "about": "`check` fails while `order` is at work, a graph that pays and then books. The input of `order` has closed, so the call is left to end, and what it does until then is its own affair: `book` begins after the outer run has stopped. A service behind `order` could do the same.",
+   "rules": ["OG-019", "OG-033", "OG-035", "OG-053"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -811,20 +819,24 @@
      "host": {"waitAfterStop": 5000},
      "late": ["check", "pay"],
      "input": ["r1"],
-     "expect": {
-      "end": "failed",
-      "outputs": [],
-      "calls": {"pay": [["r1"]], "check": [["r1"]]},
-      "effects": {"pay": 1},
-      "named": [],
-      "report": {
-       "cause": "call",
-       "node": "check",
-       "outcome": "failed",
-       "calls": {"order": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
-       "within": [{"node": "order", "report": {"cause": "cancelled", "calls": {"pay": {"completed": 1}}}}]
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [["r1"]], "book": [["paid"]], "check": [["r1"]]},
+       "effects": {"pay": 1, "book": 1},
+       "named": [],
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"order": {"completed": 1}, "check": {"mayHaveActed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["booked"],
+       "calls": {"pay": [["r1"]], "book": [["paid"]], "check": [["r1"]]},
+       "effects": {"pay": 1, "book": 1},
+       "named": [],
+       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"order": {"completed": 1}, "check": {"mayHaveActed": 1}}}
       }
-     }
+     ]
     }
    ]
   },
@@ -878,7 +890,7 @@
   },
   {
    "id": "another-sign-in-is-refused-too",
-   "about": "The service refuses every sign-in. The host may ask once more, and never a third time, although nothing was carried out.",
+   "about": "The service refuses every sign-in. The kind of `pay` permits a further invocation and names no number. So the host may ask once more, and never a third time, although nothing was carried out.",
    "rules": ["OG-033", "OG-035"],
    "documents": {
     "main": {
@@ -965,7 +977,7 @@
   },
   {
    "id": "another-sign-in-is-in-the-report",
-   "about": "`pay` succeeds with a second sign-in, and then `book` fails. The report counts one call of `pay`, and names the second invocation.",
+   "about": "`pay` succeeds with a second sign-in, and then `book` fails. The report counts one call of `pay`. `askedAgain` names the second invocation, for a runner that tells it.",
    "rules": ["OG-033", "OG-036"],
    "documents": {
     "main": {
@@ -1022,7 +1034,7 @@
   },
   {
    "id": "no-other-sign-in-after-the-stop",
-   "about": "`check` fails while `pay` is still open, and `pay` is left to end. It ends in context required. Its kind would permit a further invocation, but the run has stopped, so nobody asks it again.",
+   "about": "`check` fails while `pay` is still open, and `pay` is left to end. It ends in context required. Its kind would permit a further invocation, but this run has stopped, so nobody asks it again.",
    "rules": ["OG-033"],
    "documents": {
     "main": {
@@ -1335,6 +1347,7 @@
    "id": "begun-and-then-nothing",
    "about": "Status and headers are there, and then nothing comes any more. The kind says that `pay` gives one value. So the call still waits, and the host's limit ends the run.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -1432,8 +1445,8 @@
   },
   {
    "id": "a-graph-in-another-document",
-   "about": "`main` and `shop` both have a dependency `bank`, and `main` reaches the graph `order` in `shop`. That graph uses only what the host chose and stored for `shop`. If that is missing, the bank and the sign-in of `main` never take its place.",
-   "rules": ["OG-016", "OG-017", "OG-041"],
+   "about": "`main` and `shop` both have a dependency `bank`, and `main` reaches the graph `order` in `shop`. That graph uses only what the host chose and stored for `shop`. If that is missing, the bank and the sign-in of `main` never take its place. Whether it is missing can be known before the first call, or show when `order` is called.",
+   "rules": ["OG-017", "OG-024", "OG-041", "OG-046"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -1492,13 +1505,29 @@
      },
      "host": {"stored": {"main": {"pay": {"token": "of main"}}, "shop": {"pay": {"token": "of shop"}}}},
      "input": [5],
-     "expect": {
-      "end": "refused",
-      "outputs": [],
-      "calls": {},
-      "effects": {},
-      "report": {"cause": "call", "node": "order", "outcome": "refused", "data": {"cause": "supplier", "node": "pay"}}
-     }
+     "expect": [
+      {
+       "end": "refused",
+       "outputs": [],
+       "calls": {},
+       "effects": {},
+       "report": {"cause": "call", "node": "order", "outcome": "refused", "data": {"cause": "supplier", "node": "pay"}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [[5]]},
+       "effects": {"pay": 1},
+       "gotContext": {"pay": [{"token": "of main"}]},
+       "report": {
+        "cause": "call",
+        "node": "order",
+        "outcome": "refused",
+        "data": {"cause": "supplier", "node": "pay"},
+        "calls": {"fee": {"completed": 1}, "order": {"noEffect": 1}}
+       }
+      }
+     ]
     },
     {
      "name": "both are chosen",

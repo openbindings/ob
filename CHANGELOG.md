@@ -28,8 +28,12 @@ and is not kept.
   again after a failure, and the end says which steps completed and which may have
   acted. Where a kind does not say how many values a step takes or gives, they are
   held back until a call has ended, and `ob` names the step before the first one. A
-  step whose sign-in was rejected asks at most once more, never after the graph has
-  stopped, and the end names it. With `"each": true` a graph runs once for each value, one after another. A
+  step whose sign-in was rejected asks at most once more, with a different one and
+  never after its graph has stopped, and the end names it. With `"each": true` a graph
+  runs once for each value, one after another. A graph as a step is an ordinary call:
+  after a failure beside it, it goes on to its own end if it has all its input, for at
+  most 30 seconds, and otherwise it is stopped as a whole. A step whose operation has
+  several bindings of kinds that `ob` can call is refused, whatever one of them lacks. A
   graph with a dependency as a step is refused in this version.
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `interface:<name>` stands for it wherever a

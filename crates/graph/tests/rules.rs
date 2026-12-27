@@ -417,7 +417,7 @@ async fn a_graph_within_itself_or_past_a_limit_is_refused() {
         levels: 3,
         ..LIMITS
     };
-    // The node that leads too deep, in the graph where it stands (OG-021). Also if
+    // The node that leads too deep, in the graph where it stands (OG-045). Also if
     // the graphs that it leads to were found before, at a place where they fit.
     let twice =
         r#"{"nodes":{"fits":"middle","one":"outer"},"edges":[["$input","fits"],["$input","one"]]}"#;
@@ -738,8 +738,8 @@ async fn input_that_breaks_off_sets_no_limit_for_a_run_of_each() {
     for (called, end, took) in [
         (each(&edges), "completed", 1005),
         (graph(&edges), "may have acted", 105),
-        // Its caller is the run around it, and that one has stopped (OG-033).
-        (around, "may have acted within", 105),
+        // For the graph around it, it is a call whose input is open (OG-033).
+        (around, "cancelled", 5),
     ] {
         let lab = Lab::of(&[("pay", pay.clone())]).with("payEach", each(&edges));
         let nest = lab.look(called, LIMITS).await.unwrap();
@@ -968,36 +968,219 @@ async fn a_call_that_takes_no_more_input_is_left_to_end() {
     }
 }
 
+/// `bad` fails after 10 ms beside `inner`, which calls `a` and then `b`.
+fn beside_a_failure(a: Does, b: Does) -> Lab {
+    let bad = Does {
+        before: 10,
+        ends: failed,
+        ..does(&[])
+    };
+    Lab::of(&[("bad", bad), ("a", a), ("b", b)]).with("inner", graph(PIPE))
+}
+const BESIDE: Edges<'_> = &[("$input", "bad"), ("$input", "inner"), ("inner", "$output")];
+
+/// OG-019, OG-033: it is a call like any other, so the stop of the graph around it does
+/// not reach what it does.
 #[tokio::test(start_paused = true)]
-async fn a_graph_within_a_stopped_run_ends_what_it_began_and_begins_nothing() {
-    let slow = |before| Does {
+async fn a_graph_within_whose_input_has_closed_goes_on_after_a_stop() {
+    let slow = |before, ends| Does {
         before,
+        ends,
         ..does(&["1"])
     };
-    let edges = [("$input", "bad"), ("$input", "inner"), ("inner", "$output")];
-    let of = |fails_after| async move {
-        let bad = Does {
-            before: fails_after,
-            ends: failed,
-            ..does(&[])
-        };
-        let lab = Lab::of(&[("bad", bad), ("a", slow(50)), ("b", slow(50))]);
-        let lab = lab.with("inner", graph(PIPE));
-        (ran(graph(&edges), &[], &lab).await, lab.said())
-    };
-    // Its first call ends, and its second does not begin.
-    let (ran, said) = of(10).await;
-    let calls = r#""calls":{"bad":{"mayHaveActed":1},"inner":{"mayHaveActed":1}}}"#;
-    let within = r#""within":[{"node":"inner","report":{"cause":"cancelled","calls":{"a":{"completed":1}}}}],"#;
-    let (ending, report) = ran.failed();
-    assert_eq!(ending, Ending::Failed);
-    assert!(report.ends_with(&format!("{within}{calls}")), "{report}");
-    assert_eq!((said.len(), ran.out.len()), (2, 0), "{said:?}");
-    // All of it has begun, so it ends as it would have.
-    let (ran, _) = of(60).await;
+    let well = || Ok(());
+    let said = |ran: &Ran| ran.failed().1;
+    // Its second step begins 40 ms after the stop.
+    let lab = beside_a_failure(slow(50, well), slow(20, well));
+    let done = ran(graph(BESIDE), &[], &lab).await;
     let calls = r#""calls":{"bad":{"mayHaveActed":1},"inner":{"completed":1}}}"#;
+    assert!(said(&done).ends_with(calls), "{}", said(&done));
+    assert!(!said(&done).contains("within"), "{}", said(&done));
+    assert_eq!(done.out, ["1"], "its value can still reach the caller");
+    assert_eq!(lab.said().len(), 3);
+
+    // It can also fail by itself then. It says why, and how its own calls count.
+    let lab = beside_a_failure(slow(50, well), slow(20, failed));
+    let fails = ran(graph(BESIDE), &[], &lab).await;
+    let calls = concat!(
+        r#""within":[{"node":"inner","report":{"cause":"call","node":"b","outcome":"failed","#,
+        r#""identifier":"lab.broken","data":1.50,"calls":{"a":{"completed":1},"b":{"mayHaveActed":1}}}}],"#,
+        r#""calls":{"bad":{"mayHaveActed":1},"inner":{"mayHaveActed":1}}}"#
+    );
+    assert!(said(&fails).ends_with(calls), "{}", said(&fails));
+    assert!(said(&fails).starts_with(r#"{"cause":"call","node":"bad""#));
+
+    // The host's time after a stop ends it with the call that is at work (OG-053).
+    let lab = beside_a_failure(slow(50, well), slow(500, well));
+    let began = tokio::time::Instant::now();
+    let late = ran(graph(BESIDE), &[], &lab).await;
+    assert_eq!(began.elapsed().as_millis(), 110, "no longer than allowed");
+    let calls = concat!(
+        r#""within":[{"node":"inner","report":{"cause":"cancelled","calls":{"a":{"completed":1},"b":{"mayHaveActed":1}}}}],"#,
+        r#""calls":{"bad":{"mayHaveActed":1},"inner":{"mayHaveActed":1}}}"#
+    );
+    assert!(said(&late).ends_with(calls), "{}", said(&late));
+    assert_eq!(lab.said().last().unwrap(), "b cancelled");
+    assert!(late.out.is_empty());
+}
+
+/// The same with `each` within: its later runs begin after the stop too (OG-033), and
+/// also two levels down.
+#[tokio::test(start_paused = true)]
+async fn a_list_within_goes_on_after_a_stop() {
+    let bad = Does {
+        before: 10,
+        ends: failed,
+        ..does(&[])
+    };
+    let feed = Does {
+        gives: Gives::Several,
+        ..does(&["1", "2", "3"])
+    };
+    let pay = Does {
+        before: 25,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("bad", bad), ("feed", feed), ("pay", pay)])
+        .with("payEach", each(&[("$input", "pay"), ("pay", "$output")]))
+        .with(
+            "inner",
+            graph(&[("$input", "payEach"), ("payEach", "$output")]),
+        );
+    let edges = [
+        ("$input", "bad"),
+        ("$input", "feed"),
+        ("feed", "inner"),
+        ("inner", "$output"),
+    ];
+    let ran = ran(graph(&edges), &["0"], &lab).await;
+    let calls =
+        r#""calls":{"bad":{"mayHaveActed":1},"feed":{"completed":1},"inner":{"completed":1}}}"#;
     assert!(ran.failed().1.ends_with(calls), "{}", ran.failed().1);
-    assert_eq!(ran.out, ["1"]);
+    assert_eq!(ran.out.len(), 3);
+}
+
+/// OG-033, OG-039: one that more could come for is cancelled at once and as a whole, and
+/// so is every one if the caller cancels. No input looks closed then.
+#[tokio::test(start_paused = true)]
+async fn a_graph_within_that_is_cancelled_ends_with_all_of_its_calls() {
+    let feed = Does {
+        gives: Gives::Several,
+        after: 500,
+        ..does(&["1"])
+    };
+    let pay = Does {
+        gives: Gives::Each,
+        before: 50,
+        ..stream()
+    };
+    let mut lab = beside_a_failure(stream(), pay);
+    lab.suppliers.insert("feed", feed);
+    let edges = [
+        ("$input", "bad"),
+        ("$input", "feed"),
+        ("feed", "inner"),
+        ("inner", "$output"),
+    ];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let ledger = Ledger::default();
+    let mut one = Some(json("1"));
+    let input = async || Ok(one.take());
+    let ended = run(&nest, &lab, pace(9), &ledger, input, async |_| Continue(()));
+    let at_the_stop = async {
+        tokio::time::sleep(Duration::from_millis(11)).await;
+        let said = lab.said();
+        let cut = |name: &str| said.contains(&format!("{name} cancelled"));
+        assert!(cut("a") && cut("b") && !cut("feed"), "{said:?}");
+    };
+    let (ended, ()) = tokio::join!(ended, at_the_stop);
+    let report = plain(&ended.unwrap_err().1);
+    let within = concat!(
+        r#""within":[{"node":"inner","report":{"cause":"cancelled","#,
+        r#""calls":{"a":{"mayHaveActed":1},"b":{"mayHaveActed":1}}}}],"#
+    );
+    assert!(report.contains(within), "{report}");
+    assert!(report.contains(r#""inner":{"mayHaveActed":1}"#), "{report}");
+
+    // The caller goes while it pays. Its next step does not begin.
+    let slow = Does {
+        before: 50,
+        ..does(&["1"])
+    };
+    let lab = beside_a_failure(slow.clone(), slow);
+    let nest = lab.look(graph(&BESIDE[1..]), LIMITS).await.unwrap();
+    let ledger = Ledger::default();
+    let run = run(
+        &nest,
+        &lab,
+        pace(9),
+        &ledger,
+        async || Ok(None),
+        async |_| Continue(()),
+    );
+    let cut_off = tokio::time::timeout(Duration::from_millis(20), run).await;
+    assert!(cut_off.is_err());
+    assert_eq!(lab.said(), ["a gets nothing", "a cancelled"]);
+    assert_eq!(
+        plain(&ledger.cancelled(&nest)),
+        concat!(
+            r#"{"cause":"cancelled","within":[{"node":"inner","report":{"cause":"cancelled","#,
+            r#""calls":{"a":{"mayHaveActed":1}}}}],"calls":{"inner":{"mayHaveActed":1}}}"#
+        )
+    );
+}
+
+/// A graph within that goes on after a stop still gets places for its calls: from those
+/// that ended or were cancelled, and never more than the host has.
+#[tokio::test(start_paused = true)]
+async fn a_graph_within_that_goes_on_still_gets_its_turn() {
+    let bad = Does {
+        before: 5,
+        ends: failed,
+        ..does(&[])
+    };
+    let feed = Does {
+        gives: Gives::Several,
+        after: 30,
+        ..does(&["1"])
+    };
+    let slow = Does {
+        before: 10,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("bad", bad), ("feed", feed), ("s", stream()), ("p", slow)]).with(
+        "inner",
+        graph(&[("$input", "p1"), ("p1", "p2"), ("p2", "$output")]),
+    );
+    // With one place `bad` runs between the two steps, and otherwise beside the first.
+    // `s` has a place of its own, as it takes what `feed` gives while that is at work.
+    let beside = [("$input", "inner"), ("inner", "$output"), ("$input", "bad")];
+    let feeds = [("$input", "feed"), ("feed", "s")];
+    let all = [&beside[..], &feeds].concat();
+    for (edges, calls) in [
+        (&beside[..], 1),
+        (&beside, 2),
+        (&beside, 5),
+        (&all, 4),
+        (&all, 5),
+    ] {
+        let limits = Limits { calls, ..LIMITS };
+        let nest = lab.look(graph(edges), limits).await.unwrap();
+        lab.most.set(0);
+        let ran = ran_in(&nest, &["1"], &lab, calls).await;
+        let report = ran.failed().1;
+        assert!(report.contains(r#""node":"bad""#), "{calls}: {report}");
+        let completed = report.contains(r#""inner":{"completed":1}"#);
+        assert!(completed, "{calls}: {report}");
+        assert_eq!(ran.out, ["1"], "{calls}");
+        assert!(lab.most.get() <= calls, "{calls}");
+        let said = lab.said();
+        let at = |what: &str| said.iter().position(|said| said == what);
+        assert!(
+            at("p1 gets 1").is_some() && at("p2 gets 1").is_some(),
+            "{said:?}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1150,8 +1333,8 @@ async fn values_that_are_held_back_take_room() {
     }
 }
 
-/// OG-033: once in a call, not after the stop, also of the graph around it, and the
-/// report names the node.
+/// OG-033: once in a call, and not after its own run has stopped. The report names the
+/// node. The stop of a graph around it is no reason: that run has not stopped (OG-019).
 #[tokio::test(start_paused = true)]
 async fn a_supplier_can_be_asked_once_more_until_the_run_stops() {
     let slow = Does {
@@ -1185,17 +1368,27 @@ async fn a_supplier_can_be_asked_once_more_until_the_run_stops() {
         "{report}"
     );
 
-    // The same without the first second question: the stop forbids it at every level.
-    let (mut one, ledger) = (Some(json("1")), Ledger::default());
-    let input = async || Ok(one.take());
-    let watch = async {
-        tokio::time::sleep(Duration::from_millis(11)).await;
-        assert!(!lab.tells.borrow()["slow"].may_ask_again());
-    };
-    let run = ob_graph::run(&nest, &lab, pace(9), &ledger, input, async |_| Continue(()));
-    let (ended, ()) = tokio::join!(run, watch);
-    let report = plain(&ended.unwrap_err().1);
-    assert!(!report.contains("askedAgain"), "{report}");
+    // `bad` has failed after 10 ms, and `slow` goes on, once within and once beside it.
+    let beside = [("$input", "slow"), ("$input", "bad")];
+    for (edges, may) in [(edges, true), (beside, false)] {
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        let (mut one, ledger) = (Some(json("1")), Ledger::default());
+        let input = async || Ok(one.take());
+        let watch = async {
+            tokio::time::sleep(Duration::from_millis(11)).await;
+            let tells = lab.tells.borrow()["slow"].clone();
+            assert_eq!((tells.may_ask_again(), tells.asks_again()), (may, may));
+        };
+        let run = ob_graph::run(&nest, &lab, pace(9), &ledger, input, async |_| Continue(()));
+        let (ended, ()) = tokio::join!(run, watch);
+        let report = plain(&ended.unwrap_err().1);
+        let named = report.contains(r#""askedAgain":["inner/slow"]"#);
+        assert_eq!(
+            (named, report.contains("askedAgain")),
+            (may, may),
+            "{report}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -1,4 +1,4 @@
-//! How a run ends, and what it tells its caller (OG-034 to OG-037).
+//! How a run ends, and what it tells its caller (OG-034 to OG-036).
 use crate::FAILED;
 use openbindings::{JsonRef, JsonValue};
 
@@ -34,7 +34,7 @@ impl LeftOut {
     ];
 }
 
-/// Why a run ended without success (OG-037).
+/// Why a run ended without success (OG-036).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     Graph,
@@ -45,7 +45,7 @@ pub enum Cause {
     NotTaken,
     /// The caller's input broke off.
     Input,
-    /// The caller does not want the run any more, or the run around it stopped.
+    /// The caller does not want the run any more.
     Cancelled,
     Host,
 }

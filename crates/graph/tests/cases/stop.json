@@ -299,8 +299,8 @@
   },
   {
    "id": "check-fails-while-payEach-pays",
-   "about": "The feed is still open, so the input of `payEach` is too. `check` fails while the first payment is at work. The graph within is told to stop, not cancelled: the payment ends, the second does not begin, and the report within says so.",
-   "rules": ["OG-033", "OG-035", "OG-036", "OG-053"],
+   "about": "The feed is still open, so the input of `payEach` is too. `check` fails while the first payment is at work. `payEach` is cancelled as a whole, as any other call with an open input would be. The payment is cut off, and nobody knows how far it had come.",
+   "rules": ["OG-019", "OG-033", "OG-035", "OG-053"],
    "open": [1],
    "documents": {
     "main": {
@@ -341,34 +341,19 @@
      "host": {"waitAfterStop": 2000},
      "late": ["check", "pay"],
      "input": ["today"],
-     "expect": [
-      {
-       "end": "failed",
-       "outputs": [],
-       "calls": {"feed": [["today"]], "pay": [["r1"]], "check": [["today"]]},
-       "effects": {"pay": 1},
-       "report": {
-        "cause": "call",
-        "node": "check",
-        "outcome": "failed",
-        "calls": {"feed": {"mayHaveActed": 1}, "payEach": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
-        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}}]
-       }
-      },
-      {
-       "end": "failed",
-       "outputs": ["paid r1"],
-       "calls": {"feed": [["today"]], "pay": [["r1"]], "check": [["today"]]},
-       "effects": {"pay": 1},
-       "report": {
-        "cause": "call",
-        "node": "check",
-        "outcome": "failed",
-        "calls": {"feed": {"mayHaveActed": 1}, "payEach": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
-        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}}]
-       }
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"feed": [["today"]], "pay": [["r1"]], "check": [["today"]]},
+      "effects": {},
+      "cancelled": ["feed", "pay"],
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "failed",
+       "calls": {"feed": {"mayHaveActed": 1}, "payEach": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}}
       }
-     ]
+     }
     }
    ]
   },
@@ -430,8 +415,8 @@
   },
   {
    "id": "within-that-began-nothing",
-   "about": "`order` has a value, and its input is still open. Nothing is known about how many values `pay` takes, so it waits and has not begun when `check` fails. The graph within has done nothing.",
-   "rules": ["OG-029", "OG-033", "OG-035", "OG-036"],
+   "about": "`order` has a value, and its input is still open. Nothing is known about how many values `pay` takes, so it waits and has not begun when `check` fails. `order` is cancelled. It may have acted, unless it still says that it did nothing.",
+   "rules": ["OG-029", "OG-033", "OG-035"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -470,19 +455,32 @@
      "host": {"waitAfterStop": 200},
      "late": ["check"],
      "input": ["x"],
-     "expect": {
-      "end": "failed",
-      "outputs": [],
-      "calls": {"watch": [["x"]], "check": [["x"]]},
-      "effects": {},
-      "report": {
-       "cause": "call",
-       "node": "check",
-       "outcome": "failed",
-       "calls": {"watch": {"mayHaveActed": 1}, "order": {"noEffect": 1}, "check": {"mayHaveActed": 1}},
-       "within": [{"node": "order", "report": {"cause": "cancelled"}}]
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"watch": [["x"]], "check": [["x"]]},
+       "effects": {},
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "failed",
+        "calls": {"watch": {"mayHaveActed": 1}, "order": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}}
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"watch": [["x"]], "check": [["x"]]},
+       "effects": {},
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "failed",
+        "calls": {"watch": {"mayHaveActed": 1}, "order": {"noEffect": 1}, "check": {"mayHaveActed": 1}}
+       }
       }
-     }
+     ]
     }
    ]
   },
@@ -569,8 +567,9 @@
   },
   {
    "id": "more-than-the-host-holds",
-   "about": "The feed gives far more values than the host can hold. Two operations take them, each at its own speed. All arrive, and nothing comes to a standstill.",
+   "about": "The feed gives far more values than the host can hold. Two operations take them, each at its own speed. All arrive, and nothing comes to a standstill. That the host lets the feed wait, and does not stop the run, is the pattern's. That a success has all 300 values is the kind's (OG-032).",
    "rules": ["OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -642,6 +641,7 @@
    "id": "one-call-after-another",
    "about": "This host makes one call after another. A check before a payment works. A feed whose values are shown as they come would need two open calls, so that graph is refused beforehand.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -733,6 +733,7 @@
     },
     {
      "name": "one call after another",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": ["r1"],
@@ -774,6 +775,7 @@
     },
     {
      "name": "one call after another",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": ["r1"],
@@ -785,6 +787,7 @@
    "id": "one-place-and-each",
    "about": "`payEach` pays while the feed is still open. With one call at a time, the payments would have to wait for the end of the feed, and a live feed has none.",
    "rules": ["OG-027", "OG-032"],
+   "tests": "pattern",
    "open": [1],
    "documents": {
     "main": {
@@ -827,6 +830,7 @@
    "id": "one-place-and-two-graphs-in-a-row",
    "about": "The call of a graph within does not count as an open call. The calls in the two graphs come one after another.",
    "rules": ["OG-019", "OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",

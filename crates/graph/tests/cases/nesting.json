@@ -338,7 +338,8 @@
   {
    "id": "too-many-levels",
    "about": "Three graphs inside one another. The one that was asked for counts as the first.",
-   "rules": ["OG-016", "OG-021"],
+   "rules": ["OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -388,7 +389,7 @@
   {
    "id": "consent-within",
    "about": "The host will not call something in a graph within. Nothing is called at any level.",
-   "rules": ["OG-016", "OG-024", "OG-036", "OG-044"],
+   "rules": ["OG-024", "OG-036", "OG-045"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -612,8 +613,8 @@
   },
   {
    "id": "within-is-not-valid",
-   "about": "A graph within has a misspelled word. The payment before it is not made, also if the mistake is two levels down.",
-   "rules": ["OG-010", "OG-016", "OG-036"],
+   "about": "A graph within has a misspelled word, one or two levels down. If that is known before the first call, the payment before it is not made. Otherwise it shows when the graph within is called, and the payment has been made.",
+   "rules": ["OG-010", "OG-016", "OG-024", "OG-046"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -647,37 +648,75 @@
      "name": "one level down",
      "run": {"document": "main", "binding": "main"},
      "input": [1],
-     "expect": {
-      "end": "refused",
-      "outputs": [],
-      "calls": {},
-      "effects": {},
-      "report": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}}
-     }
+     "expect": [
+      {
+       "end": "refused",
+       "outputs": [],
+       "calls": {},
+       "effects": {},
+       "report": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [[1]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "inner",
+        "outcome": "refused",
+        "data": {"cause": "graph"},
+        "calls": {"pay": {"completed": 1}, "inner": {"noEffect": 1}}
+       }
+      }
+     ]
     },
     {
      "name": "two levels down",
      "run": {"document": "main", "binding": "deeper"},
      "input": [1],
-     "expect": {
-      "end": "refused",
-      "outputs": [],
-      "calls": {},
-      "effects": {},
-      "report": {
-       "cause": "call",
-       "node": "middle",
-       "outcome": "refused",
-       "data": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}}
+     "expect": [
+      {
+       "end": "refused",
+       "outputs": [],
+       "calls": {},
+       "effects": {},
+       "report": {"cause": "call", "node": "middle", "outcome": "refused", "data": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [[1]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "middle",
+        "outcome": "refused",
+        "data": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}},
+        "calls": {"pay": {"completed": 1}, "middle": {"noEffect": 1}}
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"pay": [[1]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "middle",
+        "outcome": "refused",
+        "data": {"cause": "call", "node": "inner", "outcome": "refused", "data": {"cause": "graph"}, "calls": {"inner": {"noEffect": 1}}},
+        "calls": {"pay": {"completed": 1}, "middle": {"noEffect": 1}}
+       }
       }
-     }
+     ]
     }
    ]
   },
   {
    "id": "cancel-reaches-a-graph-within",
    "about": "A live log in a graph within never ends by itself. Whoever ends the outer run also ends the log.",
-   "rules": ["OG-033", "OG-036", "OG-039", "OG-053"],
+   "rules": ["OG-033", "OG-035", "OG-039", "OG-053"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -716,8 +755,7 @@
       "cancelled": ["watch"],
       "report": {
        "cause": "cancelled",
-       "calls": {"watchAll": {"mayHaveActed": 1}},
-       "within": [{"node": "watchAll", "report": {"cause": "cancelled", "calls": {"watch": {"mayHaveActed": 1}}}}]
+       "calls": {"watchAll": {"mayHaveActed": 1}}
       },
       "varies": ["check"]
      }
@@ -738,8 +776,7 @@
        "cause": "call",
        "node": "check",
        "outcome": "failed",
-       "calls": {"watchAll": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}},
-       "within": [{"node": "watchAll", "report": {"cause": "cancelled", "calls": {"watch": {"mayHaveActed": 1}}}}]
+       "calls": {"watchAll": {"mayHaveActed": 1}, "check": {"mayHaveActed": 1}}
       }
      }
     }

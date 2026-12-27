@@ -595,6 +595,17 @@ def exercise(binary, stack, scenario):
                   ("/pay", "Bearer access-two"))
         assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}, report
         assert report["askedAgain"] == ["pay"], report
+        # The issuer can give the same login once more. The service has just rejected
+        # it, so it does not get it a second time.
+        ob("context", "remove", doc, "api")
+        sign_in()
+        state.accepted = "access-three"
+        state.response = (200, {"access_token": "access-one", "refresh_token": state.rotated})
+        report = order()
+        state.saw(("/reserve", None), ("/pay", "Bearer access-one"), "refresh")
+        assert report["calls"] == {"reserve": {"completed": 1}, "pay": {"noEffect": 1}}, report
+        assert "askedAgain" not in report, report
+        listed(False)
         return
     if scenario == "no_renewal_after_a_graph_has_stopped":
         # One branch fails while the other waits for its answer. That answer then
