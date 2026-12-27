@@ -981,10 +981,12 @@ pub(crate) fn saved_file_hint() -> String {
     let told = INVOKE_DEADLINE.try_with(|deadline| {
         let uses = deadline.uses.borrow();
         let source = uses.as_ref().map(|(key, ..)| key.source.clone());
-        (deadline.document.borrow().clone(), source)
+        let gives_context = deadline.gives_context.get();
+        (deadline.document.borrow().clone(), gives_context, source)
     });
-    let (document, source) = told.unwrap_or_default();
+    let (document, gives_context, source) = told.unwrap_or_default();
     let context = match source {
+        _ if gives_context => ". Give the call of the file the same --context: without it, the call can go elsewhere".into(),
         Some(source) => format!(
             ". What is stored in context for the address does not go with it, and without that the call can go elsewhere. Store it for the file first, with ob context set <file> {} -",
             text::shell(&source)
@@ -1343,6 +1345,8 @@ struct Deadline {
     itself: RefCell<Option<std::path::PathBuf>>,
     /// How the call's words name the document.
     document: RefCell<String>,
+    /// The call's words give a context.
+    gives_context: Cell<bool>,
     /// What the operations of a graph's steps would run on this computer.
     programs: RefCell<BTreeMap<String, Runs>>,
     unsaid: RefCell<Option<String>>,
@@ -1581,6 +1585,7 @@ impl Deadline {
             runs: Cell::default(),
             itself: RefCell::default(),
             document: RefCell::default(),
+            gives_context: Cell::default(),
             programs: RefCell::default(),
             unsaid: RefCell::default(),
             guard: RefCell::default(),
@@ -1954,6 +1959,7 @@ async fn select<'a, 'ctx: 'a>(
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
     deadline.document.replace(arg(opts.words, "obi").to_owned());
+    deadline.gives_context.set(opts.context.is_some());
     let itself = crate::programs::itself(&opts.exact, &binding.source());
     deadline.itself.replace(itself);
     Ok(Call {

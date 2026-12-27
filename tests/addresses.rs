@@ -272,7 +272,18 @@ fn the_way_out_says_that_stored_context_does_not_go_with_the_file() {
     stores(&desk, "mine.obi.json", "list", &context);
     desk.done(&["invoke", "mine.obi.json", "list"]);
     assert_eq!((real.seen(), mock.seen()), (vec![], vec!["/list".into()]));
-    // Without stored context there is nothing to say of it.
+    // One that the call gives is needed again, and the hint says that instead.
+    desk.write("mock.json", &context.to_string());
+    let given = ["--context", "@mock.json"];
+    let end = desk.run(&[&["invoke", &address, "list"][..], &given].concat());
+    refuses(&end, &address, &sends);
+    assert!(end.err.contains("the same --context"), "{end:?}");
+    assert!(!end.err.contains("ob context set"), "{end:?}");
+    desk.done(&["get", &address, "other.obi.json"]);
+    real.seen();
+    desk.done(&[&["invoke", "other.obi.json", "list"][..], &given].concat());
+    assert_eq!((real.seen(), mock.seen()), (vec![], vec!["/list".into()]));
+    // Without any context there is nothing to say of it.
     desk.done(&["context", "remove", &address, "list"]);
     real.hands_out(&interface(&[]));
     real.holds.lock().unwrap().clear();
@@ -314,11 +325,28 @@ fn a_post_that_was_redirected_is_not_to_be_repeated_unseen() {
 #[test]
 fn a_pipe_from_an_address_is_the_way_for_a_service_of_ones_own() {
     let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
-    giver.hands_out(&interface(&[("list", &other.origin())]));
-    let shown = desk.done(&["show", &giver.origin(), "-F", "json"]);
-    let end = given(&desk, &["invoke", "-", "list"], &shown);
+    giver.hands_out(&with_note(
+        interface(&[("list", &other.origin())]),
+        tool(&desk),
+    ));
+    let shown = desk.run(&["show", &giver.origin(), "-F", "json"]);
+    assert_eq!(shown.code, Some(0), "{shown:?}");
+    let end = given(&desk, &["invoke", "-", "list"], &shown.out);
     assert_eq!((end.code, &*end.out), (Some(0), ANSWER), "{end:?}");
     assert_eq!(other.seen(), ["/list"]);
+    let end = given(&desk, &["invoke", "-", "note"], &shown.out);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(desk.log(), ["ran"]);
+    // What ob writes beside the JSON, and its help, say both.
+    let says = "and for JSON from a pipe, ob does start such programs and make such calls";
+    assert!(shown.err.contains(says), "{shown:?}");
+    let help = desk.done(&["help", "programs"]).replace('\n', " ");
+    for part in [
+        "starts its programs and makes its calls to this computer and your network",
+        "Never do this with an address that somebody else can change",
+    ] {
+        assert!(help.contains(part), "{part}");
+    }
 }
 
 #[test]

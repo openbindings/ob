@@ -45,10 +45,14 @@ does not go with it: store that for the file too, before you call it.
   ob invoke tasks.obi.json listTasks
 
 For an address whose JSON only you change, such as a service that you develop,
-a pipe reads it anew for each call. ob treats JSON from a pipe as yours: it
-starts its programs without a question, and uses no stored context.
+a pipe reads it anew for each call. ob treats JSON from a pipe as yours: without
+a question it starts its programs and makes its calls to this computer and your
+network. It uses no stored context.
 
   ob show http://localhost:3000 -F json | ob invoke - listTasks
+
+Never do this with an address that somebody else can change. Save that one with
+ob get, and read what it runs and calls before you call the file.
 
 Only the host and port that handed out the JSON are excepted: an interface from
 http://localhost:8080 can call http://localhost:8080. No option changes the

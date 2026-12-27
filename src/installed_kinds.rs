@@ -146,7 +146,7 @@ pub(crate) fn barred(
     let typed = crate::obi::typed(argument);
     let get = text::shell(&typed);
     Some(Warning::new(warning).hints(vec![format!(
-        "ob get {get} saves a file of yours, and for a file ob makes such calls"
+        "ob get {get} saves a file of yours. For a file, and for JSON from a pipe, ob does start such programs and make such calls"
     )]))
 }
 /// The kinds of the sources `keys` names, or, given none, of every source.
