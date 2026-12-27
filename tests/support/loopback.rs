@@ -2582,6 +2582,46 @@ fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
     assert_eq!(mixed.starts_of_ob(), 4);
 }
 
+/// A command of a file is a process of its own, as `ob invoke` with a file is, and
+/// one that comes back to itself ends at the same depth.
+#[test]
+fn a_command_of_a_file_is_a_process_and_its_circle_ends() {
+    let desk = Desk::two();
+    let document = |words: &str, usage: &str| {
+        json!({
+            "openbindings": "0.2.0", "operations": {"again": {}},
+            "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {
+                "document": format!("name \"ob\"\nbin \"ob\"\n{usage}")
+            }}},
+            "bindings": {"again.ob": {
+                "operation": "again", "source": "ob", "data": {"command": words}
+            }}
+        })
+    };
+    let below = |above: &str, name: &str| {
+        format!("cmd \"{above}\" {{ cmd \"{name}\" {{ output \"json\" framing=\"json\"; }}; }}\n")
+    };
+    let one = document("acme.obi.json list", &below("acme.obi.json", "list"));
+    desk.write("one.obi.json", &one.to_string());
+    let circle = document("circle.obi.json again", &below("circle.obi.json", "again"));
+    desk.write("circle.obi.json", &circle.to_string());
+    for by in [By::Process, By::Itself] {
+        let ended = desk.call(by, "one.obi.json", &["again"]);
+        assert_eq!(
+            (ended.code, ended.starts_of_ob()),
+            (Some(0), 1),
+            "{ended:?}"
+        );
+        let ended = desk.call(by, "circle.obi.json", &["again"]);
+        assert_eq!(
+            (ended.code, ended.starts_of_ob()),
+            (Some(1), 8),
+            "{ended:?}"
+        );
+        assert!(ended.err.contains("already inside 8 others"), "{ended:?}");
+    }
+}
+
 /// What a crash says is the tool's own, and nothing it says reaches the screen
 /// as it is.
 #[test]

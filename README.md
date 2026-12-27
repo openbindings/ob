@@ -86,6 +86,21 @@ as a client does not declare those callbacks or webhooks as dependencies
 of the client. Pull coverage alone cannot establish which receivers the
 provider needs.
 
+## Use a document as a command
+
+With a file as its first word, `ob` has a command for each operation. Nothing
+is installed or registered:
+
+```sh
+ob tasks.obi.json                                     # lists the commands
+ob tasks.obi.json create-task --help                  # its options, without a call
+ob tasks.obi.json create-task --payload.title "Fix the gate"
+```
+
+A word with a dot or a slash is a file, so a file never hides a command. An
+address works too, such as `ob https://api.example.com list-tasks`: `ob` reads the
+document there each time and keeps no copy. `ob help commands` has the rules.
+
 ## Give a document its own commands
 
 `ob` can keep an OBI under a name, as a registered interface, and give it

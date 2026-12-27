@@ -265,6 +265,41 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
     );
 }
 
+/// A file as the first word has the words that a registered interface of the same
+/// document has.
+#[test]
+fn tab_knows_the_words_of_a_file() {
+    let work = Work::new();
+    work.register("tasks", &tasks(), &[GROUP]);
+    fs::create_dir(work.path("api")).unwrap();
+    for name in ["my tasks.json", "api/tasks"] {
+        fs::write(work.path(name), tasks().to_string()).unwrap();
+    }
+    for file in ["my tasks.json", "./my tasks.json", "api/tasks"] {
+        for after in [
+            &[""][..],
+            &["l"],
+            &["--exact", ""],
+            &["--", ""],
+            &["list-tasks", ""],
+            &["listTasks", "--status", ""],
+            &["list-tasks", "--status=o"],
+        ] {
+            let of = |path: &[&str]| work.asked(&[path, after].concat());
+            let registered = of(&["my", "tasks"]);
+            assert!(!registered.0.is_empty(), "{after:?}");
+            assert_eq!(of(&[file]), registered, "{file} {after:?}");
+            assert_eq!(of(&["--preflight", file]), registered);
+        }
+        assert_eq!(work.words(&["help", file, "li"]), ["list-tasks"]);
+    }
+    // What is no document, or not there, gives nothing.
+    fs::write(work.path("half.json"), &tasks().to_string()[..99]).unwrap();
+    for file in ["half.json", "none.json", "api/", ".", "https://a.test/x"] {
+        assert_eq!(work.asked(&[file, ""]), (vec![], false), "{file}");
+    }
+}
+
 /// Neither a record nor a document that ob cannot use says anything, or
 /// takes the words of another registered interface away.
 #[test]
@@ -347,9 +382,14 @@ fn tab_calls_nothing_and_writes_nothing() {
         &["both", "web", ""],
         &["both", "web", "--id", ""],
         &["both", "local", "--id="],
+        &["./document.obi", ""],
+        &["document.obi", "web", "--id", ""],
+        &["document.obi", "local", "--id="],
     ] {
         assert!(!work.asked(words).0.is_empty(), "{words:?}");
     }
+    let address = format!("{origin}/document.obi");
+    assert!(work.asked(&[&address, ""]).0.is_empty());
     assert_eq!(files(work.0.path()), before);
     let heard = service.accept().map(drop).map_err(|e| e.kind());
     assert_eq!(heard, Err(std::io::ErrorKind::WouldBlock));
@@ -466,8 +506,23 @@ fn bash_completes_the_commands_of_interfaces() {
     let script = work.path("ob.bash");
     fs::write(&script, work.ob(&["completion", "bash"])).unwrap();
     work.register("tasks", &tasks(), &[GROUP, ONE]);
+    fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
     work.register("evil", &hostile(), &[&["--at", "evil"]]);
-    let lines: [(&str, &[&str]); 20] = [
+    let lines: [(&str, &[&str]); 27] = [
+        // A file, which bash itself completes where no command begins so.
+        ("ob docu", &["document.obi"]),
+        ("ob ./docu", &["./document.obi"]),
+        ("ob my\\ o", &["my orders.json"]),
+        ("ob document.obi sag", &["document.obi", "saga:x"]),
+        ("ob my\\ orders.json l", &["my orders.json", "list-tasks"]),
+        (
+            "ob './my orders.json' list-tasks --status o",
+            &["./my orders.json", "list-tasks", "--status", "open"],
+        ),
+        (
+            "ob ~/'my orders.json' iss",
+            &["~/my orders.json", "issues:close"],
+        ),
         ("ob m", &["m"]),
         ("ob my", &["my"]),
         ("ob my t", &["my", "tasks"]),
@@ -511,8 +566,12 @@ fn bash_completes_the_commands_of_interfaces() {
             .unwrap();
         let received: Vec<Option<Vec<String>>> = serde_json::from_str(&good(run)).unwrap();
         for ((line, expected), got) in lines.iter().zip(received) {
+            let home = work.0.path().to_str().unwrap();
+            let got: Vec<_> = (got.unwrap().iter())
+                .map(|word| word.replace(home, "~"))
+                .collect();
             // More than one word fits `m`, one of them ob's own.
-            assert_eq!(got.unwrap(), *expected, "{}: {line}", bash.display());
+            assert_eq!(got, *expected, "{}: {line}", bash.display());
         }
     }
     // A person's own IFS changes neither ob's own words nor these.
@@ -558,7 +617,18 @@ fn zsh_completes_the_commands_of_interfaces() {
     fs::write(work.path("functions/_ob"), work.ob(&["completion", "zsh"])).unwrap();
     work.register("tasks", &tasks(), &[GROUP, ONE]);
     work.register("evil", &hostile(), &[&["--at", "evil"]]);
-    let lines: [(&str, &[&str], &[&str]); 13] = [
+    fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
+    let lines: [(&str, &[&str], &[&str]); 18] = [
+        // A file, which zsh itself completes where no command begins so.
+        ("ob docu", &["ob document.obi "], &[]),
+        ("ob ./docu", &["ob ./document.obi "], &[]),
+        ("ob document.obi sag", &["document.obi saga:x "], &[]),
+        ("ob my\\ orders.json l", &["orders.json list-tasks "], &[]),
+        (
+            "ob ~/my\\ orders.json list-tasks --status ",
+            &["open", "done"],
+            &[],
+        ),
         ("ob ", &["my", "list ", "validate"], &["ob-complete"]),
         ("ob li", &["ob list "], &[]),
         (
@@ -590,6 +660,7 @@ fn zsh_completes_the_commands_of_interfaces() {
     let run = (work.program(PYTHON).arg(support("completion_terminal.py")))
         .args([work.path("functions"), work.0.path().to_owned()])
         .args(lines.map(|(line, ..)| line))
+        .env("HOME", work.0.path())
         .env("COLUMNS", "200")
         .output()
         .unwrap();
@@ -629,12 +700,18 @@ foreach ($case in @(
     @('ob list --status ', 'done open'),
     @('ob list --status=o', '--status=open'),
     @('ob list --payload.d', '--payload.due-date'),
-    @('ob evil ', 'safe saga:x')
+    @('ob evil ', 'safe saga:x'),
+    @('ob ./document.obi sa', 'safe saga:x'),
+    @("ob './my orders.json' li", 'list-tasks')
 )) {
     $found = (TabExpansion2 $case[0] $case[0].Length).CompletionMatches.CompletionText | Sort-Object
     if ("$found" -cne $case[1]) { throw "$($case[0]) gives $found" }
 }
+# A file, which PowerShell itself completes where no command begins so.
+$found = (TabExpansion2 'ob docu' 7).CompletionMatches.CompletionText
+if ("$found" -notlike '*document.obi') { throw "ob docu gives $found" }
 "#;
+    fs::write(work.path("my orders.json"), document.to_string()).unwrap();
     fs::write(work.path("check.ps1"), check).unwrap();
     let run = (work.program("pwsh"))
         .args(["-NoProfile", "-File", "check.ps1"])
@@ -686,6 +763,7 @@ fn fish_completes_the_commands_of_interfaces() {
     fs::write(work.path("ob.fish"), work.ob(&["completion", "fish"])).unwrap();
     work.register("tasks", &tasks(), &[GROUP, ONE]);
     work.register("evil", &hostile(), &[&["--at", "evil"]]);
+    fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
     for (line, expected) in [
         ("ob li", &["list"][..]),
         ("ob my ", &["tasks"]),
@@ -693,6 +771,11 @@ fn fish_completes_the_commands_of_interfaces() {
         ("ob list --status ", &["done", "open"]),
         ("ob list --status=o", &["--status=open"]),
         ("ob evil ", &["safe", "saga:x"]),
+        // A file, which fish itself completes where no command begins so.
+        ("ob docu", &["document.obi"]),
+        ("ob ./docu", &["./document.obi"]),
+        ("ob document.obi sag", &["saga:x"]),
+        ("ob my\\ orders.json li", &["list-tasks"]),
     ] {
         let ask = "source ob.fish; complete -C \"$argv[1]\"";
         let run = (work.program("fish"))

@@ -292,6 +292,9 @@ pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<
         let (bytes, origin) = interfaces::document(argument)?;
         return Ok((bytes, Some(origin)));
     }
+    if let Some(read) = interfaces::of_a_file(argument) {
+        return Ok((read?, None));
+    }
     let read = if argument == "-" {
         admitted(run.stdin())
     } else {
@@ -301,6 +304,54 @@ pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<
         Ok(bytes) => Ok((bytes, None)),
         Err(error) => Err(unreadable(argument, &error)),
     }
+}
+
+/// The bytes of a file that is the first of ob's words. A pipe or a device is not
+/// opened: it may give its text only once, and nobody has said that it is one.
+pub(crate) fn file_bytes(argument: &str, run: &Run) -> Result<Vec<u8>, Problem> {
+    let path = run.path(argument);
+    let other = |meta: std::fs::Metadata| !meta.is_file() && !meta.is_dir();
+    if is_device(argument) || std::fs::metadata(&path).is_ok_and(other) {
+        let argument = text::name(argument);
+        let message = format!("cannot read {argument}: it is a pipe or a device, and no file");
+        return Err(unread(Unread::NotReadable, None, message)
+            .hint("save the document to a file, or give the pipe to ob invoke".into()));
+    }
+    (open(path).and_then(admitted)).map_err(|error| unreadable(argument, &error))
+}
+
+/// The bytes of a file for a look that may not wait, ask or fetch: of a regular
+/// one alone, whose content is on this computer as far as its name and the system
+/// say.
+pub(crate) fn at_hand(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::path::{Component, Prefix};
+    if let Some(Component::Prefix(start)) = path.components().next()
+        && !matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    {
+        // A pipe, a device, or a folder of another computer.
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || is_elsewhere(&meta) {
+        return None;
+    }
+    open(path).and_then(admitted).ok()
+}
+/// Whether a service keeps the content, so that to open the file would fetch it.
+fn is_elsewhere(_meta: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        const SF_DATALESS: u32 = 0x4000_0000;
+        std::os::macos::fs::MetadataExt::st_flags(_meta) & SF_DATALESS != 0
+    }
+    #[cfg(windows)]
+    {
+        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS.
+        const RECALLED: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+        std::os::windows::fs::MetadataExt::file_attributes(_meta) & RECALLED != 0
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    false
 }
 
 /// Reads document arguments; the network session starts with the first URL.
@@ -364,6 +415,16 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
         text::public_url(argument)
     } else {
         std::borrow::Cow::Borrowed(name(argument))
+    }
+}
+
+/// An argument for a command that a person can type: a URL whose query or
+/// fragment messages hide is only a placeholder, as in [text::hint_url].
+pub(crate) fn typed(argument: &str) -> &str {
+    if is_url(argument) && text::public_url(argument) != argument {
+        "<url>"
+    } else {
+        argument
     }
 }
 

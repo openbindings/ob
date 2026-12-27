@@ -9,10 +9,11 @@
 //! has no compopt, and after an @), and zsh still offers options after a
 //! repeatable positional and completes a value given as @FILE as bash does.
 //!
-//! The commands of registered interfaces are in no script, since they come
-//! and go. For a line that is not plainly one of ob's own commands, a script
-//! asks ob while Tab is pressed ([answer]).
-use super::interfaces::{paths, run};
+//! The commands of files and of registered interfaces are in no script, since
+//! they come and go. For a line that is not plainly one of ob's own commands, a
+//! script asks ob while Tab is pressed ([answer]). The name of a file that goes
+//! first is the shell's to complete, where no command begins so.
+use super::interfaces::{operations, paths, run};
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -25,7 +26,7 @@ use std::{
 /// The URL schemes ob reads (R1): what a URL argument completes to.
 const SCHEMES: [&str; 2] = ["http://", "https://"];
 
-/// How a script asks for the words of registered interfaces:
+/// How a script asks for the words of files and registered interfaces:
 /// `ob ob-complete --last=<word> [<word before it>...]`. The last word is
 /// attached since a shell can drop an empty one. This is for the scripts of
 /// the same ob alone, and may change with them: it is no command, and no page
@@ -47,7 +48,7 @@ pub(crate) fn answer(root: &Command, asked: &[OsString], out: &mut impl Write) -
     words.remove(0);
     let (found, own) = run::complete(root, &words, &last);
     for candidate in found {
-        let said = run::line(candidate.description.as_deref());
+        let said = operations::line(candidate.description.as_deref());
         writeln!(out, "{}\t{said}", candidate.word)?;
     }
     out.flush()?;
@@ -363,8 +364,9 @@ _ob_at_files() {
     fi
 }
 # Completes a word of ob: _ob for ob's own commands, and ob itself for those
-# of registered interfaces. ob gives a line for each word, the word before a
-# tab, and its status is 0 where only these can stand there.
+# of a file or a registered interface. ob gives a line for each word, the word
+# before a tab, and its status is 0 where only these can stand there. A file can
+# go first too, and is offered where no command begins so.
 _ob_or_interface() {
     # The person's own may split nothing at a space.
     local IFS=$' \t\n'
@@ -386,6 +388,9 @@ _ob_or_interface() {
     done
     cur="${words[n]}$line"
     unset "words[n]"
+    # A word before it can be a file, whose name bash gives as it was typed. Its
+    # quotes go, and nothing in it is expanded.
+    words=("${words[@]//[\\\"\']/}")
     found="$(command ob ob-complete "--last=$cur" "${words[@]:1}" 2>/dev/null </dev/null)"
     only=$?
     COMPREPLY=()
@@ -395,6 +400,10 @@ _ob_or_interface() {
     while IFS=$'\t' read -r i _; do
         [[ -n $i ]] && COMPREPLY+=("${i#"$cur"}")
     done < <(printf '%s\n' "$found")
+    if ((COMP_CWORD == 1 && ${#COMPREPLY[@]} == 0)); then
+        cur="$2"
+        _ob_files
+    fi
 }
 "#;
 
@@ -628,14 +637,17 @@ _ob_at_files_always() {
 "#;
 
 /// The zsh function that completes a word of ob: `_ob_own`, as clap wrote it,
-/// for ob's own commands, and ob itself for those of registered interfaces.
+/// for ob's own commands, and ob itself for those of a file or a registered
+/// interface.
 const ZSH_INTERFACES: &str = r#"
 _ob() {
     local -i more=0
     _ob_interfaces && return
     _ob_own "$@" || (( more ))
+    # A file can go first too, where no command begins so.
+    (( CURRENT > 2 || compstate[nmatches] )) || _files
 }
-# The words of registered interfaces: a line for each, with a tab between
+# The words of files and registered interfaces: a line for each, with a tab between
 # the word and what it is. The status is 0 where only these can stand there.
 _ob_interfaces() {
     (( CURRENT > 1 )) || return 1
@@ -653,13 +665,14 @@ _ob_interfaces() {
         said="${said//\\/\\\\}"
         [[ -n $word ]] && all+=("${word//:/\\:}${said:+:$said}")
     done
-    (( $#all )) && _describe -t interfaces 'command of a registered interface' all && more=1
+    (( $#all )) && _describe -t interfaces 'command of an interface' all && more=1
     return only
 }
 "#;
 
-/// The fish functions that ask ob for the words of registered interfaces,
-/// in the form fish reads: a word, a tab and what it is.
+/// The fish functions that ask ob for the words of files and registered
+/// interfaces, in the form fish reads: a word, a tab and what it is. A file can
+/// go first too, and is offered where no command of ob begins so.
 const FISH_INTERFACES: &str = r#"
 function __fish_ob_may_be_interface
     set -l words (commandline -opc)
@@ -672,6 +685,13 @@ function __fish_ob_interfaces
     command ob ob-complete "--last=$last" $words 2>/dev/null </dev/null
 end
 complete -c ob -n "__fish_ob_may_be_interface" -f -a "(__fish_ob_interfaces)"
+function __fish_ob_may_be_file
+    set -l words (commandline -opc)
+    set -l last (commandline -ct)
+    test (count $words) -eq 1; and test -n "$last"
+    and not string match -q -- "$last*" __OB_OWN__ help
+end
+complete -c ob -n "__fish_ob_may_be_file" -F
 "#;
 
 /// Three corrections to clap's zsh specs. A URL argument offers the schemes
