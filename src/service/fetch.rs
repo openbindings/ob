@@ -50,7 +50,10 @@ pub(super) async fn load(
     timeout: Option<Duration>,
     warnings: &Warnings,
 ) -> Result<Loaded> {
-    let served = read(name, timeout).await.map_err(Problem::from)?;
+    let served = match interfaces::of_an_address(name) {
+        Some(read) => read?,
+        None => read(name, timeout).await.map_err(Problem::from)?,
+    };
     for warning in served.warnings() {
         warnings.warn(warning);
     }
@@ -61,6 +64,14 @@ pub(super) async fn load(
     }
     .loaded(name)
     .map_err(Error::from)
+}
+/// The same document for the words of a call, which are read before it begins.
+pub(crate) fn served(
+    name: &str,
+    timeout: Option<Duration>,
+) -> std::result::Result<Served, Problem> {
+    let served = runtime().map(|runtime| runtime.block_on(read(name, timeout)));
+    served.map_err(told)?.map_err(Problem::from)
 }
 /// A document URL, read by ob's network policy within the deadline, if any.
 async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Served, Failure> {

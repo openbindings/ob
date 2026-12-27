@@ -42,6 +42,8 @@ def read(until, limit=10.0):
 read(b"%", 3.0)
 setup = (
     "PS1='READY> '; fpath=(%s $fpath); autoload -U compinit; compinit -u -D; "
+    # A second way to match, which zsh tries where the first finds nothing.
+    "zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}'; "
     "zstyle ':completion:*' menu no; zstyle ':completion:*' list-prompt ''; "
     "zstyle ':completion:*:descriptions' format '[%%d]'; LISTMAX=500; "
     "ob() { :; }; compdef _ob ob; print -r -- SET''UP\n" % functions

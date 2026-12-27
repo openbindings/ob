@@ -44,6 +44,10 @@ standard input. With no --input, ob sends no input value. ob invoke does
 not check values against operation schemas. Use ob validate --operation
 with --input or --output to check values explicitly.
 
+The first word can also be the document: ob tasks.obi.json list-tasks --status
+open is the same call, with an option for each member of the input. An address
+works too ('ob help commands').
+
 If several bindings can carry the call, choose one with --binding.
 Preflight shows what the binding knows it will ask for. Use
 ob context set to store it or --context @FILE for this call.

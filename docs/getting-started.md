@@ -431,11 +431,48 @@ description uses as before.
 
 ## Give a document its own commands
 
-`ob` can keep a document under a name, as a registered interface, and give it
-commands of its own. This is a preview. It is still the document that you wrote:
-nothing is installed, and every call goes the same way as with `ob invoke`.
+### Use the file as a command
+
+With a document's file as its first word, `ob` has a command for each operation.
+Nothing is saved for it:
+
+```console
+$ ob tasks.obi.json
+The interface in tasks.obi.json, which calls itself "Tasks"
+
+Usage: ob [ob's options] tasks.obi.json [--exact] <command> [options]
+
+Commands:
+  create-task   Add a task
+  delete-task   Delete a task
+  get-task      Show one task
+  list-tasks    List every task
+  who-am-i      Show who is signed in
+
+Before the command:
+  --exact   Take the name only as an operation's exact key or alias. Use it in
+            scripts: a changed interface may give a spelled name to another
+            operation.
+
+ob's options go first, and 'ob invoke --help' describes them:
+  --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout
+
+Run 'ob tasks.obi.json <command> --help' for the options of a command.
+$ ob tasks.obi.json list-tasks
+using binding listTasks.api
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
+```
+
+This is the call `ob invoke tasks.obi.json listTasks`. A first word with a dot or
+a slash is a file, and one that begins with `https://` or `http://` is an address.
+`ob help commands` has the other rules.
 
 ### Register it
+
+`ob` can also keep a document under a name, as a registered interface, and give
+it commands without the file's name. This is a preview. It is still the document
+that you wrote: nothing is installed, and every call goes the same way as with
+`ob invoke`.
 
 ```console
 $ ob runtime register tasks tasks.obi.json

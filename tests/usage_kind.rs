@@ -388,6 +388,31 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     assert_eq!(desk.starts(), before);
 }
 
+/// An address as the first word of ob starts a program only where `ob invoke` does,
+/// after the same question.
+#[test]
+fn a_command_of_an_address_asks_before_its_program_starts() {
+    let desk = Desk::new();
+    let url = serve(obi().to_string());
+    let call = [&*url, "addNote", "--input", NOTE];
+    let command = [&*url, "add-note", "--input", NOTE];
+    for (options, code) in [(&[][..], 3), (&["--no-input"], 3), (&["--yes"], 0)] {
+        let by_invoke = desk.run(&[&["invoke"], options, &call].concat());
+        let starts = desk.starts();
+        assert_eq!(by_invoke.code, Some(code), "{by_invoke:?}");
+        assert_eq!(desk.run(&[options, &command].concat()), by_invoke);
+        assert_eq!(desk.starts(), 2 * starts, "{options:?}");
+    }
+    for (answer, code) in [("n", 3), ("y", 0)] {
+        let answers = [("[y/N] ", answer)];
+        let by_invoke = desk.terminal(&[&["invoke"], &call[..]].concat(), &answers);
+        let starts = desk.starts();
+        assert_eq!(by_invoke.code, Some(code), "{by_invoke:?}");
+        assert_eq!(desk.terminal(&command, &answers), by_invoke);
+        assert_eq!(desk.starts() - starts, usize::from(code == 0));
+    }
+}
+
 /// Nothing that ob does with a fetched interface makes its document the
 /// person's own: a copy of a copy, a command given or taken, a restore of
 /// another one. The file that holds its record is no document.

@@ -4,7 +4,7 @@ use super::{
     CODE, Origin, Registration, Result, Store, absent, argument, bundled,
     exposure::{Address, Conflict, Exposure, conflicts},
     former::{self, Former, New},
-    names, origin, own,
+    names, operations, origin, own,
     paths::Path,
     registration::{Claims, fingerprint},
     repairs, run,
@@ -283,7 +283,7 @@ fn give_up(
         return None;
     }
     let document = (facts.registration.is_of(document))
-        .then(|| run::conformant(document))
+        .then(|| operations::conformant(document))
         .flatten();
     let now = utc(SystemTime::now());
     let given = commands(paths);
@@ -516,7 +516,7 @@ pub(super) fn exposed(
         let proposed = std::slice::from_ref(&exposure);
         warnings.extend(accepted(&store, proposed, None)?);
         warnings.extend(mistaken(&facts.registration, proposed));
-        let document = run::conformant(&bytes)
+        let document = operations::conformant(&bytes)
             .ok_or_else(|| Stopped::unusable(&store, name, Unreadable::Invalid))?;
         let new = New {
             registration: &facts.registration,

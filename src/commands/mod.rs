@@ -22,6 +22,7 @@ const TOPICS: &[(&str, &str)] = &[
     ("native", include_str!("../install/help/native.txt")),
     ("obi", include_str!("../install/help/obi.txt")),
     ("documents", include_str!("../install/help/documents.txt")),
+    ("commands", include_str!("../install/help/commands.txt")),
     ("exit-codes", include_str!("../install/help/exit-codes.txt")),
     ("output", include_str!("../install/help/output.txt")),
     ("interfaces", include_str!("../install/help/interfaces.txt")),

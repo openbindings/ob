@@ -7,6 +7,7 @@ mod differences;
 mod exposure;
 mod former;
 mod names;
+pub(super) mod operations;
 pub(super) mod own;
 pub(crate) mod paths;
 mod registration;
@@ -20,17 +21,22 @@ pub(crate) use update::binding_told;
 use super::folder::Unreadable;
 use crate::{
     exit::Status,
+    network::Served,
     obi::{self, Loaded, Problem},
     run::Run,
-    service::store::{self as contexts, Began, Key, Lookup},
+    service::{
+        self,
+        store::{self as contexts, Began, Key, Lookup},
+    },
     text,
 };
-use openbindings::{DocumentValidation, VersionRefusal};
+use openbindings::{ConformantDocument, DocumentValidation, VersionRefusal};
 pub(crate) use registration::Origin;
 use registration::Registration;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use store::{Facts, Store};
 
@@ -60,19 +66,28 @@ fn trouble(message: String) -> Problem {
 /// The one read that a call makes of a registration: which one it is, with its
 /// document, or why ob could not read it. The [run](Run) of the call has it,
 /// and all that the call does is by this, also where an update is accepted
-/// since or the name goes to another registration.
+/// since or the name goes to another registration. The same of a file, or of what
+/// an address gave, whose operations the words of the call were read with.
 pub(crate) struct Taken {
     /// How the call names the document from then on: as [exactly] does, or as
     /// it was given where ob could not read it.
     argument: String,
-    read: Result<(Registration, Arc<[u8]>)>,
+    read: Result<Document>,
     /// What was stored for the sources of the operation at that moment, by their
     /// keys. A source of which ob could not tell quietly is left out.
     stored: BTreeMap<String, Began>,
     /// The document as it was judged for that, for the one that reads it next:
     /// a large one takes long to read twice.
     validated: Mutex<Option<Validated>>,
+    fetched: Option<Fetched>,
 }
+/// What an address gave, for the call that reads it next, and how long that took.
+struct Fetched {
+    served: Mutex<Option<Result<Served>>>,
+    took: Duration,
+}
+/// What was read, and the registration that it is of. A file has none.
+type Document = (Option<Registration>, Arc<[u8]>);
 type Validated = std::result::Result<DocumentValidation, VersionRefusal>;
 /// What became of a registration since a call read it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,25 +103,73 @@ impl Taken {
         if !is_interface(argument) || argument == RUNTIME {
             return None;
         }
-        let read = read(argument).map(|(its, bytes)| (its, bytes.into()));
+        let read = read(argument).map(|(its, bytes)| (Some(its), bytes.into()));
         let argument = match &read {
-            Ok((registration, _)) => exactly(registration),
-            Err(_) => argument.to_owned(),
+            Ok((Some(registration), _)) => exactly(registration),
+            _ => argument.to_owned(),
         };
-        Some(Self {
+        Some(Self::new(argument, read))
+    }
+    fn of_file(path: &str) -> Self {
+        let read = obi::file_bytes(path, &Run::here()).map(|bytes| (None, bytes.into()));
+        Self::new(path.to_owned(), read)
+    }
+    /// Reads an address as a call with this `timeout` does.
+    fn of_address(url: &str, timeout: Option<Duration>) -> Self {
+        let began = Instant::now();
+        let served = service::served(url, timeout);
+        let took = began.elapsed();
+        let read = (served.as_ref())
+            .map(|served| (None, served.bytes.clone()))
+            .map_err(Clone::clone);
+        Self {
+            fetched: Some(Fetched {
+                served: Mutex::new(Some(served)),
+                took,
+            }),
+            ..Self::new(url.to_owned(), read)
+        }
+    }
+    fn new(argument: String, read: Result<Document>) -> Self {
+        Self {
             argument,
             read,
             stored: BTreeMap::new(),
             validated: Mutex::default(),
-        })
+            fetched: None,
+        }
+    }
+    fn served(&self) -> Option<Result<Served>> {
+        self.fetched.as_ref()?.served.lock().ok()?.take()
+    }
+    /// How long it took to read an address, and the status of an answer that ob
+    /// could not use. The deadline of the call covers this read too.
+    pub(crate) fn fetching(&self) -> Option<(Duration, Option<u16>)> {
+        let unread = self.read.as_ref().err().and_then(|it| it.unread.as_ref());
+        let status = unread.and_then(|unread| unread.status);
+        Some((self.fetched.as_ref()?.took, status))
+    }
+    /// The document if it conforms. What it was judged to be is for the one that
+    /// reads it next ([validated]).
+    fn conformant(&mut self) -> Option<ConformantDocument> {
+        if let Some(fetched) = &self.fetched {
+            let served = fetched.served.lock().ok()?;
+            let served = served.as_ref()?.as_ref().ok()?;
+            return served.validation.as_ref().ok()?.conformant();
+        }
+        let validated = self.document().map(crate::document_limits::validate);
+        let document = (validated.as_ref()).and_then(|it| it.as_ref().ok()?.conformant());
+        self.validated = Mutex::new(validated);
+        document
     }
     /// Reads what is stored for this operation and its steps, so that it and the document are
     /// of one moment. False where the registration has another version by now:
     /// the call has done nothing yet, and begins again.
     pub(crate) fn begins(&mut self, operation: &str) -> bool {
-        let validated = self.document().map(crate::document_limits::validate);
-        let document = (validated.as_ref()).and_then(|it| it.as_ref().ok()?.conformant());
-        self.validated = Mutex::new(validated);
+        if self.is_file() {
+            return true;
+        }
+        let document = self.conformant();
         let operation = (document.as_ref()).and_then(|it| it.operation_identified_by(operation));
         let (Some(document), Some(operation)) = (&document, operation) else {
             return true;
@@ -128,7 +191,7 @@ impl Taken {
         stored.map(|stored| self.stored = stored).is_some()
     }
     pub(crate) fn since(&self) -> Since {
-        let Ok((then, _)) = &self.read else {
+        let Ok((Some(then), _)) = &self.read else {
             return Since::Same;
         };
         // One read tells, also where its name goes to and fro between two.
@@ -146,6 +209,11 @@ impl Taken {
     pub(crate) fn key(&self, source: &str) -> Option<&Key> {
         self.stored.get(source)?.0.as_ref()
     }
+    /// Whether it is of a file or an address. What is stored for one is only read
+    /// as the call needs it.
+    pub(crate) fn is_file(&self) -> bool {
+        !is_interface(&self.argument)
+    }
     pub(crate) fn argument(&self) -> &str {
         &self.argument
     }
@@ -154,10 +222,21 @@ impl Taken {
     }
 }
 /// What the call of this thread read, where `argument` is how it names that.
-fn taken(argument: &str) -> Option<Result<(Registration, Arc<[u8]>)>> {
+fn taken(argument: &str) -> Option<Result<Document>> {
     let run = Run::here();
     let taken = run.taken().filter(|taken| taken.argument == argument)?;
     Some(taken.read.clone())
+}
+/// The bytes of a file, where the words of this thread's call were read with it.
+pub(crate) fn of_a_file(argument: &str) -> Option<Result<Vec<u8>>> {
+    let read = taken(argument).filter(|_| !is_interface(argument))?;
+    Some(read.map(|(_, bytes)| bytes.to_vec()))
+}
+/// What the address `argument` gave, where the words of this thread's call were
+/// read with it and nobody has taken that yet.
+pub(crate) fn of_an_address(argument: &str) -> Option<Result<Served>> {
+    let run = Run::here();
+    (run.taken().filter(|taken| taken.argument == argument))?.served()
 }
 /// The document that [document] gives for `argument`, where the call of this
 /// thread has judged it as it began and nobody has taken that yet.
@@ -179,10 +258,10 @@ pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
         let runtime = &bundled::RUNTIME;
         return Ok((runtime.document.into(), runtime.origin()));
     }
-    let (registration, bytes) = match taken(argument) {
-        Some(read) => read.map(|(its, bytes)| (its, bytes.to_vec()))?,
-        None => read(argument)?,
-    };
+    if let Some((Some(registration), bytes)) = taken(argument).transpose()? {
+        return Ok((bytes.to_vec(), registration.origin));
+    }
+    let (registration, bytes) = read(argument)?;
     Ok((bytes, registration.origin))
 }
 
@@ -227,7 +306,7 @@ pub(crate) fn registered_from(argument: &str) -> Option<String> {
         return None;
     }
     let registration = match taken(argument) {
-        Some(read) => read.ok()?.0,
+        Some(read) => read.ok()?.0?,
         None => {
             found(argument, Store::facts, |facts| facts)
                 .ok()?
@@ -358,7 +437,7 @@ fn held(key: &str) -> std::result::Result<Option<(Store, Facts)>, ()> {
 pub(crate) fn is_run_by_ob(argument: &str, source: &openbindings::Source) -> bool {
     let shipped = match taken(argument) {
         _ if argument == RUNTIME => Some(&bundled::RUNTIME),
-        Some(Ok((registration, _))) => bundled::shipped(&registration),
+        Some(Ok((Some(registration), _))) => bundled::shipped(&registration),
         _ => None,
     };
     shipped.is_some_and(|bundled| bundled.is_run_by(source))

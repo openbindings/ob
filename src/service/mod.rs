@@ -7,6 +7,7 @@ mod credentials;
 mod declaration;
 mod entry;
 mod fetch;
+pub(crate) use fetch::served;
 mod graph;
 mod input;
 mod invoke;

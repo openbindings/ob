@@ -2582,6 +2582,115 @@ fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
     assert_eq!(mixed.starts_of_ob(), 4);
 }
 
+/// A command of a file is a process of its own, as `ob invoke` with a file is, and
+/// one that comes back to itself ends at the same depth.
+#[test]
+fn a_command_of_a_file_is_a_process_and_its_circle_ends() {
+    let desk = Desk::two();
+    let document = |words: &str, usage: &str| {
+        json!({
+            "openbindings": "0.2.0", "operations": {"again": {}},
+            "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {
+                "document": format!("name \"ob\"\nbin \"ob\"\n{usage}")
+            }}},
+            "bindings": {"again.ob": {
+                "operation": "again", "source": "ob", "data": {"command": words}
+            }}
+        })
+    };
+    let below = |above: &str, name: &str| {
+        format!("cmd \"{above}\" {{ cmd \"{name}\" {{ output \"json\" framing=\"json\"; }}; }}\n")
+    };
+    let one = document("acme.obi.json list", &below("acme.obi.json", "list"));
+    desk.write("one.obi.json", &one.to_string());
+    let circle = document("circle.obi.json again", &below("circle.obi.json", "again"));
+    desk.write("circle.obi.json", &circle.to_string());
+    for by in [By::Process, By::Itself] {
+        let ended = desk.call(by, "one.obi.json", &["again"]);
+        assert_eq!(
+            (ended.code, ended.starts_of_ob()),
+            (Some(0), 1),
+            "{ended:?}"
+        );
+        let ended = desk.call(by, "circle.obi.json", &["again"]);
+        assert_eq!(
+            (ended.code, ended.starts_of_ob()),
+            (Some(1), 8),
+            "{ended:?}"
+        );
+        assert!(ended.err.contains("already inside 8 others"), "{ended:?}");
+    }
+}
+
+/// A command of an address is a process too, for a call, a step of a graph and
+/// --preflight. ob contacts nothing to find that out: the process fetches the
+/// document once and calls its operation once.
+#[test]
+fn a_command_of_an_address_is_fetched_by_its_own_process_alone() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+    let desk = Desk::two();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    // Each path gives the document, so its operation answers with it.
+    let served = json!({
+        "openbindings": "0.2.0", "operations": {"show": {}},
+        "sources": {"api": {"kind": openbindings_openapi::KIND_31, "data": {"document": {
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"},
+            "servers": [{"url": origin}],
+            "paths": {"/show": {"get": {"responses": {"200": {
+                "description": "Done", "content": {"application/json": {"schema": {}}}
+            }}}}}
+        }}}},
+        "bindings": {"show.api": {
+            "operation": "show", "source": "api", "data": {"path": "/show", "method": "get"}
+        }}
+    });
+    let count = requests.clone();
+    serve_on(listener, served.to_string(), move || {
+        count.fetch_add(1, SeqCst);
+    });
+    let url = format!("{origin}/t.json");
+    let usage = format!(
+        "name \"ob\"\nbin \"ob\"\ncmd \"{url}\" {{ cmd \"show\" {{ output \"json\" framing=\"json\"; }}; }}\n"
+    );
+    let document = json!({
+        "openbindings": "0.2.0", "operations": {"again": {}, "steps": {}},
+        "sources": {
+            "ob": {"kind": "local.usage-7.7.r1", "data": {"document": usage}},
+            "graphs": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {
+            "again.ob": {
+                "operation": "again", "source": "ob", "data": {"command": format!("{url} show")}
+            },
+            "steps.graph": {"operation": "steps", "source": "graphs", "data": {
+                "nodes": {"one": "again"}, "edges": [["$input", "one"], ["one", "$output"]]
+            }}
+        }
+    });
+    desk.write("nested.obi.json", &document.to_string());
+    for operation in ["again", "steps"] {
+        for by in [By::Process, By::Itself] {
+            let ended = desk.call(by, "nested.obi.json", &[operation, "--preflight"]);
+            assert!(matches!(ended.code, Some(0 | 4)), "{ended:?}");
+            assert_eq!((ended.starts_of_ob(), requests.load(SeqCst)), (0, 0));
+            let ended = desk.call(by, "nested.obi.json", &[operation]);
+            assert_eq!(
+                (ended.code, ended.starts_of_ob()),
+                (Some(0), 1),
+                "{ended:?}"
+            );
+            let out: Value = serde_json::from_str(&ended.out).unwrap();
+            assert_eq!(out, served);
+            assert_eq!(requests.swap(0, SeqCst), 2, "{operation}: {ended:?}");
+        }
+    }
+}
+
 /// What a crash says is the tool's own, and nothing it says reaches the screen
 /// as it is.
 #[test]
@@ -3082,9 +3191,15 @@ fn a_call_stopped_before_it_runs_says_that_nothing_ran() {
 fn serve(body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/runtime.obi.json", listener.local_addr().unwrap());
+    serve_on(listener, body, || ());
+    url
+}
+/// The same for a listener, with something to do at each request.
+fn serve_on(listener: TcpListener, body: String, at_request: impl Fn() + Send + 'static) {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
+            at_request();
             let mut request = Vec::new();
             let mut byte = [0];
             while !request.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
@@ -3097,5 +3212,4 @@ fn serve(body: String) -> String {
             );
         }
     });
-    url
 }
