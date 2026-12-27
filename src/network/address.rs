@@ -1,7 +1,7 @@
 //! The one rule for an interface that ob reads from an address: somebody else
 //! can change it between two calls. So for one, ob starts no program and calls
 //! nothing on this computer or in a private network. Only the host and port that
-//! handed out the JSON are excepted, and at a private address only that address.
+//! handed out the JSON are excepted, wherever in the same network that name leads.
 //! No option turns this off; a saved file has no such rule.
 //!
 //! What counts is the address that is connected to. An address in a URL is judged
@@ -18,44 +18,60 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-/// Whether an address is on this computer or in a private network, or is no single
-/// place outside.
-pub(crate) fn inside(ip: IpAddr) -> bool {
+/// Where an address leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    Outside,
+    Computer,
+    /// Only what is on the same link, which is also where clouds put the services
+    /// that give a machine its keys.
+    Link,
+    /// A private network, or no single place outside.
+    Network,
+}
+fn reach(ip: IpAddr) -> Reach {
     match ip {
-        IpAddr::V4(ip) => inside_4(ip),
-        IpAddr::V6(ip) => inside_6(ip),
+        IpAddr::V4(ip) => reach_4(ip),
+        IpAddr::V6(ip) => reach_6(ip),
     }
 }
-fn inside_4(ip: Ipv4Addr) -> bool {
+fn reach_4(ip: Ipv4Addr) -> Reach {
     let [a, b, ..] = ip.octets();
     // 0/8 is "this network", 100.64/10 is shared by the customers of a provider,
     // and 240/4 is reserved, with the broadcast address.
-    a == 0
-        || ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || (a == 100 && b & 0xc0 == 64)
-        || ip.is_multicast()
-        || a >= 240
+    if a == 0 || ip.is_loopback() {
+        Reach::Computer
+    } else if ip.is_link_local() {
+        Reach::Link
+    } else if ip.is_private() || (a == 100 && b & 0xc0 == 64) || ip.is_multicast() || a >= 240 {
+        Reach::Network
+    } else {
+        Reach::Outside
+    }
 }
-fn inside_6(ip: Ipv6Addr) -> bool {
+fn reach_6(ip: Ipv6Addr) -> Reach {
     let [a, b, c, .., y, z] = ip.segments();
     let v4 = |high: u16, low: u16| {
         let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());
-        inside_4(Ipv4Addr::new(a, b, c, d))
+        reach_4(Ipv4Addr::new(a, b, c, d))
     };
     match ip.segments() {
         // Unspecified, loopback, IPv4-compatible and IPv4-mapped.
         [0, 0, 0, 0, 0, 0 | 0xffff, ..] => v4(y, z),
         // NAT64: the well-known prefix, and the one for a network's own use.
         [0x64, 0xff9b, 0, 0, 0, 0, ..] => v4(y, z),
-        [0x64, 0xff9b, 1, ..] => true,
+        [0x64, 0xff9b, 1, ..] => Reach::Network,
         // 6to4, and Teredo with the client's address inverted.
         [0x2002, ..] => v4(b, c),
         [0x2001, 0, ..] => v4(!y, !z),
-        // Unique-local, link-local, the former site-local, and multicast.
-        _ => a & 0xfe00 == 0xfc00 || a & 0xff80 == 0xfe80 || a & 0xffc0 == 0xfec0 || a >= 0xff00,
+        _ if a & 0xffc0 == 0xfe80 => Reach::Link,
+        // Unique-local, the former site-local, and multicast.
+        _ if a & 0xfe00 == 0xfc00 || a & 0xffc0 == 0xfec0 || a >= 0xff00 => Reach::Network,
+        _ => Reach::Outside,
     }
+}
+fn inside(ip: IpAddr) -> bool {
+    reach(ip) != Reach::Outside
 }
 
 /// What handed out the JSON of an interface.
@@ -63,8 +79,9 @@ fn inside_6(ip: Ipv6Addr) -> bool {
 pub(crate) struct HandedOut {
     host: String,
     port: u16,
-    /// The address that it was read from, if that is inside. A name that led
-    /// outside then may not lead inside later.
+    /// The address that it was read from, if that is inside. The name may lead to
+    /// another one later, as where several machines answer in turn, but not from
+    /// outside to inside, nor from a network to this computer.
     at: Option<IpAddr>,
 }
 
@@ -145,7 +162,8 @@ impl HandedOut {
 /// client does not ask it for an address that is written in the URL.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Outside {
-    /// The address inside that handed out the JSON, for its own host and port.
+    /// The address inside that handed out the JSON, for its own host and port. The
+    /// same name can lead to others there.
     but: Option<IpAddr>,
     #[cfg(test)]
     pub(super) answers: Option<Vec<IpAddr>>,
@@ -168,7 +186,8 @@ impl Resolve for Outside {
             let found = all.len();
             all.retain(|to| {
                 let ip = to.ip().to_canonical();
-                !inside(ip) || resolver.but == Some(ip)
+                let there = reach(ip);
+                there == Reach::Outside || resolver.but.is_some_and(|own| reach(own) == there)
             });
             if all.is_empty() && found > 0 {
                 return Err(LeadsInside.into());
@@ -353,10 +372,16 @@ mod tests {
         assert_eq!(resolved(None, &mixed).await, Ok(free));
         let why = resolved(None, &["127.0.0.1", "::1"]).await.unwrap_err();
         assert_eq!(why, NAME_LEADS_INSIDE);
-        // The address that handed out the JSON, and no other one inside.
-        let own = resolved(Some("10.0.0.5"), &["127.0.0.1", "10.0.0.5"]).await;
-        assert_eq!(own, Ok(ips(&["10.0.0.5"])));
-        assert!(resolved(Some("10.0.0.5"), &["127.0.0.1"]).await.is_err());
+        // The host that handed out the JSON can have several machines in its network,
+        // which answer in turn. It leads to no other place inside.
+        let all = ["10.0.0.6", "127.0.0.1", "169.254.169.254", "fd00::5"];
+        let own = resolved(Some("10.0.0.5"), &all).await;
+        assert_eq!(own, Ok(ips(&["10.0.0.6", "fd00::5"])));
+        for there in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "169.254.169.254"] {
+            assert!(resolved(Some("10.0.0.5"), &[there]).await.is_err());
+        }
+        assert!(resolved(Some("127.0.0.1"), &["10.0.0.5"]).await.is_err());
+        assert!(resolved(Some("127.0.0.1"), &["::1"]).await.is_ok());
     }
 
     /// A service on this computer that counts its requests, and its port.
