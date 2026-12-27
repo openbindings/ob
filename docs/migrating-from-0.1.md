@@ -351,7 +351,7 @@ would send in an address, or to another server. It says so.
 | `ob compat target.json candidate.json` | `ob compat candidate.json target.json`. **The order is reversed.** |
 | `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all` or `--yes`. Add `--dry-run` to look first. |
 | `ob diff a.json b.json` | `git diff`, or `ob compat` for what matters to callers |
-| `ob fetch <url>` | `ob show <url> -F json > x.json` |
+| `ob fetch <url>` | `ob get <url> x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |
 | `ob context get <url>` | `ob context list x.json api` |
 | A script or shell alias around `ob operation exec x.json op` | New in 0.2, as a preview: `ob runtime register x x.json --at x` gives the document its own commands, such as `ob x op`. See [Give a document its own commands](getting-started.md#give-a-document-its-own-commands). |

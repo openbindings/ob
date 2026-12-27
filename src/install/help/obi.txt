@@ -33,6 +33,7 @@ The jobs, and the command for each:
                          binding data; --examples; --operation for values
   compare                ob compat: whether it serves a shared contract,
                          an earlier version of itself, or a dependency
+  save a published one   ob get
   start one              ob init; ob merge, from a shared contract
   add a source and
   pull what it offers    ob source add; ob source pull (--check in CI)

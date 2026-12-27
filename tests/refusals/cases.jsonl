@@ -104,6 +104,9 @@
 {"name": "init-dangling-symlink", "args": ["init", "dangling.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {}}
 {"name": "init-directory", "args": ["init", "directory"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {}}
 {"name": "init-existing", "args": ["init", "doc.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
+{"name": "get-existing", "args": ["get", "http://127.0.0.1:19940", "doc.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
+{"name": "get-path", "args": ["get", "doc.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
+{"name": "get-print-report", "args": ["get", "http://127.0.0.1:19940", "-", "-F", "json"], "files": {}}
 {"name": "init-missing-parent", "args": ["init", "absent/doc.obi"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "inline-context", "args": ["invoke", "doc.obi", "read", "--context", "{}"], "stdin": "{\"openbindings\": \"0.2.0\", \"operations\": {}}", "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "invoke-401", "args": ["invoke", "doc.obi", "read", "--no-input"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "invoke-401/api.json"}}

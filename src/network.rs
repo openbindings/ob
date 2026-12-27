@@ -432,6 +432,12 @@ pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>, Failure> {
     fetchable(uri).ok_or_else(|| unfetchable(uri, Purpose::Document))
 }
 
+/// The URL at which a document is asked for, as it is sent.
+pub(crate) fn document_url(address: &str) -> Result<reqwest::Url, Failure> {
+    let sent = wire(checked_url(address)?.as_str(), Purpose::Document)?;
+    Ok(reqwest::Url::parse(&sent).expect("a URL's own text"))
+}
+
 /// Why ob does not fetch `uri`, a URL it was given: one of another scheme or
 /// with credentials, or no http or https URL at all.
 fn unfetchable(uri: &str, purpose: Purpose) -> Failure {

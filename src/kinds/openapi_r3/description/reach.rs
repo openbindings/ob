@@ -212,7 +212,7 @@ fn address(server: &ServerDescription, base: Option<&reqwest::Url>) -> Destinati
         exact.push_str(&at);
         shown.push_str(&at);
     }
-    Destination::Address(Address { exact, shown })
+    Destination::Address(Address { exact, url, shown })
 }
 /// An address without the parts that can hold a secret.
 fn resolved(address: &str, base: Option<&reqwest::Url>) -> String {
@@ -349,6 +349,7 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
                 let place = flow.location().map_or("", |at| &at.pointer);
                 Address {
                     exact: format!("{place} {}", *written),
+                    url: String::new(),
                     shown: text::excerpt(place),
                 }
             })
@@ -361,8 +362,9 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
 fn place_of(address: &str, base: Option<&reqwest::Url>) -> Address {
     let resolved = reqwest::Url::options().base_url(base).parse(address);
     let exact = resolved.map_or_else(|_| address.to_owned(), String::from);
-    let shown = text::address_excerpt(&text::resource_url(&exact));
-    Address { exact, shown }
+    let url = text::resource_url(&exact).into_owned();
+    let shown = text::address_excerpt(&url);
+    Address { exact, url, shown }
 }
 
 #[cfg(test)]
@@ -527,6 +529,7 @@ mod tests {
         let credentials = told(source(&document), &["/a"]).credentials.unwrap();
         let place = |exact: &str, shown: &str| Address {
             exact: exact.into(),
+            url: shown.into(),
             shown: format!("{shown:?}"),
         };
         let same = |url: &str| place(url, url);

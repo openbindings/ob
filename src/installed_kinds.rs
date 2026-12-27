@@ -5,6 +5,7 @@ use crate::{
     obi::Problem,
     output::Warnings,
 };
+use std::collections::BTreeMap;
 pub(crate) fn builtins() -> kinds::Registry {
     let mut registry = kinds::registry_with_openapi(crate::openapi_transport::Native::default());
     kinds::register_usage(&mut registry, crate::programs::Local);
@@ -74,6 +75,28 @@ pub(crate) fn source_kinds(document: &openbindings::ConformantDocument) -> Vec<S
     kinds.sort();
     kinds.dedup();
     kinds
+}
+/// Where the calls of each source go that a binding uses, by its key, as far as
+/// a built-in kind can tell without the network.
+pub(crate) fn reach(
+    builtins: &kinds::Registry,
+    document: &openbindings::ConformantDocument,
+) -> BTreeMap<String, kinds::Reach> {
+    let mut used: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for binding in document.bindings().into_iter().flatten() {
+        let data = used.entry(binding.source_key().into_owned()).or_default();
+        data.extend(binding.data());
+    }
+    let reach = |(key, bindings): (String, Vec<openbindings::JsonValue>)| {
+        let source = document.source(&key).expect("a binding's source");
+        let bindings: Vec<_> = bindings.iter().map(openbindings::JsonValue::view).collect();
+        let provider = builtins.for_invoke(&source.kind());
+        let told = |provider: &kinds::Provider| {
+            provider.reach(source.value().get("data"), Some(&bindings))
+        };
+        (key, provider.map_or_else(Default::default, told))
+    };
+    used.into_iter().map(reach).collect()
 }
 /// The kinds of the sources `keys` names, or, given none, of every source.
 pub(crate) fn kinds_of(document: openbindings::JsonRef<'_>, keys: &[&str]) -> Vec<String> {

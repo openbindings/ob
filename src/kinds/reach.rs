@@ -1,8 +1,9 @@
 //! What a kind can tell of where a source leads, from its data alone.
+use crate::text;
 use openbindings::JsonRef;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -17,6 +18,12 @@ pub struct Reach {
     pub credentials: Option<BTreeMap<String, Sent>>,
     /// Whether calls that the kind cannot read are left out of this.
     pub partial: bool,
+}
+impl Reach {
+    /// Whether `to` has every place where calls go.
+    pub fn is_whole(&self) -> bool {
+        self.to.is_some() && !self.partial
+    }
 }
 
 /// How a credential is sent.
@@ -97,6 +104,8 @@ pub type CallData<'a> = (Option<JsonRef<'a>>, Option<JsonRef<'a>>);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Address {
     pub exact: String,
+    /// The address alone, or its template, without what can be a secret.
+    pub url: String,
     /// In words, with what the document's author wrote in quotes.
     pub shown: String,
 }
@@ -112,6 +121,14 @@ pub enum Destination {
     SignIn(Address),
     /// The place in a description of one that the kind cannot read.
     UnreadSignIn(Address),
+}
+
+/// Which file a program is today, in words.
+pub fn located(file: Option<&Path>) -> String {
+    match file {
+        Some(file) => format!("which is {} now", text::visible(&file.to_string_lossy())),
+        None => "which ob does not find now".into(),
+    }
 }
 
 /// A stored choice that a kind cannot read, in words.

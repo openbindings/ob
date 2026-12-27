@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob get report, format version 1",
+  "description": "The report of ob get: the file it wrote, what the document in it says of itself, and where its calls go, as far as that can be told from the document alone.",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "file": {
+      "type": "string",
+      "description": "The file that was written."
+    },
+    "address": {
+      "type": "string",
+      "description": "The address that was given, without its credentials."
+    },
+    "conclusion": {
+      "enum": [
+        "conformant",
+        "non-conformant",
+        "undetermined"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "description": "The document's name, where it has one."
+    },
+    "operations": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sources": {
+      "description": "One entry for each source that a binding uses. Absent for a document that is not known to conform.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "file",
+    "address",
+    "conclusion",
+    "operations",
+    "warnings"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "source": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The source's key."
+        },
+        "servers": {
+          "description": "The servers that calls go to. A template keeps its variables in braces.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "programs": {
+          "description": "The programs that calls start on this computer.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "file": {
+                "type": "string",
+                "description": "The file that the name leads to now. Absent where ob finds none."
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "complete": {
+          "description": "Whether calls go nowhere else. False where ob cannot tell.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "servers",
+        "programs",
+        "complete"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

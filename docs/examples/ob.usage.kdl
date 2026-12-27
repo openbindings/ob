@@ -25,7 +25,27 @@ cmd init display_order=0 args_override_self=#false help="Create a new document" 
     complete obi type=path
     complete name type=none
 }
-cmd show display_order=1 args_override_self=#false help="Show what a document describes" unknown_flags=error {
+cmd get display_order=1 args_override_self=#false help="Save a published document to a file" unknown_flags=error {
+    flag --force help="Replace an existing file" default="false"
+    flag "-F --format" help="Output format: text or json, a report of what was saved [default: text]" default=text {
+        arg <format> {
+            choices text json
+        }
+    }
+    arg <address> help="An http or https URL: an origin or a document's address"
+    arg "[file]" help="The file to create, or - for standard output [default: a name from the address]" required=#false
+    output text default=#true
+    output json framing=json
+    select "--format"
+    exit_code 0 "the document was saved"
+    exit_code 1 "no OBI is published at the origin given"
+    exit_code 2 "bad arguments, a URL that does not exist or asks for a sign-in, something that is no OBI, a network failure, or a file ob cannot write"
+    exit_code 3 "refused: the file exists and --force was not given, or the document declares a version outside the 0.2 line; nothing was written"
+    complete address type=none
+    complete file type=path
+    complete format type=none
+}
+cmd show display_order=2 args_override_self=#false help="Show what a document describes" unknown_flags=error {
     flag --native help="Native references in detail (see 'ob help native')" default="false"
     flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
         arg "<uri> <file>" var=#true var_min=2 var_max=2
@@ -58,7 +78,7 @@ cmd show display_order=1 args_override_self=#false help="Show what a document de
     complete part type=none
     complete format type=none
 }
-cmd validate display_order=2 args_override_self=#false help="Check a document, values, or examples" unknown_flags=error {
+cmd validate display_order=3 args_override_self=#false help="Check a document, values, or examples" unknown_flags=error {
     flag --native help="Native references in detail (see 'ob help native')" default="false" {
         conflicts "--kinds" "--at"
     }
@@ -109,7 +129,7 @@ cmd validate display_order=2 args_override_self=#false help="Check a document, v
     complete pointer type=none
     complete format type=none
 }
-cmd compat display_order=3 args_override_self=#false help="Check a document against a shared contract" unknown_flags=error {
+cmd compat display_order=4 args_override_self=#false help="Check a document against a shared contract" unknown_flags=error {
     flag --native help="Native references in detail (see 'ob help native')" default="false"
     flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
         arg "<uri> <file>" var=#true var_min=2 var_max=2
@@ -158,7 +178,7 @@ cmd compat display_order=3 args_override_self=#false help="Check a document agai
     complete key type=none
     complete format type=none
 }
-cmd merge display_order=4 args_override_self=#false help="Bring operations in from another document" unknown_flags=error {
+cmd merge display_order=5 args_override_self=#false help="Bring operations in from another document" unknown_flags=error {
     flag --native help="Native references in detail (see 'ob help native')" default="false"
     flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
         arg "<uri> <file>" var=#true var_min=2 var_max=2
@@ -199,7 +219,7 @@ cmd merge display_order=4 args_override_self=#false help="Bring operations in fr
     complete name type=none
     complete format type=none
 }
-cmd bundle display_order=5 args_override_self=#false help="Embed the external schemas the document references" unknown_flags=error {
+cmd bundle display_order=6 args_override_self=#false help="Embed the external schemas the document references" unknown_flags=error {
     flag --dry-run help="Write nothing; print the change" default="false"
     flag "-F --format" help="Output format: text (with --dry-run, a unified diff) or json (a report holding the RFC 6902 patch that would apply, or that was applied) [default: text]" default=text {
         arg <format> {
@@ -219,7 +239,7 @@ cmd bundle display_order=5 args_override_self=#false help="Embed the external sc
     complete uri type=none
     complete format type=none
 }
-cmd fmt display_order=6 args_override_self=#false help="Format documents" unknown_flags=error {
+cmd fmt display_order=7 args_override_self=#false help="Format documents" unknown_flags=error {
     flag --check help="Change nothing; exit 1 if any file would change" conflicts=--canonical default="false"
     flag "-q --quiet" help="With --check, print nothing; answer through the exit status" requires=--check default="false"
     flag --canonical help="Print the RFC 8785 form of one document" conflicts=--dry-run default="false"
@@ -240,7 +260,7 @@ cmd fmt display_order=6 args_override_self=#false help="Format documents" unknow
     complete obi type=path
     complete format type=none
 }
-cmd source display_order=7 args_override_self=#false help="Add sources and pull what they offer" unknown_flags=error {
+cmd source display_order=8 args_override_self=#false help="Add sources and pull what they offer" unknown_flags=error {
     cmd add display_order=0 args_override_self=#false help="Add a source, as its kind describes it" unknown_flags=error {
         flag --native help="Native references in detail (see 'ob help native')" default="false"
         flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
@@ -358,7 +378,7 @@ cmd source display_order=7 args_override_self=#false help="Add sources and pull 
         complete format type=none
     }
 }
-cmd invoke display_order=8 args_override_self=#false help="Call an operation" unknown_flags=error {
+cmd invoke display_order=9 args_override_self=#false help="Call an operation" unknown_flags=error {
     flag --native help="Native references in detail (see 'ob help native')" default="false"
     flag --native-file help="Register exact bytes (repeatable)" var=#true requires=--native {
         arg "<uri> <file>" var=#true var_min=2 var_max=2
@@ -408,7 +428,7 @@ cmd invoke display_order=8 args_override_self=#false help="Call an operation" un
     complete format type=none
     complete timeout type=none
 }
-cmd context display_order=9 args_override_self=#false help="Store what calls need beyond their input" unknown_flags=error {
+cmd context display_order=10 args_override_self=#false help="Store what calls need beyond their input" unknown_flags=error {
     cmd set display_order=0 args_override_self=#false help="Store the context for a source" unknown_flags=error {
         flag --operation help="Store the choices for this operation alone" conflicts=--all-operations {
             arg <name>
@@ -461,7 +481,7 @@ cmd context display_order=9 args_override_self=#false help="Store what calls nee
         complete name type=none
     }
 }
-cmd kind display_order=10 args_override_self=#false help="See which kinds this ob supports, or describe one" unknown_flags=error {
+cmd kind display_order=11 args_override_self=#false help="See which kinds this ob supports, or describe one" unknown_flags=error {
     flag "-F --format" help="Output format: text or json [default: text]" default=text {
         arg <format> {
             choices text json
@@ -478,7 +498,7 @@ cmd kind display_order=10 args_override_self=#false help="See which kinds this o
     complete kind type=none
     complete format type=none
 }
-cmd delegate display_order=11 args_override_self=#false help="Let other tools do jobs for ob" unknown_flags=error {
+cmd delegate display_order=12 args_override_self=#false help="Let other tools do jobs for ob" unknown_flags=error {
     cmd add display_order=0 args_override_self=#false help="Register a delegate" unknown_flags=error {
         flag --job help="A job to register it for: pull or invoke (required, repeatable)" required=#true var=#true {
             arg <job> {
@@ -526,7 +546,7 @@ cmd delegate display_order=11 args_override_self=#false help="Let other tools do
         complete id type=none
     }
 }
-cmd runtime display_order=12 args_override_self=#false help="Register interfaces by name (preview)" unknown_flags=error {
+cmd runtime display_order=13 args_override_self=#false help="Register interfaces by name (preview)" unknown_flags=error {
     cmd register display_order=0 args_override_self=#false help="Register an interface" unknown_flags=error {
         flag --at help="Also give it commands below this path, as ob runtime expose does" {
             arg <path>
@@ -674,7 +694,7 @@ cmd runtime display_order=12 args_override_self=#false help="Register interfaces
         complete format type=none
     }
 }
-cmd completion display_order=13 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
+cmd completion display_order=14 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
     arg <shell> help="bash, zsh, fish, or powershell" {
         choices bash zsh fish powershell
     }

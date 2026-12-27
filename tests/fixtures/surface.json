@@ -42,12 +42,56 @@
       "children": null
     },
     {
+      "path": "ob get",
+      "id": "get",
+      "usage": "ob get [options] <address> [<file>]",
+      "summary": "Save a published document to a file",
+      "description": "Fetch the OBI at an address and save it exactly as it was served. An\norigin, such as https://api.example.com, is looked up at\n/.well-known/openbindings; any other address is the document's own. The\nlimits, redirects and warnings are those of every command that reads a\nURL (ob help documents).\n\nob then says how many operations the document has, which servers its\ncalls go to and which programs they start, as far as it can tell from\nthe document alone. It calls none of them.\n\nThe file is yours from then on: ob starts the programs of a saved\ndocument without asking first (ob help programs). Look at the document\nbefore you call it.\n\nWithout <file>, the name is the last part of the address, such as\ntasks.obi.json. For an origin, or where that part cannot be a file name\non every system, it is the host's: api.example.com.obi.json, or\nlocalhost-8080.obi.json with a port. The file is in the current folder.\n\nA document that breaks a rule of OpenBindings is saved with a warning.\nWhat is no OBI, or declares a version outside the 0.2 line, is not\nsaved. A failed or interrupted fetch leaves no file and changes none.",
+      "examples": "  # The document a service publishes, as api.example.com.obi.json\n  ob get https://api.example.com\n\n  # A document at its own address, under a name you choose\n  ob get https://example.com/apis/tasks.obi.json tasks.obi.json\n\n  # Fetch it again over the file you have\n  ob get https://api.example.com tasks.obi.json --force\n\n  # Print it instead of writing a file\n  ob get https://api.example.com -",
+      "exitStatus": "  0    the document was saved\n  1    no OBI is published at the origin given\n  2    bad arguments, a URL that does not exist or asks for a sign-in,\n       something that is no OBI, a network failure, or a file ob cannot\n       write\n  3    refused: the file exists and --force was not given, or the\n       document declares a version outside the 0.2 line; nothing was\n       written\n  See 'ob help exit-codes'.",
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "repeated": false,
+          "help": "An http or https URL: an origin or a document's address"
+        },
+        {
+          "name": "file",
+          "required": false,
+          "repeated": false,
+          "help": "The file to create, or - for standard output [default: a name from the address]"
+        }
+      ],
+      "flags": [
+        {
+          "name": "force",
+          "short": null,
+          "takesValue": false,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "format",
+          "short": "F",
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": "text"
+        }
+      ],
+      "children": null
+    },
+    {
       "path": "ob show",
       "id": "show",
       "usage": "ob show [options] <obi> [<part>]",
       "summary": "Show what a document describes",
       "description": "Print an overview of a document, or, given a part, that part in full.\n-F json prints the document, or the part, exactly as stored; at a\nterminal, hidden characters show as escapes (ob help output).\n\nUse a key or alias for an operation, or <map>/<key> for any part:\n\n  createTask                     an operation by key or alias\n  bindings/createTask.httpApi    a binding\n  operations/createTask          an operation by key or alias\n  sources/httpApi                a source\n  dependencies/assigneeNotifier  a dependency\n  schemas/Task                   a named schema\n\nA draft can still be shown. ob warns about rules it breaks and marks\nparts it cannot read. For another OpenBindings version line, use\n-F json with no part to copy the document's bytes.\n\nSee 'ob help documents' for reading and saving documents, and\n'ob help obi' for what each part shows.",
-      "examples": "  # An overview of a local document\n  ob show tasks.obi.json\n\n  # One operation in full, named by its key or an alias\n  ob show tasks.obi.json createTask\n\n  # A named schema as stored, for jq and other JSON tools\n  ob show tasks.obi.json schemas/Task -F json\n\n  # Keep a copy of the document a service publishes\n  ob show https://api.example.com -F json > published.obi.json\n\n  # An earlier revision, read from standard input\n  git show HEAD~1:tasks.obi.json | ob show -",
+      "examples": "  # An overview of a local document\n  ob show tasks.obi.json\n\n  # One operation in full, named by its key or an alias\n  ob show tasks.obi.json createTask\n\n  # A named schema as stored, for jq and other JSON tools\n  ob show tasks.obi.json schemas/Task -F json\n\n  # What a service publishes (ob get saves it)\n  ob show https://api.example.com\n\n  # An earlier revision, read from standard input\n  git show HEAD~1:tasks.obi.json | ob show -",
       "exitStatus": "  0    shown\n  1    no OBI is published at the origin given\n  2    bad arguments, a part the document does not have, a file or URL\n       that does not exist, input ob cannot read, or a network failure\n  3    refused: the document declares a version outside the 0.2 line\n       (unless -F json is given with no part), or a name identifies two\n       operations\n  See 'ob help exit-codes'.",
       "arguments": [
         {

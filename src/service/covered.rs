@@ -581,7 +581,7 @@ impl Guard {
 /// something else.
 fn read_whole(doc: &str) -> String {
     format!(
-        "not all of the call is shown. To read it whole, save the OBI with ob show {} -F json > saved.obi.json, and read and call that file, since the server can answer the next request with another one. The file needs a sign-in of its own: ob context set saved.obi.json <source> @FILE",
+        "not all of the call is shown. To read it whole, save the OBI with ob get {} saved.obi.json, and read and call that file, since the server can answer the next request with another one. The file needs a sign-in of its own: ob context set saved.obi.json <source> @FILE",
         copyable(doc)
     )
 }

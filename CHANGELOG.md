@@ -16,6 +16,12 @@ and is not kept.
 
 ### Added
 
+- `ob get <address> [<file>]` saves the OBI that a service publishes, or one at
+  its own address, exactly as it was served. It names the file after the address
+  where no name is given, and says how many operations the document has, which
+  servers they call and which programs they start, as far as the document tells.
+  An existing file stays unless `--force` is given, and a failed fetch leaves no
+  file. `-F json` gives the same as a report.
 - `local.operation-graph.r1` (a preview) makes one operation out of others of the
   same document. The binding's data names the steps and the edges between them,
   and `ob invoke` calls it like any other operation, as an exposed command does.

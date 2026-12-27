@@ -21,7 +21,7 @@ either, ob runs nothing and exits 3.
 
 An interface registered from such an OBI is asked about too, and so is a copy
 of it under another name. A file is yours, wherever its content came from: ob
-does not ask about an OBI that you saved with ob show or curl, nor about what
+does not ask about an OBI that you saved with ob get or curl, nor about what
 ob merge or ob source add brought into your own. Those two warn when they bring
 a binding that runs a program, and name the program.
 

@@ -852,8 +852,8 @@ mod tests {
         origins.iter().map(|it| (*it).to_owned()).collect()
     }
     fn place(at: &str) -> Address {
-        let (exact, shown) = (at.to_owned(), at.to_owned());
-        Address { exact, shown }
+        let [exact, url, shown] = [at; 3].map(str::to_owned);
+        Address { exact, url, shown }
     }
     fn address(to: &str) -> Destination {
         Destination::Address(place(to))

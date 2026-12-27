@@ -165,9 +165,7 @@ fn unreadable(path: &str, e: &io::Error) -> Error {
 
 pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
     if !force {
-        if fs::symlink_metadata(path).is_ok() {
-            return Err(taken(path));
-        }
+        creatable(path, force)?;
         return write(path, bytes);
     }
     loop {
@@ -188,6 +186,16 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
             result => return result,
         }
     }
+}
+
+/// Whether [create] can take this name as it is now, for a command that has work
+/// to do before it has the bytes.
+pub(crate) fn creatable(path: &str, force: bool) -> Result<()> {
+    let is_other = || fs::metadata(path).is_ok_and(|meta| regular(&meta).is_err());
+    if fs::symlink_metadata(path).is_ok() && (!force || is_other()) {
+        return Err(taken(path));
+    }
+    Ok(())
 }
 
 /// Why a new document cannot have a name that is there: --force replaces a
