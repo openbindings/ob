@@ -2962,6 +2962,60 @@ fn a_shipped_document_is_run_by_the_ob_that_ships_it() {
     assert!(asked.err.contains(question), "{asked:?}");
 }
 
+/// What ob keeps under a name is an interface, and an application is a program
+/// that uses one. No name that a program reads says otherwise.
+#[test]
+fn no_public_name_calls_an_interface_an_application() {
+    fn members(value: &Value, names: &mut Vec<String>) {
+        match value {
+            Value::Object(all) => all.iter().for_each(|(name, value)| {
+                names.push(name.clone());
+                members(value, names);
+            }),
+            Value::Array(all) => all.iter().for_each(|value| members(value, names)),
+            _ => {}
+        }
+    }
+    let work = Work::new();
+    // The keys of operations and schemas, and every member they describe.
+    let runtime = work
+        .run(&["show", "interface:runtime", "-F", "json"], 0)
+        .out;
+    // A code of a refusal is a word of a description there.
+    assert!(!runtime.contains("-application"), "{runtime}");
+    let mut names = vec![];
+    members(&serde_json::from_str(&runtime).unwrap(), &mut names);
+    let reports = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
+    for report in fs::read_dir(reports).unwrap() {
+        let report = report.unwrap();
+        names.push(report.file_name().into_string().unwrap());
+        let schema = fs::read_to_string(report.path()).unwrap();
+        members(&serde_json::from_str(&schema).unwrap(), &mut names);
+    }
+    let codes = work.run(&["help", "interfaces"], 0).out;
+    names.extend(
+        (codes
+            .split_whitespace()
+            .filter(|word| word.starts_with("ERR_")))
+        .map(Into::into),
+    );
+    work.file("tasks.obi", document(NOWHERE));
+    names.push(
+        work.run(&["runtime", "register", "tasks", "tasks.obi"], 0)
+            .out,
+    );
+    for name in [
+        "listInterfaces",
+        "interfaces",
+        "ERR_REGISTERED_INTERFACE",
+        "interface:tasks\n",
+    ] {
+        assert!(names.iter().any(|one| one == name), "{name}");
+    }
+    names.retain(|name| name.to_lowercase().contains("application"));
+    assert!(names.is_empty(), "{names:?}");
+}
+
 #[test]
 fn published_schemas_accept_the_reports() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
