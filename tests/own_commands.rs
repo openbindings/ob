@@ -20,7 +20,7 @@ const LEFT_OUT: [(&str, &str); 1] = [(
 )];
 
 /// An operation for each other command: its name, and the data of its binding.
-const BINDINGS: [(&str, &str); 26] = [
+const BINDINGS: [(&str, &str); 29] = [
     (
         "createDocument",
         r#"{"command": "init", "stdoutFraming": "json",
@@ -82,6 +82,18 @@ const BINDINGS: [(&str, &str); 26] = [
     (
         "removeContext",
         r#"{"command": "context remove", "input": {"args": {"obi": "file", "source": "source"}}}"#,
+    ),
+    (
+        "listFolder",
+        r#"{"command": "list", "format": "json", "input": {"args": {"folder": "folder"}}}"#,
+    ),
+    (
+        "addShortcut",
+        r#"{"command": "shortcut add", "input": {"args": {"word": "word", "obi": "file"}}}"#,
+    ),
+    (
+        "removeShortcut",
+        r#"{"command": "shortcut remove", "input": {"args": {"word": "word"}}}"#,
     ),
     (
         "addDelegate",
@@ -270,7 +282,7 @@ fn ob_is_called_through_its_own_usage_file() {
             let any = json!({
                 "file": "interface:documents", "key": "k", "from": "f", "operation": "validate", "input": {},
                 "document": "{}", "contract": "c", "source": "s", "name": "n", "id": "i", "jobs": ["pull"],
-                "shell": "zsh", "path": "p"
+                "shell": "zsh", "path": "p", "folder": ".", "word": "w"
             });
             let any = if data.contains("input") {
                 any
@@ -288,6 +300,7 @@ fn ob_is_called_through_its_own_usage_file() {
         sources(&desk);
         this_installation(&desk);
         interfaces(&desk);
+        shortcuts(&desk);
     }
 }
 
@@ -492,4 +505,20 @@ fn interfaces(desk: &Desk) {
         desk.call("removeInterface", json!({"name": name}));
     }
     assert_eq!(names(), [""; 0]);
+}
+
+fn shortcuts(desk: &Desk) {
+    let words = || {
+        let list = desk.call("listFolder", json!({}));
+        let rows = list["shortcuts"].as_array().unwrap().iter();
+        rows.map(|row| (row["word"].clone(), row["state"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words(), []);
+    desk.call("addShortcut", json!({"word": "jobs", "file": "new.obi"}));
+    assert_eq!(words(), [(json!("jobs"), json!("interface"))]);
+    let folder = desk.call("listFolder", json!({"folder": "."}));
+    assert!(folder.get("shortcuts").is_none(), "{folder}");
+    desk.call("removeShortcut", json!({"word": "jobs"}));
+    assert_eq!(words(), []);
 }

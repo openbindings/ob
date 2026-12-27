@@ -2,10 +2,10 @@
 //! same file on every system. A name is no command, so ob's own words are
 //! free: `interface:` always stands before it.
 
-const LONGEST: usize = 64;
+pub(in crate::install) const LONGEST: usize = 64;
 
 /// Whether a text is shaped as a name is.
-pub(super) fn shaped(name: &str) -> bool {
+pub(in crate::install) fn shaped(name: &str) -> bool {
     name.len() <= LONGEST
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

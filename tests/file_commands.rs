@@ -882,3 +882,174 @@ fn a_call_ends_with_the_document_that_it_began_with() {
     let tab = work.ends(&["ob-complete", "--last=fi", "tasks.obi.json"], 0);
     assert_eq!(tab.out, "find-tasks\tList the tasks.\n");
 }
+
+/// Two shortcuts and the path itself, from another folder: the same request, output,
+/// status and stored sign-in. Without the shortcut, all of that is as it was.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_shortcut_is_the_path_it_stands_for() {
+    let work = Work::new();
+    let service = Service::new();
+    fs::create_dir(work.path("api")).unwrap();
+    work.file("api/tasks", tasks(&service.origin).to_string());
+    let whole = work.path("api").join("tasks").to_str().unwrap().to_owned();
+    let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.ends(&["shortcut", "add", "tasks", "api/tasks"], 0);
+    let added = work.ob(&["shortcut", "add", "again", "../api/./tasks"]);
+    let added = { added }.current_dir(work.path("api")).output().unwrap();
+    assert!(added.status.success(), "{added:?}");
+    assert!(service.arrived().is_empty(), "to add one calls nothing");
+    // By the path, for all three.
+    work.ends(&["context", "set", "api/tasks", "api", "@key.json"], 0);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let from_there = |args: &[&str]| {
+        let mut ob = work.ob(args);
+        Run::of(ob.current_dir(elsewhere.path()).output().unwrap())
+    };
+    let none: &[&str] = &[];
+    let mut sent = 0;
+    for (options, words, code) in [
+        (none, &["list-tasks", "--status", "open"][..], 0),
+        (&["--frames"], &["--exact", "listTasks", "--input", "{}"], 0),
+        (&["-Fjson"], &["broken"], 1),
+        (&["--no-input"], &["secret"], 0),
+        (&["--preflight"], &["secret"], 0),
+        (none, &["elsewhere"], 2),
+    ] {
+        let by_path = from_there(&[options, &[&whole], words].concat());
+        assert_eq!(by_path.code, Some(code), "{words:?}: {by_path:?}");
+        let requests = service.arrived();
+        for word in ["tasks", "again"] {
+            let by_word = from_there(&[options, &[word], words].concat());
+            assert_eq!(by_word, by_path, "{word} {words:?}");
+            assert_eq!(service.arrived(), requests, "{word} {words:?}");
+        }
+        sent += requests.len();
+    }
+    assert!(sent >= 4, "{sent}");
+    // The help is that of the file, with the word where the path was.
+    for after in [none, &["list-tasks", "--help"], &["show", "-h"]] {
+        let by_path = from_there(&[&[&*whole], after].concat());
+        assert_eq!(by_path.code, Some(0), "{by_path:?}");
+        let shown = by_path.out.replace(
+            &format!("[ob's options] {}", typed(&whole)),
+            "[ob's options] tasks",
+        );
+        let shown = shown.replace(&format!("'ob {} <", typed(&whole)), "'ob tasks <");
+        assert_eq!(from_there(&[&["tasks"], after].concat()).out, shown);
+    }
+    let help = from_there(&["help", "tasks", "list-tasks"]);
+    assert_eq!(help, from_there(&["tasks", "list-tasks", "--help"]));
+    assert!(service.arrived().is_empty());
+    let run = from_there(&["tasks", "validate"]);
+    assert!(
+        run.err.contains("ob tasks: there is no command")
+            && run.err.contains(&format!("ob validate {}", typed(&whole))),
+        "{run:?}"
+    );
+
+    work.ends(&["shortcut", "remove", "tasks"], 0);
+    let unknown = from_there(&["tasks", "secret"]);
+    assert_eq!(unknown.code, Some(2));
+    assert!(service.arrived().is_empty());
+    for first in ["again", &whole] {
+        assert_eq!(from_there(&["--no-input", first, "secret"]).code, Some(0));
+        assert_eq!(service.arrived().len(), 1);
+    }
+}
+/// A path as a person types it here.
+fn typed(path: &str) -> String {
+    match path.contains(|c: char| !c.is_ascii_alphanumeric() && !"/\\.:_-~".contains(c)) {
+        true => format!("'{path}'"),
+        false => path.to_owned(),
+    }
+}
+
+/// An address is fetched afresh for each command line, by its shortcut too.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_shortcut_is_the_address_it_stands_for() {
+    let work = Work::new();
+    let service = Service::new();
+    let text = tasks(&service.origin).to_string();
+    service.gives(&text);
+    let origin = service.origin.as_str();
+    let whole = format!("{origin}/tasks.obi.json?sign=s3cret");
+    for (word, address, shown) in [
+        ("service", origin, origin.to_owned()),
+        ("document", &whole, format!("{origin}/tasks.obi.json")),
+    ] {
+        let run = work.ends(&["shortcut", "add", word, address], 0);
+        let said = format!("added shortcut {word} for {shown}: Tasks, 5 operations\n");
+        assert_eq!((&*run.err, &*run.out), (&*said, ""));
+        assert_eq!(service.arrived().len(), 1, "one look, and no call");
+        for words in [
+            &["list-tasks", "--status", "open"][..],
+            &["broken"],
+            &["nope"],
+        ] {
+            let by_address = work.run(&[&[address], words].concat());
+            let requests = service.arrived();
+            assert!(!requests.is_empty());
+            let by_word = work.run(&[&[word], words].concat());
+            assert_eq!(
+                (by_word.code, by_word.out),
+                (by_address.code, by_address.out)
+            );
+            assert_eq!(service.arrived(), requests, "{word} {words:?}");
+        }
+    }
+    // The list contacts nothing and shows no secret.
+    for args in [&["list"][..], &["list", "-F", "json"]] {
+        let run = work.ends(args, 0);
+        assert!(
+            run.out.contains(origin) && !run.out.contains("s3cret"),
+            "{run:?}"
+        );
+    }
+    let listed = work.ends(&["list"], 0).out;
+    assert!(
+        listed.contains("service    (not looked at)                ") && !listed.contains("Tasks"),
+        "{listed}"
+    );
+    assert!(service.arrived().is_empty());
+    // A change by the publisher counts at the next use.
+    let mut changed = tasks(&service.origin);
+    changed["operations"]["added"] = json!({});
+    service.gives(&changed.to_string());
+    assert!(work.ends(&["service"], 0).out.contains("\n  added "));
+}
+
+/// What an address says for certain is refused, and what it may say another time is not.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_shortcut_to_an_address_that_gives_no_interface_says_so() {
+    let work = Work::new();
+    let service = Service::new();
+    let origin = service.origin.as_str();
+    for (body, path, code, says) in [
+        (None, "", 1, "no OBI is published"),
+        (None, "/none.obi.json", 2, "none.obi.json does not exist"),
+        (Some("{}"), "", 3, "non-conformant"),
+        (Some(r#"{"openbindings":"0.9.0"}"#), "", 3, "0.9.0"),
+    ] {
+        *service.document.lock().unwrap() = body.map(str::to_owned);
+        let run = work.ends(&["shortcut", "add", "x", &format!("{origin}{path}")], code);
+        assert!(
+            run.err.starts_with("error: ") && run.err.contains(says),
+            "{run:?}"
+        );
+        assert!(!work.path("config/shortcuts/shortcuts.json").exists());
+    }
+    let run = work.ends(
+        &["shortcut", "add", "later", &format!("{origin}/broken")],
+        0,
+    );
+    assert!(
+        run.err.contains("added shortcut later for ")
+            && run.err.contains("warning: ob could not look at it")
+            && run.err.contains("500"),
+        "{run:?}"
+    );
+}

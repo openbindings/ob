@@ -323,19 +323,49 @@ pub(crate) fn file_bytes(argument: &str, run: &Run) -> Result<Vec<u8>, Problem> 
 /// The bytes of a file for a look that may not wait, ask or fetch: of a regular
 /// one alone, whose content is on this computer as far as its name and the system
 /// say.
-pub(crate) fn at_hand(path: &std::path::Path) -> Option<Vec<u8>> {
+pub(crate) fn at_hand(path: &std::path::Path) -> Result<Vec<u8>, NotAtHand> {
+    let meta = seen(path)?;
+    if !meta.is_file() {
+        return Err(NotAtHand::Other);
+    }
+    open(path).and_then(admitted).map_err(NotAtHand::Unread)
+}
+/// Why [at_hand] or [folder_at_hand] looked at nothing.
+#[derive(Debug)]
+pub(crate) enum NotAtHand {
+    Missing,
+    /// On another computer, or with a service that would send it.
+    Elsewhere,
+    /// Something else than was asked for: a pipe, a device, or a folder for a file.
+    Other,
+    Unread(io::Error),
+}
+/// The names in a folder, under the same rule: to list one that a service keeps
+/// would fetch it.
+pub(crate) fn folder_at_hand(path: &std::path::Path) -> Result<std::fs::ReadDir, NotAtHand> {
+    if !seen(path)?.is_dir() {
+        return Err(NotAtHand::Other);
+    }
+    std::fs::read_dir(path).map_err(NotAtHand::Unread)
+}
+/// What the system knows of a path on this computer, without opening it.
+fn seen(path: &std::path::Path) -> Result<std::fs::Metadata, NotAtHand> {
     use std::path::{Component, Prefix};
     if let Some(Component::Prefix(start)) = path.components().next()
         && !matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
     {
         // A pipe, a device, or a folder of another computer.
-        return None;
+        return Err(NotAtHand::Elsewhere);
     }
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || is_elsewhere(&meta) {
-        return None;
+    let meta = std::fs::metadata(path).map_err(|error| match error.kind() {
+        // Also where a folder on the way to it is a file by now.
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => NotAtHand::Missing,
+        _ => NotAtHand::Unread(error),
+    })?;
+    match is_elsewhere(&meta) {
+        true => Err(NotAtHand::Elsewhere),
+        false => Ok(meta),
     }
-    open(path).and_then(admitted).ok()
 }
 /// Whether a service keeps the content, so that to open the file would fetch it.
 fn is_elsewhere(_meta: &std::fs::Metadata) -> bool {

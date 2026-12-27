@@ -101,6 +101,18 @@ A word with a dot or a slash is a file, so a file never hides a command. An
 address works too, such as `ob https://api.example.com list-tasks`: `ob` reads the
 document there each time and keeps no copy. `ob help commands` has the rules.
 
+A shortcut is a word of your own for a file or an address, and works from any
+folder:
+
+```sh
+ob shortcut add tasks ./tasks.obi.json
+ob tasks list-tasks                                   # the same call as with the file
+ob list                                               # the interfaces here, and your shortcuts
+```
+
+`ob` saves the word and the full path, and nothing of the document. A shortcut
+never hides a command of `ob`.
+
 ## Give a document its own commands
 
 `ob` can keep an OBI under a name, as a registered interface, and give it
@@ -128,9 +140,9 @@ goes through these steps with the practice API.
 | --- | --- |
 | Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
-| Using a service | `invoke`, `context` (`set`, `list`, `remove`) |
+| Using a service | `invoke`, `context` (`set`, `list`, `remove`), `list`, `shortcut` (`add`, `remove`) |
 | This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `describe`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |
-| Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
+| Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help commands`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,

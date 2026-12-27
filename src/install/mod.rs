@@ -6,10 +6,12 @@ mod folder;
 mod frames;
 pub(crate) mod interfaces;
 mod jobs;
+mod list;
 mod manage;
 
 mod read;
 pub(crate) mod resolve;
+mod shortcuts;
 mod store;
 pub(crate) use store::state_dir;
 
@@ -181,6 +183,9 @@ fn compiled(
 ) -> Option<Result<Answer>> {
     use CommandId::*;
     Some(match id {
+        List => list::list(args, json),
+        ShortcutAdd => shortcuts::add(args, warnings),
+        ShortcutRemove => shortcuts::remove(args),
         DelegateAdd => manage::add(args, json, warnings),
         DelegateRemove => manage::remove(args),
         DelegateList => manage::list(json),

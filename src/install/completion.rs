@@ -2,17 +2,18 @@
 //! corrections clap's generators cannot express: an option whose value must
 //! be attached with `=` is completed as a flag, a URL argument offers only
 //! the schemes ob reads, bash offers file names only where a file goes (a
-//! positional that takes a document or a path, or a value given as @FILE)
-//! and a positional's fixed values only at its place, completes a value
-//! attached with `=` (`--format=json`) as its option's, and quotes a file
-//! name and marks a directory itself where readline cannot (bash 3, which
-//! has no compopt, and after an @), and zsh still offers options after a
-//! repeatable positional and completes a value given as @FILE as bash does.
+//! positional that takes a document or a path, or a value given as @FILE),
+//! folder names where only a folder goes, and a positional's fixed values only
+//! at its place, completes a value attached with `=` (`--format=json`) as its
+//! option's, and quotes a file name and marks a directory itself where readline
+//! cannot (bash 3, which has no compopt, and after an @), and zsh still offers
+//! options after a repeatable positional and completes a value given as @FILE as
+//! bash does.
 //!
-//! The commands of files and of registered interfaces are in no script, since
-//! they come and go. For a line that is not plainly one of ob's own commands, a
-//! script asks ob while Tab is pressed ([answer]). The name of a file that goes
-//! first is the shell's to complete, where no command begins so.
+//! Shortcuts, and the commands of files and of registered interfaces, are in no
+//! script, since they come and go. For a line that is not plainly one of ob's own
+//! commands, a script asks ob while Tab is pressed ([answer]). The name of a file
+//! that goes first is the shell's to complete, where no command begins so.
 use super::interfaces::{operations, paths, run};
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
@@ -150,6 +151,7 @@ fn urls(command: &Command) -> BTreeSet<Vec<String>> {
 #[derive(Clone, Copy, PartialEq)]
 enum Takes {
     File,
+    Folder,
     Value,
     Other,
 }
@@ -157,6 +159,8 @@ fn takes(arg: &clap::Arg) -> Takes {
     let names = arg.get_value_names().unwrap_or_default();
     if arg.get_value_hint() == ValueHint::FilePath {
         Takes::File
+    } else if arg.get_value_hint() == ValueHint::DirPath {
+        Takes::Folder
     } else if names.iter().any(|n| n.as_str() == "value") {
         Takes::Value
     } else {
@@ -330,13 +334,14 @@ _ob_quote() {
 # later have readline quote each and mark a directory (compopt -o
 # filenames); bash 3 has no compopt, so _ob_quote does. After an opening
 # double quote _ob_quote does on every bash: bash 5.2's readline leaves a $
-# in a name unescaped there, so the shell would expand it.
+# in a name unescaped there, so the shell would expand it. With -d, only
+# directories.
 _ob_files() {
-    local f dirs _ob_word
+    local f dirs _ob_word kind="${1:--f}"
     if [[ "${BASH_VERSINFO[0]}" -ge 4 && ${COMP_WORDS[COMP_CWORD]} != \"* ]]; then
         while IFS= read -r f; do
             [[ -n $f ]] && COMPREPLY+=("$f")
-        done < <(compgen -f -- "${cur}")
+        done < <(compgen "$kind" -- "${cur}")
         compopt -o filenames
         return
     fi
@@ -345,7 +350,7 @@ _ob_files() {
         [[ -n $f ]] || continue
         _ob_quote "$f" "$dirs"
         COMPREPLY+=("$_ob_word")
-    done < <(compgen -f -- "${cur}")
+    done < <(compgen "$kind" -- "${cur}")
 }
 # File names after an @, for a value given as @FILE: the whole reply. The
 # @ is no file name's, so readline must not quote the reply as one; each
@@ -580,13 +585,14 @@ fn positional_files(block: &Block) -> String {
             .join(" || ")
     };
     let (files, values) = (at(Takes::File), at(Takes::Value));
+    let folders = at(Takes::Folder);
     let fixed: Vec<_> = block
         .fixed
         .iter()
         .enumerate()
         .filter(|(_, words)| !words.is_empty())
         .collect();
-    if files.is_empty() && values.is_empty() && fixed.is_empty() {
+    if files.is_empty() && folders.is_empty() && values.is_empty() && fixed.is_empty() {
         return String::new();
     }
     let mut lines = format!(
@@ -612,10 +618,12 @@ fn positional_files(block: &Block) -> String {
              _ob_at_files\n                return 0\n            fi\n"
         ));
     }
-    if !files.is_empty() {
-        lines.push_str(&format!(
-            "            if (( {files} )); then\n                _ob_files\n            fi\n"
-        ));
+    for (places, call) in [(files, "_ob_files"), (folders, "_ob_files -d")] {
+        if !places.is_empty() {
+            lines.push_str(&format!(
+                "            if (( {places} )); then\n                {call}\n            fi\n"
+            ));
+        }
     }
     lines
 }

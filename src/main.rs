@@ -211,6 +211,26 @@ const REMOVED: &[(&str, &str)] = &[
         "context update",
         "ob context set <obi> <source> <value> replaces what is stored for a source",
     ),
+    (
+        "shortcut list",
+        "ob list shows your shortcuts, and the interfaces in this folder",
+    ),
+    (
+        "shortcut ls",
+        "ob list shows your shortcuts, and the interfaces in this folder",
+    ),
+    (
+        "shortcut show",
+        "ob list shows your shortcuts, and the interfaces in this folder",
+    ),
+    (
+        "shortcut rm",
+        "ob shortcut remove <word> removes a shortcut",
+    ),
+    (
+        "shortcut delete",
+        "ob shortcut remove <word> removes a shortcut",
+    ),
     // Verbs ob never had, which a person or an agent may guess. Each row
     // comes before any spelling guess, so `ob delete` is never answered
     // with `delegate` (choice 74).
@@ -236,10 +256,6 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     ("lint", "ob validate <obi> checks a document"),
     ("check", "ob validate <obi> checks a document"),
-    (
-        "list",
-        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
-    ),
     (
         "pull",
         "ob source pull <obi> pulls what its sources offer into the document",

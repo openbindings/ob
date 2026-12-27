@@ -25,6 +25,18 @@ and is not kept.
   commands and options of the file. An address works in the same way, as in `ob
   https://api.example.com list-tasks`: `ob` fetches the document for each command
   line, and Tab fetches nothing. `ob help commands` has the rules.
+- `ob shortcut add tasks ./tasks.obi.json` lets a word stand for a file or an
+  address. `ob tasks list-tasks` is then, from any folder, the call `ob
+  tasks.obi.json list-tasks`: the same request, output, exit status and stored
+  sign-in. `ob` saves the word and the full path or address, and nothing of the
+  document. A shortcut never hides a command of `ob`, and `add` refuses a word
+  that stands for something else. When the file is missing, `ob` names the path
+  and calls nothing. `ob shortcut remove` removes the word alone.
+- `ob list` shows the interfaces in this folder, and every shortcut with the file
+  or address it stands for. `ob list <folder>` shows that folder alone. It looks at
+  `.json` files, decides by the member `openbindings`, and lists one that breaks a
+  rule as invalid. It contacts no address, calls nothing, and opens no pipe and no
+  file that is not on this disk. `-F json` gives the same for programs.
 - `local.operation-graph.r1` (a preview) makes one operation out of others of the
   same document. The binding's data names the steps and the edges between them,
   and `ob invoke` calls it like any other operation, as an exposed command does.

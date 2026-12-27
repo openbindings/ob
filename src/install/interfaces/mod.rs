@@ -6,7 +6,7 @@ pub(super) mod commands;
 mod differences;
 mod exposure;
 mod former;
-mod names;
+pub(super) mod names;
 pub(super) mod operations;
 pub(super) mod own;
 pub(crate) mod paths;

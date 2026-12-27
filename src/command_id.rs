@@ -15,6 +15,9 @@ pub(crate) enum CommandId {
     ContextList,
     ContextRemove,
     Kind,
+    List,
+    ShortcutAdd,
+    ShortcutRemove,
     DelegateAdd,
     DelegateRemove,
     DelegateList,
@@ -31,7 +34,7 @@ pub(crate) enum CommandId {
     RuntimeValidateDocument,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 28] = [
+const COMMANDS: [(&str, CommandId); 31] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
@@ -46,6 +49,9 @@ const COMMANDS: [(&str, CommandId); 28] = [
     ("ob context list", CommandId::ContextList),
     ("ob context remove", CommandId::ContextRemove),
     ("ob kind", CommandId::Kind),
+    ("ob list", CommandId::List),
+    ("ob shortcut add", CommandId::ShortcutAdd),
+    ("ob shortcut remove", CommandId::ShortcutRemove),
     ("ob delegate add", CommandId::DelegateAdd),
     ("ob delegate remove", CommandId::DelegateRemove),
     ("ob delegate list", CommandId::DelegateList),

@@ -539,7 +539,7 @@ pub(super) fn row(option: &Opt, unused: bool) -> Vec<String> {
 }
 
 /// Two columns, with nothing after an empty second one.
-pub(super) fn rows_of(rows: Vec<Vec<String>>) -> String {
+pub(in crate::install) fn rows_of(rows: Vec<Vec<String>>) -> String {
     let table = crate::install::table(&rows, &[]);
     (table.lines())
         .map(|line| format!("{}\n", line.trim_end()))

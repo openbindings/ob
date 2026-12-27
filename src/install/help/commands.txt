@@ -1,8 +1,7 @@
-The operations of a file or an address as commands
+The operations of a file, an address or a shortcut as commands
 
 Give a document's file or address as the first word, and its operations are
-commands.
-Nothing is saved or registered for it:
+commands. Nothing is saved or registered for it:
 
   ob tasks.obi.json                                  list the commands
   ob tasks.obi.json list-tasks --help                show the options of one
@@ -16,9 +15,9 @@ Which first words are files or addresses
 A word that begins with https:// or http:// is an address. Any other word with a
 dot or a slash is a file, such as tasks.obi.json, ./tasks or api/tasks. On
 Windows a backslash or a drive makes it one too, such as api\tasks and C:tasks.
-Any other word is a command, also where a file has that name: ob validate is the
-command, and ob ./validate the file. Neither - nor a pipe can go first. Use ob
-invoke for those.
+Any other word is a command of ob or, where ob has no such command, a shortcut.
+A file with the same name changes nothing: ob validate is the command, and ob
+./validate the file. Neither - nor a pipe can go first. Use ob invoke for those.
 
 An address
 ob reads the JSON at an address afresh for each command line and keeps no copy.
@@ -31,6 +30,18 @@ All else is as with a file. --help fetches the document too, and calls nothing.
 Without a connection ob says that it cannot read the address. ob asks before it
 starts a program that such a document names ('ob help programs'). A stored
 sign-in belongs to the address, as with ob invoke.
+
+A shortcut
+A shortcut is a word of your own that stands for a file or an address:
+
+  ob shortcut add tasks ./tasks.obi.json
+  ob tasks list-tasks --status open                  the same call, anywhere
+
+ob saves the word with the full path or the address, and nothing of the
+document. A call through it is the call with the path or the address, with the
+same sign-in. If the file is gone, ob names the missing path and calls nothing.
+A shortcut goes only first: commands such as ob validate take the file itself.
+ob list shows the interfaces in this folder and all your shortcuts.
 
 Names
 An operation has the name that commands usually have, so listTasks is also
@@ -65,8 +76,8 @@ file that somebody gave you. Look at one before you call it, or put --preflight
 before it to see what would run ('ob help programs').
 
 The Tab key completes the commands of a file, their options and the values a
-schema lists ('ob completion --help'). It only reads the file. After an address
-it offers nothing, since that would need the network.
+schema lists ('ob completion --help'), and your shortcuts. It only reads the
+file. After an address it offers nothing, since that would need the network.
 
 A registered interface can have such commands at a path without a dot or a
 slash, in any folder. This is a preview ('ob runtime --help').

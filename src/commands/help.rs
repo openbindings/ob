@@ -5,7 +5,7 @@ compare them with shared contracts, pull operations in from their
 sources, and call the operations they describe.
 
 Usage: ob <command> [options]
-       ob <file or address> [<operation>] [options]
+       ob <file, address or shortcut> [<operation>] [options]
 
 Start here:
   ob init tasks.obi.json --name "Task Manager"
@@ -36,6 +36,8 @@ Sources:
 Using a service:
   invoke        Call an operation
   context       Store what calls need beyond their input
+  list          List the interfaces in this folder, and your shortcuts
+  shortcut      Give a file or an address a word of your own
 
 This installation:
   kind          See which kinds this ob supports, or describe one
@@ -48,7 +50,7 @@ Shell:
 Help topics:
   obi              Document parts and how to edit them
   documents        Paths, standard input, and URLs
-  commands         A file or an address as the first word
+  commands         A file, an address or a shortcut as the first word
   exit-codes       What each exit status means
   output           Text and JSON output
   interfaces       The specification and interfaces ob follows

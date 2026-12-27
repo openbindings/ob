@@ -467,6 +467,40 @@ This is the call `ob invoke tasks.obi.json listTasks`. A first word with a dot o
 a slash is a file, and one that begins with `https://` or `http://` is an address.
 `ob help commands` has the other rules.
 
+### Give it a shortcut
+
+A shortcut is a word of your own for a file or an address. It works from any
+folder:
+
+```console
+$ ob shortcut add tasks tasks.obi.json
+added shortcut tasks for /home/sam/ob-practice/tasks.obi.json: Tasks, 5 operations
+$ ob tasks list-tasks
+using binding listTasks.api
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
+$ ob list
+In this folder
+  FILE             TITLE   OPERATIONS
+  notes.obi.json   Notes   1
+  tasks.obi.json   Tasks   5
+
+From anywhere
+  SHORTCUT   TITLE   OPERATIONS   FILE
+  tasks      Tasks   5            /home/sam/ob-practice/tasks.obi.json
+```
+
+`ob` saves the word and the full path, and nothing of the document. So an edit of
+the file counts at the next call. `ob list` shows what you can use from here: the
+interfaces in this folder, and every shortcut. TITLE is the name that the document
+gives itself. To use an interface, type its file or its shortcut.
+
+The next part gives a registered interface the same word, so free it first:
+
+```console
+$ ob shortcut remove tasks
+removed shortcut tasks; /home/sam/ob-practice/tasks.obi.json and what is stored for it stay as they are
+```
+
 ### Register it
 
 `ob` can also keep a document under a name, as a registered interface, and give

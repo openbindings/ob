@@ -1,8 +1,9 @@
 //! The commands of a file, of the document at an address and of registered
 //! interfaces. The first word that a person gives is one of the first two, or is
-//! looked up once, here, among the accepted paths. A call then becomes the words
-//! of the compiled `ob invoke` it stands for, which knows no paths, so there is one
-//! way to call, and each of ob's own options, messages and exit statuses is that
+//! looked up once, here: among the accepted paths, then ob's own commands, then the
+//! person's shortcuts, which stand for a file or an address. A call then becomes the
+//! words of the compiled `ob invoke` it stands for, which knows no paths, so there is
+//! one way to call, and each of ob's own options, messages and exit statuses is that
 //! command's. Help and refusals are given by [super::operations], and need no more
 //! than the document.
 use super::{
@@ -21,7 +22,9 @@ use super::{
     store::Facts,
 };
 use crate::{
-    commands, document_limits, installed_kinds,
+    commands, document_limits,
+    install::shortcuts,
+    installed_kinds,
     kinds::{KeptContext, Provider, Recalled, Registry},
     obi,
     output::Warnings,
@@ -96,7 +99,10 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
     if file {
         let timeout = timeout(options);
         let asked = match all_unicode(&args, &text::shell(obi::typed(first))) {
-            Ok(()) => of_a_file(root, first, timeout, &named[1..], help, (asks, native)),
+            Ok(()) => {
+                let its = (None, first.as_str());
+                of_a_file(root, its, timeout, &named[1..], help, (asks, native))
+            }
             Err(usage) => Err(usage),
         };
         return asked_for(args, invoke, asked);
@@ -104,6 +110,26 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
     let (all, unread) = interfaces();
     let asked = match find(&all, named) {
         Found::Nothing => {
+            // No command of ob is ever a shortcut's.
+            let shortcut = match known(first) {
+                true => Ok(None),
+                false => shortcuts::all().map(|mut all| all.remove(first)),
+            };
+            if let Ok(Some(target)) = &shortcut {
+                if let Some(Unread { why, .. }) = unread {
+                    // An exposed command goes first, and ob cannot tell if there is one.
+                    let message =
+                        format!("ob {first} may be the command of a registered interface: {why}");
+                    let usage = refused(message, RECORDS.into());
+                    return Words::Refused { usage, invoke };
+                }
+                let timeout = timeout(options);
+                let its = (Some(first.as_str()), target.as_str());
+                let asked = all_unicode(&args, first).and_then(|()| {
+                    of_a_file(root, its, timeout, &named[1..], help, (asks, native))
+                });
+                return asked_for(args, invoke, asked);
+            }
             let idle =
                 |facts: &&Facts| facts.registration.name == *first && facts.exposures.is_empty();
             if !known(first) && !paths::kept(first) && all.iter().any(|facts| idle(&facts)) {
@@ -135,6 +161,18 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                 let usage = refused(message, hint);
                 return Words::Refused { usage, invoke };
             }
+            if let Err(problem) = shortcut
+                && unread.is_none()
+                && !crate::REMOVED.iter().any(advised)
+                && commands::topic(first).is_none()
+            {
+                let message = format!(
+                    "ob has no {first} command. If it is a shortcut: {}",
+                    problem.line()
+                );
+                let usage = refused(message, problem.hints.join(". "));
+                return Words::Refused { usage, invoke };
+            }
             return match unread {
                 // A command ob gained since may be an interface's here.
                 Some(Unread { why, .. })
@@ -145,9 +183,7 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                     } else {
                         format!("ob has no {first} command that it can read: {why}")
                     };
-                    let hint =
-                        "ob runtime list shows each registered interface and what is wrong".into();
-                    let usage = refused(message, hint);
+                    let usage = refused(message, RECORDS.into());
                     Words::Refused { usage, invoke }
                 }
                 _ => Words::Ob(args),
@@ -205,6 +241,9 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
     };
     asked_for(args, invoke, asked)
 }
+/// What to do about a registration that ob cannot read.
+const RECORDS: &str = "ob runtime list shows each registered interface and what is wrong";
+
 fn all_unicode(args: &[OsString], path: &str) -> Result<(), Usage> {
     match args.iter().all(|word| word.to_str().is_some()) {
         true => Ok(()),
@@ -214,12 +253,12 @@ fn all_unicode(args: &[OsString], path: &str) -> Result<(), Usage> {
         )),
     }
 }
-/// What the words after a file or an address ask for. The document is read once:
-/// for its help and options here, and for the call. With no words after it, that is
-/// its help.
+/// What the words after a file or an address ask for, or after the shortcut that
+/// stands for it. The document is read once: for its help and options here, and for
+/// the call. With no words after it, that is its help.
 fn of_a_file(
     root: &Command,
-    file: &str,
+    (shortcut, file): (Option<&str>, &str),
     timeout: Option<Duration>,
     after: &[String],
     help: bool,
@@ -230,6 +269,14 @@ fn of_a_file(
         true => Taken::of_address(file, timeout),
         false => Taken::of_file(file),
     };
+    if !is_url
+        && let (Some(word), Err(problem)) = (shortcut, &mut taken.read)
+        && let Some(obi::Unread::NotFound) = problem.unread.as_ref().map(|unread| unread.reason)
+    {
+        problem.hints.push(format!(
+            "{word} is a shortcut to it. ob shortcut remove {word} removes the shortcut"
+        ));
+    }
     let document = taken.conformant();
     let name = document.as_ref().and_then(|document| document.name());
     let claimed = name.map_or(String::new(), |name| {
@@ -239,7 +286,7 @@ fn of_a_file(
     let at = if is_url { "at" } else { "in" };
     let typed = obi::typed(file);
     let place = Place {
-        path: text::shell(typed).into_owned(),
+        path: shortcut.map_or_else(|| text::shell(typed).into_owned(), str::to_owned),
         name: typed.to_owned(),
         title: format!("The interface {at} {}{claimed}", obi::label(file)),
         from: None,
@@ -341,15 +388,31 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
         let mut words = named[1..].to_vec();
         words.push(last.to_owned());
         // To press Tab fetches nothing.
-        let bytes = (!obi::is_url(file)).then(|| obi::at_hand(&path)).flatten();
-        return (within(bytes.as_deref(), None, words, help), false);
+        let bytes = (!obi::is_url(file)).then(|| obi::at_hand(&path).ok());
+        return (within(bytes.flatten().as_deref(), None, words, help), false);
     }
     if first.is_some_and(|first| paths::fixed(first) || !names::shaped(first)) {
         return (vec![], true);
     }
     let (all, _) = interfaces();
+    let shortcuts = || shortcuts::all().unwrap_or_default();
     match find(&all, named) {
-        Found::Nothing if first.is_some() => return (vec![], true),
+        Found::Nothing if let Some(first) = first => {
+            if named == ["shortcut", "remove"] {
+                return (led_to(shortcuts(), last), true);
+            }
+            let target = match root.find_subcommand(first) {
+                Some(_) => None,
+                None => shortcuts().remove(first),
+            };
+            let Some(target) = target else {
+                return (vec![], true);
+            };
+            let mut words = named[1..].to_vec();
+            words.push(last.to_owned());
+            let bytes = (!obi::is_url(&target)).then(|| obi::at_hand(target.as_ref()).ok());
+            return (within(bytes.flatten().as_deref(), None, words, help), false);
+        }
         Found::Nothing => {}
         Found::Above(count) if count == named.len() => {}
         Found::Above(_) | Found::Two(..) => return (vec![], false),
@@ -372,10 +435,43 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
             next.insert(word.clone(), leads);
         }
     }
-    let next = (next.into_iter())
+    let mut found: Vec<_> = (next.iter())
         .filter(|(word, _)| word.starts_with(last))
-        .map(|(word, description)| Candidate { word, description });
-    (next.collect(), first.is_none())
+        .map(|(word, description)| Candidate {
+            word: word.clone(),
+            description: description.clone(),
+        })
+        .collect();
+    if first.is_none() {
+        // What goes before a shortcut is offered in its place.
+        let mut free = shortcuts();
+        free.retain(|word, _| !next.contains_key(word) && root.find_subcommand(word).is_none());
+        found.extend(led_to(free, last));
+    }
+    (found, first.is_none())
+}
+/// The shortcuts that begin so, each with where it leads.
+fn led_to(shortcuts: shortcuts::Shortcuts, start: &str) -> Vec<Candidate> {
+    (shortcuts.into_iter())
+        .filter(|(word, _)| word.starts_with(start))
+        .map(|(word, target)| Candidate {
+            word,
+            description: Some(shortcuts::shown(&target)),
+        })
+        .collect()
+}
+/// The exposed command that starts with this word, in a sentence, and how to
+/// remove it. It goes before a shortcut.
+pub(in crate::install) fn holder(word: &str) -> Option<(String, String)> {
+    let (all, _) = interfaces();
+    let (facts, exposed) = every(&all).find(|(_, exposed)| exposed.address.words()[0] == word)?;
+    let name = &facts.registration.name;
+    let leads = leads(exposed.operation.as_deref(), name);
+    let path = text::shell(&exposed.address.to_string()).into_owned();
+    Some((
+        text::visible(&format!("ob {} leads to {leads}", exposed.address)).into_owned(),
+        format!("ob runtime unexpose {name} --at {path} removes that command"),
+    ))
 }
 /// The same after the words that lead to a document or one operation of it. A
 /// command that ob cannot call is offered too, as the listing names it.
