@@ -121,6 +121,19 @@ mod system {
 }
 pub use system::*;
 
+/// Copies a program that a test then runs. Linux starts none that somebody has open
+/// for writing, and a program that another test starts meanwhile holds our open files
+/// for a moment. So `cp` writes it.
+pub fn copy(from: &Path, to: &Path) {
+    #[cfg(unix)]
+    {
+        let copied = Command::new("/bin/cp").arg(from).arg(to).status();
+        assert!(copied.unwrap().success(), "{}", to.display());
+    }
+    #[cfg(windows)]
+    std::fs::copy(from, to).unwrap();
+}
+
 /// Runs a program at a terminal, or what a system has for it, with the arguments
 /// that follow. OB_SERVICE_TTY_STEPS has what is typed. END is the key that ends it.
 pub fn at_a_terminal() -> Command {

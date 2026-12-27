@@ -883,7 +883,7 @@ fn an_interface_registered_from_an_address_shows_the_program_and_asks() {
 #[test]
 fn a_fetched_document_asks_before_it_changes_what_is_registered() {
     let desk = Desk::new();
-    fs::copy(env!("CARGO_BIN_EXE_ob"), desk.tool("ob")).unwrap();
+    programs::copy(Path::new(env!("CARGO_BIN_EXE_ob")), &desk.tool("ob"));
     let done = desk.run(&["runtime", "register", "mine", "notes.obi.json"]);
     assert_eq!(done.code, Some(0), "{done:?}");
     let usage = r#"

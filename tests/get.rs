@@ -511,8 +511,8 @@ fn text_and_report_name_the_same_servers() {
         json!({"url": "{base}/v1", "variables": {"base": {"default": "http://127.0.0.1:9"}}});
     let part =
         json!({"url": "/v1/{x}", "variables": {"x": {"default": "eu", "enum": ["eu", "us"]}}});
-    let asks =
-        "  ob will ask for a base URL, since the source \"api\" gives no whole server address\n";
+    let asks = "  a call needs a base URL in its context, since the source \"api\" gives no whole server address\n";
+    let never = "  ob cannot call \"ftp://a.test/\", for the source \"api\"\n";
     let stale = "  calls \"https://a.test/\", for the source \"api\"\n  ob cannot tell where every binding of the source \"api\" leads\n";
     let base_said = "  calls \"{base}/v1\", with \"base\" as \"http://127.0.0.1:9\" or another value, for the source \"api\"\n";
     let part_said = "  calls \"/v1/{x}\", with \"x\" as \"eu\" of \"eu\", \"us\", at https://home.example, for the source \"api\"\n";
@@ -544,6 +544,22 @@ fn text_and_report_name_the_same_servers() {
         ),
         (json!({"url": "/v1"}), None, whole, asks, json!([]), false),
         (Value::Null, None, whole, asks, json!([]), false),
+        (
+            json!({"url": "ftp://a.test"}),
+            None,
+            whole,
+            never,
+            json!([]),
+            false,
+        ),
+        (
+            json!({"url": "{base}", "variables": {"base": {"description": "yours"}}}),
+            None,
+            whole,
+            asks,
+            json!([]),
+            false,
+        ),
         (
             json!({"url": "https://a.test"}),
             None,

@@ -745,7 +745,7 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
 
     // A copy under another name and under ob's own, and links to ob's file: named
     // by the caller, and then found on the path.
-    fs::copy(desk.file("own/ob"), desk.file("copy")).unwrap();
+    programs::copy(&desk.file("own/ob"), &desk.file("copy"));
     link(&desk.file("own/ob"), &desk.file("link"));
     let program = |file: &str| desk.context(&json!({"program": desk.file(file)}));
     // The copy is the same script, which records its first name.
@@ -766,7 +766,7 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
         let file = desk.file(&format!("{folder}/ob"));
         match folder {
             "linked" => link(&desk.file("own/ob"), &file),
-            _ => drop(fs::copy(desk.file("own/ob"), file).unwrap()),
+            _ => programs::copy(&desk.file("own/ob"), &file),
         }
         desk.path = desk.at(folder).into();
         by(desk.call(By::Itself, RUNTIME, &check), how, starts);
@@ -826,7 +826,7 @@ fn a_new_file_in_the_place_of_ob_is_another_program() {
             "rewrite" if cfg!(windows) => {
                 fs::copy(newer, own).unwrap_err();
             }
-            "rewrite" => drop(fs::copy(newer, own).unwrap()),
+            "rewrite" => programs::copy(&newer, &own),
             _ if cfg!(windows) => {}
             _ => fs::remove_file(own).unwrap(),
         }
