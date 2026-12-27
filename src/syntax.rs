@@ -660,13 +660,12 @@ fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> 
                 .find(|a| a.get_long() == Some(name) && needs_value(a))
                 .map_or(0, |a| a.get_num_args().map_or(1, |n| n.min_values()));
         } else if word.len() > 1 && word.starts_with('-') {
-            value_next = usize::from(
-                word.len() == 2
-                    && word[1..]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| short_takes_value(leaf, c)),
-            );
+            // Switches can be joined, and the value of the last option follows, or is
+            // what is left of the word.
+            let mut letters = word[1..].chars();
+            let takes = letters.find(|&c| !short_flag(leaf, c));
+            let takes = takes.is_some_and(|c| short_takes_value(leaf, c));
+            value_next = usize::from(takes && letters.as_str().is_empty());
         } else if named < skip {
             named += 1;
         } else {
@@ -675,6 +674,32 @@ fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> 
     }
     found
 }
+
+/// Where in `words` an interface is named that the command reads, with the argument
+/// it is for. `ob init` only writes the one it names.
+pub(crate) fn interfaces_read<'a, S: AsRef<str>>(
+    root: &'a Command,
+    words: &[S],
+) -> Vec<(usize, &'a str)> {
+    let (path, leaf) = command_named(root, words);
+    if path == "ob init" {
+        return vec![];
+    }
+    let positionals: Vec<_> = leaf.get_positionals().collect();
+    let named = |(nth, at): (usize, usize)| {
+        // More words than arguments belong to the last one, if it can be repeated.
+        let arg = positionals.get(nth).or_else(|| {
+            let last = positionals.last();
+            last.filter(|arg| arg.get_num_args().is_some_and(|n| n.max_values() > 1))
+        })?;
+        let id = arg.get_id().as_str();
+        (id == ADDRESS || DOCUMENT_ARGUMENTS.contains(&id)).then_some((at, id))
+    };
+    let places = positional_words(leaf, words, path.split(' ').count() - 1);
+    places.into_iter().enumerate().filter_map(named).collect()
+}
+/// The argument of `ob get`, which takes an address and no file.
+pub(crate) const ADDRESS: &str = "address";
 
 /// A name typed where the document goes and the document typed after it,
 /// as in `ob invoke createTask tasks.obi.json`: the name names no file,

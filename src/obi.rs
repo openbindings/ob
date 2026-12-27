@@ -9,12 +9,14 @@ use crate::{
     network,
     output::Warnings,
     run::Run,
+    service::document_key,
     text,
 };
 use openbindings::{DocumentValidation, VersionRefusal};
 use std::{
+    collections::BTreeMap,
     io::{self, Read},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// A document read and judged.
@@ -323,19 +325,55 @@ pub(crate) fn file_bytes(argument: &str, run: &Run) -> Result<Vec<u8>, Problem> 
 /// The bytes of a file for a look that may not wait, ask or fetch: of a regular
 /// one alone, whose content is on this computer as far as its name and the system
 /// say.
-pub(crate) fn at_hand(path: &std::path::Path) -> Option<Vec<u8>> {
+pub(crate) fn at_hand(path: &std::path::Path) -> Result<Vec<u8>, NotAtHand> {
+    let meta = seen(path)?;
+    if !meta.is_file() {
+        return Err(NotAtHand::Other);
+    }
+    let bytes = (open(path).and_then(admitted)).map_err(NotAtHand::Unread)?;
+    match bytes.len() > crate::document_limits::BYTES {
+        true => Err(NotAtHand::TooLarge),
+        false => Ok(bytes),
+    }
+}
+/// Why [at_hand] or [folder_at_hand] looked at nothing.
+#[derive(Debug)]
+pub(crate) enum NotAtHand {
+    Missing,
+    /// On another computer, or with a service that would send it.
+    Elsewhere,
+    /// Something else than was asked for: a pipe, a device, or a folder for a file.
+    Other,
+    /// Past the limit for a document, whose start alone says nothing.
+    TooLarge,
+    Unread(io::Error),
+}
+/// The names in a folder, under the same rule: to list one that a service keeps
+/// would fetch it.
+pub(crate) fn folder_at_hand(path: &std::path::Path) -> Result<std::fs::ReadDir, NotAtHand> {
+    if !seen(path)?.is_dir() {
+        return Err(NotAtHand::Other);
+    }
+    std::fs::read_dir(path).map_err(NotAtHand::Unread)
+}
+/// What the system knows of a path on this computer, without opening it.
+fn seen(path: &std::path::Path) -> Result<std::fs::Metadata, NotAtHand> {
     use std::path::{Component, Prefix};
     if let Some(Component::Prefix(start)) = path.components().next()
         && !matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
     {
         // A pipe, a device, or a folder of another computer.
-        return None;
+        return Err(NotAtHand::Elsewhere);
     }
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || is_elsewhere(&meta) {
-        return None;
+    let meta = std::fs::metadata(path).map_err(|error| match error.kind() {
+        // Also where a folder on the way to it is a file by now.
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => NotAtHand::Missing,
+        _ => NotAtHand::Unread(error),
+    })?;
+    match is_elsewhere(&meta) {
+        true => Err(NotAtHand::Elsewhere),
+        false => Ok(meta),
     }
-    open(path).and_then(admitted).ok()
 }
 /// Whether a service keeps the content, so that to open the file would fetch it.
 fn is_elsewhere(_meta: &std::fs::Metadata) -> bool {
@@ -418,13 +456,48 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The addresses that this process was given as a shortcut, with what a command to
+/// copy has in their place.
+static WORDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Notes that a person gave the address as the shortcut `word`. The address can hold
+/// a secret that they did not type now, so ob names the word in its place. Where a
+/// file has that name, a command would read the file, so there it is a placeholder.
+pub(crate) fn given_as(address: &str, word: &str) {
+    let named = if is_here(word) { "<url>" } else { word };
+    let mut words = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Context is stored under the address in one spelling, so that is noted too.
+    for address in [Some(address.to_owned()), document_key(address).ok()] {
+        words.extend(address.map(|address| (address, named.to_owned())));
+    }
+}
+/// What names an address in a command to copy, where it was given as a shortcut.
+pub(crate) fn word(argument: &str) -> Option<String> {
+    let words = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
+    words.get(argument).cloned()
+}
+/// Whether a command that reads the word reads something of that name here. A link
+/// that leads nowhere counts, and so does what ob may not look at: else ob would read
+/// or change another file than the one that seems to be meant.
+pub(crate) fn is_here(word: &str) -> bool {
+    let path = Run::here().path(word).into_owned();
+    is_device(word)
+        || match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => !path.is_dir(),
+            Ok(meta) => !meta.is_dir(),
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+}
+
 /// An argument for a command that a person can type: a URL whose query or
 /// fragment messages hide is only a placeholder, as in [text::hint_url].
-pub(crate) fn typed(argument: &str) -> &str {
-    if is_url(argument) && text::public_url(argument) != argument {
-        "<url>"
+pub(crate) fn typed(argument: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(word) = word(argument) {
+        word.into()
+    } else if is_url(argument) && text::public_url(argument) != argument {
+        "<url>".into()
     } else {
-        argument
+        argument.into()
     }
 }
 
@@ -567,9 +640,13 @@ pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
 /// error reading it met: that error differs by system, as Windows refuses
 /// `ftp://x` as a malformed name where Unix finds no such file.
 pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
+    looked_for(argument, file_unreadable(argument, error))
+}
+/// The same for a file that is no document, which no shortcut stands for.
+pub(crate) fn file_unreadable(argument: &str, error: &io::Error) -> Problem {
     let unnamed = argument.is_empty() || other_scheme(argument).is_some();
     if argument != "-" && (unnamed || error.kind() == io::ErrorKind::NotFound) {
-        return missing(argument);
+        return no_file(argument);
     }
     let source = if argument == "-" {
         "standard input"
@@ -591,6 +668,22 @@ pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
 /// an empty argument says it is empty, and a URL of a scheme ob does not
 /// read says which ones it reads, rather than read as a missing file.
 pub(crate) fn missing(path: &str) -> Problem {
+    looked_for(path, no_file(path))
+}
+/// A word can be a file or a shortcut. When a command says that it is missing, ob has
+/// looked for both ([crate::install::shortcuts::settled]).
+fn looked_for(argument: &str, mut problem: Problem) -> Problem {
+    let missing = |unread: &ReadFailure| unread.reason == Unread::NotFound;
+    if interfaces::is_word(argument)
+        && !is_here(argument)
+        && problem.unread.as_deref().is_some_and(missing)
+    {
+        let both = ": there is no file of that name here, and no shortcut";
+        problem.message.push_str(both);
+    }
+    problem
+}
+fn no_file(path: &str) -> Problem {
     if path.is_empty() {
         let message = "the document argument is empty, so it names no document";
         return unread(Unread::NotFound, None, message.to_owned());

@@ -4,6 +4,7 @@ mod documents;
 mod help;
 mod runtime;
 mod service;
+mod shortcuts;
 mod sources;
 
 pub(crate) use help::{ROOT_HELP, described, root_summary};
@@ -88,6 +89,7 @@ pub(crate) fn root() -> Command {
         .into_iter()
         .chain(sources::commands())
         .chain(service::commands())
+        .chain(shortcuts::commands())
         .chain(runtime::commands())
         .collect();
     commands.push(completion());
@@ -135,8 +137,8 @@ fn version() -> String {
 
 /// What a shell offers for each value, so completion never offers a file
 /// name where a name, a kind, a number or a JSON value belongs: files for
-/// the arguments that take a document or a path to write, and nothing
-/// else. Fixed choices are offered either way.
+/// the arguments that take a document or a path to write, folders for one
+/// that takes a folder, and nothing else. Fixed choices are offered either way.
 fn value_hints(command: Command) -> Command {
     command
         .mut_args(|arg| {
@@ -146,6 +148,7 @@ fn value_hints(command: Command) -> Command {
             let hint = match arg.get_id().as_str() {
                 "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
                 | "out" | "file" => ValueHint::FilePath,
+                "folder" => ValueHint::DirPath,
                 _ => ValueHint::Other,
             };
             arg.value_hint(hint)

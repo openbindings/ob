@@ -12,7 +12,11 @@ pub(crate) use openbindings_cli::text::{
 };
 
 /// Quote a document operand, spelling an option-like relative path explicitly.
+/// An address that was given as a shortcut is named by it ([crate::obi::word]).
 pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {
+    if let Some(word) = crate::obi::word(argument) {
+        return Cow::Owned(shell(&word).into_owned());
+    }
     if argument.starts_with('-') && argument != "-" {
         return Cow::Owned(shell(&format!("./{argument}")).into_owned());
     }

@@ -5114,6 +5114,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "interface.json",
             "invoke-note.json",
             "kind.json",
+            "list.json",
             "merge.json",
             "source-add.json",
             "source-edit.json",

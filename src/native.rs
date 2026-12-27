@@ -97,7 +97,8 @@ impl Inputs {
             if *path == "-" || obi::is_url(path) {
                 return Err(configuration(format!("--{file} needs a local file")));
             }
-            let meta = std::fs::metadata(run.path(path)).map_err(|e| obi::unreadable(path, &e))?;
+            let meta =
+                std::fs::metadata(run.path(path)).map_err(|e| obi::file_unreadable(path, &e))?;
             if !meta.is_file() {
                 return Err(configuration(format!(
                     "{} must be a regular file",
@@ -114,7 +115,7 @@ impl Inputs {
             let mut bytes = Vec::new();
             obi::open(run.path(path))
                 .and_then(|f| f.take(remaining as u64 + 1).read_to_end(&mut bytes))
-                .map_err(|e| obi::unreadable(path, &e))?;
+                .map_err(|e| obi::file_unreadable(path, &e))?;
             let Some(left) = remaining.checked_sub(bytes.len()) else {
                 return limited();
             };

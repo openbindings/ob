@@ -2,18 +2,20 @@
 //! corrections clap's generators cannot express: an option whose value must
 //! be attached with `=` is completed as a flag, a URL argument offers only
 //! the schemes ob reads, bash offers file names only where a file goes (a
-//! positional that takes a document or a path, or a value given as @FILE)
-//! and a positional's fixed values only at its place, completes a value
-//! attached with `=` (`--format=json`) as its option's, and quotes a file
-//! name and marks a directory itself where readline cannot (bash 3, which
-//! has no compopt, and after an @), and zsh still offers options after a
-//! repeatable positional and completes a value given as @FILE as bash does.
+//! positional that takes a document or a path, or a value given as @FILE),
+//! folder names where only a folder goes, and a positional's fixed values only
+//! at its place, completes a value attached with `=` (`--format=json`) as its
+//! option's, and quotes a file name and marks a directory itself where readline
+//! cannot (bash 3, which has no compopt, and after an @), and zsh still offers
+//! options after a repeatable positional and completes a value given as @FILE as
+//! bash does.
 //!
-//! The commands of files and of registered interfaces are in no script, since
-//! they come and go. For a line that is not plainly one of ob's own commands, a
-//! script asks ob while Tab is pressed ([answer]). The name of a file that goes
-//! first is the shell's to complete, where no command begins so.
+//! Shortcuts, and the commands of files and of registered interfaces, are in no
+//! script, since they come and go. For a line that is not plainly one of ob's own
+//! commands, a script asks ob while Tab is pressed ([answer]). The name of a file
+//! that goes first is the shell's to complete, where no command begins so.
 use super::interfaces::{operations, paths, run};
+use crate::syntax;
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -65,9 +67,28 @@ fn own(command: &Command) -> String {
     own.join(" ")
 }
 
+/// Those of them that take no interface either, for which no script asks. After each
+/// other one a shortcut can stand.
+fn alone(command: &Command) -> String {
+    let own: Vec<_> = (own(command).split(' '))
+        .filter(|name| {
+            let words = [name, "word", "word", "word"];
+            let below = command.find_subcommand(name).into_iter();
+            let mut below = below.flat_map(Command::get_subcommands);
+            syntax::interfaces_read(command, &words).is_empty()
+                && !below.any(|sub| {
+                    let words = [name, sub.get_name(), "word", "word"];
+                    !syntax::interfaces_read(command, &words).is_empty()
+                })
+        })
+        .map(str::to_owned)
+        .collect();
+    own.join(" ")
+}
+
 pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) -> io::Result<()> {
     command.build();
-    let own = own(command);
+    let (own, alone) = (own(command), alone(command));
     if shell == "powershell" {
         let mut tree = BTreeMap::new();
         collect(command, "ob".to_owned(), &mut tree);
@@ -75,7 +96,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         return out.write_all(
             include_str!("powershell.ps1")
                 .replace("__OB_COMMANDS__", &json)
-                .replace("__OB_OWN__", &own)
+                .replace("__OB_ALONE__", &alone)
                 .as_bytes(),
         );
     }
@@ -91,17 +112,24 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         Shell::Zsh => zsh(&script),
         _ => script,
     };
-    out.write_all(script.replace("__OB_OWN__", &own).as_bytes())?;
+    out.write_all(script.replace("__OB_ALONE__", &alone).as_bytes())?;
     if shell == Shell::Fish {
-        out.write_all(FISH_INTERFACES.replace("__OB_OWN__", &own).as_bytes())?;
+        let asks = FISH_INTERFACES.replace("__OB_ALONE__", &alone);
+        out.write_all(asks.replace("__OB_OWN__", &own).as_bytes())?;
         deep_fish(&model, &mut Vec::new(), out)?;
-        for path in urls(&model) {
-            writeln!(
-                out,
-                "complete -c ob -n \"{}\" -f -a \"{}\"",
-                fish_condition(&path),
-                SCHEMES.join(" ")
-            )?;
+        // The rules above offer no file name beside ob's words, and -F does.
+        for (hint, offers) in [
+            (ValueHint::Url, format!("-f -a \"{}\"", SCHEMES.join(" "))),
+            (ValueHint::FilePath, "-F".to_owned()),
+            (
+                ValueHint::DirPath,
+                "-f -a \"(__fish_complete_directories)\"".to_owned(),
+            ),
+        ] {
+            for path in taking(&model, hint) {
+                let condition = fish_condition(&path);
+                writeln!(out, "complete -c ob -n \"{condition}\" {offers}")?;
+            }
         }
     }
     Ok(())
@@ -125,24 +153,29 @@ fn attached(command: Command) -> Command {
         .mut_subcommands(attached)
 }
 
-/// The paths, below `ob`, of the commands with a URL argument.
-fn urls(command: &Command) -> BTreeSet<Vec<String>> {
-    fn visit(command: &Command, path: &mut Vec<String>, found: &mut BTreeSet<Vec<String>>) {
-        if command
-            .get_positionals()
-            .any(|arg| arg.get_value_hint() == ValueHint::Url)
-        {
+/// The paths, below `ob`, of the commands with an argument of this kind.
+fn taking(command: &Command, hint: ValueHint) -> BTreeSet<Vec<String>> {
+    fn visit(
+        command: &Command,
+        hint: ValueHint,
+        path: &mut Vec<String>,
+        found: &mut BTreeSet<Vec<String>>,
+    ) {
+        if takes_argument(command, hint) {
             found.insert(path.clone());
         }
         for child in command.get_subcommands() {
             path.push(child.get_name().to_owned());
-            visit(child, path, found);
+            visit(child, hint, path, found);
             path.pop();
         }
     }
     let mut found = BTreeSet::new();
-    visit(command, &mut Vec::new(), &mut found);
+    visit(command, hint, &mut Vec::new(), &mut found);
     found
+}
+fn takes_argument(command: &Command, hint: ValueHint) -> bool {
+    (command.get_positionals()).any(|arg| arg.get_value_hint() == hint)
 }
 
 /// What a word can be at one position: a file name, a JSON value that may
@@ -150,6 +183,7 @@ fn urls(command: &Command) -> BTreeSet<Vec<String>> {
 #[derive(Clone, Copy, PartialEq)]
 enum Takes {
     File,
+    Folder,
     Value,
     Other,
 }
@@ -157,6 +191,8 @@ fn takes(arg: &clap::Arg) -> Takes {
     let names = arg.get_value_names().unwrap_or_default();
     if arg.get_value_hint() == ValueHint::FilePath {
         Takes::File
+    } else if arg.get_value_hint() == ValueHint::DirPath {
+        Takes::Folder
     } else if names.iter().any(|n| n.as_str() == "value") {
         Takes::Value
     } else {
@@ -330,13 +366,14 @@ _ob_quote() {
 # later have readline quote each and mark a directory (compopt -o
 # filenames); bash 3 has no compopt, so _ob_quote does. After an opening
 # double quote _ob_quote does on every bash: bash 5.2's readline leaves a $
-# in a name unescaped there, so the shell would expand it.
+# in a name unescaped there, so the shell would expand it. With -d, only
+# directories.
 _ob_files() {
-    local f dirs _ob_word
+    local f dirs _ob_word kind="${1:--f}"
     if [[ "${BASH_VERSINFO[0]}" -ge 4 && ${COMP_WORDS[COMP_CWORD]} != \"* ]]; then
         while IFS= read -r f; do
             [[ -n $f ]] && COMPREPLY+=("$f")
-        done < <(compgen -f -- "${cur}")
+        done < <(compgen "$kind" -- "${cur}")
         compopt -o filenames
         return
     fi
@@ -345,7 +382,7 @@ _ob_files() {
         [[ -n $f ]] || continue
         _ob_quote "$f" "$dirs"
         COMPREPLY+=("$_ob_word")
-    done < <(compgen -f -- "${cur}")
+    done < <(compgen "$kind" -- "${cur}")
 }
 # File names after an @, for a value given as @FILE: the whole reply. The
 # @ is no file name's, so readline must not quote the reply as one; each
@@ -371,7 +408,7 @@ _ob_or_interface() {
     # The person's own may split nothing at a space.
     local IFS=$' \t\n'
     local line="${COMP_LINE:0:COMP_POINT}" words=() n=-1 i cur found only
-    if [[ $COMP_CWORD -gt 1 && " __OB_OWN__ " == *" ${COMP_WORDS[1]} "* ]]; then
+    if [[ $COMP_CWORD -gt 1 && " __OB_ALONE__ " == *" ${COMP_WORDS[1]} "* ]]; then
         _ob "$@"
         return
     fi
@@ -580,13 +617,14 @@ fn positional_files(block: &Block) -> String {
             .join(" || ")
     };
     let (files, values) = (at(Takes::File), at(Takes::Value));
+    let folders = at(Takes::Folder);
     let fixed: Vec<_> = block
         .fixed
         .iter()
         .enumerate()
         .filter(|(_, words)| !words.is_empty())
         .collect();
-    if files.is_empty() && values.is_empty() && fixed.is_empty() {
+    if files.is_empty() && folders.is_empty() && values.is_empty() && fixed.is_empty() {
         return String::new();
     }
     let mut lines = format!(
@@ -612,10 +650,12 @@ fn positional_files(block: &Block) -> String {
              _ob_at_files\n                return 0\n            fi\n"
         ));
     }
-    if !files.is_empty() {
-        lines.push_str(&format!(
-            "            if (( {files} )); then\n                _ob_files\n            fi\n"
-        ));
+    for (places, call) in [(files, "_ob_files"), (folders, "_ob_files -d")] {
+        if !places.is_empty() {
+            lines.push_str(&format!(
+                "            if (( {places} )); then\n                {call}\n            fi\n"
+            ));
+        }
     }
     lines
 }
@@ -653,7 +693,7 @@ _ob() {
 # the word and what it is. The status is 0 where only these can stand there.
 _ob_interfaces() {
     (( CURRENT > 1 )) || return 1
-    (( CURRENT > 2 )) && [[ " __OB_OWN__ " == *" $words[2] "* ]] && return 1
+    (( CURRENT > 2 )) && [[ " __OB_ALONE__ " == *" $words[2] "* ]] && return 1
     local found line word said
     local -a before all
     local -i only
@@ -678,7 +718,7 @@ _ob_interfaces() {
 const FISH_INTERFACES: &str = r#"
 function __fish_ob_may_be_interface
     set -l words (commandline -opc)
-    not contains -- "$words[2]" __OB_OWN__
+    not contains -- "$words[2]" __OB_ALONE__
 end
 function __fish_ob_interfaces
     set -l words (commandline -opc)
@@ -809,9 +849,14 @@ struct Options {
     /// Fixed values of a positional argument, such as completion's <shell>,
     /// or the URL schemes ob reads for a URL argument.
     values: Vec<String>,
+    /// Whether an argument is a file.
+    files: bool,
 }
 fn collect(command: &Command, path: String, tree: &mut BTreeMap<String, Options>) {
-    let mut options = Options::default();
+    let mut options = Options {
+        files: takes_argument(command, ValueHint::FilePath),
+        ..Options::default()
+    };
     for arg in command.get_arguments().filter(|a| !a.is_hide_set()) {
         let names = arg
             .get_long()
