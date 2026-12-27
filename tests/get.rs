@@ -185,6 +185,7 @@ fn a_document_at_its_own_address_is_named_after_it() {
         ("/apis/", tasks()),
         ("/apis/.profile", tasks()),
         ("/apis/con.json", tasks()),
+        ("/openbindings", tasks()),
     ]);
     let desk = Desk::new();
     desk.done(&[&site.at("/apis/tasks.obi.json?v=1#x")]);
@@ -208,6 +209,12 @@ fn a_document_at_its_own_address_is_named_after_it() {
         fs::remove_file(desk.path("here").join(&host)).unwrap();
     }
     assert!(!desk.path("out.json").exists());
+
+    // A name that says nothing of JSON gets the ending, and a typed one stays.
+    desk.done(&[&site.at("/openbindings")]);
+    assert_eq!(desk.read("openbindings.obi.json"), TASKS);
+    desk.done(&[&site.at("/openbindings"), "openbindings"]);
+    assert_eq!(desk.read("openbindings"), TASKS);
 }
 
 #[test]
@@ -242,6 +249,7 @@ fn what_cannot_be_saved_leaves_no_file() {
     let page = "<!doctype html><title>Welcome</title>";
     let site = Site::new([
         ("/in", answer_with("401 Unauthorized", secret, 0, "")),
+        ("/in/bare", answer("401 Unauthorized", "text/plain", "no")),
         ("/no", answer("403 Forbidden", "text/plain", "no")),
         ("/page", answer("200 OK", "text/html", page)),
         ("/list", answer("200 OK", MEDIA, "[]")),
@@ -271,7 +279,9 @@ fn what_cannot_be_saved_leaves_no_file() {
         ("", 1, "ERR_NO_OBI_PUBLISHED"),
         ("/absent", 2, "does not exist"),
         ("/in", 2, "asks for sign-in (401)"),
+        ("/in/bare", 2, "asks for sign-in (401)"),
         ("/no", 2, "refused access (HTTP 403)"),
+        ("/no", 2, "a sign-in may be needed"),
         ("/page", 2, "ERR_DOCUMENT_UNREADABLE"),
         ("/list", 2, "ERR_DOCUMENT_UNREADABLE"),
         ("/config", 2, "ERR_DOCUMENT_UNREADABLE"),
@@ -453,7 +463,7 @@ fn it_says_where_calls_go_and_calls_nothing() {
             "formatVersion": 1, "file": "again.json", "address": site.url, "conclusion": "conformant",
             "name": "All \u{1b}[31mof it", "operations": 1, "warnings": null,
             "sources": [
-                source("api", json!(["https://api.example.com/v1"]), json!([]), true),
+                source("api", json!([{"url": "https://api.example.com/v1"}]), json!([]), true),
                 source("cli", json!([]), json!([{"name": "notes", "file": path}]), true),
                 source("gone", json!([]), json!([{"name": "absent"}]), true),
                 source("other", json!([]), json!([]), false)
@@ -462,6 +472,141 @@ fn it_says_where_calls_go_and_calls_nothing() {
     );
     // Nobody was asked but the publisher.
     assert_eq!(site.asked(), [WELL_KNOWN; 2]);
+}
+
+/// An operation `a` with one binding for each path, of an API with this server.
+fn called_at(server: Value, location: Option<&str>, paths: &[&str]) -> Value {
+    let mut api = json!({
+        "openapi": "3.1.0", "info": {"title": "t", "version": "1"},
+        "paths": {"/a": {"get": {"responses": {"200": {"description": "ok"}}}}}
+    });
+    if !server.is_null() {
+        api["servers"] = json!([server]);
+    }
+    let mut data = json!({"document": api});
+    if let Some(location) = location {
+        data["location"] = json!(location);
+    }
+    let bindings: serde_json::Map<_, _> = (paths.iter())
+        .map(|path| {
+            let data = json!({"path": path, "method": "get"});
+            let binding = json!({"operation": "a", "source": "api", "data": data});
+            ((*path).to_owned(), binding)
+        })
+        .collect();
+    json!({
+        "openbindings": "0.2.0", "operations": {"a": {}}, "bindings": bindings,
+        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": data}}
+    })
+}
+
+/// The report has every server that the text names, and is complete only where
+/// a call needs no other.
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn text_and_report_name_the_same_servers() {
+    let desk = Desk::new();
+    let home = Some("https://home.example/docs/api.json");
+    let base =
+        json!({"url": "{base}/v1", "variables": {"base": {"default": "http://127.0.0.1:9"}}});
+    let part =
+        json!({"url": "/v1/{x}", "variables": {"x": {"default": "eu", "enum": ["eu", "us"]}}});
+    let asks =
+        "  ob will ask for a base URL, since the source \"api\" gives no whole server address\n";
+    let stale = "  calls \"https://a.test/\", for the source \"api\"\n  ob cannot tell where every binding of the source \"api\" leads\n";
+    let base_said = "  calls \"{base}/v1\", with \"base\" as \"http://127.0.0.1:9\" or another value, for the source \"api\"\n";
+    let part_said = "  calls \"/v1/{x}\", with \"x\" as \"eu\" of \"eu\", \"us\", at https://home.example, for the source \"api\"\n";
+    let home_said = "  calls \"https://home.example/v1\", for the source \"api\"\n";
+    let part_told = json!([{
+        "url": "https://home.example/v1/eu", "template": "/v1/{x}", "base": "https://home.example",
+        "variables": [{"name": "x", "default": "eu", "values": ["eu", "us"]}]
+    }]);
+    let whole = &["/a"][..];
+    for (server, location, paths, said, servers, complete) in [
+        (
+            base,
+            None,
+            whole,
+            base_said,
+            json!([{"url": "http://127.0.0.1:9/v1", "template": "{base}/v1",
+                "variables": [{"name": "base", "default": "http://127.0.0.1:9"}]}]),
+            true,
+        ),
+        (part.clone(), home, whole, part_said, part_told, true),
+        (part, None, whole, asks, json!([]), false),
+        (
+            json!({"url": "/v1"}),
+            home,
+            whole,
+            home_said,
+            json!([{"url": "https://home.example/v1"}]),
+            true,
+        ),
+        (json!({"url": "/v1"}), None, whole, asks, json!([]), false),
+        (Value::Null, None, whole, asks, json!([]), false),
+        (
+            json!({"url": "https://a.test"}),
+            None,
+            &["/a", "/gone"][..],
+            stale,
+            json!([{"url": "https://a.test/"}]),
+            false,
+        ),
+    ] {
+        let text = called_at(server, location, paths).to_string();
+        let site = Site::publishing(&text);
+        let told = desk.done(&[&site.url, "x.json", "--force"]);
+        let (_, lines) = told.split_once('\n').unwrap();
+        assert_eq!(lines, said, "{text}");
+        let ended = desk.get(&[&site.url, "x.json", "--force", "-F", "json"]);
+        let report: Value = serde_json::from_slice(&ended.out).unwrap();
+        reported(&report);
+        let source = &report["sources"][0];
+        assert_eq!(
+            (&source["servers"], &source["complete"]),
+            (&servers, &json!(complete)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn a_long_list_starts_with_the_programs_and_a_graph_has_a_line() {
+    let mut many = called_at(json!({"url": "https://a.test/v1"}), None, &["/a"]);
+    let api = many["sources"]["api"].clone();
+    for n in 0..12 {
+        many["sources"][format!("s{n:02}")] = api.clone();
+        many["bindings"][format!("b{n:02}")] = json!({"operation": "a", "source": format!("s{n:02}"), "data": {"path": "/a", "method": "get"}});
+    }
+    many["sources"]["zz"] = everywhere()["sources"]["gone"].clone();
+    many["bindings"]["zz"] = json!({"operation": "a", "source": "zz", "data": {"command": "list"}});
+    let (site, desk) = (Site::publishing(&many.to_string()), Desk::new());
+    let said = desk.done(&[&site.url, "x.json"]);
+    let mut lines = said.lines().skip(1);
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("  starts the program \"absent\""),
+        "{said}"
+    );
+    let step = "  and 4 more; the same command with --force -F json lists them all\n";
+    assert!(said.contains(step), "{said}");
+    let ended = desk.get(&[&site.url, "x.json", "--force", "-F", "json"]);
+    let report: Value = serde_json::from_slice(&ended.out).unwrap();
+    assert_eq!(report["sources"].as_array().unwrap().len(), 14);
+
+    let graph = json!({
+        "openbindings": "0.2.0", "operations": {"a": {}, "b": {}},
+        "sources": {"steps": {"kind": "local.operation-graph.r1"}},
+        "bindings": {"b.steps": {"operation": "b", "source": "steps",
+            "data": {"nodes": {"one": {"operation": "a"}}}}}
+    });
+    let site = Site::publishing(&graph.to_string());
+    let said = desk.done(&[&site.url, "graph.json"]);
+    let line = "  calls other operations of this document, for the source \"steps\"\n";
+    assert!(said.contains(line), "{said}");
 }
 
 /// The report satisfies its published schema, for each conclusion.
@@ -555,4 +700,14 @@ fn an_address_is_an_http_url() {
     }
     let said = desk.fails(&["https://a.test", "https://b.test"], 2);
     assert!(said.contains("must be a path or -"), "{said}");
+    // Before anything is fetched, since no such host is asked for.
+    let part = "a".repeat(63);
+    let said = desk.fails(
+        &[&format!("https://{part}.{part}.{part}.{}", "a".repeat(61))],
+        2,
+    );
+    assert!(
+        said.contains("give the name of the file after the address"),
+        "{said}"
+    );
 }

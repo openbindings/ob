@@ -5,7 +5,7 @@ use crate::{
     install::interfaces::asked_about,
     installed_kinds,
     json::{self, Json},
-    kinds::{Destination, Reach, located},
+    kinds::{Destination, Reach, Template, located},
     network, output,
     programs::brought,
 };
@@ -21,7 +21,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     }
     let file = match m.get_one::<String>("file") {
         Some(file) => file.clone(),
-        None => file_name(&network::document_url(address)?),
+        None => file_name(&network::document_url(address)?)?,
     };
     local(CommandId::Get, &file)?;
     let (print, force) = (file == "-", m.get_flag("force"));
@@ -85,10 +85,10 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let mut lines = vec![format!("{what}: {name}{}", count(operations, "operation"))];
     if !json {
         let calls = calls(sources.as_ref());
-        let rest = if print {
-            ""
-        } else {
-            "; -F json lists them all"
+        // The file is there now, so the same command alone would be refused.
+        let rest = match print {
+            true => "",
+            false => "; the same command with --force -F json lists them all",
         };
         let calls = output::capped(&calls, |n| format!("and {n} more{rest}"));
         lines.extend(calls.iter().map(|line| format!("  {line}")));
@@ -97,8 +97,8 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     Ok(Status::Done)
 }
 
-/// Where the calls of a document's sources go, a line for each place. None is
-/// for a document that is not known to conform.
+/// Where the calls of a document's sources go, a line for each place, and the
+/// programs first. None is for a document that is not known to conform.
 fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
     let Some(sources) = sources else {
         return vec!["ob cannot tell what it calls until it conforms".into()];
@@ -106,39 +106,55 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
     if sources.is_empty() {
         return vec!["calls nothing: it has no bindings".into()];
     }
-    let mut lines = vec![];
+    let (mut programs, mut others) = (vec![], vec![]);
     for (source, reach) in sources {
         let source = text::excerpt(source);
-        lines.extend(reach.to.iter().flatten().filter_map(|to| match to {
-            Destination::Address(to) => {
-                Some(format!("calls {}, for the source {source}", to.shown))
+        let mut asks = false;
+        for to in reach.to.iter().flatten() {
+            match to {
+                Destination::Program { name, file } => programs.push(format!(
+                    "starts the program {}, {}, for the source {source}",
+                    text::excerpt(name),
+                    located(file.as_deref())
+                )),
+                Destination::Address(to) if to.url.is_none() => asks = true,
+                Destination::Address(to) => {
+                    others.push(format!("calls {}, for the source {source}", to.shown));
+                }
+                // No call goes there.
+                Destination::SignIn(_) | Destination::UnreadSignIn(_) => {}
             }
-            Destination::Program { name, file } => Some(format!(
-                "starts the program {}, {}, for the source {source}",
-                text::excerpt(name),
-                located(file.as_deref())
+        }
+        if asks {
+            others.push(format!(
+                "ob will ask for a base URL, since the source {source} gives no whole server address"
+            ));
+        }
+        match &reach.to {
+            None => others.push(format!("ob cannot tell where the source {source} leads")),
+            Some(_) if reach.partial => others.push(format!(
+                "ob cannot tell where every binding of the source {source} leads"
             )),
-            // No call goes there.
-            Destination::SignIn(_) | Destination::UnreadSignIn(_) => None,
-        }));
-        if !reach.is_whole() {
-            let place = if reach.to.is_some() {
-                "everywhere"
-            } else {
-                "where"
-            };
-            lines.push(format!("ob cannot tell {place} the source {source} leads"));
+            Some(to) if to.is_empty() => others.push(format!(
+                "calls other operations of this document, for the source {source}"
+            )),
+            Some(_) => {}
         }
     }
-    lines
+    programs.append(&mut others);
+    programs
 }
 
 fn reported(sources: &BTreeMap<String, Reach>) -> Json {
     let one = |(source, reach): (&String, &Reach)| {
         let (mut servers, mut programs) = (vec![], vec![]);
+        let mut complete = reach.is_whole();
         for to in reach.to.iter().flatten() {
             match to {
-                Destination::Address(to) => servers.push(Json::string(&to.url)),
+                Destination::Address(to) => match &to.url {
+                    Some(url) => servers.push(server(url, to.template.as_ref())),
+                    None => complete = false,
+                },
                 Destination::Program { name, file } => {
                     let file = file.as_ref().map(|file| file.to_string_lossy());
                     let file = file.map(|file| ("file", Json::string(file)));
@@ -152,26 +168,54 @@ fn reported(sources: &BTreeMap<String, Reach>) -> Json {
             ("source", Json::string(source)),
             ("servers", Json::Array(servers)),
             ("programs", Json::Array(programs)),
-            ("complete", Json::Bool(reach.is_whole())),
+            ("complete", Json::Bool(complete)),
         ])
     };
     Json::Array(sources.iter().map(one).collect())
+}
+fn server(url: &str, template: Option<&Template>) -> Json {
+    let mut members = vec![("url", Json::string(url))];
+    if let Some(template) = template {
+        members.push(("template", Json::string(&template.url)));
+        members.extend((template.base.as_ref()).map(|base| ("base", Json::string(base))));
+        let variables = template.variables.iter().map(|one| {
+            let mut members = vec![("name", Json::string(&one.name))];
+            members.extend((one.default.as_ref()).map(|it| ("default", Json::string(it))));
+            let values = one.values.as_ref();
+            members.extend(values.map(|all| {
+                (
+                    "values",
+                    Json::Array(all.iter().map(Json::string).collect()),
+                )
+            }));
+            Json::Object(members)
+        });
+        members.push(("variables", Json::Array(variables.collect())));
+    }
+    Json::Object(members)
 }
 
 /// The name of the file for what is at `url`: the last part of its path. Where
 /// that says nothing of the interface or can be no file on some system, it is
 /// the host's name. No path is made of either.
-fn file_name(url: &reqwest::Url) -> String {
+fn file_name(url: &reqwest::Url) -> Result<String> {
     let path = url.path();
     let last = path.rsplit('/').next().unwrap_or_default();
-    percent_encoding::percent_decode_str(last)
-        .decode_utf8()
-        .ok()
+    let last = percent_encoding::percent_decode_str(last).decode_utf8();
+    let last = last.map(|last| match last.to_ascii_lowercase().ends_with(".json") {
+        true => last.into_owned(),
+        false => format!("{last}.obi.json"),
+    });
+    last.ok()
         .filter(|name| !path.ends_with("/.well-known/openbindings") && fits_everywhere(name))
-        .map_or_else(|| host_name(url), |name| name.into_owned())
+        .or_else(|| host_name(url))
+        .ok_or_else(|| {
+            Error::usage("the address gives no name that every system takes for a file")
+                .hint("give the name of the file after the address")
+        })
 }
 
-fn host_name(url: &reqwest::Url) -> String {
+fn host_name(url: &reqwest::Url) -> Option<String> {
     let mut name = url.host_str().unwrap_or_default().replace(['[', ']'], "");
     if name.starts_with(':') {
         // The same IPv6 address, and no name that starts like an option.
@@ -183,10 +227,8 @@ fn host_name(url: &reqwest::Url) -> String {
     name.push_str(".obi.json");
     let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     let name = name.replace(|c| !kept(c), "-");
-    match fits_everywhere(&name) {
-        true => name,
-        false => format!("host-{name}"),
-    }
+    let named = format!("host-{name}");
+    [name, named].into_iter().find(|name| fits_everywhere(name))
 }
 
 /// Whether macOS, Linux and Windows all take this as the name of a file in a
@@ -216,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_file_is_named_after_the_address() {
-        let name = |url: &str| file_name(&network::document_url(url).unwrap());
+        let name = |url: &str| file_name(&network::document_url(url).unwrap()).unwrap();
         for (url, expected) in [
             ("https://API.example.com", "api.example.com.obi.json"),
             ("https://api.example.com:443/", "api.example.com.obi.json"),
@@ -229,7 +271,10 @@ mod tests {
                 "https://a.test/x/.well-known/openbindings",
                 "a.test.obi.json",
             ),
-            ("https://a.test/openbindings", "openbindings"),
+            ("https://a.test/openbindings", "openbindings.obi.json"),
+            ("https://a.test/v1/TASKS.JSON", "TASKS.JSON"),
+            ("https://a.test/tasks.v1", "tasks.v1.obi.json"),
+            ("https://a.test/x.", "x..obi.json"),
             (
                 "https://a.test/v1/tasks.obi.json?token=s#x",
                 "tasks.obi.json",
@@ -241,7 +286,8 @@ mod tests {
         ] {
             assert_eq!(name(url), expected, "{url}");
         }
-        let long = "a".repeat(256);
+        // Too long only with its ending.
+        let long = "a".repeat(247);
         for last in [
             "..%2Fx",
             "x%2Fy",
@@ -252,8 +298,6 @@ mod tests {
             "-",
             "-rf",
             "C%3Ax",
-            "x.",
-            "x%20",
             "%20x",
             "x%00",
             "x%0Ay",
@@ -277,8 +321,12 @@ mod tests {
             let url = format!("https://a.test/v1/{last}");
             assert_eq!(name(&url), "a.test.obi.json", "{last}");
         }
-        for last in ["console.json", "com10", "com", "nullable.json", "a..b"] {
+        for last in ["console.json", "com10.json", "com.json", "a..b.json"] {
             assert_eq!(name(&format!("https://a.test/{last}")), last);
         }
+        let part = "a".repeat(63);
+        let host = format!("https://{part}.{part}.{part}.{}", "a".repeat(61));
+        let refused = file_name(&network::document_url(&host).unwrap()).unwrap_err();
+        assert!(matches!(refused, Error::Command(Status::Trouble, _)));
     }
 }

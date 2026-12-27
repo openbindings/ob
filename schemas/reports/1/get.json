@@ -59,10 +59,10 @@
           "description": "The source's key."
         },
         "servers": {
-          "description": "The servers that calls go to. A template keeps its variables in braces.",
+          "description": "The servers that calls go to. Empty, with no programs, for a source whose calls are other operations of the document.",
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/server"
           }
         },
         "programs": {
@@ -86,7 +86,7 @@
           }
         },
         "complete": {
-          "description": "Whether calls go nowhere else. False where ob cannot tell.",
+          "description": "Whether calls go nowhere else. False where ob cannot tell, and where a call needs a base URL that the document does not give.",
           "type": "boolean"
         }
       },
@@ -95,6 +95,54 @@
         "servers",
         "programs",
         "complete"
+      ],
+      "additionalProperties": false
+    },
+    "server": {
+      "description": "A server.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The address that calls use where the caller chooses nothing."
+        },
+        "template": {
+          "type": "string",
+          "description": "The address as the source gives it, for one with variables, each in braces."
+        },
+        "base": {
+          "type": "string",
+          "description": "The origin that a relative template belongs to."
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "description": "A part of the address that the caller can choose.",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "default": {
+                "type": "string"
+              },
+              "values": {
+                "description": "The values it can take. Absent where it can take any.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "url"
       ],
       "additionalProperties": false
     }

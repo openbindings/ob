@@ -817,7 +817,7 @@ fn destinations(
         .map(|(source, reach)| Destinations {
             source: source.clone(),
             new: all(reach).difference(&known).cloned().collect(),
-            untold: reach.to.is_none() && !same_source(source),
+            untold: !reach.is_whole() && !same_source(source),
         })
         .filter(|found| found.untold || !found.new.is_empty())
         .collect()
@@ -853,7 +853,12 @@ mod tests {
     }
     fn place(at: &str) -> Address {
         let [exact, url, shown] = [at; 3].map(str::to_owned);
-        Address { exact, url, shown }
+        Address {
+            exact,
+            shown,
+            url: Some(url),
+            template: None,
+        }
     }
     fn address(to: &str) -> Destination {
         Destination::Address(place(to))

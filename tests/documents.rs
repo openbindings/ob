@@ -1345,20 +1345,13 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
             assert_eq!(r.out(), MIN);
         }
         if status == 403 {
-            let challenged = !extra.is_empty();
-            assert_eq!(
-                r.err().contains("refused access (HTTP 403)"),
-                !challenged,
-                "{}",
-                r.err()
-            );
-            assert_eq!(
-                r.err()
-                    .contains("hint: fetch it with a tool that holds the credential"),
-                challenged,
-                "{}",
-                r.err()
-            );
+            // With a challenge or without one.
+            for words in [
+                "refused access (HTTP 403)",
+                "hint: a sign-in may be needed, which ob does not supply: fetch it with a tool that holds the credential",
+            ] {
+                assert!(r.err().contains(words), "{}", r.err());
+            }
         }
         let req = request.join().unwrap().to_lowercase();
         assert!(req.starts_with(&format!("get {path} http")));

@@ -116,9 +116,10 @@ document without asking first (ob help programs). Look at the document
 before you call it.
 
 Without <file>, the name is the last part of the address, such as
-tasks.obi.json. For an origin, or where that part cannot be a file name
-on every system, it is the host's: api.example.com.obi.json, or
-localhost-8080.obi.json with a port. The file is in the current folder.
+tasks.obi.json, with .obi.json added where it does not end in .json. For
+an origin, or where that part cannot be a file name on every system, it
+is the host's: api.example.com.obi.json, or localhost-8080.obi.json with
+a port. The file is in the current folder.
 
 A document that breaks a rule of OpenBindings is saved with a warning.
 What is no OBI, or declares a version outside the 0.2 line, is not
