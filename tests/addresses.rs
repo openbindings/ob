@@ -329,13 +329,15 @@ fn a_call_of_another_port_here_is_refused_until_the_interface_is_saved() {
     desk.done(&["shortcut", "add", "tasks", &address]);
     giver.seen();
     let what = format!("the call goes to {}, an address that", other.origin());
+    // A command to copy names a shortcut and not its address, which can hold a secret.
+    let word = "tasks".to_owned();
     for (words, address) in [
         (&["invoke", &address, "list"][..], &address),
         (&["invoke", &address, "list", "--yes"], &address),
         (&["invoke", &address, "list", "--preflight"], &address),
         (&[&address, "list"], &address),
-        (&["tasks", "list"], &address),
-        (&["invoke", "tasks", "list"], &address),
+        (&["tasks", "list"], &word),
+        (&["invoke", "tasks", "list"], &word),
         (&["invoke", &origin, "list"], &origin),
         (&[&origin, "list"], &origin),
     ] {

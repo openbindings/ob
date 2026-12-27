@@ -143,7 +143,8 @@ pub(crate) fn barred(
     let warning = format!(
         "from an address ob starts no program and calls nothing on this computer or in a private network. The source {first}{more}"
     );
-    let get = text::hint_url(argument);
+    let typed = crate::obi::typed(argument);
+    let get = text::shell(&typed);
     Some(Warning::new(warning).hints(vec![format!(
         "ob get {get} saves a file of yours, and for a file ob makes such calls"
     )]))

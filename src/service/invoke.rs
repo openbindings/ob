@@ -995,7 +995,7 @@ pub(crate) fn saved_file_hint() -> String {
     };
     format!(
         "ob get {} saves the interface as a file of yours, and for a file ob makes such calls{context}",
-        text::hint_url(&document)
+        text::shell(&obi::typed(&document))
     )
 }
 /// The refusal of what ob does not do for an interface read from an address. `undone`
