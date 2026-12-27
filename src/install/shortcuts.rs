@@ -170,24 +170,23 @@ const CHANGES: [&str; 4] = ["ob merge", "ob bundle", "ob source add", "ob source
 pub(crate) fn settled(
     root: &Command,
     mut args: Vec<OsString>,
-    run: &Run,
 ) -> (Vec<OsString>, std::result::Result<Option<String>, Usage>) {
     let words: Vec<_> = (args.iter().skip(1))
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    let is_here = |word: &str| {
-        obi::is_device(word) || fs::metadata(run.path(word)).is_ok_and(|meta| !meta.is_dir())
-    };
     let changes = CHANGES.contains(&&*syntax::command_named(root, &words).0);
     let (mut all, mut changed) = (None, None);
     for (at, argument) in syntax::interfaces_read(root, &words) {
         let word = &words[at];
-        if !names::shaped(word) || argument != syntax::ADDRESS && is_here(word) {
+        if !names::shaped(word) || argument != syntax::ADDRESS && obi::is_here(word) {
             continue;
         }
         match all.get_or_insert_with(self::all) {
             Ok(all) => {
                 if let Some(target) = all.get(word) {
+                    if obi::is_url(target) {
+                        obi::given_as(target, word);
+                    }
                     // Only the first is changed. An address is refused.
                     if changes && argument == "obi" && !obi::is_url(target) {
                         changed = Some(format!("{word} stands for {}", shown(target)));

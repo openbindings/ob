@@ -37,7 +37,8 @@ and is not kept.
   sign-in. `ob` saves the word and the full path or address, and nothing of the
   document. The word also works wherever a command reads an interface, such as
   `ob validate tasks`, where no file in the folder has that name. A command that
-  changes a document names the file. `ob get` takes a shortcut to an address. A shortcut never hides a command of `ob`, and `add`
+  changes a document names the file. A command that `ob` suggests has the word in
+  place of an address, whose query can hold a secret. `ob get` takes a shortcut to an address. A shortcut never hides a command of `ob`, and `add`
   refuses a word that stands for something else. When the file is missing, `ob`
   names the path and calls nothing. `ob shortcut remove` removes the word alone.
 - `ob list` shows the interfaces in this folder, and every shortcut with the file

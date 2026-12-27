@@ -193,8 +193,9 @@ pub(crate) fn description_hint(input: &Loaded, argument: &str) -> Option<String>
         None => DescriptionText::Unparsed(&input.text),
     };
     let recognised = crate::installed_kinds::builtins().recognise(text)?;
-    let from = if crate::obi::is_url(argument) && text::public_url(argument) != argument {
-        "'<url>'".into()
+    // --from takes no shortcut, so the address is not named by one here.
+    let from = if crate::obi::is_url(argument) {
+        text::hint_url(argument)
     } else {
         text::document_argument(argument)
     };

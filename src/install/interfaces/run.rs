@@ -97,7 +97,7 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
     let asks = prompt::interactive() && !options.iter().any(|it| it == "--no-input");
     let native = options.iter().any(|it| it == "--native");
     if file {
-        let asked = match all_unicode(&args, &text::shell(obi::typed(first))) {
+        let asked = match all_unicode(&args, &text::shell(&obi::typed(first))) {
             Ok(()) => {
                 let its = (None, first.as_str());
                 of_a_file(root, options, its, &named[1..], help, (asks, native))
@@ -287,10 +287,13 @@ fn of_a_file(
         format!(", which calls itself {}", text::visible(&name))
     });
     let at = if is_url { "at" } else { "in" };
+    if is_url && let Some(word) = shortcut {
+        obi::given_as(file, word);
+    }
     let typed = obi::typed(file);
     let place = Place {
-        path: shortcut.map_or_else(|| text::shell(typed).into_owned(), str::to_owned),
-        name: typed.to_owned(),
+        path: shortcut.map_or_else(|| text::shell(&typed).into_owned(), str::to_owned),
+        name: typed.into_owned(),
         title: format!("The interface {at} {}{claimed}", obi::label(file)),
         from: None,
         operation: None,

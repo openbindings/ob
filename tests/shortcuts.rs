@@ -819,6 +819,65 @@ fn a_file_of_that_name_and_a_path_are_no_shortcut() {
     work.ends(&["show", "--help"], 0);
 }
 
+/// Options can be joined, and the value of the last one is no interface.
+#[test]
+fn the_value_of_an_option_is_no_shortcut() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["a"]));
+    for word in ["tasks", "json"] {
+        work.ends(&["shortcut", "add", word, "a.json"], 0);
+    }
+    for args in [
+        &["validate", "-qF", "json", "tasks"][..],
+        &["validate", "-q", "-F", "json", "tasks"],
+        &["validate", "-qFjson", "tasks"],
+        &["validate", "-q", "json"],
+        &["compat", "-qF", "json", "tasks", "tasks"],
+        &["compat", "tasks", "-qF", "json", "json"],
+        &["fmt", "--check", "-qF", "json", "json"],
+    ] {
+        let mut with_path: Vec<_> = (args.iter())
+            .map(|word| if *word == "tasks" { "a.json" } else { word })
+            .collect();
+        if args.last() == Some(&"json") {
+            *with_path.last_mut().unwrap() = "a.json";
+        }
+        let by_word = work.ob(args).output().unwrap();
+        let by_path = work.ob(&with_path).output().unwrap();
+        assert_eq!(by_word.status, by_path.status, "{args:?}: {by_word:?}");
+        assert!(matches!(by_word.status.code(), Some(0 | 1)), "{by_word:?}");
+    }
+}
+
+/// It seems to be meant, and the shortcut would change a file elsewhere.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_goes_before_a_shortcut() {
+    let work = Work::new();
+    let text = r#"{"operations":{},"openbindings":"0.2.0"}"#;
+    work.file("a.json", text);
+    work.ends(&["shortcut", "add", "tasks", "a.json"], 0);
+    std::os::unix::fs::symlink("nowhere", work.path("tasks")).unwrap();
+    for args in [
+        &["fmt", "tasks"][..],
+        &["show", "tasks"],
+        &["merge", "tasks", "a.json"],
+        &["source", "pull", "tasks"],
+    ] {
+        let run = work.ends(args, 2);
+        assert!(run.err.contains("tasks does not exist"), "{run:?}");
+        assert!(!run.err.contains("no shortcut"), "{run:?}");
+    }
+    assert_eq!(fs::read_to_string(work.path("a.json")).unwrap(), text);
+    assert!(!work.path("nowhere").exists());
+    // A link to a folder is a folder.
+    fs::remove_file(work.path("tasks")).unwrap();
+    fs::create_dir(work.path("folder")).unwrap();
+    std::os::unix::fs::symlink("folder", work.path("tasks")).unwrap();
+    work.ends(&["fmt", "tasks"], 0);
+    assert_ne!(fs::read_to_string(work.path("a.json")).unwrap(), text);
+}
+
 /// What only reads an address fetches it, and what changes a document is refused as
 /// with the address itself.
 #[test]
