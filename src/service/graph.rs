@@ -423,7 +423,7 @@ fn problem(
 ) -> BindingCheck {
     BindingCheck::Problem(BindingProblem {
         code: format!("{KIND}.notValid"),
-        at: "",
+        at: Some("".into()),
         message,
         hint,
         explanation,

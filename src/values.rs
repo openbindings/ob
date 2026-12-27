@@ -1030,7 +1030,7 @@ fn count(bound: &str, unit: &str) -> String {
 /// the rule ('ob validate --help'): the SDK's code, which names the keyword
 /// that failed, except for a false schema, where it is the keyword whose
 /// subschema is false, or `false` itself for a whole schema that is.
-fn keyword(problem: &ValueProblem) -> &str {
+pub(crate) fn keyword(problem: &ValueProblem) -> &str {
     match problem.code.as_str() {
         "falseSchema" => false_schema(problem).map_or("false", |(keyword, _)| keyword),
         code => code,

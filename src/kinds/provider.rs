@@ -306,8 +306,9 @@ pub fn explanation(error: &io::Error) -> Option<&Explanation> {
 pub struct BindingProblem {
     /// The qualified kind code for the failed rule.
     pub code: String,
-    /// A JSON Pointer into the binding's data.
-    pub at: &'static str,
+    /// A JSON Pointer into the binding's data, or none if the problem is not there
+    /// or the kind does not say where.
+    pub at: Option<Cow<'static, str>>,
     /// The check's summary for the host.
     pub message: String,
     pub hint: Option<String>,
@@ -316,9 +317,18 @@ pub struct BindingProblem {
 
 impl BindingProblem {
     pub fn at(&self) -> &str {
-        self.explanation
-            .as_ref()
-            .map_or(self.at, |detail| &detail.at)
+        match &self.explanation {
+            Some(detail) => &detail.at,
+            None => self.at.as_deref().unwrap_or_default(),
+        }
+    }
+
+    /// Where in the binding's data the problem is, if it is there.
+    pub fn in_data(&self) -> Option<&str> {
+        match &self.explanation {
+            Some(detail) => (detail.remedy.kind == "bindingData").then_some(&*detail.at),
+            None => self.at.as_deref(),
+        }
     }
 
     pub fn message(&self) -> &str {
@@ -362,14 +372,14 @@ pub enum BindingCheck {
     /// The kind could not tell without reading what the check does not
     /// read, such as a document its source references rather than embeds.
     NotChecked(Unchecked),
-    /// The data satisfies the kind's schema, but this ob cannot call a
-    /// binding with it, for example when the server uses an unsupported
-    /// protocol. The kind allows the data, and another implementation
-    /// may call it, so it is a warning, which never changes the result.
+    /// This ob cannot call a binding with the data, for example when the
+    /// server uses an unsupported protocol. It is a warning about data that
+    /// the kind's schema accepts, which never changes the result. The rule
+    /// does not look at the schema: whoever asks it does that.
     Uncallable(Uncallable),
 }
 
-/// Binding data the kind's schema accepts that this ob cannot call, and why.
+/// Why this ob cannot call a binding. It says nothing about the kind's schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uncallable {
     /// A JSON Pointer into the binding's data, at what this ob cannot use.
@@ -381,8 +391,8 @@ pub struct Uncallable {
 }
 
 impl Uncallable {
-    /// The sentence about `subject`, such as `binding getNote.http's data`:
-    /// lowercase, no final period.
+    /// The sentence about `subject`, such as `binding getNote.http's data`,
+    /// once the kind's schema has accepted that data: lowercase, no final period.
     pub fn sentence(&self, subject: &str) -> String {
         if let Some(problem) = &self.problem {
             return format!(
