@@ -180,8 +180,10 @@ them too.
   asks before the first step. That includes steps that send no sign-in, because one
   step can decide what the next one sends (`ob help sign-ins`).
 - **Nothing private from an address.** From an address `ob` starts no program and
-  calls nothing on this computer or in a private network. A graph with a step that
-  would is refused before the first step (`ob help programs`).
+  calls nothing on this computer or in a private network. If a step would, by a
+  program or by the address in its URL, `ob` refuses the graph before the first
+  step. A name that leads to such an address shows only when `ob` connects: then
+  that step ends the graph, and earlier steps may have acted (`ob help programs`).
 - **`ob` asks once.** For an OBI registered from a URL, it shows every program before the
   first step, with the words, folder, environment and input that the document
   fixes, and says what depends on earlier steps. The yes holds for these files and

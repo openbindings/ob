@@ -1,7 +1,7 @@
 //! Check whether a source replacement removed a stored choice of a server or login.
 use super::{OpenApi, Value, default_server_url, embedded};
 use crate::{
-    kinds::{KeptContext, NotOffered, Then},
+    kinds::{KeptContext, LeadsTo, NotOffered, Then},
     text,
 };
 use dynamic_openapi_client::{Operation, inspect::ServerDescription};
@@ -390,6 +390,58 @@ pub(in crate::kinds::openapi_r3) fn unused_choice(
         |(name, value): &(String, String)| takes(to, name, value).is_some() && !is_used(to, name);
     let idle: Vec<_> = chosen.into_iter().filter(is_idle).collect();
     (!idle.is_empty()).then(|| said_variables(&idle))
+}
+/// The servers that this binding's call can go to with `context`. Empty where ob cannot
+/// tell, or does not know the operation.
+pub(in crate::kinds::openapi_r3) fn leads_to(
+    binding: &openbindings::Binding,
+    context: Option<&openbindings::JsonValue>,
+) -> Vec<LeadsTo> {
+    let led = || {
+        let base = super::servers::base(binding.source().data()?.view());
+        let (description, operation) = super::bound(binding)?;
+        let servers = Listed::of(&description, &operation, base.as_ref())?;
+        let first = servers.0.first()?;
+        let expanded = |url: &str, chosen: &[(String, String)], variables: Option<&Value>| {
+            let mut url = url.to_owned();
+            for (name, value) in chosen {
+                url = url.replace(&format!("{{{name}}}"), value);
+            }
+            let url = default_server_url(url, variables);
+            let whole = !url.contains(['{', '}']);
+            let url = reqwest::Url::options().base_url(base.as_ref()).parse(&url);
+            url.ok().filter(|_| whole)
+        };
+        let server = context.and_then(|it| it.get("server"));
+        let Some(chosen) = server.map_or_else(|| Some(vec![]), kept_variables) else {
+            // An address is named. What it leaves open is filled in as the server
+            // that is written so says.
+            let server = server?;
+            let written = server.get("url").and_then(|url| url.as_str());
+            let listed = (servers.0.iter()).find(|it| Some(&*it.url) == written.as_deref());
+            let variables = listed.and_then(|it| it.variables.as_ref());
+            let url = expanded(&kept_url(server)?, &[], variables);
+            return Some(vec![LeadsTo { url, chosen: true }]);
+        };
+        let one = servers.0.iter().all(|other| other.url == first.url);
+        let mut can = match one {
+            true => vec![first],
+            false => servers.taking(&chosen),
+        };
+        if can.is_empty() {
+            can.extend(&servers.0);
+        }
+        let to = |server: &ServerDescription| {
+            let variables = server.variables.as_ref();
+            let url = expanded(&server.url, &chosen, variables);
+            let alone = expanded(&server.url, &[], variables);
+            let origin = |url: &Option<reqwest::Url>| url.as_ref().map(reqwest::Url::origin);
+            let chosen = origin(&url) != origin(&alone);
+            LeadsTo { url, chosen }
+        };
+        Some(can.into_iter().map(to).collect())
+    };
+    led().unwrap_or_default()
 }
 /// What a person chose of a server that `answer`, which ob makes by itself, does
 /// not have, though it names a server. The call would go where nobody said.

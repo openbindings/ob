@@ -45,9 +45,18 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
     let url = url.ok_or_else(|| {
         refused("the challenge needs an HTTPS or loopback HTTP OAuth endpoint without credentials or a fragment")
     })?;
-    match handed_out().and_then(|from| from.bars(&url)) {
+    match bars(&url) {
         Some(why) => Err(barred(&url, why)),
         None => Ok(url),
+    }
+}
+/// Judged on the route that the exchange would take, so that ob does not find out only
+/// after a person signed in.
+fn bars(url: &Url) -> Option<crate::network::address::Barred> {
+    let from = handed_out()?;
+    match crate::network::proxy::route(url.as_str()) {
+        Ok(route) => from.bars_on(url, &route),
+        Err(_) => from.bars(url),
     }
 }
 /// Whether `annotation` gives what ob's browser sign-in needs: an
@@ -74,10 +83,7 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
         };
         if let Err(error) = endpoint(value) {
             let url = value.and_then(|it| Url::parse(it).ok());
-            let barred = handed_out()
-                .zip(url)
-                .and_then(|(from, url)| from.bars(&url));
-            if barred.is_some() {
+            if url.is_some_and(|url| bars(&url).is_some()) {
                 return Err(format!("{member}: {}", error.message));
             }
             if value.and_then(|v| Url::parse(v).ok()).is_some_and(|u| {

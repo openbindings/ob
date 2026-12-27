@@ -37,19 +37,32 @@ null. Give the --input of the call, since the words depend on it.
 
 An interface at an address
 Somebody else can change it between two calls. So from an address ob starts no
-program and calls nothing on this computer or in a private network. ob exits 3
-before anything happens. Save the interface and call the file:
+program and calls nothing on this computer or in a private network (exit 3).
+Save the interface and call the file. What ob context set stored for the address
+does not go with it: store that for the file too, before you call it.
 
   ob get https://tasks.example.com/obi.json tasks.obi.json
   ob invoke tasks.obi.json listTasks
+
+For an address whose JSON only you change, such as a service that you develop,
+a pipe reads it anew for each call. ob treats JSON from a pipe as yours: it
+starts its programs without a question, and uses no stored context.
+
+  ob show http://localhost:3000 -F json | ob invoke - listTasks
 
 Only the host and port that handed out the JSON are excepted: an interface from
 http://localhost:8080 can call http://localhost:8080. No option changes the
 rule. It holds for each step of a graph, each redirect, and each place that the
 interface names for a sign-in. What counts is the address that ob connects to:
 loopback, link-local, private, unique-local, shared (100.64.0.0/10),
-unspecified, multicast and reserved ones, also inside an IPv6 address. If a
-proxy would look up a name, ob cannot see that and refuses the call too.
+unspecified, multicast and reserved ones, also inside an IPv6 address. The
+public address of this computer or of your router is none of these. If a proxy
+would look up a name, ob cannot see that and refuses the call too.
+
+ob refuses a program, or an address in a URL, before a call or the first step of
+a graph. Where a name leads shows only when ob connects, so an earlier step may
+have acted by then. For a sign-in in the browser, the browser looks up the name
+of the page itself, and ob cannot see where that leads.
 ob show and ob validate warn of such calls where the document shows them.
 
 Which program

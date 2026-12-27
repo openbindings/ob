@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     install::interfaces::Origin,
-    kinds::{self, InvocationBindingCheck, Provider, Registry, Rejected},
+    kinds::{self, InvocationBindingCheck, LeadsTo, Provider, Registry, Rejected},
     network::address::{Barred, HandedOut},
     output::{Warning, display},
     programs::Runs,
@@ -940,7 +940,7 @@ struct Approval {
     /// it. The person has not seen it. One from a file or a pipe is theirs to
     /// run, as a shell script is, so ob asks nothing.
     about: Option<String>,
-    /// Whether the next command reads the OBI from its address again.
+    /// Whether --yes was given.
     yes: bool,
     may_ask: bool,
 }
@@ -975,37 +975,59 @@ pub(crate) fn handed_out() -> Option<HandedOut> {
     let by = INVOKE_DEADLINE.try_with(|deadline| deadline.handed_out.borrow().clone());
     by.ok().flatten()
 }
-/// How to get a file of one's own, from which such a call works.
+/// How to get a file of one's own, for which ob makes such a call. The file has no
+/// context: without what the call used of it, it could go to another server.
 pub(crate) fn saved_file_hint() -> String {
-    let document = INVOKE_DEADLINE.try_with(|deadline| deadline.document.borrow().clone());
+    let told = INVOKE_DEADLINE.try_with(|deadline| {
+        let uses = deadline.uses.borrow();
+        let source = uses.as_ref().map(|(key, ..)| key.source.clone());
+        (deadline.document.borrow().clone(), source)
+    });
+    let (document, source) = told.unwrap_or_default();
+    let context = match source {
+        Some(source) => format!(
+            ". What is stored in context for the address does not go with it, and without that the call can go elsewhere. Store it for the file first, with ob context set <file> {} -",
+            text::shell(&source)
+        ),
+        // It is another step's, or none.
+        None if Run::here().step().is_some() => ". What is stored in context for the address does not go with it, and without that a step can go elsewhere. ob context set stores it for the file".into(),
+        None => String::new(),
+    };
     format!(
-        "ob get {} saves the interface as a file of yours. The same call of that file works",
-        text::hint_url(&document.unwrap_or_default())
+        "ob get {} saves the interface as a file of yours, and for a file ob makes such calls{context}",
+        text::hint_url(&document)
     )
 }
-/// The refusal of a call that ob does not make for an interface read from an address.
-pub(super) fn barred(what: &str) -> Error {
+/// The refusal of what ob does not do for an interface read from an address. `undone`
+/// is about that alone: another part of the call may have acted before.
+pub(super) fn barred(what: &str, undone: &str) -> Error {
     Error::not_begun(format!(
-        "{what}. Somebody else can change an interface at an address between two calls, so from an address ob starts no program and calls nothing on this computer or in a private network. Nothing was started or sent"
+        "{what}. Somebody else can change an interface at an address between two calls, so from an address ob starts no program and calls nothing on this computer or in a private network. {undone}"
     ))
     .hint(saved_file_hint())
 }
 /// Ends the call with that, in place of what the kind says of it.
 pub(crate) fn bar_call(origin: &str, why: Barred) {
-    let error = barred(&leads_to(origin, why));
+    let error = barred(&leads_to(origin, why, false), NOT_SENT);
     let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.denied.set(Some(error)));
 }
-fn leads_to(origin: &str, why: Barred) -> String {
+fn leads_to(origin: &str, why: Barred, chosen: bool) -> String {
     let origin = text::visible(origin);
-    format!("the call goes to {origin}, an address {why}")
+    match chosen {
+        true => format!("its context sends the call to {origin}, an address {why}"),
+        false => format!("the call goes to {origin}, an address {why}"),
+    }
 }
+const NOT_SENT: &str = "This request was not sent";
+const NOT_STARTED: &str = "The program was not started";
 
 /// Whether the program of a call may start: asked when everything about it is
 /// settled, so what the person sees is what runs. An error says why not.
 pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Result<(), String> {
     if handed_out().is_some() {
         let name = text::visible(start.name);
-        let error = barred(&format!("the call runs {name}, a program on this computer"));
+        let what = format!("the call runs {name}, a program on this computer");
+        let error = barred(&what, NOT_STARTED);
         let why = error.message.clone();
         let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.denied.set(Some(error)));
         return Err(why);
@@ -4031,55 +4053,37 @@ impl Call<'_> {
         };
         let binding = quoted(self.binding.key());
         if self.provider.runs_programs() {
-            return Err(barred(&format!(
-                "{binding} runs a program on this computer"
-            )));
+            let what = format!("{binding} runs a program on this computer");
+            return Err(barred(&what, NOT_STARTED));
         }
         // Each step of a graph is judged as a call of its own, before the first one.
         if self.provider.makes_calls() {
             return Ok(());
         }
         if self.runs_something(control).await?.is_some() {
-            return Err(barred(&format!(
-                "{binding} runs something on this computer"
-            )));
+            let what = format!("{binding} runs something on this computer");
+            return Err(barred(&what, "It was not started"));
         }
         if self.provider.origin() != "built-in" {
             let kind = text::visible(self.provider.kind()).into_owned();
-            return Err(barred(&format!(
-                "{binding} is of kind {kind}, which a program on this computer carries out, and ob cannot see what that starts or calls"
-            )));
+            let what = format!(
+                "{binding} is of kind {kind}, which a delegate carries out, and ob cannot see what that starts or calls"
+            );
+            return Err(barred(&what, "The delegate was not called"));
         }
-        let (source, data) = (self.binding.source(), self.binding.data());
-        let source = source.value().get("data");
-        let held = context.and_then(|it| self.provider.held(it.value().value().view(), source));
-        let called: Vec<_> = match held.and_then(|held| held.server) {
-            Some(kinds::Server::At(origin)) => vec![Some(origin)],
-            Some(kinds::Server::Untold) => return Ok(()),
-            None => {
-                let data = data.as_ref().map(JsonValue::view);
-                let reach = self.provider.reach(source, Some(data.as_slice()));
-                let to = reach.to.unwrap_or_default().into_iter();
-                to.filter_map(|to| match to {
-                    kinds::Destination::Address(address) => Some(address.url),
-                    _ => None,
-                })
-                .collect()
-            }
-        };
-        let judge = |url: &Option<String>| {
-            let url = reqwest::Url::parse(url.as_deref()?).ok()?;
+        let context = context.map(|it| it.value().value());
+        let led = self.provider.leads_to(&self.binding, context);
+        let judge = |to: &LeadsTo| {
+            let url = to.url.as_ref()?;
             let route = crate::network::proxy::route(url.as_str()).ok()?;
-            Some((
-                url.origin().ascii_serialization(),
-                from.bars_on(&url, &route)?,
-            ))
+            let origin = url.origin().ascii_serialization();
+            Some(leads_to(&origin, from.bars_on(url, &route)?, to.chosen))
         };
-        let mut judged: Option<Vec<_>> = called.iter().map(judge).collect();
-        match judged.as_mut().and_then(Vec::pop) {
-            // With another server left, the caller's choice decides.
-            Some((origin, why)) => Err(barred(&leads_to(&origin, why))),
-            None => Ok(()),
+        // With a server left that may be called, or that ob cannot tell, the call decides.
+        let judged: Option<Vec<_>> = led.iter().map(judge).collect();
+        match judged.as_deref() {
+            Some([what, ..]) => Err(barred(what, NOT_SENT)),
+            _ => Ok(()),
         }
     }
     /// Stops where the context holds a choice that changes nothing of the call:

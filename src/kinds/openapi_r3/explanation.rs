@@ -1598,7 +1598,6 @@ fn stopped_redirect(
         }
     };
     let hint = match exchange.stop_reason {
-        Some(_) if let Some(hint) = &exchange.stop_hint => hint,
         Some(RedirectConsent::Declined) => {
             "check the result of the earlier request before you invoke again. If the service moved, update the source or supply its new server.baseUrl in context"
         }
@@ -1608,6 +1607,13 @@ fn stopped_redirect(
         None => {
             "check that the redirect destination can be reached, or correct the server address in the source or context server.baseUrl"
         }
+    };
+    let hints = match &exchange.stop_hint {
+        Some(instead) => vec![
+            "check the result of the earlier request before you invoke again".into(),
+            instead.clone(),
+        ],
+        None => vec![hint.into()],
     };
     let remedy = diagnostic.remedy();
     fields.insert(
@@ -1621,7 +1627,7 @@ fn stopped_redirect(
     Explanation {
         words: Some(words),
         details: exchange.earlier_lines().collect(),
-        hints: vec![hint.into()],
+        hints,
         diagnostic: Some(fields),
         ..Default::default()
     }

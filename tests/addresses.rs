@@ -29,6 +29,8 @@ struct Place {
 enum Holds {
     Json(String),
     Moved(String),
+    /// The same request again at another address.
+    Again(String),
 }
 impl Place {
     fn new() -> Self {
@@ -50,7 +52,10 @@ impl Place {
                 while !request.ends_with(b"\r\n\r\n") && matches!(stream.read(&mut byte), Ok(1)) {
                     request.push(byte[0]);
                 }
-                let request = String::from_utf8(request).unwrap();
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                let length = request.split("content-length: ").nth(1);
+                let length = length.and_then(|it| it.lines().next()?.parse().ok());
+                let _ = stream.read_exact(&mut vec![0; length.unwrap_or(0)]);
                 let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
                 let held = its.holds.lock().unwrap().clone();
                 let held = held.into_iter().find(|(at, _)| *at == path);
@@ -59,6 +64,11 @@ impl Place {
                     Some(Holds::Moved(to)) => {
                         ("302 Found", format!("location: {to}\r\n"), String::new())
                     }
+                    Some(Holds::Again(to)) => (
+                        "307 Temporary Redirect",
+                        format!("location: {to}\r\n"),
+                        String::new(),
+                    ),
                     None => ("200 OK", String::new(), "{}".to_owned()),
                 };
                 its.seen.lock().unwrap().push(path);
@@ -110,7 +120,9 @@ fn interface(operations: &[(&str, &str)]) -> Value {
 }
 
 const ANSWER: &str = "{}\n";
-const RULE: &str = "from an address ob starts no program and calls nothing on this computer or in a private network. Nothing was started or sent";
+const RULE: &str = "from an address ob starts no program and calls nothing on this computer or in a private network. ";
+/// Only this one: another part of the call may have acted before.
+const UNDONE: [&str; 2] = ["This request was not sent", "The program was not started"];
 #[track_caller]
 fn refuses(end: &End, address: &str, what: &str) {
     assert_eq!(end.code, Some(3), "{end:?}");
@@ -118,6 +130,196 @@ fn refuses(end: &End, address: &str, what: &str) {
     for part in [what, RULE, &format!("\nhint: ob get {address} saves ")] {
         assert!(end.err.contains(part), "{part}: {end:?}");
     }
+    assert!(UNDONE.iter().any(|it| end.err.contains(it)), "{end:?}");
+}
+/// The same with this as standard input.
+fn given(desk: &Desk, words: &[&str], input: &str) -> End {
+    let mut ob = desk.ob(words);
+    ob.stdin(std::process::Stdio::piped());
+    ob.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut ob = ob.spawn().unwrap();
+    ob.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    End::of(ob.wait_with_output().unwrap())
+}
+#[track_caller]
+fn stores(desk: &Desk, document: &str, source: &str, context: &Value) {
+    let end = given(
+        desk,
+        &["context", "set", document, source, "-"],
+        &context.to_string(),
+    );
+    assert_eq!(end.code, Some(0), "{end:?}");
+}
+/// Lets this operation send its input as a POST.
+fn posts(interface: &mut Value, name: &str) {
+    let paths = &mut interface["sources"][name]["data"]["document"]["paths"];
+    let path = &mut paths[format!("/{name}")];
+    let mut operation = path["get"].take();
+    operation["requestBody"] = json!({"content": {"application/json": {"schema": {}}}});
+    *path = json!({"post": operation});
+    interface["bindings"][format!("{name}.http")]["data"]["method"] = json!("post");
+}
+/// The graph `all`, which calls these after each other.
+fn with_graph(mut interface: Value, first: &str, second: &str) -> Value {
+    interface["operations"]["all"] = json!({});
+    interface["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    interface["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs", "data": {
+        "nodes": {"a": first, "b": second},
+        "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+    }});
+    interface
+}
+
+/// The server that the context chooses is judged, and not the one that the document
+/// has by default.
+#[test]
+fn the_server_that_context_chooses_is_the_one_that_is_judged() {
+    let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
+    let variables =
+        |host: &str, port: u16| json!({"h": {"default": host}, "p": {"default": port.to_string()}});
+    let mut all = interface(&[
+        ("list", "http://{h}:{p}"),
+        ("far", "http://{h}:{p}"),
+        ("make", ""),
+    ]);
+    let server = |all: &mut Value, name: &str, server| {
+        all["sources"][name]["data"]["document"]["servers"][0] = server;
+    };
+    let here = json!({"url": "http://{h}:{p}", "variables": variables("127.0.0.1", other.port)});
+    server(&mut all, "list", here);
+    let far = variables("api.example.invalid", other.port);
+    server(
+        &mut all,
+        "far",
+        json!({"url": "http://{h}:{p}", "variables": far}),
+    );
+    server(&mut all, "make", json!({"url": giver.origin()}));
+    posts(&mut all, "make");
+    let address = giver.hands_out(&with_graph(all, "make", "far"));
+    let calls = |name: &str, context: Value, more: &[&str]| {
+        let context = context.to_string();
+        desk.write("context.json", &context);
+        let words = ["invoke", &address, name, "--context", "@context.json"];
+        let end = desk.run(&[&words[..], more].concat());
+        assert_eq!(giver.seen()[0], "/obi.json");
+        end
+    };
+    let chosen = |variables: Value| json!({"server": {"variables": variables}});
+    // Its default is barred, and the server that is called is the giver.
+    let own = chosen(json!({"p": giver.port.to_string()}));
+    let end = calls("list", own, &[]);
+    assert_eq!((end.code, &*end.out), (Some(0), ANSWER), "{end:?}");
+    let end = calls("list", chosen(json!({"h": "api.example.invalid"})), &[]);
+    assert_ne!(end.code, Some(0));
+    assert!(!end.err.contains(RULE), "{end:?}");
+    let named =
+        json!({"server": {"url": "http://{h}:{p}", "variables": {"p": giver.port.to_string()}}});
+    let end = calls("list", named, &[]);
+    assert_eq!((end.code, &*end.out), (Some(0), ANSWER), "{end:?}");
+    // And the other way.
+    let sends = format!(
+        "its context sends the call to {}, an address that",
+        other.origin()
+    );
+    let named =
+        |variables: Value| json!({"server": {"url": "http://{h}:{p}", "variables": variables}});
+    for context in [
+        chosen(json!({"h": "127.0.0.1"})),
+        named(json!({"h": "127.0.0.1"})),
+        named(json!({"h": "127.0.0.1", "p": other.port.to_string()})),
+        json!({"server": {"baseUrl": other.origin()}}),
+    ] {
+        for more in [&[][..], &["--preflight"]] {
+            refuses(&calls("far", context.clone(), more), &address, &sends);
+        }
+    }
+    // A step uses what is stored for its source, and none runs before all are judged.
+    stores(&desk, &address, "far", &chosen(json!({"h": "127.0.0.1"})));
+    giver.seen();
+    for more in [&[][..], &["--preflight"]] {
+        let call = ["invoke", &address, "all", "--input", "{}"];
+        let end = desk.run(&[&call[..], more].concat());
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert!(end.err.contains(&sends), "{end:?}");
+        assert!(!end.err.contains("may have taken effect"), "{end:?}");
+        assert_eq!(giver.seen(), ["/obi.json"], "{end:?}");
+    }
+    assert_eq!(other.seen(), [""; 0]);
+}
+
+/// The file has no context, so a call of it would go to the server in the document.
+#[test]
+fn the_way_out_says_that_stored_context_does_not_go_with_the_file() {
+    let (desk, real, mock) = (Desk::new(), Place::new(), Place::new());
+    let address = real.hands_out(&interface(&[("list", &real.origin())]));
+    let context = json!({"server": {"baseUrl": mock.origin()}});
+    stores(&desk, &address, "list", &context);
+    let end = desk.run(&["invoke", &address, "list"]);
+    let sends = format!(
+        "its context sends the call to {}, an address that",
+        mock.origin()
+    );
+    refuses(&end, &address, &sends);
+    let first = "Store it for the file first, with ob context set <file> list -";
+    assert!(end.err.contains(first), "{end:?}");
+    // What it says is so, in that order.
+    desk.done(&["get", &address, "mine.obi.json"]);
+    real.seen();
+    stores(&desk, "mine.obi.json", "list", &context);
+    desk.done(&["invoke", "mine.obi.json", "list"]);
+    assert_eq!((real.seen(), mock.seen()), (vec![], vec!["/list".into()]));
+    // Without stored context there is nothing to say of it.
+    desk.done(&["context", "remove", &address, "list"]);
+    real.hands_out(&interface(&[]));
+    real.holds.lock().unwrap().clear();
+    let address = real.hands_out(&interface(&[("list", &mock.origin())]));
+    let end = desk.run(&["invoke", &address, "list"]);
+    refuses(&end, &address, "the call goes to ");
+    assert!(!end.err.contains("ob context set"), "{end:?}");
+}
+
+#[test]
+fn a_post_that_was_redirected_is_not_to_be_repeated_unseen() {
+    let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
+    let mut all = interface(&[("make", &giver.origin())]);
+    posts(&mut all, "make");
+    let address = giver.hands_out(&all);
+    giver.holds("/make", Holds::Again(format!("{}/make", other.origin())));
+    let end = desk.run(&["invoke", &address, "make", "--input", r#"{"body":{}}"#]);
+    assert_ne!(end.code, Some(0), "{end:?}");
+    assert_eq!(giver.seen(), ["/obi.json", "/make"], "{end:?}");
+    assert_eq!(other.seen(), [""; 0]);
+    assert!(
+        end.err.contains("the call may have taken effect"),
+        "{end:?}"
+    );
+    let check = "hint: check the result of the earlier request before you invoke again\n";
+    let at = |part: &str| {
+        end.err
+            .find(part)
+            .unwrap_or_else(|| panic!("{part}: {end:?}"))
+    };
+    assert!(
+        at(check) < at(&format!("hint: ob get {address} saves ")),
+        "{end:?}"
+    );
+    assert!(!end.err.contains("was not sent"), "{end:?}");
+}
+
+/// For a service that a person develops, a pipe reads the JSON anew for each call.
+#[test]
+fn a_pipe_from_an_address_is_the_way_for_a_service_of_ones_own() {
+    let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
+    giver.hands_out(&interface(&[("list", &other.origin())]));
+    let shown = desk.done(&["show", &giver.origin(), "-F", "json"]);
+    let end = given(&desk, &["invoke", "-", "list"], &shown);
+    assert_eq!((end.code, &*end.out), (Some(0), ANSWER), "{end:?}");
+    assert_eq!(other.seen(), ["/list"]);
 }
 
 #[test]

@@ -126,12 +126,14 @@ and is not kept.
   calls. Only the host and port that handed out the JSON are excepted. The rule is
   about the address that `ob` connects to, and holds for each step of a graph, after
   a redirect, and for the places where the interface says to sign in. Where a proxy
-  would look up the name, `ob` cannot see the address and refuses. The refusal comes
-  before any effect (status 3) and names the `ob get` command that saves a file, from
-  which the same call works. `ob show` and `ob validate` warn of such calls. No
-  option turns this off. It replaces the question before a program of an OBI from a
-  URL ran. `ob` also follows no redirect from outside to such an address when it
-  reads a document. `ob help programs` has the rule.
+  would look up the name, `ob` cannot see the address and refuses. The refusal
+  (status 3) names the `ob get` command that saves a file, for which `ob` makes such
+  calls. A program or an address in a URL is refused before the call, and before the
+  first step of a graph. A name that leads inside is refused when `ob` connects.
+  `ob show` and `ob validate` warn of such calls. No option turns this off. It
+  replaces the question before a program of an OBI from a URL ran. When `ob` reads a
+  document, it also follows no redirect from outside to such an address, as far as
+  it looks up the name itself and no proxy does. `ob help programs` has the rule.
 - `ob invoke` can run a command-line tool on this computer, through the preview
   kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
   file or standard input runs its program without a question. From an address `ob`

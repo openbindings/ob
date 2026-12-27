@@ -115,8 +115,12 @@ pub(crate) fn barred(
             Destination::Address(to) => {
                 let url = url::Url::parse(to.url.as_deref()?).ok()?;
                 let origin = url.origin().ascii_serialization();
+                let unless = match to.template {
+                    Some(_) => " unless its context chooses another",
+                    None => "",
+                };
                 by.bars(&url)
-                    .map(|why| format!("calls {origin}, an address {why}"))
+                    .map(|why| format!("calls {origin}{unless}, an address {why}"))
             }
             Destination::SignIn(_) | Destination::UnreadSignIn(_) => None,
         };
@@ -141,7 +145,7 @@ pub(crate) fn barred(
     );
     let get = text::hint_url(argument);
     Some(Warning::new(warning).hints(vec![format!(
-        "ob get {get} saves a file of yours, from which these calls work"
+        "ob get {get} saves a file of yours, and for a file ob makes such calls"
     )]))
 }
 /// The kinds of the sources `keys` names, or, given none, of every source.

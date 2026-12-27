@@ -88,6 +88,15 @@ pub enum Server {
     Untold,
 }
 
+/// A server that a call can go to with the context that it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadsTo {
+    /// None where that is not told.
+    pub url: Option<reqwest::Url>,
+    /// The context makes it another host or port than the description alone does.
+    pub chosen: bool,
+}
+
 /// What a kind says of one call, before and after its source or binding changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recalled {
