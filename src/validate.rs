@@ -284,6 +284,9 @@ fn check_loaded(
     let Some(document) = loaded.validation.conformant() else {
         return check_rules(argument, loaded, wanted, output);
     };
+    if let Some(barred) = crate::installed_kinds::barred(&document, loaded.by.as_ref(), argument) {
+        output.warnings.add(barred);
+    }
     let operations = match wanted.examples {
         None => None,
         Some(None) => Some(in_order(&document)),

@@ -99,7 +99,9 @@ ob tasks.obi.json create-task --payload.title "Fix the gate"
 
 A word with a dot or a slash is a file, so a file never hides a command. An
 address works too, such as `ob https://api.example.com list-tasks`: `ob` reads the
-document there each time and keeps no copy. `ob help commands` has the rules.
+document there each time and keeps no copy. From an address it starts no program and
+calls nothing on this computer or in a private network. `ob get` saves a file, which
+has no such limit. `ob help commands` and `ob help programs` have the rules.
 
 A shortcut is a word of your own for a file or an address, and works from any
 folder:

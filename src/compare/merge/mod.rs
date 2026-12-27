@@ -1421,6 +1421,7 @@ fn guard(path: &str, incoming: &Side, doc: &Document) -> Result<ConformantDocume
         validation,
         within: None,
         origin: None,
+        by: None,
     };
     // Both documents conform, so any rule the result does not meet is one
     // the merge broke: the guard's sentence (STYLE S4), without a code.

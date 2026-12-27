@@ -77,7 +77,8 @@ Options:
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
       --yes                   Approve running what the source or binding
-                              names, without asking
+                              names, without asking. From an address
+                              nothing runs, also with this
       --no-input              Ask nothing, even at a terminal
   -F, --format <format>       Failure or note report: text (default) or json
       --frames                Print every frame of the call

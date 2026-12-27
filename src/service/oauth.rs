@@ -22,6 +22,18 @@ use tokio::{
 fn refused(message: &str) -> Error {
     Error::new(3, "ERR_REFUSED", message).hint("supply the token directly or give --context @FILE")
 }
+/// For an interface read from an address, its sign-ins follow the rule of its calls.
+fn barred(url: &Url, why: crate::network::address::Barred) -> Error {
+    let at = url.origin().ascii_serialization();
+    Error::new(
+        3,
+        "ERR_REFUSED",
+        format!(
+            "the sign-in uses {at}. For an interface read from an address, ob calls none {why}"
+        ),
+    )
+    .hint(saved_file_hint())
+}
 fn endpoint(value: Option<&str>) -> Result<Url> {
     let url = value.and_then(|v| Url::parse(v).ok()).filter(|u| {
         (u.scheme() == "https" || (u.scheme() == "http" && crate::network::proxy::loopback(u)))
@@ -30,9 +42,13 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
             && u.password().is_none()
             && u.fragment().is_none()
     });
-    url.ok_or_else(|| {
+    let url = url.ok_or_else(|| {
         refused("the challenge needs an HTTPS or loopback HTTP OAuth endpoint without credentials or a fragment")
-    })
+    })?;
+    match handed_out().and_then(|from| from.bars(&url)) {
+        Some(why) => Err(barred(&url, why)),
+        None => Ok(url),
+    }
 }
 /// Whether `annotation` gives what ob's browser sign-in needs: an
 /// authorization and a token endpoint ob would use, or, in place of either,
@@ -56,7 +72,14 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
         let Some(value) = value.map(Value::as_str) else {
             continue;
         };
-        if endpoint(value).is_err() {
+        if let Err(error) = endpoint(value) {
+            let url = value.and_then(|it| Url::parse(it).ok());
+            let barred = handed_out()
+                .zip(url)
+                .and_then(|(from, url)| from.bars(&url));
+            if barred.is_some() {
+                return Err(format!("{member}: {}", error.message));
+            }
             if value.and_then(|v| Url::parse(v).ok()).is_some_and(|u| {
                 matches!(u.scheme(), "https" | "http")
                     && (u.scheme() == "https" || crate::network::proxy::loopback(&u))
@@ -236,12 +259,18 @@ async fn within(
     clients: &Client,
     exchange: impl AsyncFnOnce(reqwest::Client) -> Result<JsonValue>,
 ) -> Result<JsonValue> {
-    let (client, _) = clients.for_url(url.as_str()).map_err(|cause| {
-        refused(&format!(
-            "cannot read {}: {cause}",
-            text::public_url(url.as_str())
-        ))
-    })?;
+    let from = handed_out();
+    let (client, route) = clients
+        .for_url(url.as_str(), from.as_ref())
+        .map_err(|cause| {
+            refused(&format!(
+                "cannot read {}: {cause}",
+                text::public_url(url.as_str())
+            ))
+        })?;
+    if let Some(why) = from.and_then(|from| from.bars_on(url, &route)) {
+        return Err(barred(url, why));
+    }
     tokio::time::timeout(crate::network::DEADLINE, exchange(client))
         .await
         .unwrap_or_else(|_| {
@@ -1376,4 +1405,44 @@ fn only_bearer_or_an_omitted_type_can_supply_a_token() {
         assert!(err.message.contains("unsupported token_type"));
         assert!(!err.message.contains("private-"));
     }
+}
+/// The places of a sign-in that an interface at an address names follow the rule
+/// of its calls, and nothing is asked of them.
+#[cfg(test)]
+#[tokio::test]
+async fn an_address_leads_to_no_sign_in_inside() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let inside = format!("http://{}/token", listener.local_addr().unwrap());
+    let url = Url::parse("https://api.example.com/obi.json").unwrap();
+    let from = || crate::network::address::HandedOut::by(&url, None).unwrap();
+    let outside = "https://login.example.com/authorize";
+    for annotation in [
+        serde_json::json!({"authorizationUrl": outside, "tokenUrl": inside}),
+        serde_json::json!({"authorizationUrl": inside, "tokenUrl": outside}),
+        serde_json::json!({"metadataUrl": inside}),
+        serde_json::json!({"authorizationUrl": outside, "tokenUrl": "https://10.0.0.1/token"}),
+    ] {
+        assert_eq!(sign_in(&annotation), Ok(()), "{annotation}");
+        invoke::in_a_call_from(from(), async {
+            let why = sign_in(&annotation).unwrap_err();
+            assert!(
+                why.contains("on this computer or in a private network"),
+                "{why}"
+            );
+            let resolved = Server::resolve(&annotation, &Client::default()).await;
+            assert!(resolved.is_err(), "{annotation}");
+        })
+        .await;
+    }
+    let nobody =
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept()).await;
+    assert!(nobody.is_err(), "a request came");
+    // The host and port that handed out the JSON are excepted.
+    let own = Url::parse(&inside).unwrap();
+    let by = crate::network::address::HandedOut::by(&own, Some([127, 0, 0, 1].into()));
+    let annotation = serde_json::json!({"authorizationUrl": inside, "tokenUrl": inside});
+    invoke::in_a_call_from(by.unwrap(), async {
+        assert_eq!(sign_in(&annotation), Ok(()));
+    })
+    .await;
 }

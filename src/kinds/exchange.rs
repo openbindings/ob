@@ -776,6 +776,8 @@ pub enum RedirectConsent {
     Declined,
     TerminalClosed,
     TerminalUnavailable,
+    /// It leads where an interface read from an address may not.
+    Barred(&'static str),
 }
 
 impl RedirectConsent {
@@ -785,6 +787,7 @@ impl RedirectConsent {
             Self::Declined => "body-resend-declined",
             Self::TerminalClosed => "body-resend-confirmation-closed",
             Self::TerminalUnavailable => "body-resend-confirmation-unreadable",
+            Self::Barred(_) => "not-from-an-address",
         }
     }
 
@@ -798,6 +801,7 @@ impl RedirectConsent {
             Self::TerminalUnavailable => {
                 "ob could not read confirmation to resend the request body"
             }
+            Self::Barred(why) => why,
         }
     }
 }
@@ -808,6 +812,8 @@ impl RedirectConsent {
 pub struct Exchange {
     /// The host policy that stopped this attempt before its next request.
     pub stop_reason: Option<RedirectConsent>,
+    /// What to do about it, where the host says that.
+    pub stop_hint: Option<String>,
     pub hops: Vec<Hop>,
     /// Method and masked target of the last dispatched request.
     pub request: Option<MaskedRequest>,
@@ -1177,8 +1183,12 @@ impl Exchange {
         })
     }
 
-    pub fn stopped(reason: RedirectConsent) {
-        CURRENT.with(|record| record.exchange.borrow_mut().stop_reason = Some(reason));
+    pub fn stopped(reason: RedirectConsent, hint: Option<String>) {
+        CURRENT.with(|record| {
+            let mut exchange = record.exchange.borrow_mut();
+            exchange.stop_reason = Some(reason);
+            exchange.stop_hint = hint;
+        });
     }
 
     pub fn record(hop: Hop) {

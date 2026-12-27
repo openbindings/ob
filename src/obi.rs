@@ -31,6 +31,8 @@ pub(crate) struct Loaded {
     /// Where the document came from, for one read from a URL and for a
     /// registered interface's ([interfaces::origin]).
     pub(crate) origin: Option<Origin>,
+    /// What handed it out, where it was read from an address now.
+    pub(crate) by: Option<crate::network::address::HandedOut>,
 }
 
 impl Loaded {
@@ -239,6 +241,7 @@ pub(crate) struct Versioned {
     pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
     /// As in [Loaded].
     pub(crate) origin: Option<Origin>,
+    pub(crate) by: Option<crate::network::address::HandedOut>,
 }
 
 impl Versioned {
@@ -248,6 +251,7 @@ impl Versioned {
             text: bytes.into(),
             validation,
             origin: None,
+            by: None,
         }
     }
 
@@ -271,6 +275,7 @@ fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
             text: bytes.into(),
             validation,
             origin,
+            by: None,
         },
         None => Versioned {
             origin,
@@ -421,6 +426,7 @@ impl<'a> Reader<'a> {
             origin: Some(interfaces::served(argument, served.redirected.as_deref())),
             text: served.bytes,
             validation: served.validation,
+            by: served.by,
         })
     }
 
@@ -496,6 +502,7 @@ pub(crate) fn judge(argument: &str, read: Versioned) -> Result<Loaded, Problem> 
             validation,
             within: None,
             origin: read.origin,
+            by: read.by,
         }),
         Err(refusal) => Err(unsupported(&text::name(&name), &refusal)),
     }

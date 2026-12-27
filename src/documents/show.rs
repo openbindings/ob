@@ -27,6 +27,11 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if let Some(warning) = diagnosis(&input, path) {
         warnings.warn(warning);
     }
+    if let Some(proof) = input.validation.conformant()
+        && let Some(barred) = crate::installed_kinds::barred(&proof, input.by.as_ref(), path)
+    {
+        warnings.add(barred);
+    }
     // The literal part renderer would mistake a reference object for an
     // operation with no fields. Keep raw whole-document reads byte exact.
     if (!raw || part.is_some())

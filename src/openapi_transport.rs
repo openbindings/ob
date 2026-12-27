@@ -148,7 +148,15 @@ impl Native {
             _ => None,
         };
         let (previous, shown_origin) = Exchange::request_origins(&origin);
-        let refusal = if request.body().is_some()
+        let barred = service::handed_out()
+            .zip(route.as_ref().ok())
+            .and_then(|(from, route)| from.bars_on(&url, route));
+        if let Some(why) = barred.filter(|_| previous.is_none()) {
+            service::bar_call(&shown_origin, why);
+        }
+        let refusal = if let Some(why) = barred {
+            Some(RedirectConsent::Barred(why.message()))
+        } else if request.body().is_some()
             && let Some(previous) = previous
         {
             confirm_redirect(&previous, &shown_origin).await
@@ -157,7 +165,7 @@ impl Native {
         };
         let client = match refusal {
             Some(reason) => {
-                Exchange::stopped(reason);
+                Exchange::stopped(reason, barred.map(|_| service::saved_file_hint()));
                 Err(reason.message().into())
             }
             None => route.and_then(|route| self.client(route, limits, builder)),

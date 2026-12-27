@@ -121,11 +121,21 @@ and is not kept.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
+- From an address `ob` starts no program and calls nothing on this computer or in a
+  private network, since somebody else can change the interface there between two
+  calls. Only the host and port that handed out the JSON are excepted. The rule is
+  about the address that `ob` connects to, and holds for each step of a graph, after
+  a redirect, and for the places where the interface says to sign in. Where a proxy
+  would look up the name, `ob` cannot see the address and refuses. The refusal comes
+  before any effect (status 3) and names the `ob get` command that saves a file, from
+  which the same call works. `ob show` and `ob validate` warn of such calls. No
+  option turns this off. It replaces the question before a program of an OBI from a
+  URL ran. `ob` also follows no redirect from outside to such an address when it
+  reads a document. `ob help programs` has the rule.
 - `ob invoke` can run a command-line tool on this computer, through the preview
   kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
-  file or standard input runs its program without a question. For an OBI that ob
-  fetched from a URL, ob shows the program, its words and its input and asks,
-  and `--yes` allows it. `--preflight` shows what would run. A tool that
+  file or standard input runs its program without a question. From an address `ob`
+  starts none. `--preflight` shows what would run. A tool that
   writes JSON Lines gives one output per line while it runs. Where the tool is
   this very `ob`, some of its commands run inside it, with the same result and
   no second process (`ob help programs`). [Calling a command-line program with
@@ -918,11 +928,9 @@ and is not kept.
   still adds no credential itself once a call has left that origin.
 - A browser sign-in keeps its renewal token when the call asks another question
   before it uses the answer. `ob` stored the access token without it.
-- The help of `ob invoke --preflight`, and the hint after a program was not
-  allowed to run, say that each command reads a URL again. `ob runtime register`
-  keeps the OBI as it is.
-- Before `ob` runs the program of an OBI from a URL, it also says when the
-  program gets all of `ob`'s environment variables.
+- The help of `ob invoke --preflight` says that each command reads a URL again.
+- Before `ob` runs the program of an interface registered from a URL, it also says
+  when the program gets all of `ob`'s environment variables.
 - `ob` stops reading the Usage files of a document after 12 billion steps in
   all, and says so. That takes seconds, and the largest published files
   together need less than half. A file that it did not read can still be called

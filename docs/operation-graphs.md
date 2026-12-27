@@ -179,7 +179,10 @@ them too.
   changed what this graph or one of its steps does since you gave a sign-in, `ob`
   asks before the first step. That includes steps that send no sign-in, because one
   step can decide what the next one sends (`ob help sign-ins`).
-- **`ob` asks once.** For an OBI from a URL, it shows every program before the
+- **Nothing private from an address.** From an address `ob` starts no program and
+  calls nothing on this computer or in a private network. A graph with a step that
+  would is refused before the first step (`ob help programs`).
+- **`ob` asks once.** For an OBI registered from a URL, it shows every program before the
   first step, with the words, folder, environment and input that the document
   fixes, and says what depends on earlier steps. The yes holds for these files and
   this call. A step that would start any other file is refused.

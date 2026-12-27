@@ -61,6 +61,7 @@ pub(super) async fn load(
         origin: Some(interfaces::served(name, served.redirected.as_deref())),
         text: served.bytes,
         validation: served.validation,
+        by: served.by,
     }
     .loaded(name)
     .map_err(Error::from)

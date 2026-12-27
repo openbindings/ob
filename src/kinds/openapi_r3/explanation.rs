@@ -1552,7 +1552,10 @@ fn stopped_redirect(
     let failure = last.and_then(Hop::failure_reason);
     let (code, reason, cause) = match exchange.stop_reason {
         Some(consent) => (
-            "RedirectResendNotConfirmed",
+            match consent {
+                RedirectConsent::Barred(_) => "RedirectNotAllowed",
+                _ => "RedirectResendNotConfirmed",
+            },
             consent.reason(),
             consent.message().to_owned(),
         ),
@@ -1595,6 +1598,7 @@ fn stopped_redirect(
         }
     };
     let hint = match exchange.stop_reason {
+        Some(_) if let Some(hint) = &exchange.stop_hint => hint,
         Some(RedirectConsent::Declined) => {
             "check the result of the earlier request before you invoke again. If the service moved, update the source or supply its new server.baseUrl in context"
         }
