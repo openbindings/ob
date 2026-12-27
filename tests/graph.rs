@@ -1295,6 +1295,107 @@ fn a_graph_says_which_binding_a_step_uses_if_another_was_passed_over() {
     }
 }
 
+/// Whether an author hears of a wrong name before a call loses the answer over it. The
+/// service counts what it gets: nothing from the check, and one payment from the call.
+#[test]
+fn a_name_that_no_schema_has_gets_a_warning_before_a_call() {
+    let (url, requests) = counted("200 OK", r#"{"id":7,"receipt":"r1"}"#.into());
+    let origin = url.strip_suffix("/shop.obi.json").unwrap();
+    let closed = |names: &[&str]| {
+        let own: serde_json::Map<_, _> = names.iter().map(|it| ((*it).into(), json!({}))).collect();
+        json!({"type": "object", "properties": own, "additionalProperties": false})
+    };
+    let with = |data: Value, input: Value, output: Value, answer: Value| {
+        let document = json!({
+            "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
+            "servers": [{"url": origin}],
+            "paths": {"/pay": {"post": {
+                "parameters": [{"name": "note", "in": "query", "schema": {}}],
+                "requestBody": {"content": {"application/json": {"schema": {}}}},
+                "responses": {"200": {"$ref": "#/components/responses/Paid"}}
+            }}},
+            "components": {
+                "responses": {"Paid": {"description": "Paid",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Paid"}}}}},
+                "schemas": {"Paid": answer}
+            }
+        });
+        let mut data = data;
+        data["path"] = json!("/pay");
+        data["method"] = json!("post");
+        let desk = Desk::new();
+        desk.write("bank.obi.json", &json!({
+            "openbindings": "0.2.0",
+            "operations": {"pay": {"input": {"$ref": "#/schemas/In"}, "output": output}},
+            "schemas": {"In": input},
+            "sources": {"bank": {"kind": "local.openapi-3.1.r3", "data": {"document": document}}},
+            "bindings": {"pay.bank": {"operation": "pay", "source": "bank", "data": data}}
+        }).to_string());
+        desk
+    };
+    let warns = |desk: &Desk| {
+        let end = desk.run(&["validate", "bank.obi.json", "--kinds"]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        end.err
+    };
+    let (amount, paid) = (closed(&["amount"]), closed(&["id", "receipt"]));
+
+    let data = json!({"input": {"body": "amount"}, "output": "recipt"});
+    let desk = with(data, amount.clone(), json!({}), paid.clone());
+    let err = warns(&desk);
+    let said = "the output of this binding reads member \"recipt\" (did you mean \"receipt\"?), and the description of the answer allows no such member (at /bindings/pay.bank/data/output)";
+    assert!(err.contains(said), "{err}");
+    assert_eq!(err.matches("no such member").count(), 1, "{err}");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    let call = [
+        "invoke",
+        "bank.obi.json",
+        "pay",
+        "--input",
+        r#"{"amount":1}"#,
+    ];
+    let end = desk.run(&call);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    assert!(end.err.contains("gave no output value"), "{end:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let data = json!({
+        "input": {"body": "amuont", "query": {"note": "amount"}},
+        "output": {"body": "paid", "header": {"x-id": "idd"}}
+    });
+    let err = warns(&with(
+        data,
+        amount.clone(),
+        closed(&["id", "paid"]),
+        paid.clone(),
+    ));
+    let input = "this binding uses input member \"amuont\" (did you mean \"amount\"?), and the operation's input schema allows no such member (at /bindings/pay.bank/data/input)";
+    let output = "this binding gives output member \"idd\" (did you mean \"id\"?), and the operation's output schema allows no such member (at /bindings/pay.bank/data/output)";
+    assert!(err.contains(input) && err.contains(output), "{err}");
+    assert_eq!(err.matches("no such member").count(), 2, "{err}");
+
+    // Names that exist, a schema with room for others, and names that are computed.
+    let open = |schema: &Value| {
+        let mut open = schema.clone();
+        open.as_object_mut().unwrap().remove("additionalProperties");
+        open
+    };
+    let right = json!({"input": {"body": "amount"}, "output": "{'id': receipt}"});
+    let wrong = json!({"input": {"body": "amuont"}, "output": "{'idd': recipt}"});
+    let computed = json!({"input": {"body": "amount"}, "output": "$uppercase(recipt)"});
+    let id = closed(&["id"]);
+    for (data, input, output, answer) in [
+        (right, amount.clone(), id.clone(), paid.clone()),
+        (wrong.clone(), open(&amount), open(&id), open(&paid)),
+        (wrong, json!({}), json!({}), json!({})),
+        (computed, amount, id, paid),
+    ] {
+        let err = warns(&with(data, input, output, answer));
+        assert!(!err.contains("no such member"), "{err}");
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
 /// The same for the description of what a step needs, with a schema that is dropped
 /// at the place of its step, and without a place at all.
 #[test]

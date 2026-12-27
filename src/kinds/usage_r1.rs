@@ -76,7 +76,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         read: RefCell::default(),
         allowance: RefCell::default(),
     });
-    let (check, used) = (usage.clone(), usage.clone());
+    let (check, used, named) = (usage.clone(), usage.clone(), usage.clone());
     let (plan, look) = (usage.clone(), usage.clone());
     let (reach, recall) = (usage.clone(), usage.clone());
     let (framing, outline) = (usage.clone(), usage.clone());
@@ -90,13 +90,15 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
                 Err(refusal) => problem("", refusal),
             }
         }))
-        .with_used_input(Rc::new(move |binding| {
-            let placed = |usage: &ob_usage::Binding<'_>| {
-                let names = usage.placed()?.into_iter();
-                Some(names.map(str::to_owned).collect())
-            };
-            let read = used.with_binding(binding.document(), binding.key(), |u| Ok(placed(u)));
-            read.ok().flatten()
+        .with_used_input(Rc::new(move |binding| used.placed(binding)))
+        // What a tool writes has no schema in its file.
+        .with_name_notes(Rc::new(move |binding, meant| {
+            super::names::notes(
+                binding,
+                named.placed(binding).unwrap_or_default(),
+                &[],
+                meant,
+            )
         }))
         .with_several_outputs(Rc::new(move |binding| {
             let by_line = |usage: &ob_usage::Binding<'_>| Ok(usage.framing() == Framing::Jsonl);
@@ -255,6 +257,16 @@ impl<P: Programs> Usage<P> {
             .expect("ob asks about its own binding");
         let cli = self.cli(binding.source().value().get("data"))?;
         with(&ob_usage::Binding::new(&cli, binding.value().get("data"))?)
+    }
+
+    /// The input members that the binding's map places, if it has one.
+    fn placed(&self, binding: &openbindings::Binding) -> Option<BTreeSet<String>> {
+        let placed = |usage: &ob_usage::Binding<'_>| {
+            let names = usage.placed()?.into_iter();
+            Some(names.map(str::to_owned).collect())
+        };
+        let read = self.with_binding(binding.document(), binding.key(), |u| Ok(placed(u)));
+        read.ok().flatten()
     }
 
     fn run(&self, request: &BindingRequest, input: Option<&JsonValue>) -> Result<Run, Refusal> {

@@ -13,6 +13,7 @@ use crate::{
     kinds::{
         DESCRIPTION, DescriptionError as Error, DescriptionHints, DescriptionInput,
         DescriptionReader, DescriptionText, Ingested, Recognised, Retrieval, SourceNote as Warning,
+        names,
     },
     text,
 };
@@ -648,6 +649,82 @@ pub(super) fn binding_method(data: JsonRef<'_>) -> Option<(&'static str, Method)
         )),
         _ => None,
     }
+}
+
+/// What to say of names in the binding's data that no schema has.
+pub(super) fn name_notes(
+    binding: &openbindings::Binding,
+    meant: names::Meant<'_>,
+) -> Vec<(&'static str, String)> {
+    let source = binding.source();
+    let document = source.value().at("/data/document");
+    let data = binding.value().get("data");
+    let takes = data.and_then(openbindings_openapi::input_members);
+    let takes = takes.into_iter().flat_map(|members| members.names);
+    let answers = document.and_then(|document| answers(document, data?));
+    names::notes(
+        binding,
+        takes.map(Cow::into_owned).collect(),
+        &answers.unwrap_or_default(),
+        meant,
+    )
+}
+
+/// The schemas of everything that a successful answer can hold, if a description that
+/// is embedded as an object says it for JSON alone.
+fn answers<'a>(document: JsonRef<'a>, data: JsonRef<'_>) -> Option<Vec<names::Schema<'a>>> {
+    let item = document.get("paths")?.get(&data.get("path")?.as_str()?)?;
+    let operation = match data.get("additionalMethod") {
+        Some(token) => item.get("additionalOperations")?.get(&token.as_str()?)?,
+        None => item.get(&data.get("method")?.as_str()?)?,
+    };
+    if item.get("$ref").or_else(|| operation.get("$ref")).is_some() {
+        return None;
+    }
+    let swagger = document.get("swagger").is_some();
+    let edition = document.get("openapi").and_then(JsonRef::as_str);
+    let only_reference = swagger || edition?.starts_with("3.0");
+    let responses = operation.get("responses")?;
+    let mut good: Vec<_> = (responses.members()?)
+        .filter(|it| it.name.as_str().is_some_and(|it| it.starts_with('2')))
+        .map(|it| it.value)
+        .collect();
+    if good.is_empty() {
+        good.push(responses.get("default")?);
+    }
+    let mut schemas = Vec::new();
+    for response in good {
+        let response = match response.get("$ref") {
+            Some(reference) => names::local(document, reference)?,
+            None => response,
+        };
+        let mut add = |value| {
+            schemas.push(names::Schema {
+                document,
+                value,
+                only_reference,
+            });
+        };
+        if swagger {
+            add(response.get("schema")?);
+            continue;
+        }
+        // One without content gives no value to read.
+        for media in response
+            .get("content")
+            .and_then(JsonRef::members)
+            .into_iter()
+            .flatten()
+        {
+            let name = media.name.as_str()?.to_ascii_lowercase();
+            let name = name.split(';').next()?.trim();
+            if name != "application/json" && !name.ends_with("+json") {
+                return None;
+            }
+            add(media.value.get("schema")?);
+        }
+    }
+    Some(schemas)
 }
 
 /// The method and path of a binding's request, such as `GET /orders`. A path

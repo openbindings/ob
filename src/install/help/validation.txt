@@ -49,8 +49,12 @@ ob kind <kind> shows), for data written or edited by hand. The built-in
 OpenAPI kinds also check binding targets in embedded descriptions and
 warn when the operation's input and the binding's input share no JSON
 type. They and the command-line kind also warn of declared input members
-that a binding does not use, which can be intended. A target they could
-not check gets a warning. A local source that holds only a URL can get an
+that a binding does not use, which can be intended, and of names that a
+binding's map or plain expression uses and no schema allows: in the
+operation's input or output, or in the answer that a description
+declares. A schema without "additionalProperties": false allows every
+name, and an expression that computes something is not read. A target they
+could not check gets a warning. A local source that holds only a URL can get an
 ob source add --from hint to embed the description. Warnings appear in the
 binding's JSON warnings and leave its result alone. Data that fails is a
 finding in the format above, the kind in place of the rule; one a

@@ -206,6 +206,11 @@ and is not kept.
   binding, and a call ignores the members it does not use. `ob invoke`, also with
   `--preflight`, names those it was given in a warning, with the member that a
   misspelled one may mean.
+- `ob validate --kinds` also warns of a name in a binding's `input` or `output` that
+  no schema allows: a member that the operation's input or output does not have, or
+  that the described JSON answer does not have, with the one it may mean. It reads
+  member maps and expressions that only pick members. A schema that leaves other
+  members open gets no such warning, and neither does a name that is computed.
 - Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid

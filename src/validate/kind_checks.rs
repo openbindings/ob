@@ -253,7 +253,9 @@ impl Checks {
             if let Entry::Binding(binding) = &item
                 && let (Some(provider), Some(data)) = (provider, entry.get("data"))
             {
-                let mut notes = provider.binding_notes(binding, data);
+                let mut notes = provider.binding_notes(binding, data, &|name, names| {
+                    crate::names::only_close(name, names.iter().copied())
+                });
                 if provider.makes_calls() {
                     let found = crate::service::meetings(binding, data, registry, &mut take_one);
                     notes.extend(found);
