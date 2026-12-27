@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob list report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "folder": {
+      "description": "The absolute path of the folder that ob looked into. Absent, with interfaces, where ob could not look into this folder; a warning says why.",
+      "type": "string"
+    },
+    "interfaces": {
+      "description": "The interfaces in that folder, by the names of their files.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "description": "The file's name in the folder.",
+            "type": "string"
+          },
+          "state": {
+            "description": "What ob found. interface: it breaks no rule that can be decided without the network. invalid: it breaks a rule. not-checked: it is past a limit of this ob. other-version: it is of another OpenBindings version. Of a shortcut alone: not-an-interface, missing, not-on-this-disk, not-a-file for a folder, a pipe or a device, not-readable, and not-looked-at for an address, or with a reason for a file that is too large.",
+            "enum": [
+              "interface",
+              "invalid",
+              "not-checked",
+              "other-version",
+              "not-an-interface",
+              "missing",
+              "not-on-this-disk",
+              "not-a-file",
+              "not-readable",
+              "not-looked-at"
+            ]
+          },
+          "title": {
+            "description": "The document's own name, where it has one. It is its author's claim, and no command takes it.",
+            "type": "string"
+          },
+          "operations": {
+            "description": "How many operations the document has.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "openbindings": {
+            "description": "The version that a document of another OpenBindings version declares.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The first broken rule, the limit, or why ob could not read the file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "state"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "interface"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "operations"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "other-version"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "openbindings"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "enum": [
+                    "invalid",
+                    "not-checked",
+                    "not-readable"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "shortcuts": {
+      "description": "Every shortcut, by its word. Absent where a folder was given.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "word": {
+            "description": "The word to type after ob.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "path": {
+            "description": "The absolute path that the shortcut stands for.",
+            "type": "string"
+          },
+          "address": {
+            "description": "The address that it stands for, without the parts that can hold a secret.",
+            "type": "string"
+          },
+          "state": {
+            "description": "What ob found. interface: it breaks no rule that can be decided without the network. invalid: it breaks a rule. not-checked: it is past a limit of this ob. other-version: it is of another OpenBindings version. Of a shortcut alone: not-an-interface, missing, not-on-this-disk, not-a-file for a folder, a pipe or a device, not-readable, and not-looked-at for an address, or with a reason for a file that is too large.",
+            "enum": [
+              "interface",
+              "invalid",
+              "not-checked",
+              "other-version",
+              "not-an-interface",
+              "missing",
+              "not-on-this-disk",
+              "not-a-file",
+              "not-readable",
+              "not-looked-at"
+            ]
+          },
+          "title": {
+            "description": "The document's own name, where it has one. It is its author's claim, and no command takes it.",
+            "type": "string"
+          },
+          "operations": {
+            "description": "How many operations the document has.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "openbindings": {
+            "description": "The version that a document of another OpenBindings version declares.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The first broken rule, the limit, or why ob could not read the file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "state"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "path"
+            ]
+          },
+          {
+            "required": [
+              "address"
+            ]
+          }
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "interface"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "operations"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "other-version"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "openbindings"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "enum": [
+                    "invalid",
+                    "not-checked",
+                    "not-readable"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "warnings"
+  ]
+}

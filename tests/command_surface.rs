@@ -305,7 +305,14 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["check", "tasks.obi.json"],
             "ob validate <obi> checks a document",
         ),
-        (vec!["list"], show),
+        (
+            vec!["shortcut", "list"],
+            "ob list shows your shortcuts, and the interfaces in this folder",
+        ),
+        (
+            vec!["shortcut", "rm"],
+            "ob shortcut remove <word> removes a shortcut",
+        ),
         (
             vec!["call", "tasks.obi.json", "createTask"],
             "ob invoke <obi> <operation> calls an operation",
@@ -1201,7 +1208,7 @@ fn swapped_document_and_name_get_the_corrected_command() {
         assert_eq!(
             stderr,
             format!(
-                "error: {name} does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: the document comes first: {hint}\n"
+                "error: {name} does not exist: there is no file of that name here, and no shortcut (ERR_DOCUMENT_UNREADABLE)\nhint: the document comes first: {hint}\n"
             ),
             "{args:?}"
         );

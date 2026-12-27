@@ -211,6 +211,26 @@ const REMOVED: &[(&str, &str)] = &[
         "context update",
         "ob context set <obi> <source> <value> replaces what is stored for a source",
     ),
+    (
+        "shortcut list",
+        "ob list shows your shortcuts, and the interfaces in this folder",
+    ),
+    (
+        "shortcut ls",
+        "ob list shows your shortcuts, and the interfaces in this folder",
+    ),
+    (
+        "shortcut show",
+        "ob list shows your shortcuts, and the interfaces in this folder",
+    ),
+    (
+        "shortcut rm",
+        "ob shortcut remove <word> removes a shortcut",
+    ),
+    (
+        "shortcut delete",
+        "ob shortcut remove <word> removes a shortcut",
+    ),
     // Verbs ob never had, which a person or an agent may guess. Each row
     // comes before any spelling guess, so `ob delete` is never answered
     // with `delegate` (choice 74).
@@ -236,10 +256,6 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     ("lint", "ob validate <obi> checks a document"),
     ("check", "ob validate <obi> checks a document"),
-    (
-        "list",
-        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
-    ),
     (
         "pull",
         "ob source pull <obi> pulls what its sources offer into the document",
@@ -487,6 +503,8 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
         return Err(usage_error(usage, None));
     }
     let short = short_help(&command, &words);
+    // What is wrong with the words themselves is said first.
+    let (args, changed) = install::shortcuts::settled(&command, args.clone());
     let mut leaf = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
         Ok(matches) => matches,
         Err(error) => {
@@ -546,11 +564,22 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     if let Err(message) = syntax::validate(id, &leaf, definition) {
         return Err(usage_error(syntax::refusal(&path, message), Some(&leaf)));
     }
+    let changed = match changed {
+        Ok(changed) => changed,
+        Err(usage) => return Err(usage_error(usage, Some(&leaf))),
+    };
+    let words: Vec<_> = (args.iter().skip(1))
+        .map(|arg| arg.to_string_lossy())
+        .collect();
     // A device is there and no file. A look at it could use up what it gives.
     let on_disk = |path: &str| obi::is_device(path) || std::path::Path::new(path).exists();
     let a_file = |path: &str| !obi::is_device(path) && std::path::Path::new(path).is_file();
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return Err(usage_error(usage, Some(&leaf)));
+    }
+    if let Some(line) = changed {
+        // Whether standard error takes it changes nothing of what the command does.
+        let _ = output::summary(&mut output::stderr(), line);
     }
     let mut taken = taken.or_else(|| match id {
         CommandId::Invoke => Taken::by(leaf.get_one::<String>("obi")?),

@@ -3063,7 +3063,7 @@ async fn stored_for_other_document(key: Option<store::Key>) -> Option<String> {
     } else {
         records.current
     })?;
-    Some(context::as_typed(&record.document).into_owned())
+    Some(obi::shown_name(&context::as_typed(&record.document)).into_owned())
 }
 
 struct Call<'a> {
@@ -3616,6 +3616,7 @@ impl Call<'_> {
         };
         let source = text::visible(&key.source);
         let before = context::as_typed(&from.document);
+        let before = obi::shown_name(&before);
         let before = text::visible(&before);
         if !self.opts.may_ask() {
             self.warnings.warn(format!(
@@ -4565,7 +4566,7 @@ impl Call<'_> {
         {
             self.warnings.warn(format!(
                 "context for this entry is stored for {}. Invoke the original document or use ob context set to store context for this copy",
-                text::visible(&context::as_typed(&original))
+                text::visible(&obi::shown_name(&context::as_typed(&original)))
             ));
         }
     }

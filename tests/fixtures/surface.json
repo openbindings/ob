@@ -54,7 +54,7 @@
           "name": "address",
           "required": true,
           "repeated": false,
-          "help": "An http or https URL: an origin or a document's address"
+          "help": "An http or https URL: an origin or a document's address, or a shortcut to one"
         },
         {
           "name": "file",
@@ -1389,6 +1389,92 @@
               "default": "text"
             }
           ],
+          "children": null
+        }
+      ]
+    },
+    {
+      "path": "ob list",
+      "id": "list",
+      "usage": "ob list [options] [<folder>]",
+      "summary": "List the interfaces in this folder, and your shortcuts",
+      "description": "List what you can use from here. The first part has the interfaces that lie\nin this folder, by the names of their files. The second has every shortcut,\nwith the file or the address that it stands for. Each part is complete, so an\ninterface here that has a shortcut is in both. With a folder, ob lists the\ninterfaces in that one, and no shortcuts.\n\nTITLE is the name that the author wrote in the document. It is only shown: to\nuse an interface, type its file or its shortcut.\n\nIn the folder ob looks at the files whose names end in .json, and lists those\nwith a member \"openbindings\" whose value is a version, such as \"0.2.0\". It\ndoes not look into folders below. One that breaks a rule is listed as invalid,\nwith the first such rule; ob validate says more. One of another OpenBindings\nversion is listed with that version. A shortcut can stand for a file of any\nname, and stays in the list when its file is missing.\n\nob list reads files on this disk and nothing else. It contacts no address,\ncalls nothing, and does not open pipes, devices, or files that a service such\nas iCloud keeps online. It cannot tell a network folder that this computer\nshows as a disk or a folder of its own from one that is. A file larger than\n72 MiB is not looked at either, and ob list says so.",
+      "examples": "  # What can be used from here\n  ob list\n\n  # The interfaces in another folder\n  ob list ~/shop\n\n  # The words of your shortcuts, for a script\n  ob list -F json | jq -r '.shortcuts[].word'",
+      "exitStatus": "  0    listed, including when there is nothing to list\n  2    bad arguments, a folder that ob cannot read, or shortcuts that it\n       cannot read (ERR_SHORTCUT)\n  See 'ob help exit-codes'.",
+      "arguments": [
+        {
+          "name": "folder",
+          "required": false,
+          "repeated": false,
+          "help": "The folder to list, in place of this one"
+        }
+      ],
+      "flags": [
+        {
+          "name": "format",
+          "short": "F",
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": "text"
+        }
+      ],
+      "children": null
+    },
+    {
+      "path": "ob shortcut",
+      "id": "",
+      "usage": "ob shortcut <command> [options]",
+      "summary": "Give a file or an address a word of your own",
+      "description": "A shortcut is a word that stands for an interface's file or address. With one\nfor ./tasks.obi.json, ob tasks list-tasks is the call ob tasks.obi.json\nlist-tasks, from any folder: the same request, output, exit status and stored\nsign-in.\n\nThe word also works wherever a command reads an interface, as in ob validate\ntasks. There a file with that name in this folder goes first.\n\nob saves the word and the full path or address, and nothing of the document.\nIt reads the document where it is, each time. So an edit counts at the next\ncall, and removing a shortcut changes neither the file nor a sign-in.\n\nob list shows your shortcuts.",
+      "examples": "",
+      "exitStatus": "",
+      "arguments": [],
+      "flags": [],
+      "children": [
+        {
+          "path": "ob shortcut add",
+          "id": "shortcut-add",
+          "usage": "ob shortcut add <word> <obi>",
+          "summary": "Add a shortcut",
+          "description": "Let a word stand for an interface's file or address. ob <word> then does from\nany folder what ob <obi> does here.\n\nA word is up to 64 lowercase letters, digits and hyphens, and starts with a\nletter. It can be no command of ob, no word that ob keeps for itself, no help\ntopic, and not the first word of a command that you gave to a registered\ninterface. A word that already stands for something else is refused: ob says\nfor what, and how to free it.\n\nob saves the full path of a file. It keeps a link in that path, so a shortcut\nfollows a link that you point elsewhere, as the path itself does. If you move\nthe file, remove the shortcut and add it again.\n\nA shortcut in place of <obi> gives the new word the same path or address.\n\nThe file must exist and be an interface. ob also reads an address once and\nsays what it found. If it cannot reach the address, it saves the shortcut all\nthe same and says that it did not look.\n\nob saves an address as you give it, with its query. If the query holds a\nsecret, that secret is then in ob's own folder, where only you can read it. ob\nlist does not show it.",
+          "examples": "  # Use a file from any folder\n  ob shortcut add tasks ./tasks.obi.json\n  ob tasks list-tasks\n\n  # The same for an address\n  ob shortcut add weather https://api.example.com",
+          "exitStatus": "  0    added, or already there\n  1    no OBI is published at the URL given\n  2    bad arguments, a word that no shortcut can have, a file that does not\n       exist, a document ob cannot read, or shortcuts that ob cannot read or\n       save (ERR_SHORTCUT)\n  3    refused, nothing saved: the word stands for something else\n       (ERR_SHORTCUT), or the OBI declares another OpenBindings line\n       (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or is past a limit of ob\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "word",
+              "required": true,
+              "repeated": false,
+              "help": "The word to type after ob"
+            },
+            {
+              "name": "obi",
+              "required": true,
+              "repeated": false,
+              "help": "The interface: a path, or an http or https URL"
+            }
+          ],
+          "flags": [],
+          "children": null
+        },
+        {
+          "path": "ob shortcut remove",
+          "id": "shortcut-remove",
+          "usage": "ob shortcut remove <word>",
+          "summary": "Remove a shortcut",
+          "description": "Remove a shortcut. The file or the address that it stood for stays as it is,\nand so does a sign-in stored for it. A word that is no shortcut is already\nabsent: ob says so and exits 0, so a script can run twice.",
+          "examples": "  # Free the word tasks\n  ob shortcut remove tasks",
+          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, or shortcuts that ob cannot read or save\n       (ERR_SHORTCUT)\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "word",
+              "required": true,
+              "repeated": false,
+              "help": "The word, as ob list shows it"
+            }
+          ],
+          "flags": [],
           "children": null
         }
       ]

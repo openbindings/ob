@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 27);
+    assert_eq!(count, 30);
 }
 
 /// What a completion script says of an argument is its row in its page: each
@@ -207,7 +207,7 @@ fn every_frozen_description_is_its_pages() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 31);
+    assert_eq!(count, 35);
 }
 
 #[test]
@@ -592,9 +592,20 @@ fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
     walk(&root(), "ob", &mut pages);
     let mut checked = 0;
     for (path, page) in &pages {
+        let mut shortcuts = Vec::new();
         for (comment, runs) in example_groups(page) {
             assert!(!comment.is_empty(), "{path}: an example without a comment");
             for words in runs {
+                if let [_, shortcut, add, word, _] = &words[..]
+                    && (shortcut, add) == (&"shortcut".into(), &"add".into())
+                {
+                    shortcuts.push(word.clone());
+                }
+                // The word of a shortcut that the page made is no command of ob.
+                if words.get(1).is_some_and(|word| shortcuts.contains(word)) {
+                    checked += 1;
+                    continue;
+                }
                 if let Err(error) = root().try_get_matches_from(&words) {
                     assert!(
                         error.kind() == clap::error::ErrorKind::DisplayHelp,

@@ -16,45 +16,48 @@ pub(super) fn document(
     warnings: &Warnings,
 ) -> Result<(ConformantDocument, obi::Loaded)> {
     let loaded = read(argument, command, supplied, warnings)?;
-    let document = loaded.validation.conformant().ok_or_else(|| {
-        let (code, verdict, status) = match loaded.validation.report().conclusion {
-            Conformance::Undetermined => (
-                "ERR_DOCUMENT_UNDETERMINED",
-                "undetermined",
-                RuleStatus::Inconclusive,
-            ),
-            _ => (
-                "ERR_DOCUMENT_NON_CONFORMANT",
-                "non-conformant",
-                RuleStatus::Violated,
-            ),
-        };
-        let rules = loaded
-            .validation
-            .report()
-            .rules
-            .iter()
-            .filter_map(|(rule, e)| (*e == status).then_some(*rule))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut problem = Problem::new(
-            Status::Refused,
-            code,
-            format!(
-                "{} is {verdict} ({rules}), so it cannot be registered",
-                text::visible(&loaded.name)
-            ),
-        )
-        .hint(if obi::is_url(argument) && argument.contains(['?', '#']) {
-            "save the document locally and run ob validate on the file".into()
-        } else {
-            format!("{} lists the findings", validate(argument, placeholder))
-        });
-        problem.details = crate::findings::first(&loaded);
-        problem.hints.extend(loaded.limit_hint());
-        problem
-    })?;
+    let document = (loaded.validation.conformant())
+        .ok_or_else(|| unfit(&loaded, argument, placeholder, "it cannot be registered"))?;
     Ok((document, loaded))
+}
+/// The refusal of a document that is not conformant, and so what follows.
+pub(super) fn unfit(loaded: &obi::Loaded, argument: &str, placeholder: &str, so: &str) -> Problem {
+    let (code, verdict, status) = match loaded.validation.report().conclusion {
+        Conformance::Undetermined => (
+            "ERR_DOCUMENT_UNDETERMINED",
+            "undetermined",
+            RuleStatus::Inconclusive,
+        ),
+        _ => (
+            "ERR_DOCUMENT_NON_CONFORMANT",
+            "non-conformant",
+            RuleStatus::Violated,
+        ),
+    };
+    let rules = loaded
+        .validation
+        .report()
+        .rules
+        .iter()
+        .filter_map(|(rule, e)| (*e == status).then_some(*rule))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut problem = Problem::new(
+        Status::Refused,
+        code,
+        format!(
+            "{} is {verdict} ({rules}), so {so}",
+            text::visible(&loaded.name)
+        ),
+    )
+    .hint(if hides(argument) {
+        "save the document locally and run ob validate on the file".into()
+    } else {
+        format!("{} lists the findings", validate(argument, placeholder))
+    });
+    problem.details = crate::findings::first(loaded);
+    problem.hints.extend(loaded.limit_hint());
+    problem
 }
 /// The hints for an OBI that a tool supplies, so that neither a missing one
 /// nor one from another line is the reader's to write with ob init.
@@ -69,9 +72,14 @@ pub(super) struct Supplied<'a> {
 pub(super) fn validate(argument: &str, placeholder: &str) -> String {
     format!("ob validate {}", operand(argument, placeholder))
 }
+/// Whether a command to copy cannot name the address: the query may be a secret, and
+/// no shortcut was given that stands for it.
+fn hides(argument: &str) -> bool {
+    obi::is_url(argument) && argument.contains(['?', '#']) && obi::word(argument).is_none()
+}
 /// The argument in another copyable command, as [validate] names it.
 pub(super) fn operand(argument: &str, placeholder: &str) -> String {
-    if obi::is_url(argument) && argument.contains(['?', '#']) {
+    if hides(argument) {
         crate::text::shell(placeholder)
     } else {
         crate::validate::operand(argument, placeholder)
