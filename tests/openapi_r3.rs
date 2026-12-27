@@ -1269,10 +1269,10 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             assert!(notes(&output).contains("ob source pull doc api --check"));
             // No pull writes to a saved copy, so its hint asks for one.
             let mut saved = args.clone();
-            saved[1] = "app:saved";
+            saved[1] = "interface:saved";
             let hint = work.run(&saved, 2);
             assert!(notes(&hint).contains("with a local copy, ob source pull '<obi>' api --check"));
-            assert!(!notes(&hint).contains("ob source pull app:"));
+            assert!(!notes(&hint).contains("ob source pull interface:"));
             let report: Value =
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
             assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");

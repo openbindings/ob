@@ -4047,7 +4047,7 @@ fn a_key_in_the_place_of_a_login_name_is_never_shown() {
     spec["components"] = json!({"securitySchemes":{"one":key("X-One"),"two":key("X-Two")}});
     add(&j, &spec);
     j.run(&["runtime", "register", "kilns", DOC, "--at", "kilns"], 0);
-    let app = "app:kilns";
+    let interface = "interface:kilns";
     let all = [&[][..], &["-Fjson"]];
     let counted = "holds 1 name this operation has no usable login for";
     for (count, chosen) in [json!([stray]), json!(["one", stray])].iter().enumerate() {
@@ -4061,7 +4061,7 @@ fn a_key_in_the_place_of_a_login_name_is_never_shown() {
             }
         }
         for scope in [&[][..], &["--operation", "read"]] {
-            for doc in [DOC, app] {
+            for doc in [DOC, interface] {
                 j.run(
                     &[&["context", "set", doc, "kiln", "@given.json"], scope].concat(),
                     0,

@@ -220,9 +220,9 @@ pub(in crate::install) fn update(
     warnings: &Warnings,
 ) -> Result<Answer> {
     let name = arg(args, "name")?;
-    let application = argument(name);
+    let interface = argument(name);
     let store = Store::read()?.filter(|_| names::shaped(name));
-    let store = store.ok_or_else(|| absent(&application))?;
+    let store = store.ok_or_else(|| absent(&interface))?;
     let (saved, _) = (store.document(name)).map_err(|unread| unreadable(&store, name, unread))?;
     of_its_own(&store, &saved.registration)?;
     let given = args.get_one::<String>("obi");
@@ -241,7 +241,7 @@ pub(in crate::install) fn update(
     let same = &saved.registration;
     if same.is_of(&document.as_bytes()) && same.origin == from {
         return Ok(answer(&saved, json).summary(format!(
-            "nothing differs: {application} is what {} has",
+            "nothing differs: {interface} is what {} has",
             shown(same)
         )));
     }
@@ -270,8 +270,8 @@ pub(in crate::install) fn update(
         return save(name, &new, &digest, json);
     }
     let differs = match accepted {
-        Some(_) => format!("--accept is for another update of {application} than this one"),
-        None => format!("{application} would change"),
+        Some(_) => format!("--accept is for another update of {interface} than this one"),
+        None => format!("{interface} would change"),
     };
     let many = update.many(&new.command);
     let mut details = [many.clone(), update.shown()].concat();
@@ -280,7 +280,7 @@ pub(in crate::install) fn update(
         eprint(&differs, &[&details[..], &many].concat())?;
         // They are said once.
         details.clear();
-        if service::ask(&format!("Update {application}? [y/N] "))? {
+        if service::ask(&format!("Update {interface}? [y/N] "))? {
             return save(name, &new, &digest, json);
         }
     }
@@ -311,7 +311,7 @@ fn reviewed(store: &Store, name: &str, new: &New) -> Result<Update> {
 /// again under the lock, since anything that it says can have changed. The
 /// context store's lock is taken inside this one, as a removal takes the two.
 fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
-    let application = argument(name);
+    let interface = argument(name);
     let store = Store::write()?;
     let update = reviewed(&store, name, new)?;
     if update.digest() != digest {
@@ -319,7 +319,7 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
             Status::Refused,
             CODE,
             format!(
-                "what the update of {application} would change is no longer what was shown, and nothing was changed"
+                "what the update of {interface} would change is no longer what was shown, and nothing was changed"
             ),
         )
         .hint(format!("{} reviews it as it is now", new.command)));
@@ -345,7 +345,7 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
         let source = &sign_in.source;
         let again = (sign_in.fate != Fate::NoSource).then(|| {
             let source = text::shell(source);
-            format!("ob context set {application} {source} - stores one")
+            format!("ob context set {interface} {source} - stores one")
         });
         let hints: Vec<_> = again.into_iter().collect();
         let left = left(sign_in).into_iter();
@@ -385,7 +385,7 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
 
 fn answer(facts: &Facts, json: bool) -> Answer {
     match json {
-        true => Answer::report("application", report(facts)),
+        true => Answer::report("interface", report(facts)),
         false => Answer::text(format!("{}\n", argument(&facts.registration.name))),
     }
 }
@@ -398,9 +398,9 @@ fn again(registration: &Registration) -> Result<String> {
     let name = &registration.name;
     let give = give(name);
     let unknown = |why: &str| {
-        let application = argument(name);
+        let interface = argument(name);
         uncoded(format!(
-            "cannot tell where to read {application} again: {why}"
+            "cannot tell where to read {interface} again: {why}"
         ))
     };
     match &registration.origin {
@@ -1147,7 +1147,7 @@ fn callers(review: &Review, old: &ConformantDocument, new: &ConformantDocument) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::install::applications::{exposure::Exposure, review::Chosen};
+    use crate::install::interfaces::{exposure::Exposure, review::Chosen};
     use crate::service::carry::{Credential, Stored, Why};
     use serde_json::{Value, json};
 

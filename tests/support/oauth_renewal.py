@@ -370,7 +370,7 @@ def exercise(binary, stack, scenario):
         source("--replace")
     if scenario == "calls_of_a_registration":
         ob("runtime", "register", "svc", doc)
-        doc, invoke = "app:svc", ["invoke", "app:svc", "me"]
+        doc, invoke = "interface:svc", ["invoke", "interface:svc", "me"]
     if scenario != "browser_sign_in_and_renewal":
         sign_in()
         state.accepted = "access-two"

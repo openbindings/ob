@@ -3,7 +3,7 @@
 use super::carry::Keep;
 use super::credentials::{Backend, SIGN_IN};
 use super::*;
-use crate::install::applications::{self, Since, Taken};
+use crate::install::interfaces::{self, Since, Taken};
 use crate::output::Warning;
 use crate::storage::{Part, RecordVersion};
 use openbindings::{ConformantDocument, Source};
@@ -624,7 +624,7 @@ pub(super) struct Replacement {
 }
 
 /// The document's key: its URL in one spelling, a registered interface's
-/// ID ([applications::key]), or its absolute path with `.` and `..` resolved
+/// ID ([interfaces::key]), or its absolute path with `.` and `..` resolved
 /// by name, so each spelling of one document finds the same record.
 pub(super) fn document_name(name: &str) -> Result<String> {
     if name == "-" {
@@ -636,8 +636,8 @@ pub(super) fn document_name(name: &str) -> Result<String> {
     if obi::is_url(name) {
         return fetch::document_key(name);
     }
-    if applications::is_application(name) {
-        return Ok(applications::key(name)?);
+    if interfaces::is_interface(name) {
+        return Ok(interfaces::key(name)?);
     }
     let mut path = PathBuf::new();
     for part in std::path::absolute(name)?.components() {
@@ -730,7 +730,7 @@ pub(crate) type Began = (Option<Key>, Lookup);
 
 /// The document of a record that waits for a version ([Store::put_in_place]).
 fn bound(document: &str, version: &str) -> String {
-    format!("{document}#{}", applications::mark(version))
+    format!("{document}#{}", interfaces::mark(version))
 }
 
 /// What a call of a registered interface goes by once its registration is not
@@ -812,7 +812,7 @@ pub(crate) fn finish_removals(is: impl Fn(&str) -> bool) -> (bool, Option<Vec<Ke
     let noted = || {
         let removes = |id: &String| {
             let read = next.read_with(id, Backend::read_without_prompt);
-            let end = format!("#{}", applications::REMOVED);
+            let end = format!("#{}", interfaces::REMOVED);
             matches!(read, Ok(Some((record, _))) if record.document.ends_with(&end))
         };
         next.ids().unwrap_or_default().iter().any(removes)
@@ -2231,7 +2231,7 @@ impl Store {
     /// Nobody is asked to open what is another document's, so a record that ob
     /// cannot read without a question is not among them.
     pub(crate) fn elsewhere(&self, key: &Key) -> Result<Vec<Key>> {
-        let registered = |key: &Key| applications::is_application(&key.document);
+        let registered = |key: &Key| interfaces::is_interface(&key.document);
         if registered(key) {
             return Ok(vec![]);
         }
@@ -2387,7 +2387,7 @@ impl Store {
             .filter_map(|key| Some((key, self.waiting(document, &key.source)?)))
             .collect();
         for key in &keys {
-            next.write_for(applications::REMOVED, RecordWrite::nothing(key))?;
+            next.write_for(interfaces::REMOVED, RecordWrite::nothing(key))?;
         }
         save()?;
         let remove = || -> Result<()> {
@@ -2496,7 +2496,7 @@ impl Store {
         if !next.dir.exists() {
             return None;
         }
-        let bound = bound(document, &applications::version(document)?);
+        let bound = bound(document, &interfaces::version(document)?);
         let path = next.dir.join(record_id(&bound, source));
         fs::symlink_metadata(path).is_ok().then_some(bound)
     }
@@ -2545,7 +2545,7 @@ impl Store {
         };
         let written = std::mem::take(&mut record.document);
         let (document, version) = written.rsplit_once('#').unwrap_or_default();
-        let Some(is_registered) = applications::is_version(document, version) else {
+        let Some(is_registered) = interfaces::is_version(document, version) else {
             return Ok(());
         };
         if is_registered {

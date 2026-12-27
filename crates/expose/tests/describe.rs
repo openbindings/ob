@@ -395,7 +395,7 @@ async fn an_old_call_reaches_its_operation_or_is_told_to_the_host() {
 }
 
 #[test]
-fn another_application_at_an_old_place_is_told() {
+fn another_interface_at_an_old_place_is_told() {
     let command = |words: &str| words.split(' ').map(str::to_owned).collect::<Vec<_>>();
     let before = ["a run", "b run", "c run"].map(|words| (command(words), ("first", "run")));
     let before = BTreeMap::from(before);

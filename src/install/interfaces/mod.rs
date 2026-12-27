@@ -1,5 +1,5 @@
-//! Applications registered with this ob: what `app:<name>` means wherever a
-//! command takes an OBI, and the `ob runtime` commands.
+//! Interfaces registered with this ob: what `interface:<name>` means wherever
+//! a command takes an OBI, and the `ob runtime` commands.
 mod ask;
 mod bundled;
 pub(super) mod commands;
@@ -37,17 +37,17 @@ use store::{Facts, Store};
 type Result<T> = std::result::Result<T, Problem>;
 
 /// The code of a failure of the registered interfaces.
-const CODE: &str = "ERR_APPLICATION";
-const PREFIX: &str = "app:";
+const CODE: &str = "ERR_REGISTERED_INTERFACE";
+const PREFIX: &str = "interface:";
 /// What follows [PREFIX] where an ID does, which no name can start with. The
-/// context store's key for an application is of this form, so what is stored
+/// context store's key for an interface is of this form, so what is stored
 /// for one is never used for another registered later under its name.
 const ID: &str = "id:";
 /// The runtime's own OBI. No registration can have the name.
-const RUNTIME: &str = "app:runtime";
+const RUNTIME: &str = "interface:runtime";
 
-/// Whether an argument names a registered interface rather than a file.
-pub(crate) fn is_application(argument: &str) -> bool {
+/// Whether an argument names a registered interface, and not a file or a URL.
+pub(crate) fn is_interface(argument: &str) -> bool {
     argument.starts_with(PREFIX)
 }
 fn argument(name: &str) -> String {
@@ -85,7 +85,7 @@ pub(crate) enum Since {
 impl Taken {
     /// None for an argument that names no registration.
     pub(crate) fn by(argument: &str) -> Option<Self> {
-        if !is_application(argument) || argument == RUNTIME {
+        if !is_interface(argument) || argument == RUNTIME {
             return None;
         }
         let read = read(argument).map(|(its, bytes)| (its, bytes.into()));
@@ -172,7 +172,7 @@ fn read(argument: &str) -> Result<(Registration, Vec<u8>)> {
     Ok((facts.registration, bytes))
 }
 
-/// The document an `app:` argument names: its exact bytes, and where they
+/// The document an `interface:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
     if argument == RUNTIME {
@@ -220,10 +220,10 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
 }
 
 /// What a person who is asked for a key should know of the registered
-/// application that gets it. None for any other document, whose argument says
+/// interface that gets it. None for any other document, whose argument says
 /// where it is.
 pub(crate) fn registered_from(argument: &str) -> Option<String> {
-    if !is_application(argument) || argument == RUNTIME {
+    if !is_interface(argument) || argument == RUNTIME {
         return None;
     }
     let registration = match taken(argument) {
@@ -238,9 +238,9 @@ pub(crate) fn registered_from(argument: &str) -> Option<String> {
     Some(commands::registered(&registration))
 }
 
-/// The context store's key for an `app:` argument.
+/// The context store's key for an `interface:` argument.
 pub(crate) fn key(argument: &str) -> Result<String> {
-    // Of an application named `id`, what [exactly] gives starts like a key.
+    // Of an interface named `id`, what [exactly] gives starts like a key.
     let its_key = |rest: &str| rest.starts_with(ID) && exact(argument).is_none();
     if argument == RUNTIME || argument.strip_prefix(PREFIX).is_some_and(its_key) {
         return Ok(argument.to_owned());
@@ -252,14 +252,14 @@ pub(crate) fn key(argument: &str) -> Result<String> {
 fn key_of(id: &str) -> String {
     format!("{PREFIX}{ID}{id}")
 }
-/// Refuses an application whose ID another one has too. ob gives each its
+/// Refuses an interface whose ID another one has too. ob gives each its
 /// own, so one is a copy, and nobody can tell whose the stored sign-ins are.
 fn of_its_own(store: &Store, registration: &Registration) -> Result<()> {
     let name = &registration.name;
     let Some(twin) = store.twin(name, &registration.id)? else {
         return Ok(());
     };
-    // One that ob cannot read is no application, so it stands in nobody's way.
+    // One that ob cannot read is no interface, so it stands in nobody's way.
     if store.facts(&twin).is_err() {
         return Ok(());
     }
@@ -286,8 +286,8 @@ pub(crate) fn called(argument: &str) -> &str {
     exact(argument).map_or(argument, |(name, _)| &argument[..PREFIX.len() + name.len()])
 }
 
-/// A context store key as a person types it: the application's name, or the
-/// key itself where no application found has its ID.
+/// A context store key as a person types it: the interface's name, or the
+/// key itself where no interface found has its ID.
 pub(crate) fn typed(key: &str) -> String {
     match held(key) {
         Ok(Some((_, facts))) => argument(&facts.registration.name),
@@ -295,7 +295,7 @@ pub(crate) fn typed(key: &str) -> String {
     }
 }
 
-/// Whether no application has the ID in a context store key. Only where
+/// Whether no interface has the ID in a context store key. Only where
 /// every registration could be read: one that could not may be the one.
 pub(crate) fn gone(key: &str) -> bool {
     matches!(held(key), Ok(None))
@@ -324,7 +324,7 @@ pub(crate) fn version(key: &str) -> Option<String> {
     Some(held(key).ok()??.1.registration.digest)
 }
 
-/// Whether a context store key is that of an application ob does not find, as
+/// Whether a context store key is that of an interface ob does not find, as
 /// one is whose record was damaged or deleted.
 fn lost(key: &str) -> bool {
     key.strip_prefix(PREFIX)
@@ -332,7 +332,7 @@ fn lost(key: &str) -> bool {
         && !matches!(held(key), Ok(Some(_)))
 }
 
-/// The application with the ID in a context store key. A registration ob
+/// The interface with the ID in a context store key. A registration ob
 /// cannot read, when none of the others has it, is the failure.
 fn held(key: &str) -> std::result::Result<Option<(Store, Facts)>, ()> {
     let id = (key.strip_prefix(PREFIX))
@@ -364,7 +364,7 @@ pub(crate) fn is_run_by_ob(argument: &str, source: &openbindings::Source) -> boo
     shipped.is_some_and(|bundled| bundled.is_run_by(source))
 }
 
-/// The store, and what `read` gives of the application an `app:` argument
+/// The store, and what `read` gives of the interface an `interface:` argument
 /// names. Where the argument says which registration it is, what was read says
 /// whether it is that one: the name may have gone to another at any moment.
 fn found<T>(
@@ -485,9 +485,9 @@ pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Result<Origin> {
     if obi::is_url(argument) {
         return Ok(served(argument, None));
     }
-    // Every read of an application gives its origin. If one did not, nobody
+    // Every read of an interface gives its origin. If one did not, nobody
     // could say who vouches for the document.
-    if is_application(argument) {
+    if is_interface(argument) {
         let argument = called(argument);
         return Err(trouble(format!("cannot tell where {argument} came from")));
     }
@@ -527,8 +527,8 @@ mod tests {
         assert!(runs(RUNTIME, "ob", &|_| ()));
         for place in [
             "/tmp/runtime.obi.json",
-            "https://a.test/app:runtime",
-            "app:other",
+            "https://a.test/interface:runtime",
+            "interface:other",
         ] {
             assert!(!runs(place, "ob", &|_| ()), "{place}");
         }
@@ -548,7 +548,7 @@ mod tests {
     fn a_document_without_an_origin_never_becomes_the_persons_own() {
         for (argument, asks) in [
             ("https://a.test/x", true),
-            ("app:acme", true),
+            ("interface:acme", true),
             ("tasks.obi", false),
             ("-", false),
         ] {

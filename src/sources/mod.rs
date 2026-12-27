@@ -663,8 +663,8 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
-    // A URL or an application is refused in the sentence every command that changes a
-    // document gives it (STYLE S4).
+    // A URL or a registered interface is refused in the sentence every command that
+    // changes a document gives it (STYLE S4).
     if obi::read_only(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }

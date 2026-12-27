@@ -1,6 +1,6 @@
-//! What registering an application records, and what follows from it. Values
+//! What registering an interface records, and what follows from it. Values
 //! alone: nothing here reads a file, takes a lock, asks anyone, or knows how
-//! a runtime names an application or where it keeps one.
+//! a runtime names an interface or where it keeps one.
 use openbindings::ConformantDocument;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -100,7 +100,7 @@ pub(crate) enum Origin {
     /// device.
     Piped,
     /// The text of a call to the runtime. Whoever made the call may be an
-    /// application, so no person has vouched for it.
+    /// interface, so no person has vouched for it.
     Supplied,
 }
 impl Origin {

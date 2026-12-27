@@ -1,10 +1,10 @@
 //! Commands and SDK providers belonging to this installation.
 pub(crate) mod answer;
-pub(crate) mod applications;
 pub(crate) mod bridge;
 pub(crate) mod completion;
 mod folder;
 mod frames;
+pub(crate) mod interfaces;
 mod jobs;
 mod manage;
 
@@ -20,8 +20,8 @@ use crate::{
     obi::Problem,
     output::{Warning, Warnings},
 };
-use applications::own::Unanswered;
 use clap::ArgMatches;
+use interfaces::own::Unanswered;
 use std::io::{self, Write};
 
 type Result<T> = std::result::Result<T, Problem>;
@@ -154,10 +154,10 @@ pub(crate) fn dispatch(
         .flatten()
         .is_some_and(|f| f == "json");
     let result = match id {
-        RuntimeList => applications::commands::list(json),
-        RuntimeShow => applications::commands::show(args, json),
-        RuntimeRemove => applications::commands::remove(args),
-        RuntimeUnexpose => applications::commands::unexpose(args),
+        RuntimeList => interfaces::commands::list(json),
+        RuntimeShow => interfaces::commands::show(args, json),
+        RuntimeRemove => interfaces::commands::remove(args),
+        RuntimeUnexpose => interfaces::commands::unexpose(args),
         _ => compiled(id, args, json, warnings)?.map_err(Unanswered::Problem),
     };
     let result = match result {
@@ -184,12 +184,12 @@ fn compiled(
         DelegateAdd => manage::add(args, json, warnings),
         DelegateRemove => manage::remove(args),
         DelegateList => manage::list(json),
-        RuntimeRegister => applications::commands::register(args, json, warnings),
-        RuntimeDescribe => applications::commands::describe(args, warnings),
-        RuntimeExpose => applications::commands::expose(args, json),
-        RuntimeRestore => applications::commands::restore(args, json),
-        RuntimeUpdate => applications::update::update(args, json, warnings),
-        RuntimeCall => applications::runtime::call(args),
+        RuntimeRegister => interfaces::commands::register(args, json, warnings),
+        RuntimeDescribe => interfaces::commands::describe(args, warnings),
+        RuntimeExpose => interfaces::commands::expose(args, json),
+        RuntimeRestore => interfaces::commands::restore(args, json),
+        RuntimeUpdate => interfaces::update::update(args, json, warnings),
+        RuntimeCall => interfaces::runtime::call(args),
         _ => return None,
     })
 }

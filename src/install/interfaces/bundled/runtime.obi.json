@@ -4,15 +4,15 @@
   "version": "0.0-draft",
   "description": "Provisional. What an application runtime offers for managing the interfaces registered with it, and the document tools that applications can build on. A runtime offers the operations it has, and its own copy of this document says which.\n\nWhat an operation's description says can happen is an output value, a refusal included. Anything else, such as an unreadable store, a missing permission or a stopped call, ends the invocation as unsuccessful.\n\nWhose registered interfaces these are follows from who calls, never from the input. Being allowed to manage them is a permission of its own, which registering an interface does not give it.",
   "operations": {
-    "listApplications": {
+    "listInterfaces": {
       "description": "List the interfaces registered here. One whose record cannot be read is named in unreadable, and the others are still listed. Calls none of their operations.",
       "output": {
         "type": "object",
         "properties": {
-          "applications": {
+          "interfaces": {
             "type": "array",
             "items": {
-              "$ref": "#/schemas/Application"
+              "$ref": "#/schemas/Interface"
             }
           },
           "unreadable": {
@@ -51,14 +51,14 @@
           }
         },
         "required": [
-          "applications",
+          "interfaces",
           "unreadable"
         ]
       },
       "examples": {
         "one": {
           "output": {
-            "applications": [
+            "interfaces": [
               {
                 "name": "acme",
                 "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
@@ -73,7 +73,7 @@
         }
       }
     },
-    "getApplication": {
+    "getInterface": {
       "description": "Give what the runtime keeps of one registered interface beside its document, or null when none has that name. A damaged record, or another that cannot be read, ends the call as a failure and does not give null. Calls none of its operations.",
       "input": {
         "type": "object",
@@ -94,12 +94,12 @@
           "null"
         ],
         "properties": {
-          "application": {
-            "$ref": "#/schemas/Application"
+          "interface": {
+            "$ref": "#/schemas/Interface"
           }
         },
         "required": [
-          "application"
+          "interface"
         ]
       },
       "examples": {
@@ -108,7 +108,7 @@
             "name": "acme"
           },
           "output": {
-            "application": {
+            "interface": {
               "name": "acme",
               "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
               "title": "Tasks",
@@ -126,7 +126,7 @@
         }
       }
     },
-    "registerApplication": {
+    "registerInterface": {
       "description": "Keep an interface document under a name, so that its operations can be called here. The exact text is kept. This gives the interface no address and no permission. Nobody vouches for a document that comes in a call, so the runtime asks a person before it starts a program that one names. Refused with name-taken, name-not-allowed or document-not-accepted, the last for a document that does not conform, whose conformance could not be decided, or that declares a version of OpenBindings not read here.",
       "input": {
         "type": "object",
@@ -155,8 +155,8 @@
             ],
             "description": "refused means that nothing changed. The members beside problems are present exactly when this is registered."
           },
-          "application": {
-            "$ref": "#/schemas/Application"
+          "interface": {
+            "$ref": "#/schemas/Interface"
           },
           "problems": {
             "type": "array",
@@ -185,7 +185,7 @@
           },
           "output": {
             "outcome": "registered",
-            "application": {
+            "interface": {
               "name": "acme",
               "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
               "title": "Tasks",
@@ -203,14 +203,14 @@
               {
                 "code": "name-taken",
                 "message": "acme is registered already",
-                "application": "acme"
+                "interface": "acme"
               }
             ]
           }
         }
       }
     },
-    "removeApplication": {
+    "removeInterface": {
       "description": "Remove a registered interface, every address that leads to it and every sign-in stored for it. Other interfaces keep theirs. Works for a damaged record, and warns if a sign-in may be left. Removing one that is not there succeeds and says absent. It then finishes an earlier removal that was stopped. Refused with record-not-usable for a record that the runtime cannot open, or that others could have written.",
       "input": {
         "type": "object",
@@ -272,8 +272,8 @@
         }
       }
     },
-    "exposeApplication": {
-      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-application, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another interface or operation could now reach this one and reuse is not true.",
+    "exposeInterface": {
+      "description": "Give a registered interface one more address, for one operation or for all of them. This gives no permission: whoever may call an operation there may call it without the address. A runtime that lets others call it chooses whether to offer them this operation. An address that it has already, for the same target, stays as it is. Refused with unknown-interface, record-not-usable, unknown-operation, address-not-valid for text that is no address here, address-not-allowed for one that this runtime keeps for itself, address-taken, or address-used-before when a call saved for another interface or operation could now reach this one and reuse is not true.",
       "input": {
         "type": "object",
         "properties": {
@@ -311,8 +311,8 @@
             "type": "boolean",
             "description": "Whether it had this address for this target before."
           },
-          "application": {
-            "$ref": "#/schemas/Application"
+          "interface": {
+            "$ref": "#/schemas/Interface"
           },
           "warnings": {
             "type": "array",
@@ -344,7 +344,7 @@
           "output": {
             "outcome": "exposed",
             "already": false,
-            "application": {
+            "interface": {
               "name": "acme",
               "id": "5d0f3c1b9a7e4826b1c0d95e7f3a2468",
               "title": "Tasks",
@@ -362,7 +362,7 @@
       }
     },
     "removeExposure": {
-      "description": "Take one address away from a registered interface. Its registration, its other addresses and its sign-ins stay. Removing one that it does not have succeeds and says absent. Refused with unknown-application, address-not-valid or record-not-usable.",
+      "description": "Take one address away from a registered interface. Its registration, its other addresses and its sign-ins stay. Removing one that it does not have succeeds and says absent. Refused with unknown-interface, address-not-valid or record-not-usable.",
       "input": {
         "type": "object",
         "properties": {
@@ -372,7 +372,7 @@
           },
           "address": {
             "type": "string",
-            "description": "The address, as listApplications gives it."
+            "description": "The address, as listInterfaces gives it."
           }
         },
         "required": [
@@ -424,26 +424,26 @@
         }
       }
     },
-    "listBundledApplications": {
+    "listBundledInterfaces": {
       "description": "List the bundled interfaces, which this build carries, whether or not they are registered. Needs nothing that was saved here and no network. A runtime that carries none answers with an empty list.",
       "output": {
         "type": "object",
         "properties": {
-          "applications": {
+          "interfaces": {
             "type": "array",
             "items": {
-              "$ref": "#/schemas/BundledApplication"
+              "$ref": "#/schemas/BundledInterface"
             }
           }
         },
         "required": [
-          "applications"
+          "interfaces"
         ]
       },
       "examples": {
         "one": {
           "output": {
-            "applications": [
+            "interfaces": [
               {
                 "name": "documents",
                 "title": "Documents",
@@ -459,7 +459,7 @@
         }
       }
     },
-    "getBundledApplication": {
+    "getBundledInterface": {
       "description": "Give the document of one bundled interface as it was shipped, or null when this build carries none of that name. Needs nothing that was saved here and no network. Changes nothing, so a caller can edit the text and register it under another name.",
       "input": {
         "type": "object",
@@ -480,15 +480,15 @@
           "null"
         ],
         "properties": {
-          "application": {
-            "$ref": "#/schemas/BundledApplication"
+          "interface": {
+            "$ref": "#/schemas/BundledInterface"
           },
           "document": {
             "$ref": "#/schemas/DocumentText"
           }
         },
         "required": [
-          "application",
+          "interface",
           "document"
         ]
       },
@@ -498,7 +498,7 @@
             "name": "documents"
           },
           "output": {
-            "application": {
+            "interface": {
               "name": "documents",
               "title": "Documents",
               "digest": "sha256:287739b0aee2086d944b47dba1e65453f758fc83bf0b4282ce3bf9648d1d74b9",
@@ -519,8 +519,8 @@
         }
       }
     },
-    "restoreBundledApplication": {
-      "description": "Bring back the shipped document of one bundled interface together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the interface already has is left out, with a warning. Needs no network, calls none of its operations and leaves every other registration, address and sign-in alone. Refused with unknown-application, with name-taken when the name now belongs to an interface that did not come from this build, with address-taken, with address-used-before when a call saved for another interface could now reach a shipped address and reuse is not true, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
+    "restoreBundledInterface": {
+      "description": "Bring back the shipped document of one bundled interface together with its shipped addresses, or change nothing. Addresses that were added to it stay if its record can still be read. A shipped address that overlaps one the interface already has is left out, with a warning. Needs no network, calls none of its operations and leaves every other registration, address and sign-in alone. Refused with unknown-interface, with name-taken when the name now belongs to an interface that did not come from this build, with address-taken, with address-used-before when a call saved for another interface could now reach a shipped address and reuse is not true, with record-not-usable for a record that the runtime cannot open, that others could have written or that a newer runtime wrote, or with another-version when the saved document is whole and differs from the shipped one.",
       "input": {
         "type": "object",
         "properties": {
@@ -553,8 +553,8 @@
             ],
             "description": "refused means that nothing changed. The members beside problems are present exactly when this is restored."
           },
-          "application": {
-            "$ref": "#/schemas/Application"
+          "interface": {
+            "$ref": "#/schemas/Interface"
           },
           "sameRegistration": {
             "type": "boolean",
@@ -586,7 +586,7 @@
           },
           "output": {
             "outcome": "restored",
-            "application": {
+            "interface": {
               "name": "documents",
               "id": "c81e7a5f20d64b39a2f4860b3d9e517c",
               "title": "Documents",
@@ -613,7 +613,7 @@
               {
                 "code": "address-taken",
                 "message": "docs leads to mine",
-                "application": "mine",
+                "interface": "mine",
                 "address": "docs"
               }
             ]
@@ -714,7 +714,7 @@
           "type": "string",
           "description": "The member of the input it concerns."
         },
-        "application": {
+        "interface": {
           "type": "string",
           "description": "The registered interface involved, such as the one that has the address. It can be the one that the call is about."
         },
@@ -752,7 +752,7 @@
         "address"
       ]
     },
-    "Application": {
+    "Interface": {
       "type": "object",
       "properties": {
         "name": {
@@ -841,7 +841,7 @@
         "exposures"
       ]
     },
-    "BundledApplication": {
+    "BundledInterface": {
       "type": "object",
       "properties": {
         "name": {
@@ -1047,54 +1047,54 @@
     }
   },
   "bindings": {
-    "listApplications.ob": {
-      "operation": "listApplications",
+    "listInterfaces.ob": {
+      "operation": "listInterfaces",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "input": {
           "args": {
             "operation": {
-              "const": "listApplications"
+              "const": "listInterfaces"
             }
           }
         }
       }
     },
-    "getApplication.ob": {
-      "operation": "getApplication",
+    "getInterface.ob": {
+      "operation": "getInterface",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "stdinFraming": "json",
-        "input": "{\"args\": {\"operation\": \"getApplication\"}, \"stdin\": $}"
+        "input": "{\"args\": {\"operation\": \"getInterface\"}, \"stdin\": $}"
       }
     },
-    "registerApplication.ob": {
-      "operation": "registerApplication",
+    "registerInterface.ob": {
+      "operation": "registerInterface",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "stdinFraming": "json",
-        "input": "{\"args\": {\"operation\": \"registerApplication\"}, \"stdin\": $}"
+        "input": "{\"args\": {\"operation\": \"registerInterface\"}, \"stdin\": $}"
       }
     },
-    "removeApplication.ob": {
-      "operation": "removeApplication",
+    "removeInterface.ob": {
+      "operation": "removeInterface",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "stdinFraming": "json",
-        "input": "{\"args\": {\"operation\": \"removeApplication\"}, \"stdin\": $}"
+        "input": "{\"args\": {\"operation\": \"removeInterface\"}, \"stdin\": $}"
       }
     },
-    "exposeApplication.ob": {
-      "operation": "exposeApplication",
+    "exposeInterface.ob": {
+      "operation": "exposeInterface",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "stdinFraming": "json",
-        "input": "{\"args\": {\"operation\": \"exposeApplication\"}, \"stdin\": $}"
+        "input": "{\"args\": {\"operation\": \"exposeInterface\"}, \"stdin\": $}"
       }
     },
     "removeExposure.ob": {
@@ -1106,36 +1106,36 @@
         "input": "{\"args\": {\"operation\": \"removeExposure\"}, \"stdin\": $}"
       }
     },
-    "listBundledApplications.ob": {
-      "operation": "listBundledApplications",
+    "listBundledInterfaces.ob": {
+      "operation": "listBundledInterfaces",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "input": {
           "args": {
             "operation": {
-              "const": "listBundledApplications"
+              "const": "listBundledInterfaces"
             }
           }
         }
       }
     },
-    "getBundledApplication.ob": {
-      "operation": "getBundledApplication",
+    "getBundledInterface.ob": {
+      "operation": "getBundledInterface",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "stdinFraming": "json",
-        "input": "{\"args\": {\"operation\": \"getBundledApplication\"}, \"stdin\": $}"
+        "input": "{\"args\": {\"operation\": \"getBundledInterface\"}, \"stdin\": $}"
       }
     },
-    "restoreBundledApplication.ob": {
-      "operation": "restoreBundledApplication",
+    "restoreBundledInterface.ob": {
+      "operation": "restoreBundledInterface",
       "source": "ob",
       "data": {
         "command": "runtime call",
         "stdinFraming": "json",
-        "input": "{\"args\": {\"operation\": \"restoreBundledApplication\"}, \"stdin\": $}"
+        "input": "{\"args\": {\"operation\": \"restoreBundledInterface\"}, \"stdin\": $}"
       }
     },
     "validateDocument.ob": {

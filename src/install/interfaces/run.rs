@@ -34,7 +34,7 @@ use std::{
     ffi::OsString,
 };
 
-/// What ob's words are, once those of an application are read.
+/// What ob's words are, once those of an interface are read.
 pub(crate) enum Words {
     /// Words for ob's own commands.
     Ob(Vec<OsString>),
@@ -48,12 +48,12 @@ pub(crate) enum Words {
     Refused { usage: Usage, invoke: Vec<String> },
 }
 
-/// Finds the command of an application that ob's words name.
+/// Finds the command of an interface that ob's words name.
 pub(crate) fn words(root: &Command, args: Vec<OsString>) -> Words {
-    among(root, args, applications)
+    among(root, args, interfaces)
 }
-/// What ob can read of the applications, and why it cannot read another.
-type Applications = (Vec<Facts>, Option<Unread>);
+/// What ob can read of the interfaces, and why it cannot read another.
+type Interfaces = (Vec<Facts>, Option<Unread>);
 struct Unread {
     why: String,
     /// The names whose records a restore leaves alone: one that ob cannot open
@@ -66,13 +66,13 @@ impl Unread {
         Self { why, left_alone }
     }
 }
-fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications) -> Words {
+fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) -> Words {
     let given: Vec<String> = (args.iter().skip(1))
         .map(|word| word.to_string_lossy().into_owned())
         .collect();
     let short = given == ["-h"];
     if short || given.is_empty() || given == ["--help"] || given == ["help"] {
-        let (all, unread) = applications();
+        let (all, unread) = interfaces();
         return match root_page(root, short, &all, unread.map(|unread| unread.why)) {
             Some(page) => Words::Page(page),
             None => Words::Ob(args),
@@ -94,14 +94,14 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
         message: text::visible(&message).into_owned(),
         hint: Some(text::visible(&hint).into_owned()),
     };
-    let (all, unread) = applications();
+    let (all, unread) = interfaces();
     let asked = match find(&all, named) {
         Found::Nothing => {
             let idle =
                 |facts: &&Facts| facts.registration.name == *first && facts.exposures.is_empty();
             if !known(first) && !paths::kept(first) && all.iter().any(|facts| idle(&facts)) {
                 let usage = refused(
-                    format!("app:{first} is registered, but it has no commands"),
+                    format!("interface:{first} is registered, but it has no commands"),
                     format!(
                         "ob runtime expose {first} --at {first} gives it one for each operation"
                     ),
@@ -129,7 +129,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                 return Words::Refused { usage, invoke };
             }
             return match unread {
-                // A command ob gained since may be an application's here.
+                // A command ob gained since may be an interface's here.
                 Some(Unread { why, .. })
                     if !paths::kept(first) && !crate::REMOVED.iter().any(advised) =>
                 {
@@ -191,7 +191,7 @@ fn among(root: &Command, args: Vec<OsString>, applications: fn() -> Applications
                 if bytes.is_some_and(|bytes| !facts.registration.is_of(bytes)) {
                     // An update was accepted since the paths were read, and it
                     // may have changed them.
-                    return among(root, args, applications);
+                    return among(root, args, interfaces);
                 }
                 let document = bytes.and_then(conformant);
                 let asks = prompt::interactive() && !options.iter().any(|it| it == "--no-input");
@@ -251,7 +251,7 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
     if first.is_some_and(|first| paths::fixed(first) || !names::shaped(first)) {
         return (vec![], true);
     }
-    let (all, _) = applications();
+    let (all, _) = interfaces();
     match find(&all, named) {
         Found::Nothing if first.is_some() => return (vec![], true),
         Found::Nothing => {}
@@ -310,7 +310,7 @@ fn within(
     }
 }
 
-fn applications() -> Applications {
+fn interfaces() -> Interfaces {
     let store = match Store::read() {
         Ok(Some(store)) => store,
         Ok(None) => return (vec![], None),
@@ -374,7 +374,7 @@ fn find<'a>(all: &'a [Facts], words: &[String]) -> Found<'a> {
     }
 }
 
-/// ob's own page with the commands of applications, where there are any.
+/// ob's own page with the commands of interfaces, where there are any.
 fn root_page(root: &Command, short: bool, all: &[Facts], unread: Option<String>) -> Option<String> {
     let mut end = String::new();
     if every(all).next().is_some() {
@@ -1039,7 +1039,7 @@ impl<'a> Supported<'a> {
 fn like_an_option(word: &str) -> bool {
     word.starts_with('-') && word.len() > 1
 }
-/// The name of a command as a person types it after an application's path.
+/// The name of a command as a person types it after an interface's path.
 fn typed(name: &str) -> String {
     let dashes = if like_an_option(name) { "-- " } else { "" };
     format!("{dashes}{}", text::shell(name))
@@ -1239,7 +1239,7 @@ fn rows_of(rows: Vec<Vec<String>>) -> String {
 mod tests {
     use super::*;
 
-    fn applications() -> Applications {
+    fn interfaces() -> Interfaces {
         let facts = |name: &str, paths: &[&str]| -> Facts {
             let exposures: Vec<_> = (paths.iter())
                 .map(|path| serde_json::json!({"address": path.split(' ').collect::<Vec<_>>()}))
@@ -1259,14 +1259,14 @@ mod tests {
     }
     fn read(root: &Command, words: &[&str]) -> Words {
         let args = std::iter::once("ob").chain(words.iter().copied());
-        among(root, args.map(OsString::from).collect(), applications)
+        among(root, args.map(OsString::from).collect(), interfaces)
     }
 
-    /// A saved key can be an alias in a later document of the application. The
+    /// A saved key can be an alias in a later document of the interface. The
     /// call is of that operation, with its input, and a gone one calls nothing.
     #[test]
     fn a_saved_key_that_is_an_alias_keeps_the_input() {
-        let (all, _) = applications();
+        let (all, _) = interfaces();
         let root = commands::root();
         let invoke = root.find_subcommand("invoke").unwrap();
         let called = |key: &str, words: &[&str]| {
@@ -1305,7 +1305,7 @@ mod tests {
                 panic!("the person's commands");
             };
             assert!(
-                page.contains("\n  trace two   every operation of app:mine\n"),
+                page.contains("\n  trace two   every operation of interface:mine\n"),
                 "{page}"
             );
             // Its help is that of the command that runs.
@@ -1338,7 +1338,7 @@ mod tests {
             .subcommand(Command::new("trace"))
             .subcommand(Command::new("again"));
         let of = |paths: &[&str]| {
-            let (mut all, _) = applications();
+            let (mut all, _) = interfaces();
             all.truncate(1);
             let path = |path: &&str| Exposed {
                 address: Path::read(path).unwrap(),
@@ -1386,7 +1386,7 @@ mod tests {
             usage.message,
             "ob trace may be the command of a registered interface: mine.obi is damaged"
         );
-        // No application can have these.
+        // No interface can have these.
         for words in [&["login"][..], &["validate", "it"]] {
             assert!(matches!(read(words), Words::Ob(_)), "{words:?}");
         }

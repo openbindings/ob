@@ -6,10 +6,10 @@
     "formatVersion": {
       "const": 1
     },
-    "applications": {
+    "interfaces": {
       "type": "array",
       "items": {
-        "$ref": "application.json#/$defs/application"
+        "$ref": "interface.json#/$defs/interface"
       }
     },
     "warnings": {
@@ -18,7 +18,7 @@
   },
   "required": [
     "formatVersion",
-    "applications",
+    "interfaces",
     "warnings"
   ]
 }

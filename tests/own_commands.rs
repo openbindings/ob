@@ -101,16 +101,16 @@ const BINDINGS: [(&str, &str); 26] = [
         r#"{"command": "completion", "input": {"args": {"shell": "shell"}}}"#,
     ),
     (
-        "registerApplication",
+        "registerInterface",
         r#"{"command": "runtime register", "format": "json",
         "input": {"args": {"name": "name", "obi": "file"}, "flags": {"at": "path"}}}"#,
     ),
     (
-        "listApplications",
+        "listInterfaces",
         r#"{"command": "runtime list", "format": "json"}"#,
     ),
     (
-        "showApplication",
+        "showInterface",
         r#"{"command": "runtime show", "format": "json", "input": {"args": {"name": "name"}}}"#,
     ),
     (
@@ -128,16 +128,16 @@ const BINDINGS: [(&str, &str); 26] = [
         "input": {"args": {"name": "name"}, "flags": {"at": "path"}}}"#,
     ),
     (
-        "updateApplication",
+        "updateInterface",
         r#"{"command": "runtime update", "format": "json",
         "input": {"args": {"name": "name", "obi": "file"}, "flags": {"accept": "digest"}}}"#,
     ),
     (
-        "removeApplication",
+        "removeInterface",
         r#"{"command": "runtime remove", "input": {"args": {"name": "name"}}}"#,
     ),
     (
-        "restoreApplication",
+        "restoreInterface",
         r#"{"command": "runtime restore", "format": "json", "input": {"args": {"name": "name"}}}"#,
     ),
 ];
@@ -268,7 +268,7 @@ fn ob_is_called_through_its_own_usage_file() {
         let desk = Desk::new(own);
         for (operation, data) in BINDINGS {
             let any = json!({
-                "file": "app:documents", "key": "k", "from": "f", "operation": "validate", "input": {},
+                "file": "interface:documents", "key": "k", "from": "f", "operation": "validate", "input": {},
                 "document": "{}", "contract": "c", "source": "s", "name": "n", "id": "i", "jobs": ["pull"],
                 "shell": "zsh", "path": "p"
             });
@@ -287,7 +287,7 @@ fn ob_is_called_through_its_own_usage_file() {
         documents(&desk);
         sources(&desk);
         this_installation(&desk);
-        applications(&desk);
+        interfaces(&desk);
     }
 }
 
@@ -439,18 +439,18 @@ fn this_installation(desk: &Desk) {
     assert!(!there());
 }
 
-fn applications(desk: &Desk) {
+fn interfaces(desk: &Desk) {
     let register = json!({"name": "acme", "file": "contract.obi", "path": "shop"});
-    desk.call("registerApplication", register.clone());
+    desk.call("registerInterface", register.clone());
     let names = || {
-        let list = desk.call("listApplications", Value::Null);
-        let rows = list["applications"].as_array().unwrap().iter();
+        let list = desk.call("listInterfaces", Value::Null);
+        let rows = list["interfaces"].as_array().unwrap().iter();
         rows.map(|row| row["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
     assert_eq!(names(), ["acme"]);
     // A second one of that name is refused, and the first stays.
-    let why = desk.fails("registerApplication", register, 1);
+    let why = desk.fails("registerInterface", register, 1);
     assert!(
         why.contains("exit status 3: refused, nothing registered"),
         "{why}"
@@ -458,7 +458,7 @@ fn applications(desk: &Desk) {
 
     let one = json!({"name": "acme", "operation": "addTask", "path": "add"});
     let shown = || {
-        desk.call("showApplication", json!({"name": "acme"}))
+        desk.call("showInterface", json!({"name": "acme"}))
             .to_string()
     };
     let before = shown();
@@ -471,26 +471,25 @@ fn applications(desk: &Desk) {
     new["name"] = json!("New tasks");
     desk.write("new.obi", &new);
     let mut update = json!({"name": "acme", "file": "new.obi"});
-    let why = desk.fails("updateApplication", update.clone(), 1);
+    let why = desk.fails("updateInterface", update.clone(), 1);
     // The status's own text names the option too, without a digest.
     let mut words = why.split_whitespace();
     let digest = words.find(|word| word.starts_with("sha256:"));
     update["digest"] = json!(digest.unwrap_or_else(|| panic!("{why}")));
-    desk.call("updateApplication", update);
+    desk.call("updateInterface", update);
     assert!(shown().contains("New tasks"));
 
-    desk.call("restoreApplication", json!({"name": "documents"}));
+    desk.call("restoreInterface", json!({"name": "documents"}));
     assert_eq!(names(), ["acme", "documents"]);
     let told = desk.call("describeCommands", json!({"name": "documents"}));
     assert!(told["operations"]["validate"].is_object(), "{told}");
-    let call =
-        json!({"file": "app:documents", "operation": "validate", "input": {"document": "{}"}});
+    let call = json!({"file": "interface:documents", "operation": "validate", "input": {"document": "{}"}});
     assert_eq!(
         desk.call("callOperation", call)["conclusion"],
         "non-conformant"
     );
     for name in ["acme", "documents"] {
-        desk.call("removeApplication", json!({"name": name}));
+        desk.call("removeInterface", json!({"name": name}));
     }
     assert_eq!(names(), [""; 0]);
 }

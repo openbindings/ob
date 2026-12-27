@@ -778,7 +778,11 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
     let own = desk.context(&json!({"program": desk.file("own/ob")}));
     let call = [&check[..], &["--context", &own]].concat();
     by(desk.call(By::Itself, RUNTIME, &call), "memory", &[]);
-    desk.same("app:runtime", &["validateDocument", "--input", &good], 1);
+    desk.same(
+        "interface:runtime",
+        &["validateDocument", "--input", &good],
+        1,
+    );
 }
 
 /// A file that was replaced or removed since ob started is not what ob runs from.
@@ -946,27 +950,20 @@ fn the_runtime_s_own_operations_give_the_same_either_way() {
     let desk = Desk::new();
     desk.does(&["runtime", "register", "one", RUNTIME]);
     for (rest, runs) in [
-        (&["listApplications"][..], 1),
-        (&["listBundledApplications"], 1),
+        (&["listInterfaces"][..], 1),
+        (&["listBundledInterfaces"], 1),
         (
-            &[
-                "getBundledApplication",
-                "--input",
-                r#"{"name":"documents"}"#,
-            ],
+            &["getBundledInterface", "--input", r#"{"name":"documents"}"#],
             1,
         ),
-        (
-            &["getBundledApplication", "--input", r#"{"name":"none"}"#],
-            1,
-        ),
-        (&["getBundledApplication", "--input", r#"{"name":1}"#], 1),
+        (&["getBundledInterface", "--input", r#"{"name":"none"}"#], 1),
+        (&["getBundledInterface", "--input", r#"{"name":1}"#], 1),
     ] {
-        let ended = desk.same("app:runtime", rest, runs);
+        let ended = desk.same("interface:runtime", rest, runs);
         assert_ne!(ended.code, Some(2), "{ended:?}");
     }
-    let remove = ["removeApplication", "--input", r#"{"name":"one"}"#];
-    let ended = desk.call(By::Itself, "app:runtime", &remove);
+    let remove = ["removeInterface", "--input", r#"{"name":"one"}"#];
+    let ended = desk.call(By::Itself, "interface:runtime", &remove);
     assert_eq!(
         (ended.code, ended.by(), ended.starts_of_ob()),
         (Some(0), vec!["process"], 1)
@@ -984,12 +981,12 @@ fn a_command_for_people_calls_one_operation_of_the_runtime() {
         for by in [By::Itself, By::Process] {
             desk.does(&["runtime", "expose", "one", "--at", "a b"]);
             for (words, operation, code) in [
-                (&["list"][..], "listApplications", 0),
-                (&["show", "one"], "getApplication", 0),
-                (&["show", "none"], "getApplication", 2),
+                (&["list"][..], "listInterfaces", 0),
+                (&["show", "one"], "getInterface", 0),
+                (&["show", "none"], "getInterface", 2),
                 (&["unexpose", "one", "--at", "a b"], "removeExposure", 0),
                 (&["unexpose", "one", "--at", "a b"], "removeExposure", 0),
-                (&["remove", "none"], "removeApplication", 0),
+                (&["remove", "none"], "removeInterface", 0),
             ] {
                 let mut call = desk.ob(by, &[&["runtime"], words].concat());
                 if lost {
@@ -1038,7 +1035,7 @@ fn caller() -> Value {
     let mut operations = json!({"named.list": {}, "named.native": {}});
     // Not by a path, but as ob invoke with the name.
     let named = |operation: &str, native: bool| {
-        let args = json!({"obi": {"const": "app:one"}, "operation": {"const": "list"}});
+        let args = json!({"obi": {"const": "interface:one"}, "operation": {"const": "list"}});
         let input = json!({"args": args, "flags": {"native": {"const": native}}});
         json!({"operation": operation, "source": "ob", "data": {"command": "invoke", "input": input}})
     };
@@ -1137,7 +1134,13 @@ impl Desk {
     }
     fn signs_in(&self, name: &str, environment: &Value) {
         let context = self.context(&json!({"environment": environment}));
-        self.does(&["context", "set", &format!("app:{name}"), "tool", &context]);
+        self.does(&[
+            "context",
+            "set",
+            &format!("interface:{name}"),
+            "tool",
+            &context,
+        ]);
     }
 }
 
@@ -1270,11 +1273,10 @@ fn a_registered_command_is_of_the_registration_it_began_with() {
             let register = ["runtime", "register", "one", "newer.obi.json"];
             run(&[&register[..], &["--at", "one"]].concat(), 0);
             let context = desk.context(&json!({"environment": {"ACCOUNT": "ACCOUNT-late"}}));
-            run(&["context", "set", "app:one", "tool", &context], 0);
+            run(&["context", "set", "interface:one", "tool", &context], 0);
         });
         assert!(left.code != Some(0) && !ran(&left), "{left:?}");
-        let gone =
-            "app:one was removed after this call began, and another registration has the name now";
+        let gone = "interface:one was removed after this call began, and another registration has the name now";
         assert!(left.err.contains(gone), "{left:?}");
         assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
         let next = desk.call(by, CALLER, &["one.list"]);
@@ -1325,7 +1327,7 @@ fn an_open_call_keeps_its_program() {
     desk.path = env::join_paths([desk.at("other"), desk.at("own")]).unwrap();
     let context = desk.context(&json!({"environment": {"TOKEN": "k-1"}}));
     let mut newer: Value = serde_json::from_str(include_str!(
-        "../../src/install/applications/bundled/documents.obi.json"
+        "../../src/install/interfaces/bundled/documents.obi.json"
     ))
     .unwrap();
     newer["version"] = json!("another");
@@ -1343,7 +1345,7 @@ fn an_open_call_keeps_its_program() {
     };
 
     desk.does(&["runtime", "restore", "documents"]);
-    desk.does(&["context", "set", "app:documents", "ob", &context]);
+    desk.does(&["context", "set", "interface:documents", "ob", &context]);
     by_this(desk.held(&validate, || desk.updates("documents", "newer.obi.json")));
     // Nobody ships the new one, so the next call finds its program in PATH.
     let next = desk.left(desk.ob(By::Itself, &validate).spawn().unwrap());
@@ -1382,7 +1384,7 @@ struct Shop {
     got: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 const SHOP: &str = "shop.obi.json";
-const ORDERS: [&str; 5] = ["invoke", "app:shop", "orders", "--no-input", "--"];
+const ORDERS: [&str; 5] = ["invoke", "interface:shop", "orders", "--no-input", "--"];
 impl Shop {
     fn new(login: bool) -> Self {
         let got = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
@@ -1418,14 +1420,14 @@ impl Shop {
         if login {
             let at = format!("http://127.0.0.1:{}", shop.ports[1]);
             let keys = desk.context(&json!({"credentials": {at: {"key": "k-1"}}}));
-            desk.does(&["context", "set", "app:shop", "api", &keys]);
+            desk.does(&["context", "set", "interface:shop", "api", &keys]);
         }
         let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
         for operation in ["orders", "stock"] {
             let set = [
                 "context",
                 "set",
-                "app:shop",
+                "interface:shop",
                 "api",
                 "--operation",
                 operation,
@@ -1602,11 +1604,11 @@ fn an_open_call_goes_where_a_person_chose() {
             .desk
             .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
         assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
-        let gone = "no interface is registered as app:shop";
+        let gone = "no interface is registered as interface:shop";
         assert!(left.err.contains(gone), "{left:?}");
     }
     // All of it, or the choice alone. A new choice in its place is used.
-    let all = ["context", "remove", "app:shop", "api"];
+    let all = ["context", "remove", "interface:shop", "api"];
     for login in [false, true] {
         for remove in [&all[..], &[&all[..], &["--operation", "orders"]].concat()] {
             let shop = Shop::new(login);
@@ -1620,7 +1622,14 @@ fn an_open_call_goes_where_a_person_chose() {
     }
     let shop = Shop::new(false);
     let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
-    let set = ["context", "set", "app:shop", "api", "--operation", "orders"];
+    let set = [
+        "context",
+        "set",
+        "interface:shop",
+        "api",
+        "--operation",
+        "orders",
+    ];
     let port = shop.desk.context(&port);
     let set = [&set[..], &[&port]].concat();
     let left = shop.desk.held(&ORDERS, || drop(shop.desk.beside(&set, 0)));
@@ -1641,7 +1650,7 @@ fn nothing_that_a_killed_ob_left_stays() {
     let keys = shop
         .desk
         .context(&json!({"credentials": {at: {"key": "k-2"}}}));
-    let left = shop.killed(1, &["context", "set", "app:shop", "api", &keys]);
+    let left = shop.killed(1, &["context", "set", "interface:shop", "api", &keys]);
     assert_eq!(
         (left.code, shop.stored().len()),
         (ABORTED, before.len() + 1),
@@ -1687,7 +1696,7 @@ fn nothing_that_a_killed_ob_left_stays() {
 
     // Of a file that was deleted by hand ob knows less. What it names works.
     let shop = Shop::new(true);
-    fs::remove_file(shop.desk.at("config/applications/shop.obi")).unwrap();
+    fs::remove_file(shop.desk.at("config/interfaces/shop.obi")).unwrap();
     let again = shop.desk.beside(&remove, 0);
     assert!(
         again.contains("context is stored for a registration that is gone"),
@@ -1715,7 +1724,7 @@ fn an_encrypted_login_is_replaced_or_stays() {
     let used = (Some(0), vec!["chosen /orders k-1".to_owned()]);
     assert_eq!(shop.orders(), used);
     let keys = desk.context(&json!({"credentials": {&at: {"key": "k-2"}}}));
-    let set = ["context", "set", "app:shop", "api", &keys];
+    let set = ["context", "set", "interface:shop", "api", &keys];
     let shows_none = || {
         for bytes in shop.stored().into_iter().map(read) {
             assert!(bytes.starts_with(b"ob:windows-dpapi:1\n"));
@@ -1908,15 +1917,22 @@ fn a_step_says_that_it_waits_for_a_store_that_asks() {
         let context = desk.context(&json!({
             "credentials": {format!("http://127.0.0.1:{port}"): {"key": "k-1"}},
         }));
-        desk.does(&["context", "set", "app:all", "api", &context]);
+        desk.does(&["context", "set", "interface:all", "api", &context]);
         let port = json!({"server": {"variables": {"port": port.to_string()}}});
-        let set = ["context", "set", "app:all", "api", "--operation", "orders"];
+        let set = [
+            "context",
+            "set",
+            "interface:all",
+            "api",
+            "--operation",
+            "orders",
+        ];
         desk.does(&[&set[..], &[&desk.context(&port)]].concat());
         shop.asks();
         shop.desk.write("config/asks/open", "");
         let words = [
             "invoke",
-            "app:all",
+            "interface:all",
             "all",
             "--no-input",
             "--timeout",
@@ -1962,7 +1978,7 @@ fn a_step_says_that_it_waits_for_a_store_that_asks() {
 /// not to what was there before.
 #[test]
 fn what_is_stored_next_is_added_to_what_waits() {
-    let set = ["context", "set", "app:shop", "api"];
+    let set = ["context", "set", "interface:shop", "api"];
     for how in [&["--operation", "orders"][..], &["--all-operations"], &[]] {
         let shop = Shop::new(true);
         let desk = &shop.desk;
@@ -2013,7 +2029,7 @@ fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
         let was = (Some(0), vec!["chosen /orders k-1".to_owned()]);
         assert_eq!(shop.orders(), was);
 
-        let remove = ["context", "remove", "app:shop", "api"];
+        let remove = ["context", "remove", "interface:shop", "api"];
         desk.beside(&[&remove[..], how].concat(), 0);
         assert!(!desk.at("config/contexts/next").exists(), "{how:?}");
         let left = (fs::read_dir(desk.at("config/asks")).unwrap())
@@ -2038,7 +2054,7 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
         let long = "t".repeat(letters - 1600);
         let tokens = json!({"key": long, "other": "u".repeat(800), "third": "v".repeat(800)});
         let value = desk.context(&json!({"credentials": {at: tokens}}));
-        let words = [&["context", "set", "app:shop", "api", &value], rest].concat();
+        let words = [&["context", "set", "interface:shop", "api", &value], rest].concat();
         desk.beside(&words, code)
     };
     set(1700, &[], 0);
@@ -2060,7 +2076,14 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
     // Longer than the port that is stored as the choice for stock.
     let port = "1".repeat(20);
     let choice = desk.context(&json!({"server": {"variables": {"port": port}}}));
-    let one = ["context", "set", "app:shop", "api", "--operation", "stock"];
+    let one = [
+        "context",
+        "set",
+        "interface:shop",
+        "api",
+        "--operation",
+        "stock",
+    ];
     for rest in [&["--dry-run"][..], &[]] {
         let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
         assert!(err.contains("holds at most 8192 in one"), "{err}");
@@ -2124,7 +2147,7 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
             let set = ["context", "set", of, "api", "--operation", "orders", &port];
             desk.beside(&set, 0);
         };
-        set("app:other");
+        set("interface:other");
         shop.version("newer.obi.json", false, described_at_other_paths);
         let digest = shop.offered("newer.obi.json");
         let update = [
@@ -2150,11 +2173,11 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
         assert!(left.code != Some(0) && shop.got().is_empty(), "{left:?}");
         assert!(
             left.err
-                .contains("cannot read the context stored for app:shop api"),
+                .contains("cannot read the context stored for interface:shop api"),
             "{left:?}"
         );
         // Everything else goes on, and one that began before an update too.
-        let others = ["invoke", "app:other", "orders", "--no-input", "--"];
+        let others = ["invoke", "interface:other", "orders", "--no-input", "--"];
         let chosen = |left: Left| {
             assert_eq!(
                 (left.code, shop.got()),
@@ -2171,10 +2194,10 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
         if removes {
             assert!(
                 left.err
-                    .contains("ob context remove app:shop api removes it"),
+                    .contains("ob context remove interface:shop api removes it"),
                 "{left:?}"
             );
-            desk.beside(&["context", "remove", "app:shop", "api"], 0);
+            desk.beside(&["context", "remove", "interface:shop", "api"], 0);
             assert_eq!(
                 shop.orders(),
                 (Some(0), vec!["default /v2/orders".to_owned()])
@@ -2310,7 +2333,7 @@ fn a_yes_uses_no_sign_in_that_is_gone() {
             desk.file("own/ob").display().to_string(),
             "context".into(),
             if removes { "remove" } else { "list" }.into(),
-            "app:one".into(),
+            "interface:one".into(),
             if removes { "tool" } else { "-Fjson" }.into(),
         ];
         let steps = json!([["Run it? [y/N] ", {"run": remove, "reply": "y"}]]);
@@ -2351,17 +2374,17 @@ fn a_yes_uses_no_sign_in_that_is_gone() {
 #[test]
 fn a_call_never_runs_without_the_words_it_was_given() {
     let desk = Desk::two();
-    let record = desk.at("config/applications/one.obi");
+    let record = desk.at("config/interfaces/one.obi");
     let whole = fs::read(&record).unwrap();
     for words in [
         &["one", "list", "--word", "only-this"][..],
-        &["invoke", "app:one", "list"],
+        &["invoke", "interface:one", "list"],
     ] {
         fs::write(&record, [&whole[..], b" "].concat()).unwrap();
         let left = desk.held(words, || fs::write(&record, &whole).unwrap());
         assert_eq!((left.code, &*left.out), (Some(2), ""), "{left:?}");
         assert_eq!(left.starts, [""; 0], "{left:?}");
-        assert!(left.err.contains("cannot read app:one"), "{left:?}");
+        assert!(left.err.contains("cannot read interface:one"), "{left:?}");
     }
 }
 
@@ -2403,8 +2426,8 @@ fn words_that_lead_to_two_commands_lead_to_none() {
     let done = desk.left(register.env("OB_CONFIG_DIR", &other).spawn().unwrap());
     assert_eq!(done.code, Some(0), "{done:?}");
     fs::copy(
-        other.join("applications/zwei.obi"),
-        desk.at("config/applications/zwei.obi"),
+        other.join("interfaces/zwei.obi"),
+        desk.at("config/interfaces/zwei.obi"),
     )
     .unwrap();
     let process = desk.call(By::Process, CALLER, &list);
@@ -2553,7 +2576,7 @@ fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
     // With variables of its own, every other step needs a process.
     let environment = json!({"PATH": desk.path.to_str(), "OB_CONFIG_DIR": desk.at("config")});
     let context = desk.context(&json!({"environment": environment}));
-    desk.does(&["context", "set", "app:circle", "ob", &context]);
+    desk.does(&["context", "set", "interface:circle", "ob", &context]);
     let mixed = desk.call(By::Itself, CALLER, &["circle.again"]);
     deepest(&mixed, &["memory", "process"].repeat(4));
     assert_eq!(mixed.starts_of_ob(), 4);

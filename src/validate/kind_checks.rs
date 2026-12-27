@@ -747,8 +747,9 @@ pub(crate) fn unchecked_binding(
     if !pulls {
         return sentence;
     }
-    // ob source pull reads a path or -, never a URL (R1) nor an application,
-    // so ob show reads such a document for it, as the bundle hints do (choice 64).
+    // ob source pull reads a path or -, never a URL (R1) nor a registered
+    // interface, so ob show reads such a document for it, as the bundle hints do
+    // (choice 64).
     let pull = if obi::read_only(argument) {
         format!(
             "ob show {} -F json | ob source pull -",
@@ -924,7 +925,10 @@ mod tests {
         };
         for (argument, pull) in [
             ("doc.obi", "ob source pull doc.obi"),
-            ("app:acme", "ob show app:acme -F json | ob source pull -"),
+            (
+                "interface:acme",
+                "ob show interface:acme -F json | ob source pull -",
+            ),
             (
                 "https://a.test/obi",
                 "ob show https://a.test/obi -F json | ob source pull -",

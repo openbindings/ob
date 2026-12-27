@@ -3880,7 +3880,7 @@ fn all_per_user_state_is_in_the_profile_on_windows() {
     let base = appdata.join("ob");
     assert!(base.join(r"delegates\d_0001.obi").is_file());
     let user = access_lists::user();
-    for part in ["", "delegates", "applications"] {
+    for part in ["", "delegates", "interfaces"] {
         let alone = [
             "True".to_owned(),
             format!("Allow {user} FullControl ContainerInherit, ObjectInherit"),
@@ -4235,7 +4235,7 @@ impl ByWindows {
         };
         let before = self.records();
         does(&["runtime", "register", "acme", "d.obi.json"]);
-        store(&["context", "set", "app:acme", "s0", "@login.json"]);
+        store(&["context", "set", "interface:acme", "s0", "@login.json"]);
         let mut new = self.records();
         new.retain(|record| !before.contains(record));
         assert_eq!(new.len(), 1, "{new:?}");
@@ -4243,7 +4243,10 @@ impl ByWindows {
         assert!(stored.starts_with(ByWindows::MARK));
         let changed = change(stored.clone());
         fs::write(&new[0], &changed).unwrap();
-        let said = self.ob(&["context", "list", "app:acme"]).output().unwrap();
+        let said = self
+            .ob(&["context", "list", "interface:acme"])
+            .output()
+            .unwrap();
         let shut = text(&said.stderr).contains("Windows does not decrypt");
         assert_eq!(shut, changed != stored, "{said:?}");
         assert_eq!(
@@ -4451,7 +4454,7 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
     s.input(&set, br#"{"token":"secret"}"#, 0);
     s.call(&["runtime", "register", "acme", "d.obi.json"], 0);
     let user = user();
-    for store in ["delegates", "contexts", "applications"] {
+    for store in ["delegates", "contexts", "interfaces"] {
         let dir = config.join(store);
         let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
         let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
@@ -4519,7 +4522,11 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
             ["context", "list"],
             &["context", "list", "d.obi.json", "api"][..],
         ),
-        ("applications", ["runtime", "list"], &["show", "app:acme"]),
+        (
+            "interfaces",
+            ["runtime", "list"],
+            &["show", "interface:acme"],
+        ),
     ] {
         let record = record_in(store);
         let path = record.display();
@@ -5094,8 +5101,6 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     assert_eq!(
         files,
         [
-            "application-list.json",
-            "application.json",
             "bundle.json",
             "command-error.json",
             "common.json",
@@ -5104,6 +5109,8 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "delegate-list.json",
             "delegate.json",
             "fmt.json",
+            "interface-list.json",
+            "interface.json",
             "invoke-note.json",
             "kind.json",
             "merge.json",

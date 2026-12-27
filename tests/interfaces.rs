@@ -1,4 +1,4 @@
-//! Registered applications, through the program a person runs: a private
+//! Registered interfaces, through the program a person runs: a private
 //! config directory for each test, and a service on loopback that records
 //! what it is asked.
 use openbindings_openapi::KIND_31;
@@ -28,7 +28,7 @@ fn digest(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text))
 }
 
-/// Changes what a record says of its application, as a hand that also makes
+/// Changes what a record says of its interface, as a hand that also makes
 /// its check fit would. Gives the ID.
 fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
     let record = fs::read_to_string(work.record(name)).unwrap();
@@ -144,7 +144,7 @@ impl Work {
         fs::write(self.path(name), text).unwrap();
     }
     fn record(&self, name: &str) -> PathBuf {
-        self.path(&format!("config/applications/{name}.obi"))
+        self.path(&format!("config/interfaces/{name}.obi"))
     }
     /// What `ob context list` says of each record: its document and whether
     /// it is stale.
@@ -246,16 +246,16 @@ fn service() -> (String, mpsc::Receiver<Request>) {
     (origin, seen)
 }
 
-/// A call to `app:<name>` is the call to the file it was registered from:
+/// A call to `interface:<name>` is the call to the file it was registered from:
 /// what is printed, how it ends, and what the service gets.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_application_is_called_as_its_file_is() {
+fn an_interface_is_called_as_its_file_is() {
     let work = Work::new();
     let (origin, seen) = service();
     work.file("tasks.obi", document(&origin));
     let registered = work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    assert_eq!(registered.out, "app:tasks\n");
+    assert_eq!(registered.out, "interface:tasks\n");
     assert!(seen.try_recv().is_err(), "registering calls nothing");
     work.file(
         "key.json",
@@ -269,7 +269,7 @@ fn an_application_is_called_as_its_file_is() {
         found
     };
     let from = format!(
-        "  app:tasks was registered from {}\n",
+        "  interface:tasks was registered from {}\n",
         work.path("tasks.obi").display()
     );
     let mut sent = 0;
@@ -288,29 +288,33 @@ fn an_application_is_called_as_its_file_is() {
             (run, requests())
         };
         let (file, from_file) = call("tasks.obi");
-        let (application, from_application) = call("app:tasks");
-        assert_eq!(application.out, file.out, "{args:?}");
-        // Where it came from is said only for an application, to whoever has to
+        let (interface, from_interface) = call("interface:tasks");
+        assert_eq!(interface.out, file.out, "{args:?}");
+        // Where it came from is said only for an interface, to whoever has to
         // give a key.
         let missing = file.err.contains("CONTEXT_REQUIRED");
         assert_eq!(
-            application.err.contains(&from),
+            interface.err.contains(&from),
             missing,
-            "{args:?} {application:?}"
+            "{args:?} {interface:?}"
         );
-        // A pull reads files, so what it is asked of an application is piped.
-        let err = (application.err.replace(&from, "")).replace(
-            "ob show app:tasks -F json | ob source pull - --check",
+        // A pull reads files, so what it is asked of an interface is piped.
+        let err = (interface.err.replace(&from, "")).replace(
+            "ob show interface:tasks -F json | ob source pull - --check",
             "ob source pull tasks.obi --check",
         );
-        assert_eq!(err.replace("app:tasks", "tasks.obi"), file.err, "{args:?}");
-        assert_eq!(from_application, from_file, "{args:?}");
+        assert_eq!(
+            err.replace("interface:tasks", "tasks.obi"),
+            file.err,
+            "{args:?}"
+        );
+        assert_eq!(from_interface, from_file, "{args:?}");
         sent += from_file.len();
     }
     assert!(sent >= 5, "{sent}");
     // From another directory, where the file's own name means nothing.
     fs::create_dir(work.path("elsewhere")).unwrap();
-    let away = (work.ob(&["invoke", "app:tasks", "open"]))
+    let away = (work.ob(&["invoke", "interface:tasks", "open"]))
         .current_dir(work.path("elsewhere"))
         .output()
         .unwrap();
@@ -325,15 +329,15 @@ fn the_exact_document_is_kept() {
     let text = document(NOWHERE);
     work.file("tasks.obi", &text);
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    let shown = || work.run(&["show", "app:tasks", "-F", "json"], 0).out;
+    let shown = || work.run(&["show", "interface:tasks", "-F", "json"], 0).out;
     assert_eq!(shown(), text);
     work.file("tasks.obi", text.replace("Tasks", "Changed"));
     assert_eq!(shown(), text);
     fs::remove_file(work.path("tasks.obi")).unwrap();
     assert_eq!(shown(), text);
-    work.run(&["validate", "app:tasks", "--kinds"], 0);
+    work.run(&["validate", "interface:tasks", "--kinds"], 0);
 
-    let facts = work.json(&["runtime", "show", "tasks"])["application"].clone();
+    let facts = work.json(&["runtime", "show", "tasks"])["interface"].clone();
     assert_eq!(facts["digest"], digest(&text));
     let record = fs::read_to_string(work.record("tasks")).unwrap();
     assert!(record.ends_with(&text));
@@ -345,8 +349,8 @@ fn the_exact_document_is_kept() {
     ] {
         fs::write(work.record("tasks"), &spoiled).unwrap();
         for args in [
-            &["invoke", "app:tasks", "open"][..],
-            &["show", "app:tasks"],
+            &["invoke", "interface:tasks", "open"][..],
+            &["show", "interface:tasks"],
             &["runtime", "show", "tasks"],
         ] {
             let run = work.run(args, 2);
@@ -392,7 +396,7 @@ fn a_documents_own_name_is_only_its_claim() {
         shown.contains(&format!("calls itself   {claim}\n")),
         "{shown}"
     );
-    let facts = &work.json(&["runtime", "show", "acme"])["application"];
+    let facts = &work.json(&["runtime", "show", "acme"])["interface"];
     assert_eq!(facts["name"], "acme");
     assert_eq!(facts["claims"], json!({"name": name, "version": "9"}));
 }
@@ -405,7 +409,7 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     let work = Work::new();
     let (origin, _seen) = service();
     let facts = |name: &str| {
-        let facts = work.json(&["runtime", "show", name])["application"].clone();
+        let facts = work.json(&["runtime", "show", name])["interface"].clone();
         (facts["origin"].clone(), facts["fetched"].clone())
     };
     let url = format!("{origin}/tasks.obi?token=SECRET#part");
@@ -416,7 +420,7 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     assert_eq!(facts("fetched"), (fetched.clone(), json!(true)));
     let record = fs::read_to_string(work.record("fetched")).unwrap();
     assert!(!record.contains("SECRET"));
-    work.run(&["runtime", "register", "again", "app:fetched"], 0);
+    work.run(&["runtime", "register", "again", "interface:fetched"], 0);
     assert_eq!(facts("again"), (fetched, json!(true)));
 
     // Who answered is kept too, and shown.
@@ -458,8 +462,8 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     assert_eq!(facts("file"), (file, json!(false)));
 }
 
-/// What is stored for an application is its registration's: the file it
-/// came from does not share it, removal takes it, and a later application
+/// What is stored for an interface is its registration's: the file it
+/// came from does not share it, removal takes it, and a later interface
 /// of the same name starts with nothing.
 #[test]
 fn a_sign_in_belongs_to_one_registration() {
@@ -477,16 +481,16 @@ fn a_sign_in_belongs_to_one_registration() {
     };
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
     work.run(&["runtime", "register", "other", "tasks.obi"], 0);
-    set("app:tasks");
-    assert!(ready("app:tasks") && !ready("app:other") && !ready("tasks.obi"));
+    set("interface:tasks");
+    assert!(ready("interface:tasks") && !ready("interface:other") && !ready("tasks.obi"));
     let table = work.run(&["context", "list"], 0);
-    assert!(table.out.contains("app:tasks   api"), "{table:?}");
+    assert!(table.out.contains("interface:tasks   api"), "{table:?}");
     let stored = work.stored();
     assert_eq!(stored.len(), 1);
     let (key, stale) = &stored[0];
-    assert!(key.starts_with("app:id:"), "{key}");
+    assert!(key.starts_with("interface:id:"), "{key}");
     assert_eq!(stale, false);
-    // The key itself names the application too.
+    // The key itself names the interface too.
     let by_key = ["invoke", key, "secret", "--preflight", "--no-input"];
     work.run(&by_key, 0);
 
@@ -502,7 +506,7 @@ fn a_sign_in_belongs_to_one_registration() {
     let again = work.run(&["runtime", "remove", "tasks"], 0);
     assert_eq!(again.err, "already absent: interface tasks\n");
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    assert!(!ready("app:tasks"));
+    assert!(!ready("interface:tasks"));
 }
 
 /// The first line of a record says whose the stored sign-ins are, so a
@@ -518,22 +522,25 @@ fn a_record_that_was_changed_uses_no_sign_in() {
         work.run(&args, code)
     };
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    work.run(&["context", "set", "app:tasks", "api", "@key.json"], 0);
+    work.run(
+        &["context", "set", "interface:tasks", "api", "@key.json"],
+        0,
+    );
     let whole = fs::read_to_string(work.record("tasks")).unwrap();
-    let id = work.json(&["runtime", "show", "tasks"])["application"]["id"].clone();
+    let id = work.json(&["runtime", "show", "tasks"])["interface"]["id"].clone();
     let id = id.as_str().unwrap();
     // A call from a path names its registration, and messages do not.
-    call(&format!("app:tasks:id:{id}"), 0);
-    let other = call(&format!("app:tasks:id:{}", "0".repeat(32)), 2);
+    call(&format!("interface:tasks:id:{id}"), 0);
+    let other = call(&format!("interface:tasks:id:{}", "0".repeat(32)), 2);
     assert!(
-        (other.err).starts_with("error: app:tasks was removed after this call began, and another registration has the name now ("),
+        (other.err).starts_with("error: interface:tasks was removed after this call began, and another registration has the name now ("),
         "{other:?}"
     );
 
     let letter = if id.starts_with('a') { "b" } else { "a" };
     let changed = whole.replacen(id, &format!("{letter}{}", &id[1..]), 1);
     fs::write(work.record("tasks"), changed).unwrap();
-    let run = call("app:tasks", 2);
+    let run = call("interface:tasks", 2);
     assert!(
         (run.err).contains("tasks.obi is not a valid registration record"),
         "{run:?}"
@@ -547,17 +554,17 @@ fn a_record_that_was_changed_uses_no_sign_in() {
         beside(&work, "tasks", "copy", &copy);
         if fits {
             rewrite(&work, "copy", |_| {});
-            for name in ["app:tasks", "app:copy"] {
+            for name in ["interface:tasks", "interface:copy"] {
                 let run = call(name, 2);
                 assert!(run.err.contains("have the same ID"), "{run:?}");
             }
         } else {
-            let run = call("app:copy", 2);
+            let run = call("interface:copy", 2);
             assert!(
                 (run.err).contains("copy.obi is not a valid registration record"),
                 "{run:?}"
             );
-            call("app:tasks", 0);
+            call("interface:tasks", 0);
         }
         let removed = work.run(&["runtime", "remove", "copy"], 0);
         assert!(
@@ -565,7 +572,7 @@ fn a_record_that_was_changed_uses_no_sign_in() {
                 .contains("the registered interface tasks has the same ID, so any context"),
             "{removed:?}"
         );
-        call("app:tasks", 0);
+        call("interface:tasks", 0);
     }
 }
 
@@ -580,13 +587,19 @@ fn a_command_of_one_named_id_uses_its_sign_in() {
     let register = ["runtime", "register", "id", "tasks.obi", "--at", "notes"];
     work.run(&register, 0);
     let calls = [
-        &["invoke", "app:id", "secret", "--preflight", "--no-input"][..],
+        &[
+            "invoke",
+            "interface:id",
+            "secret",
+            "--preflight",
+            "--no-input",
+        ][..],
         &["--preflight", "--no-input", "notes", "secret"],
     ];
     for call in calls {
         work.run(call, 3);
     }
-    work.run(&["context", "set", "app:id", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:id", "api", "@key.json"], 0);
     for call in calls {
         work.run(call, 0);
     }
@@ -598,7 +611,7 @@ fn a_command_of_one_named_id_uses_its_sign_in() {
     assert!(work.stored().is_empty());
 }
 
-/// With its document damaged an application can still give up a path and be
+/// With its document damaged an interface can still give up a path and be
 /// removed with what is stored for it, since neither needs the document.
 #[test]
 fn a_damaged_document_holds_no_path_and_no_sign_in() {
@@ -608,7 +621,10 @@ fn a_damaged_document_holds_no_path_and_no_sign_in() {
     let register = ["runtime", "register", "tasks", "tasks.obi", "--at", "tools"];
     work.run(&register, 0);
     work.run(&["runtime", "register", "other", "tasks.obi"], 0);
-    work.run(&["context", "set", "app:tasks", "api", "@value.json"], 0);
+    work.run(
+        &["context", "set", "interface:tasks", "api", "@value.json"],
+        0,
+    );
     let whole = fs::read_to_string(work.record("tasks")).unwrap();
     let damaged = whole.replace("/open", "/evil");
     assert_ne!(damaged, whole);
@@ -627,7 +643,7 @@ fn a_damaged_document_holds_no_path_and_no_sign_in() {
         after.split_once('\n').unwrap().1,
         damaged.split_once('\n').unwrap().1
     );
-    work.run(&["show", "app:tasks"], 2);
+    work.run(&["show", "interface:tasks"], 2);
     let removed = work.run(&["runtime", "remove", "tasks"], 0);
     assert_eq!(
         removed.err,
@@ -645,7 +661,7 @@ fn a_change_waits_a_while_for_another() {
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
     let lock = fs::File::options()
         .write(true)
-        .open(work.path("config/applications/.lock"))
+        .open(work.path("config/interfaces/.lock"))
         .unwrap();
     lock.lock().unwrap();
     let run = work.run(&["runtime", "remove", "tasks"], 2);
@@ -684,9 +700,9 @@ fn a_registration_and_a_file_offer_each_other_no_sign_in() {
         }
     };
     work.run(&["context", "set", "first.obi", "api", "@key.json"], 0);
-    called("app:acme");
+    called("interface:acme");
     fs::remove_file(work.path("first.obi")).unwrap();
-    called("app:acme");
+    called("interface:acme");
     // Between files it is as it was.
     let moved = work.run(&["invoke", "second.obi", "secret", "--no-input"], 3);
     let offer = "context is stored for source api of first.obi, which no longer has this entry";
@@ -694,19 +710,19 @@ fn a_registration_and_a_file_offer_each_other_no_sign_in() {
 
     let left = work.stored()[0].0.clone();
     work.run(&["context", "remove", &left, "api"], 0);
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     called("third.obi");
-    called("app:other");
+    called("interface:other");
     fs::remove_file(work.record("acme")).unwrap();
     called("third.obi");
-    called("app:other");
+    called("interface:other");
 }
 
 /// Only when every registration was read is one known to be gone. While ob
 /// cannot read one, a sign-in it cannot place is not called abandoned, and
 /// ob gives no advice to remove it and offers it to no other document.
 #[test]
-fn an_unreadable_application_keeps_its_sign_in() {
+fn an_unreadable_interface_keeps_its_sign_in() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.file(
@@ -716,7 +732,10 @@ fn an_unreadable_application_keeps_its_sign_in() {
     for name in ["tasks", "other", "third"] {
         work.run(&["runtime", "register", name, "tasks.obi"], 0);
     }
-    work.run(&["context", "set", "app:tasks", "api", "@value.json"], 0);
+    work.run(
+        &["context", "set", "interface:tasks", "api", "@value.json"],
+        0,
+    );
     let record = fs::read(work.record("tasks")).unwrap();
     let newer = {
         let text = String::from_utf8(record.clone()).unwrap();
@@ -735,7 +754,7 @@ fn an_unreadable_application_keeps_its_sign_in() {
         );
         // No other document with the same source is offered it, also once its
         // registration is known to be gone.
-        for document in ["tasks.obi", "app:third"] {
+        for document in ["tasks.obi", "interface:third"] {
             let call = ["invoke", document, "secret", "--preflight", "--no-input"];
             let call = work.run(&call, 3);
             assert!(!call.err.contains("no longer has this entry"), "{call:?}");
@@ -820,17 +839,17 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         let args = ["runtime", "list", "-F", "json"];
         let list = work.run(&args, 0);
         let report: Value = serde_json::from_str(&list.out).unwrap();
-        assert_eq!(report["applications"].as_array().unwrap().len(), 1);
-        assert_eq!(report["applications"][0]["name"], "good");
+        assert_eq!(report["interfaces"].as_array().unwrap().len(), 1);
+        assert_eq!(report["interfaces"][0]["name"], "good");
         let says =
             format!("warning: skipped the registered interface odd: {shown} {why}\nhint: {hint}");
         assert!(list.err.starts_with(&says), "{list:?}");
-        let called = work.run(&["show", "app:odd"], 2);
+        let called = work.run(&["show", "interface:odd"], 2);
         let says = format!(
-            "error: cannot read app:odd: {shown} {why} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}"
+            "error: cannot read interface:odd: {shown} {why} (ERR_DOCUMENT_UNREADABLE)\nhint: {hint}"
         );
         assert!(called.err.starts_with(&says), "{called:?}");
-        work.run(&["show", "app:good"], 0);
+        work.run(&["show", "interface:good"], 0);
         let taken = work.run(&["runtime", "register", "odd", "tasks.obi"], 3);
         assert!(taken.err.contains("already registered as odd"), "{taken:?}");
         assert_eq!(fs::read_to_string(work.record("odd")).unwrap(), bytes);
@@ -843,7 +862,7 @@ fn one_registration_ob_cannot_read_stops_no_other() {
         facts["digest"] = json!(digest(&later))
     });
     assert_eq!(work.run(&["runtime", "list"], 0).err, "");
-    let called = work.run(&["invoke", "app:odd", "open"], 3);
+    let called = work.run(&["invoke", "interface:odd", "open"], 3);
     assert!(
         called.err.contains("ERR_UNSUPPORTED_VERSION") && !called.err.contains("remove"),
         "{called:?}"
@@ -883,15 +902,15 @@ fn a_registration_open_to_others_is_not_used() {
         "{list:?}"
     );
     for args in [
-        &["invoke", "app:open", "open"][..],
+        &["invoke", "interface:open", "open"][..],
         &["runtime", "remove", "open"],
     ] {
         let run = work.run(args, 2);
         assert!(run.err.contains(&repair), "{run:?}");
     }
     mode(work.record("open"), 0o600);
-    work.run(&["show", "app:open"], 0);
-    mode(work.path("config/applications"), 0o755);
+    work.run(&["show", "interface:open"], 0);
+    mode(work.path("config/interfaces"), 0o755);
     let all = work.run(&["runtime", "list"], 2);
     assert!(all.err.contains("hint: chmod 700"), "{all:?}");
 }
@@ -915,25 +934,25 @@ fn a_name_is_checked_before_the_document_is_read() {
     assert_eq!(work.run(&["runtime", "list"], 0).out.lines().count(), 1);
     work.run(&["runtime", "show", "acme"], 2);
     work.run(&["runtime", "remove", "acme"], 0);
-    let run = work.run(&["invoke", "app:acme", "open"], 2);
+    let run = work.run(&["invoke", "interface:acme", "open"], 2);
     assert_eq!(
         run.err,
-        "error: no interface is registered as app:acme (ERR_DOCUMENT_UNREADABLE)\nhint: ob runtime list shows the registered interfaces\n"
+        "error: no interface is registered as interface:acme (ERR_DOCUMENT_UNREADABLE)\nhint: ob runtime list shows the registered interfaces\n"
     );
-    assert!(!work.path("config/applications").exists());
+    assert!(!work.path("config/interfaces").exists());
 
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let before = fs::read(work.record("acme")).unwrap();
     let run = work.run(&["runtime", "register", "acme", "missing.obi"], 3);
-    assert!(run.err.contains("(ERR_APPLICATION)"), "{run:?}");
+    assert!(run.err.contains("(ERR_REGISTERED_INTERFACE)"), "{run:?}");
     assert_eq!(fs::read(work.record("acme")).unwrap(), before);
 }
 
-/// Only registering again changes an application, so each command that
+/// Only registering again changes an interface, so each command that
 /// changes a document refuses one, and no hint suggests such a command.
 #[test]
-fn no_command_changes_an_application() {
+fn no_command_changes_an_interface() {
     let work = Work::new();
     let nowhere = "https://api.example.test/openapi.json";
     let mut unread: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
@@ -946,38 +965,38 @@ fn no_command_changes_an_application() {
     }
     let before = fs::read(work.record("lost")).unwrap();
     for args in [
-        &["init", "app:lost"][..],
-        &["init", "app:lost", "--force"],
-        &["fmt", "app:lost"],
-        &["fmt", "app:lost", "--canonical"],
-        &["bundle", "app:lost"],
-        &["merge", "app:lost", "unread", "--operation", "open"],
-        &["source", "add", "app:lost", "x", "--from", "unread"],
-        &["source", "pull", "app:lost"],
+        &["init", "interface:lost"][..],
+        &["init", "interface:lost", "--force"],
+        &["fmt", "interface:lost"],
+        &["fmt", "interface:lost", "--canonical"],
+        &["bundle", "interface:lost"],
+        &["merge", "interface:lost", "unread", "--operation", "open"],
+        &["source", "add", "interface:lost", "x", "--from", "unread"],
+        &["source", "pull", "interface:lost"],
     ] {
         let run = work.run(args, 2);
         assert!(run.err.contains("a path or -"), "{args:?}: {run:?}");
     }
     assert_eq!(fs::read(work.record("lost")).unwrap(), before);
-    assert!(!work.path("app:lost").exists());
+    assert!(!work.path("interface:lost").exists());
     let mut advised = 0;
     for name in ["unread", "lost"] {
-        let application = format!("app:{name}");
+        let interface = format!("interface:{name}");
         for args in [
-            &["invoke", &application, "open", "--no-input"][..],
+            &["invoke", &interface, "open", "--no-input"][..],
             &[
                 "invoke",
-                &application,
+                &interface,
                 "open",
                 "--preflight",
                 "--binding",
                 "open.http",
             ],
-            &["validate", &application, "--kinds"],
+            &["validate", &interface, "--kinds"],
         ] {
             let said = |document: &str| {
                 let args: Vec<_> = (args.iter())
-                    .map(|arg| if *arg == application { document } else { *arg })
+                    .map(|arg| if *arg == interface { document } else { *arg })
                     .collect();
                 let output = work.ob(&args).output().unwrap();
                 String::from_utf8(output.stderr).unwrap()
@@ -988,8 +1007,8 @@ fn no_command_changes_an_application() {
                     .any(|command| text.contains(&format!("ob source {command} {document}")))
             };
             advised += usize::from(changes(&said(name), name));
-            let text = said(&application);
-            assert!(!changes(&text, &application), "{args:?}: {text}");
+            let text = said(&interface);
+            assert!(!changes(&text, &interface), "{args:?}: {text}");
         }
     }
     assert!(
@@ -1061,7 +1080,7 @@ fn arrived(seen: &mpsc::Receiver<Request>) -> Vec<(String, Vec<u8>)> {
 /// a group's alike: what is printed, how it ends, and what the service gets.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn a_command_of_an_application_is_the_call_it_stands_for() {
+fn a_command_of_an_interface_is_the_call_it_stands_for() {
     let work = Work::new();
     let (origin, seen) = service();
     work.file("tasks.obi", commands(&origin));
@@ -1121,7 +1140,10 @@ fn a_command_of_an_application_is_the_call_it_stands_for() {
         ),
         (none, &["tasks elsewhere"], none, &["elsewhere"], 2),
     ] {
-        let by_invoke = work.run(&[&["invoke"], options, &["app:tasks"], call].concat(), code);
+        let by_invoke = work.run(
+            &[&["invoke"], options, &["interface:tasks"], call].concat(),
+            code,
+        );
         let requests = arrived(&seen);
         for path in paths {
             let path: Vec<_> = path.split(' ').collect();
@@ -1170,7 +1192,10 @@ fn a_graph_of_requests_works_on_every_system() {
             .map(|line| line.split(' ').nth(1).unwrap().to_owned())
             .collect()
     };
-    for call in [&["invoke", "app:tasks", "twice"][..], &["tasks", "twice"]] {
+    for call in [
+        &["invoke", "interface:tasks", "twice"][..],
+        &["tasks", "twice"],
+    ] {
         assert_eq!(work.run(call, 0).out, "[1]\n");
         assert_eq!(paths(), ["/open", "/open"]);
     }
@@ -1185,7 +1210,7 @@ fn a_graph_of_requests_works_on_every_system() {
     assert_eq!(paths(), ["/open", "/broken"]);
 }
 
-/// One operation at two paths. Each goes alone, and the application stays
+/// One operation at two paths. Each goes alone, and the interface stays
 /// callable with none. Removing it takes what is left, and a later one of
 /// the name gets nothing back.
 #[test]
@@ -1210,7 +1235,7 @@ fn removing_a_path_leaves_the_others() {
         work.run(&register, 0);
         let none = work.run(&["acme", "--help"], 2);
         assert!(none.err.contains("it has no commands\n"), "{none:?}");
-        work.run(&["invoke", "app:acme", "broken"], 1);
+        work.run(&["invoke", "interface:acme", "broken"], 1);
         work.run(&expose_group, 0);
         let said = work.run(&expose_one, 0);
         assert_eq!(said.out, "ob list-tasks\n");
@@ -1218,13 +1243,13 @@ fn removing_a_path_leaves_the_others() {
         assert!(
             again
                 .err
-                .contains("already leads to \"listTasks\" of app:acme"),
+                .contains("already leads to \"listTasks\" of interface:acme"),
             "{again:?}"
         );
         for path in [group, direct] {
             assert_eq!(call(path, 0).out, "[1]\n");
         }
-        let id = work.json(&["runtime", "show", "acme"])["application"]["id"].clone();
+        let id = work.json(&["runtime", "show", "acme"])["interface"]["id"].clone();
         let unexpose = ["runtime", "unexpose", "acme", "--at", removed];
         work.run(&unexpose, 0);
         let absent = work.run(&unexpose, 0);
@@ -1237,7 +1262,7 @@ fn removing_a_path_leaves_the_others() {
         call(gone, 2);
         assert_eq!(call(stays, 0).out, "[1]\n");
         assert_eq!(
-            work.json(&["runtime", "show", "acme"])["application"]["id"],
+            work.json(&["runtime", "show", "acme"])["interface"]["id"],
             id
         );
         work.run(&["runtime", "remove", "acme"], 0);
@@ -1245,7 +1270,7 @@ fn removing_a_path_leaves_the_others() {
     }
     work.run(&register, 0);
     assert_eq!(
-        work.json(&["runtime", "show", "acme"])["application"]["commands"],
+        work.json(&["runtime", "show", "acme"])["interface"]["commands"],
         json!([])
     );
     call(group, 2);
@@ -1303,27 +1328,27 @@ fn no_command_hides_another() {
         ),
         (
             "papers",
-            "ob papers cannot stand beside ob papers check, which leads to every operation of app:tasks",
+            "ob papers cannot stand beside ob papers check, which leads to every operation of interface:tasks",
         ),
         (
             "papers check",
-            "ob papers check is taken: it leads to every operation of app:tasks",
+            "ob papers check is taken: it leads to every operation of interface:tasks",
         ),
         (
             "papers check all",
-            "ob papers check all cannot stand beside ob papers check, which leads to every operation of app:tasks",
+            "ob papers check all cannot stand beside ob papers check, which leads to every operation of interface:tasks",
         ),
         // Its own path: a later document could have an operation of the name.
         (
             "other list",
-            "ob other list cannot stand beside ob other, which leads to every operation of app:other",
+            "ob other list cannot stand beside ob other, which leads to every operation of interface:other",
         ),
     ] {
         let expose = &["runtime", "expose", "other", "listTasks", "--at", path][..];
         let register = &["runtime", "register", "new", "tasks.obi", "--at", path];
         for args in [expose, register] {
             let run = work.run(args, 3);
-            let error = format!("error: {message} (ERR_APPLICATION)\nhint: ");
+            let error = format!("error: {message} (ERR_REGISTERED_INTERFACE)\nhint: ");
             assert!(run.err.starts_with(&error), "{args:?}: {run:?}");
         }
         assert!(!work.record("new").exists());
@@ -1345,7 +1370,7 @@ fn no_command_hides_another() {
     );
     let papers = work.run(&["papers", "--help"], 0).out;
     assert!(
-        papers.contains("\n  papers check    every operation of app:tasks\n  papers format   \"listTasks\" of app:other\n"),
+        papers.contains("\n  papers check    every operation of interface:tasks\n  papers format   \"listTasks\" of interface:other\n"),
         "{papers}"
     );
     let run = work.run(&["papers", "nope"], 2);
@@ -1379,9 +1404,9 @@ fn a_command_path_holds_no_dot_slash_backslash_or_colon() {
     assert_eq!(fs::read(work.record("tasks")).unwrap(), before);
 }
 
-/// What is stored for an application is found by its registration, so it
+/// What is stored for an interface is found by its registration, so it
 /// stays when a command moves, and the same operation of another
-/// application, at a path of its own, has none of it.
+/// interface, at a path of its own, has none of it.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_sign_in_does_not_move_with_a_command() {
@@ -1393,7 +1418,10 @@ fn a_sign_in_does_not_move_with_a_command() {
     for name in ["first", "second"] {
         work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
     }
-    work.run(&["context", "set", "app:first", "api", "@key.json"], 0);
+    work.run(
+        &["context", "set", "interface:first", "api", "@key.json"],
+        0,
+    );
     work.run(&["--no-input", "first", "secret"], 0);
     work.run(&["--no-input", "second", "secret"], 3);
     for name in ["first", "second"] {
@@ -1410,7 +1438,7 @@ fn a_sign_in_does_not_move_with_a_command() {
 /// can pass for a line of ob's or reach the terminal raw.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn the_help_of_an_application_calls_nothing() {
+fn the_help_of_an_interface_calls_nothing() {
     let work = Work::new();
     let (origin, seen) = service();
     work.file("tasks.obi", commands(&origin));
@@ -1432,7 +1460,7 @@ fn the_help_of_an_application_calls_nothing() {
     for args in [&["--help"][..], &["-h"], &["help"], &[]] {
         let page = work.run(args, 0).out;
         assert!(
-            page.ends_with("\n\nCommands of registered interfaces:\n  list-tasks   \"listTasks\" of app:tasks\n  my tasks     every operation of app:tasks\n"),
+            page.ends_with("\n\nCommands of registered interfaces:\n  list-tasks   \"listTasks\" of interface:tasks\n  my tasks     every operation of interface:tasks\n"),
             "{page}"
         );
     }
@@ -1440,7 +1468,7 @@ fn the_help_of_an_application_calls_nothing() {
     let list = work.run(&["my", "tasks", "--help"], 0).out;
     assert_eq!(work.run(&["help", "my", "tasks"], 0).out, list);
     let from = format!(
-        "app:tasks was registered from {}\n",
+        "interface:tasks was registered from {}\n",
         work.path("tasks.obi").display()
     );
     assert!(
@@ -1475,7 +1503,7 @@ fn the_help_of_an_application_calls_nothing() {
     ] {
         let page = work.run(args, 0).out;
         assert!(
-            page.starts_with(&format!("List the tasks.\n\nUsage: ob [ob's options] {shown} [options]\n\nIt calls \"listTasks\" of app:tasks.\n{from}")),
+            page.starts_with(&format!("List the tasks.\n\nUsage: ob [ob's options] {shown} [options]\n\nIt calls \"listTasks\" of interface:tasks.\n{from}")),
             "{page}"
         );
         assert!(
@@ -1580,31 +1608,31 @@ fn a_command_ob_cannot_read_is_refused() {
     assert_eq!(report["mayHaveTakenEffect"], false);
 }
 
-/// The advice about an operation that is not there works for an application.
+/// The advice about an operation that is not there works for an interface.
 #[test]
-fn an_unknown_operation_of_an_application_gets_a_check_that_runs() {
+fn an_unknown_operation_of_an_interface_gets_a_check_that_runs() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    let run = work.run(&["invoke", "app:tasks", "opne"], 2);
-    let hint = "hint: ob show app:tasks -F json | ob source pull - --check lists ";
+    let run = work.run(&["invoke", "interface:tasks", "opne"], 2);
+    let hint = "hint: ob show interface:tasks -F json | ob source pull - --check lists ";
     assert!(run.err.contains(hint), "{run:?}");
-    let shown = work.run(&["show", "app:tasks", "-F", "json"], 0).out;
+    let shown = work.run(&["show", "interface:tasks", "-F", "json"], 0).out;
     let check = work.piped(&["source", "pull", "-", "--check"], &shown, 1);
     assert!(check.out.contains("bindings/open.http"), "{check:?}");
 }
 
-/// An application that has no command yet is not taken for one that is not
+/// An interface that has no command yet is not taken for one that is not
 /// there.
 #[test]
-fn an_application_without_commands_says_how_to_get_them() {
+fn an_interface_without_commands_says_how_to_get_them() {
     let work = Work::new();
     work.file("tasks.obi", commands(NOWHERE));
     work.run(&["runtime", "register", "idle", "tasks.obi"], 0);
     for args in [&["idle", "now"][..], &["idle"], &["help", "idle"]] {
         assert_eq!(
             work.run(args, 2).err,
-            "error: app:idle is registered, but it has no commands\nhint: ob runtime expose idle --at idle gives it one for each operation\n",
+            "error: interface:idle is registered, but it has no commands\nhint: ob runtime expose idle --at idle gives it one for each operation\n",
             "{args:?}"
         );
     }
@@ -1692,7 +1720,7 @@ fn every_listed_name_is_a_command() {
 }
 
 /// A damaged record takes only its own commands with it, and no record can
-/// take a command of ob or, unseen, one of another application.
+/// take a command of ob or, unseen, one of another interface.
 #[test]
 fn a_damaged_record_takes_no_other_command() {
     let work = Work::new();
@@ -1706,7 +1734,7 @@ fn a_damaged_record_takes_no_other_command() {
     let run = work.run(&["bad", "list-tasks", "--status", "open"], 2);
     assert_eq!(
         run.err,
-        work.run(&["invoke", "app:bad", "list-tasks"], 2).err
+        work.run(&["invoke", "interface:bad", "list-tasks"], 2).err
     );
     assert!(
         run.err.contains("ob runtime remove bad removes it"),
@@ -1759,7 +1787,7 @@ fn a_damaged_record_takes_no_other_command() {
     );
 }
 
-/// ob bundle changes the document it is given, so for an application the hint
+/// ob bundle changes the document it is given, so for an interface the hint
 /// of ob validate bundles a copy, for the document and for a value alike.
 #[test]
 fn an_external_schema_is_embedded_in_a_copy() {
@@ -1770,18 +1798,25 @@ fn an_external_schema_is_embedded_in_a_copy() {
     });
     work.file("t.obi", document.to_string());
     work.run(&["runtime", "register", "t", "t.obi"], 0);
-    let hint = "hint: ob show app:t -F json | ob bundle - > <file> embeds it\n";
-    let whole = work.run(&["validate", "app:t"], 0);
+    let hint = "hint: ob show interface:t -F json | ob bundle - > <file> embeds it\n";
+    let whole = work.run(&["validate", "interface:t"], 0);
     assert!(whole.err.ends_with(hint), "{whole:?}");
     let value = work.piped(
-        &["validate", "app:t", "--operation", "o", "--input", "-"],
+        &[
+            "validate",
+            "interface:t",
+            "--operation",
+            "o",
+            "--input",
+            "-",
+        ],
         "1",
         4,
     );
     assert!(value.err.ends_with(hint), "{value:?}");
 }
 
-/// A registered application is no file, so a file named as its operation is
+/// A registered interface is no file, so a file named as its operation is
 /// does not make the two look swapped. Swapped ones are still recognized.
 #[test]
 fn a_file_named_as_an_operation_is_not_the_document() {
@@ -1789,35 +1824,35 @@ fn a_file_named_as_an_operation_is_not_the_document() {
     work.file("tasks.obi", document(NOWHERE));
     work.file("open", "a file of the person's own");
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    work.run(&["invoke", "app:tasks", "open", "--preflight"], 0);
-    let swapped = work.run(&["invoke", "secret", "app:tasks"], 2);
+    work.run(&["invoke", "interface:tasks", "open", "--preflight"], 0);
+    let swapped = work.run(&["invoke", "secret", "interface:tasks"], 2);
     assert!(
-        (swapped.err).contains("the document comes first: ob invoke app:tasks secret"),
+        (swapped.err).contains("the document comes first: ob invoke interface:tasks secret"),
         "{swapped:?}"
     );
 }
 
-/// A call that stores a sign-in reads the application while it holds the
-/// context store, and removing an application takes both the other way
+/// A call that stores a sign-in reads the interface while it holds the
+/// context store, and removing an interface takes both the other way
 /// around, so nothing that reads one may wait for a writer.
 #[test]
-fn reading_an_application_waits_for_no_writer() {
+fn reading_an_interface_waits_for_no_writer() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.file("value.json", r#"{"security":["key"]}"#);
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
     let lock = fs::File::options()
         .write(true)
-        .open(work.path("config/applications/.lock"))
+        .open(work.path("config/interfaces/.lock"))
         .unwrap();
     lock.lock().unwrap();
     for args in [
         &["runtime", "list"][..],
         &["runtime", "show", "tasks"],
-        &["show", "app:tasks"],
-        &["context", "set", "app:tasks", "api", "@value.json"],
+        &["show", "interface:tasks"],
+        &["context", "set", "interface:tasks", "api", "@value.json"],
         &["context", "list"],
-        &["invoke", "app:tasks", "open", "--preflight"],
+        &["invoke", "interface:tasks", "open", "--preflight"],
     ] {
         let mut child = work.ob(args).stdout(Stdio::null()).spawn().unwrap();
         let start = Instant::now();
@@ -1844,17 +1879,17 @@ fn an_interrupted_registration_leaves_nothing_in_the_way() {
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "first", "tasks.obi"], 0);
     let whole = fs::read(work.record("first")).unwrap();
-    work.file("config/applications/.pending", &whole[..whole.len() / 2]);
+    work.file("config/interfaces/.pending", &whole[..whole.len() / 2]);
     let names = || {
         let list = work.json(&["runtime", "list"]);
-        let rows = list["applications"].as_array().unwrap().iter();
+        let rows = list["interfaces"].as_array().unwrap().iter();
         rows.map(|row| row["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
     assert_eq!(names(), ["first"]);
     work.run(&["runtime", "register", "second", "tasks.obi"], 0);
     assert_eq!(names(), ["first", "second"]);
-    assert!(!work.path("config/applications/.pending").exists());
+    assert!(!work.path("config/interfaces/.pending").exists());
     assert_eq!(fs::read(work.record("first")).unwrap(), whole);
     // A copy under another name would share the first one's sign-ins.
     fs::copy(work.record("first"), work.record("copy")).unwrap();
@@ -1879,12 +1914,12 @@ fn kept(work: &Work) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 const RESTORE: [&str; 3] = ["runtime", "restore", "documents"];
-/// An application named `documents` that did not come with ob.
+/// An interface named `documents` that did not come with ob.
 fn foreign(work: &Work) {
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "documents", "tasks.obi"], 0);
 }
-/// An application `mine` with commands below `path`.
+/// An interface `mine` with commands below `path`.
 fn mine(work: &Work, path: &str) {
     work.file("tasks.obi", document(NOWHERE));
     let register = ["runtime", "register", "mine", "tasks.obi", "--at", path];
@@ -1900,7 +1935,10 @@ fn earlier(work: &Work) -> String {
     });
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:documents", "api", "@key.json"], 0);
+    work.run(
+        &["context", "set", "interface:documents", "api", "@key.json"],
+        0,
+    );
     id
 }
 fn id(work: &Work, name: &str) -> String {
@@ -1910,26 +1948,26 @@ fn id(work: &Work, name: &str) -> String {
 }
 
 #[test]
-fn an_application_that_comes_with_ob_is_an_ordinary_one() {
+fn an_interface_that_comes_with_ob_is_an_ordinary_one() {
     let work = Work::new();
     // Nothing is there until someone asks for it.
     let list = work.json(&["runtime", "list"]);
-    assert_eq!(list["applications"], json!([]));
+    assert_eq!(list["interfaces"], json!([]));
     let without = work.run(&["docs", "validate"], 2);
     assert_eq!(
         without.err,
-        "error: ob has no docs command. The app:documents that comes with ob starts with one\nhint: ob runtime restore documents registers that one\n"
+        "error: ob has no docs command. The interface:documents that comes with ob starts with one\nhint: ob runtime restore documents registers that one\n"
     );
     let restored = work.run(&RESTORE, 0);
-    assert_eq!(restored.out, "app:documents\n");
+    assert_eq!(restored.out, "interface:documents\n");
     assert!(!restored.err.contains("sign-in"), "{restored:?}");
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
-        shown["application"]["origin"],
+        shown["interface"]["origin"],
         json!({"type": "bundled", "name": "documents", "distribution": "ob", "current": true})
     );
-    assert_eq!(shown["application"]["commands"], json!([{"path": "docs"}]));
-    work.run(&["validate", "app:documents"], 0);
+    assert_eq!(shown["interface"]["commands"], json!([{"path": "docs"}]));
+    work.run(&["validate", "interface:documents"], 0);
     let page = work.run(&["docs", "--help"], 0).out;
     assert!(page.contains("validate"), "{page}");
     // Its command and its record go as any other's do.
@@ -1955,7 +1993,7 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
         "runtime",
         "register",
         "mine",
-        "app:documents",
+        "interface:documents",
         "--at",
         "mine",
     ];
@@ -1972,7 +2010,7 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     let record = fs::read_to_string(work.record("documents")).unwrap();
     let damaged = record.replacen("openbindings", "damaged", 1);
     fs::write(work.record("documents"), &damaged).unwrap();
-    let read = work.run(&["validate", "app:documents"], 2);
+    let read = work.run(&["validate", "interface:documents"], 2);
     assert!(
         read.err
             .contains("ob runtime restore documents brings back the one that comes with ob"),
@@ -1981,17 +2019,17 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     let restored = work.run(&RESTORE, 0);
     let version = "this ob comes with another document than the saved one: version 1 and not 4";
     assert!(restored.err.contains(version), "{restored:?}");
-    let aside = work.path("config/applications/documents.damaged-1");
+    let aside = work.path("config/interfaces/documents.damaged-1");
     let copy = format!("warning: kept the damaged file as {}\n", aside.display());
     assert!(restored.err.contains(&copy), "{restored:?}");
     assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
     assert_eq!(id(&work, "documents"), was);
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
-        shown["application"]["commands"],
+        shown["interface"]["commands"],
         json!([{"path": "docs"}, {"path": "more"}])
     );
-    let document = work.run(&["show", "app:documents"], 0).out;
+    let document = work.run(&["show", "interface:documents"], 0).out;
     assert!(
         document.contains("validate") && !document.contains("secret"),
         "{document}"
@@ -1999,7 +2037,7 @@ fn a_restore_keeps_the_sign_ins_where_the_id_can_be_read() {
     // Still this registration's own. As for any document, no call uses it
     // where the new one has no such source.
     let stored = work.stored();
-    assert_eq!(stored, [(format!("app:id:{was}"), json!(true))]);
+    assert_eq!(stored, [(format!("interface:id:{was}"), json!(true))]);
     assert_eq!(others(), before);
     // Once more changes nothing but the time.
     let again = work.run(&RESTORE, 0);
@@ -2020,7 +2058,7 @@ fn a_record_ob_cannot_open_is_not_replaced_or_removed() {
         (&RESTORE[..], 2),
         (&["runtime", "restore", "documents", "--yes"], 2),
         (&["runtime", "remove", "documents"], 2),
-        (&["show", "app:documents"], 2),
+        (&["show", "interface:documents"], 2),
         (&["docs", "validate"], 2),
         (&["runtime", "list"], 0),
     ] {
@@ -2054,14 +2092,14 @@ fn a_folder_or_a_link_in_the_place_of_a_record_is_left_alone() {
             #[cfg(windows)]
             std::os::windows::fs::symlink_file(&elsewhere, &record).unwrap();
         }
-        let aside = work.path(&format!("config/applications/documents.aside-{count}"));
+        let aside = work.path(&format!("config/interfaces/documents.aside-{count}"));
         let (from, to) = (record.display(), aside.display());
         let reason = format!("{what} lies at {from}, where ob keeps the registration in a file");
         let advice = format!("mv {from} {to} moves it aside; then run the command again");
         for (args, code) in [
             (&RESTORE[..], 2),
             (&["runtime", "remove", "documents"], 2),
-            (&["show", "app:documents"], 2),
+            (&["show", "interface:documents"], 2),
             (&["runtime", "list"], 0),
         ] {
             let said = work.run(args, code).err;
@@ -2083,7 +2121,7 @@ fn a_restore_without_the_id_takes_no_sign_in() {
     let whole = fs::read(work.record("documents")).unwrap();
     fs::write(work.record("documents"), "damaged").unwrap();
     let restored = work.run(&RESTORE, 0);
-    let aside = work.path("config/applications/documents.damaged-1");
+    let aside = work.path("config/interfaces/documents.damaged-1");
     assert!(
         restored.err.contains(&format!(
             "warning: kept the damaged file as {}. {UNCLEAR}. Other commands",
@@ -2092,27 +2130,33 @@ fn a_restore_without_the_id_takes_no_sign_in() {
         "{restored:?}"
     );
     assert_eq!(fs::read(&aside).unwrap(), b"damaged");
-    let again = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents\nhint: ob context set app:documents <source> - stores one\n";
+    let again = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of interface:documents\nhint: ob context set interface:documents <source> - stores one\n";
     assert!(restored.err.contains(again), "{restored:?}");
     let now = id(&work, "documents");
     assert_ne!(now, was);
-    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    assert_eq!(
+        work.stored(),
+        [(format!("interface:id:{was}"), json!(true))]
+    );
     // With the file deleted as well, and not where nothing is lost.
     fs::remove_file(work.record("documents")).unwrap();
     let restored = work.run(&RESTORE, 0);
     assert!(restored.err.contains(again), "{restored:?}");
     assert!(!restored.err.contains("damaged"), "{restored:?}");
-    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    assert_eq!(
+        work.stored(),
+        [(format!("interface:id:{was}"), json!(true))]
+    );
     let restored = work.run(&RESTORE, 0);
     assert!(!restored.err.contains("sign-in"), "{restored:?}");
     // A second one stands beside the first.
     fs::write(work.record("documents"), &whole[..40]).unwrap();
     work.run(&RESTORE, 0);
     assert_eq!(fs::read(&aside).unwrap(), b"damaged");
-    let second = work.path("config/applications/documents.damaged-2");
+    let second = work.path("config/interfaces/documents.damaged-2");
     assert_eq!(fs::read(second).unwrap(), whole[..40]);
     let list = work.json(&["runtime", "list"]);
-    assert_eq!(list["applications"].as_array().unwrap().len(), 1);
+    assert_eq!(list["interfaces"].as_array().unwrap().len(), 1);
     // Removed, it comes back as another registration.
     let now = id(&work, "documents");
     work.run(&["runtime", "remove", "documents"], 0);
@@ -2121,7 +2165,7 @@ fn a_restore_without_the_id_takes_no_sign_in() {
 }
 
 #[test]
-fn a_restore_takes_nothing_from_another_application() {
+fn a_restore_takes_nothing_from_another_interface() {
     let work = Work::new();
     foreign(&work);
     let before = kept(&work);
@@ -2129,7 +2173,7 @@ fn a_restore_takes_nothing_from_another_application() {
     assert!(
         refused
             .err
-            .contains("app:documents is another interface, from ")
+            .contains("interface:documents is another interface, from ")
             && refused.err.contains("tasks.obi"),
         "{refused:?}"
     );
@@ -2141,15 +2185,15 @@ fn a_restore_takes_nothing_from_another_application() {
         let before = kept(&work);
         let refused = work.run(&RESTORE, 3);
         assert!(
-            refused.err.contains("app:mine") && refused.err.contains(&format!("ob {path}")),
+            refused.err.contains("interface:mine") && refused.err.contains(&format!("ob {path}")),
             "{refused:?}"
         );
         assert_eq!(kept(&work), before);
-        // Another path is the way on, and the other application keeps its own.
+        // Another path is the way on, and the other interface keeps its own.
         assert!(refused.err.contains("--at <path>"), "{refused:?}");
         work.run(&[&RESTORE[..], &["--at", "papers"]].concat(), 0);
         let shown = work.json(&["runtime", "show", "documents"]);
-        let commands = &shown["application"]["commands"];
+        let commands = &shown["interface"]["commands"];
         assert_eq!(*commands, json!([{"path": "papers"}]));
         work.run(&["runtime", "remove", "documents"], 0);
         work.run(&["runtime", "remove", "mine"], 0);
@@ -2157,17 +2201,17 @@ fn a_restore_takes_nothing_from_another_application() {
 }
 
 /// The names and commands of what comes with ob are anyone's. ob says that
-/// the application is not that one, and never tells them apart by name.
+/// the interface is not that one, and never tells them apart by name.
 #[test]
 fn anyone_may_use_a_name_or_command_of_what_comes_with_ob() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     let named = work.run(&["runtime", "register", "documents", "tasks.obi"], 0);
-    let warning = "warning: app:documents is not the interface documents that comes with ob, which uses the name documents too\n";
+    let warning = "warning: interface:documents is not the interface documents that comes with ob, which uses the name documents too\n";
     assert!(named.err.contains(warning), "{named:?}");
     work.run(&["runtime", "register", "mine", "tasks.obi"], 0);
     let exposed = work.run(&["runtime", "expose", "mine", "--at", "docs open"], 0);
-    let warning = "warning: app:mine is not the interface documents that comes with ob, which uses ob docs open too\n";
+    let warning = "warning: interface:mine is not the interface documents that comes with ob, which uses ob docs open too\n";
     assert!(exposed.err.contains(warning), "{exposed:?}");
     let list = work.run(&["runtime", "list"], 0).out;
     assert!(!list.contains("this ob"), "{list}");
@@ -2199,7 +2243,7 @@ fn a_restore_shows_what_differs_and_waits_for_a_yes() {
     for args in [&RESTORE[..], &[&RESTORE[..], &["--no-input"]].concat()] {
         let refused = work.run(args, 3);
         for part in [
-            "this ob comes with another version of app:documents, and nothing was changed",
+            "this ob comes with another version of interface:documents, and nothing was changed",
             "version 1 instead of 4",
             "adds the operation \"validate\"",
             "has no operation \"secret\"",
@@ -2212,11 +2256,14 @@ fn a_restore_shows_what_differs_and_waits_for_a_yes() {
     }
     work.run(&[&RESTORE[..], &["--yes"]].concat(), 0);
     assert_eq!(id(&work, "documents"), was);
-    assert_eq!(work.stored(), [(format!("app:id:{was}"), json!(true))]);
+    assert_eq!(
+        work.stored(),
+        [(format!("interface:id:{was}"), json!(true))]
+    );
 }
 
 /// With its first line damaged a record keeps no path, and gives its ID only
-/// where it says that it is this application and no other record has it.
+/// where it says that it is this interface and no other record has it.
 #[test]
 fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
     let work = Work::new();
@@ -2226,7 +2273,7 @@ fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
     assert_ne!(damaged, whole);
     fs::write(work.record("documents"), &damaged).unwrap();
     let restored = work.run(&RESTORE, 0);
-    let aside = work.path("config/applications/documents.damaged-1");
+    let aside = work.path("config/interfaces/documents.damaged-1");
     assert!(
         restored
             .err
@@ -2236,7 +2283,7 @@ fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
     assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
     assert_eq!(id(&work, "documents"), was);
     let shown = work.json(&["runtime", "show", "documents"]);
-    assert_eq!(shown["application"]["commands"], json!([{"path": "docs"}]));
+    assert_eq!(shown["interface"]["commands"], json!([{"path": "docs"}]));
     // Another record has the ID too.
     beside(&work, "documents", "copy", &damaged);
     fs::write(work.record("documents"), &damaged).unwrap();
@@ -2321,12 +2368,12 @@ fn a_restore_works_whichever_character_is_damaged() {
             "runtime",
             "register",
             "mine",
-            "app:documents",
+            "interface:documents",
             "--at",
             "mine",
         ];
         work.run(&copy, 0);
-        work.run(&["context", "set", "app:mine", "api", "@key.json"], 0);
+        work.run(&["context", "set", "interface:mine", "api", "@key.json"], 0);
         work
     };
     let others = |work: &Work| {
@@ -2343,7 +2390,7 @@ fn a_restore_works_whichever_character_is_damaged() {
         let restored = work.run(&RESTORE, 0);
         assert_eq!(others(work), before, "{what}");
         assert!(!restored.err.contains(UNCLEAR), "{what}: {restored:?}");
-        let now = format!("app:id:{}", id(work, "documents"));
+        let now = format!("interface:id:{}", id(work, "documents"));
         let kept = was.iter().any(|(key, _)| *key == now);
         let says = restored
             .err
@@ -2375,7 +2422,7 @@ fn a_restore_says_where_it_cannot_tell_whose_a_record_was() {
             assert!(!refused.err.contains("brings back"), "{refused:?}");
         }
         let restored = work.run(&RESTORE, 0);
-        let aside = work.path(&format!("config/applications/documents.damaged-{count}"));
+        let aside = work.path(&format!("config/interfaces/documents.damaged-{count}"));
         let says = format!("kept the damaged file as {}. {UNCLEAR}", aside.display());
         assert!(restored.err.contains(&says), "{restored:?}");
         assert_eq!(fs::read_to_string(aside).unwrap(), record);
@@ -2417,7 +2464,7 @@ fn a_persons_own_is_never_restored_over() {
     }
 }
 
-/// An application that has a command above or below one it starts with keeps
+/// An interface that has a command above or below one it starts with keeps
 /// its own, and the restore says what it left out.
 #[test]
 fn a_restore_leaves_out_a_command_that_its_own_ones_cover() {
@@ -2436,13 +2483,13 @@ fn a_restore_leaves_out_a_command_that_its_own_ones_cover() {
     let restored = work.run(&RESTORE, 0);
     assert!(
         restored.err.contains(
-            "left out ob docs, since ob docs check leads to \"validate\" of app:documents"
+            "left out ob docs, since ob docs check leads to \"validate\" of interface:documents"
         ),
         "{restored:?}"
     );
     let shown = work.json(&["runtime", "show", "documents"]);
     assert_eq!(
-        shown["application"]["commands"],
+        shown["interface"]["commands"],
         json!([{"path": "docs check", "operation": "validate"}])
     );
 }
@@ -2454,7 +2501,7 @@ fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
     let mine = fs::read(work.record("mine")).unwrap();
     fs::write(work.record("mine"), "damaged").unwrap();
     // What a stopped write leaves is in nobody's way.
-    work.file("config/applications/.pending", "half");
+    work.file("config/interfaces/.pending", "half");
     let restored = work.run(&RESTORE, 0);
     assert!(
         restored
@@ -2462,7 +2509,7 @@ fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
             .contains("cannot tell whether the registered interface mine has the same command"),
         "{restored:?}"
     );
-    assert!(!work.path("config/applications/.pending").exists());
+    assert!(!work.path("config/interfaces/.pending").exists());
     assert_eq!(fs::read(work.record("mine")).unwrap(), b"damaged");
     work.run(&["docs", "--help"], 0);
     // Readable again, both claim the path, so neither has it.
@@ -2470,8 +2517,8 @@ fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
     let both = work.run(&["docs", "--help"], 2);
     assert!(
         both.err.contains("so ob runs neither")
-            && both.err.contains("app:mine")
-            && both.err.contains("app:documents"),
+            && both.err.contains("interface:mine")
+            && both.err.contains("interface:documents"),
         "{both:?}"
     );
 }
@@ -2480,10 +2527,10 @@ fn a_restore_goes_on_beside_a_record_ob_cannot_read() {
 fn a_restore_names_a_folder_it_cannot_use() {
     let work = Work::new();
     work.run(&RESTORE, 0);
-    fs::remove_dir_all(work.path("config/applications")).unwrap();
-    work.file("config/applications", "no folder");
+    fs::remove_dir_all(work.path("config/interfaces")).unwrap();
+    work.file("config/interfaces", "no folder");
     let refused = work.run(&RESTORE, 2);
-    let folder = work.path("config/applications");
+    let folder = work.path("config/interfaces");
     assert!(
         refused.err.contains(&folder.display().to_string()),
         "{refused:?}"
@@ -2491,7 +2538,7 @@ fn a_restore_names_a_folder_it_cannot_use() {
     assert_eq!(fs::read(folder).unwrap(), b"no folder");
 }
 
-/// Calls an operation of `app:runtime` by the command its binding names. ob
+/// Calls an operation of `interface:runtime` by the command its binding names. ob
 /// itself says that the answer is one that the operation declares.
 fn answer(work: &Work, operation: &str, input: Value) -> Value {
     let out = work
@@ -2499,7 +2546,7 @@ fn answer(work: &Work, operation: &str, input: Value) -> Value {
         .out;
     let schema = [
         "validate",
-        "app:runtime",
+        "interface:runtime",
         "--operation",
         operation,
         "--output",
@@ -2508,7 +2555,7 @@ fn answer(work: &Work, operation: &str, input: Value) -> Value {
     work.piped(&schema, &out, 0);
     serde_json::from_str(&out).unwrap()
 }
-/// The code of each problem of a refusal, with the application and the path.
+/// The code of each problem of a refusal, with the interface and the path.
 fn problems(answer: &Value) -> Vec<(&str, Option<&str>, Option<&str>)> {
     assert_eq!(answer["outcome"], "refused", "{answer}");
     let problems = answer["problems"].as_array().unwrap().iter();
@@ -2516,7 +2563,7 @@ fn problems(answer: &Value) -> Vec<(&str, Option<&str>, Option<&str>)> {
         .map(|problem| {
             (
                 problem["code"].as_str().unwrap(),
-                problem["application"].as_str(),
+                problem["interface"].as_str(),
                 problem["address"].as_str(),
             )
         })
@@ -2529,10 +2576,15 @@ fn problems(answer: &Value) -> Vec<(&str, Option<&str>, Option<&str>)> {
 fn the_runtimes_own_obi_is_always_there() {
     let work = Work::new();
     work.file("config", "no folder");
-    let runtime = work.run(&["show", "app:runtime", "-F", "json"], 0).out;
-    work.run(&["validate", "app:runtime"], 0);
+    let runtime = work
+        .run(&["show", "interface:runtime", "-F", "json"], 0)
+        .out;
+    work.run(&["validate", "interface:runtime"], 0);
     let work = Work::new();
-    work.run(&["validate", "app:runtime", "--kinds", "--examples"], 0);
+    work.run(
+        &["validate", "interface:runtime", "--kinds", "--examples"],
+        0,
+    );
     work.file("tasks.obi", document(NOWHERE));
     let register = work.run(&["runtime", "register", "runtime", "tasks.obi"], 2);
     assert!(
@@ -2542,9 +2594,10 @@ fn the_runtimes_own_obi_is_always_there() {
     );
     work.run(&["runtime", "remove", "runtime"], 0);
     work.run(&["runtime", "restore", "runtime"], 2);
-    assert_eq!(work.json(&["runtime", "list"])["applications"], json!([]));
+    assert_eq!(work.json(&["runtime", "list"])["interfaces"], json!([]));
     assert_eq!(
-        work.run(&["show", "app:runtime", "-F", "json"], 0).out,
+        work.run(&["show", "interface:runtime", "-F", "json"], 0)
+            .out,
         runtime
     );
     let unknown = work.run(&["runtime", "call", "nothing"], 2);
@@ -2556,29 +2609,32 @@ fn the_runtimes_own_obi_is_always_there() {
 #[test]
 fn a_program_registers_and_removes_through_the_runtime() {
     let work = Work::new();
-    let empty = answer(&work, "listApplications", json!(null));
-    let nothing = json!({"applications": [], "unreadable": [], "warnings": []});
+    let empty = answer(&work, "listInterfaces", json!(null));
+    let nothing = json!({"interfaces": [], "unreadable": [], "warnings": []});
     assert_eq!(empty, nothing);
     let text = document(NOWHERE);
     let given = json!({"name": "tasks", "document": text});
-    let registered = answer(&work, "registerApplication", given.clone());
+    let registered = answer(&work, "registerInterface", given.clone());
     assert_eq!(registered["outcome"], "registered");
     assert_eq!(registered["warnings"], json!([]));
-    let application = &registered["application"];
-    assert_eq!(application["name"], "tasks");
-    assert_eq!(application["digest"], digest(&text));
+    let interface = &registered["interface"];
+    assert_eq!(interface["name"], "tasks");
+    assert_eq!(interface["digest"], digest(&text));
     // It has no command, and nothing says where it came from.
-    assert_eq!(application["exposures"], json!([]));
-    assert_eq!(application.get("origin"), None);
-    assert_eq!(application["suppliedBy"], "call");
+    assert_eq!(interface["exposures"], json!([]));
+    assert_eq!(interface.get("origin"), None);
+    assert_eq!(interface["suppliedBy"], "call");
     let shown = work.json(&["runtime", "show", "tasks"]);
-    assert_eq!(shown["application"]["origin"], json!({"type": "supplied"}));
-    assert_eq!(work.run(&["show", "app:tasks", "-F", "json"], 0).out, text);
-    let list = answer(&work, "listApplications", json!(null));
-    assert_eq!(list["applications"], json!([application]));
+    assert_eq!(shown["interface"]["origin"], json!({"type": "supplied"}));
+    assert_eq!(
+        work.run(&["show", "interface:tasks", "-F", "json"], 0).out,
+        text
+    );
+    let list = answer(&work, "listInterfaces", json!(null));
+    assert_eq!(list["interfaces"], json!([interface]));
     // Every reason at once, and nothing changed.
     let before = kept(&work);
-    let again = answer(&work, "registerApplication", given);
+    let again = answer(&work, "registerInterface", given);
     assert_eq!(problems(&again), [("name-taken", Some("tasks"), None)]);
     for (name, document, codes) in [
         (
@@ -2595,46 +2651,49 @@ fn a_program_registers_and_removes_through_the_runtime() {
         ),
     ] {
         let given = json!({"name": name, "document": document});
-        let refused = answer(&work, "registerApplication", given);
+        let refused = answer(&work, "registerInterface", given);
         let found: Vec<_> = problems(&refused).iter().map(|problem| problem.0).collect();
         assert_eq!(found, codes, "{refused}");
     }
     for input in ["{}", "[]", r#"{"name":1,"document":""}"#, "", "{"] {
-        work.piped(&["runtime", "call", "registerApplication"], input, 2);
+        work.piped(&["runtime", "call", "registerInterface"], input, 2);
     }
     assert_eq!(kept(&work), before);
     // What is stored for it goes with it, as with the command.
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:tasks", "api", "@key.json"], 0);
+    work.run(
+        &["context", "set", "interface:tasks", "api", "@key.json"],
+        0,
+    );
     let name = json!({"name": "tasks"});
-    let removed = answer(&work, "removeApplication", name.clone());
+    let removed = answer(&work, "removeInterface", name.clone());
     let done = |outcome: &str, too: bool| json!({"outcome": outcome, "contextRemoved": too, "warnings": []});
     assert_eq!(removed, done("removed", true));
     assert!(work.stored().is_empty());
-    let absent = answer(&work, "removeApplication", name);
+    let absent = answer(&work, "removeInterface", name);
     assert_eq!(absent, done("absent", false));
 }
 
 #[test]
-fn a_program_reads_one_application_and_changes_its_commands() {
+fn a_program_reads_one_interface_and_changes_its_commands() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     let name = json!({"name": "tasks"});
     for none in [&name, &json!({"name": "No Name"})] {
-        assert_eq!(answer(&work, "getApplication", none.clone()), json!(null));
+        assert_eq!(answer(&work, "getInterface", none.clone()), json!(null));
         let given = json!({"name": none["name"], "exposure": {"address": "tasks"}});
         let taken = json!({"name": none["name"], "address": "tasks"});
-        for (operation, input) in [("exposeApplication", given), ("removeExposure", taken)] {
+        for (operation, input) in [("exposeInterface", given), ("removeExposure", taken)] {
             let refused = answer(&work, operation, input);
-            let one = ("unknown-application", none["name"].as_str(), None);
+            let one = ("unknown-interface", none["name"].as_str(), None);
             assert_eq!(problems(&refused), [one]);
         }
     }
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    let one = answer(&work, "getApplication", name.clone());
-    let list = answer(&work, "listApplications", json!(null));
-    assert_eq!(one, json!({"application": list["applications"][0]}));
+    let one = answer(&work, "getInterface", name.clone());
+    let list = answer(&work, "listInterfaces", json!(null));
+    assert_eq!(one, json!({"interface": list["interfaces"][0]}));
 
     let expose = |address: &str, operation: Option<&str>| {
         let mut exposure = json!({"address": address});
@@ -2642,14 +2701,14 @@ fn a_program_reads_one_application_and_changes_its_commands() {
             exposure["operation"] = json!(operation);
         }
         let input = json!({"name": "tasks", "exposure": exposure});
-        answer(&work, "exposeApplication", input)
+        answer(&work, "exposeInterface", input)
     };
     let all = json!([{"address": "tasks"}]);
     for already in [false, true] {
         let exposed = expose("tasks", None);
         assert_eq!(exposed["outcome"], "exposed", "{exposed}");
         assert_eq!(exposed["already"], already);
-        assert_eq!(exposed["application"]["exposures"], all);
+        assert_eq!(exposed["interface"]["exposures"], all);
     }
     // Each is refused as the command refuses it, and changes nothing.
     let before = kept(&work);
@@ -2679,8 +2738,8 @@ fn a_program_reads_one_application_and_changes_its_commands() {
     assert_eq!(take("other"), took("absent"));
     assert_eq!(kept(&work), before);
     assert_eq!(take("tasks"), took("removed"));
-    let one = answer(&work, "getApplication", name);
-    assert_eq!(one["application"]["exposures"], json!([]));
+    let one = answer(&work, "getInterface", name);
+    assert_eq!(one["interface"]["exposures"], json!([]));
 }
 
 /// The commands ask for less than they give, so nothing tells a person less
@@ -2690,10 +2749,10 @@ fn a_program_gets_the_advice_that_a_person_gets() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
-    fs::write(work.path("config/applications/Not Mine.obi"), "x").unwrap();
+    fs::write(work.path("config/interfaces/Not Mine.obi"), "x").unwrap();
     beside(&work, "tasks", "broken", "no record");
     let person = work.run(&["runtime", "list"], 0);
-    let list = answer(&work, "listApplications", json!(null));
+    let list = answer(&work, "listInterfaces", json!(null));
     let (stray, broken) = (&list["warnings"][0], &list["unreadable"][0]);
     assert_eq!(broken["name"], "broken");
     for of in [stray, broken] {
@@ -2706,7 +2765,7 @@ fn a_program_gets_the_advice_that_a_person_gets() {
     }
     // What the operation fails with, the command says too, once.
     let failed = work.piped(
-        &["runtime", "call", "getApplication"],
+        &["runtime", "call", "getInterface"],
         r#"{"name":"broken"}"#,
         2,
     );
@@ -2720,34 +2779,35 @@ fn a_program_gets_the_advice_that_a_person_gets() {
 #[test]
 fn a_program_restores_through_the_runtime() {
     let work = Work::new();
-    let all = answer(&work, "listBundledApplications", json!(null));
-    let carried = &all["applications"][0];
+    let all = answer(&work, "listBundledInterfaces", json!(null));
+    let carried = &all["interfaces"][0];
     assert_eq!(carried["exposures"], json!([{"address": "docs"}]));
     let name = json!({"name": "documents"});
-    let shipped = answer(&work, "getBundledApplication", name.clone());
-    assert_eq!(&shipped["application"], carried);
+    let shipped = answer(&work, "getBundledInterface", name.clone());
+    assert_eq!(&shipped["interface"], carried);
     let text = shipped["document"].as_str().unwrap();
     assert_eq!(carried["digest"], digest(text));
     let none = json!({"name": "nothing"});
     assert_eq!(
-        answer(&work, "getBundledApplication", none.clone()),
+        answer(&work, "getBundledInterface", none.clone()),
         json!(null)
     );
-    let unknown = answer(&work, "restoreBundledApplication", none);
+    let unknown = answer(&work, "restoreBundledInterface", none);
     assert_eq!(
         problems(&unknown),
-        [("unknown-application", Some("nothing"), None)]
+        [("unknown-interface", Some("nothing"), None)]
     );
 
-    let restored = answer(&work, "restoreBundledApplication", name.clone());
+    let restored = answer(&work, "restoreBundledInterface", name.clone());
     assert_eq!(restored["sameRegistration"], false);
-    assert_eq!(restored["application"]["bundled"], "documents");
-    assert_eq!(restored["application"]["exposures"], carried["exposures"]);
+    assert_eq!(restored["interface"]["bundled"], "documents");
+    assert_eq!(restored["interface"]["exposures"], carried["exposures"]);
     assert_eq!(
-        work.run(&["show", "app:documents", "-F", "json"], 0).out,
+        work.run(&["show", "interface:documents", "-F", "json"], 0)
+            .out,
         text
     );
-    let again = answer(&work, "restoreBundledApplication", name.clone());
+    let again = answer(&work, "restoreBundledInterface", name.clone());
     assert_eq!(again["sameRegistration"], true);
 
     // Another version gives way only by its digest.
@@ -2756,7 +2816,7 @@ fn a_program_restores_through_the_runtime() {
     let before = kept(&work);
     let other = json!({"name": "documents", "replacing": digest("another")});
     for input in [name.clone(), other] {
-        let refused = answer(&work, "restoreBundledApplication", input);
+        let refused = answer(&work, "restoreBundledInterface", input);
         assert_eq!(
             problems(&refused),
             [("another-version", Some("documents"), None)]
@@ -2765,29 +2825,29 @@ fn a_program_restores_through_the_runtime() {
     }
     // The schema has no such member, so nothing is guessed from the others.
     let misspelt = json!({"name": "documents", "replacng": digest("another")}).to_string();
-    let call = ["runtime", "call", "restoreBundledApplication"];
+    let call = ["runtime", "call", "restoreBundledInterface"];
     let refused = work.piped(&call, &misspelt, 2);
-    let said = "error: the input is not what restoreBundledApplication takes\n";
+    let said = "error: the input is not what restoreBundledInterface takes\n";
     assert!(refused.err.starts_with(said), "{refused:?}");
     assert_eq!(kept(&work), before);
-    let list = answer(&work, "listApplications", json!(null));
-    let saved = &list["applications"][0]["digest"];
+    let list = answer(&work, "listInterfaces", json!(null));
+    let saved = &list["interfaces"][0]["digest"];
     let input = json!({"name": "documents", "replacing": saved});
-    let restored = answer(&work, "restoreBundledApplication", input);
+    let restored = answer(&work, "restoreBundledInterface", input);
     assert_eq!(restored["sameRegistration"], true);
     assert_eq!(id(&work, "documents"), was);
 
     // Its command is another's, or its name is.
     let work = Work::new();
     mine(&work, "docs");
-    let refused = answer(&work, "restoreBundledApplication", name.clone());
+    let refused = answer(&work, "restoreBundledInterface", name.clone());
     assert_eq!(
         problems(&refused),
         [("address-taken", Some("mine"), Some("docs"))]
     );
     let work = Work::new();
     foreign(&work);
-    let refused = answer(&work, "restoreBundledApplication", name);
+    let refused = answer(&work, "restoreBundledInterface", name);
     assert_eq!(
         problems(&refused),
         [("name-taken", Some("documents"), None)]
@@ -2802,10 +2862,10 @@ fn the_runtime_names_a_record_it_cannot_use() {
     mine(&work, "mine");
     work.run(&RESTORE, 0);
     close(&work.record("documents"));
-    let list = answer(&work, "listApplications", json!(null));
-    assert_eq!(list["applications"].as_array().unwrap().len(), 1);
+    let list = answer(&work, "listInterfaces", json!(null));
+    assert_eq!(list["interfaces"].as_array().unwrap().len(), 1);
     assert_eq!(list["unreadable"][0]["name"], "documents");
-    for operation in ["restoreBundledApplication", "removeApplication"] {
+    for operation in ["restoreBundledInterface", "removeInterface"] {
         let refused = answer(&work, operation, json!({"name": "documents"}));
         assert_eq!(
             problems(&refused),
@@ -2813,7 +2873,7 @@ fn the_runtime_names_a_record_it_cannot_use() {
         );
     }
     open(&work.record("documents"));
-    work.run(&["show", "app:documents"], 0);
+    work.run(&["show", "interface:documents"], 0);
 }
 
 /// Puts another program called `ob` in `bin`, which answers in its own way.
@@ -2857,26 +2917,31 @@ fn a_shipped_document_is_run_by_the_ob_that_ships_it() {
     };
 
     let restored = invoke(
-        "app:runtime",
-        "restoreBundledApplication",
+        "interface:runtime",
+        "restoreBundledInterface",
         Some(json!({"name": "documents"})),
         0,
     );
     assert_eq!(value(restored)["outcome"], "restored");
-    let list = value(invoke("app:runtime", "listApplications", None, 0));
-    assert_eq!(list["applications"][0]["name"], "documents");
-    assert_eq!(conclusion("app:runtime", "validateDocument"), "conformant");
-    assert_eq!(conclusion("app:documents", "validate"), "conformant");
+    let list = value(invoke("interface:runtime", "listInterfaces", None, 0));
+    assert_eq!(list["interfaces"][0]["name"], "documents");
+    assert_eq!(
+        conclusion("interface:runtime", "validateDocument"),
+        "conformant"
+    );
+    assert_eq!(conclusion("interface:documents", "validate"), "conformant");
     // A copy under another name is the same document of ob's.
-    work.run(&["runtime", "register", "copy", "app:documents"], 0);
-    assert_eq!(conclusion("app:copy", "validate"), "conformant");
+    work.run(&["runtime", "register", "copy", "interface:documents"], 0);
+    assert_eq!(conclusion("interface:copy", "validate"), "conformant");
 
     // The same bytes from a file, and a changed document that says it came
     // with ob, name the program that PATH has.
-    let text = work.run(&["show", "app:documents", "-F", "json"], 0).out;
+    let text = work
+        .run(&["show", "interface:documents", "-F", "json"], 0)
+        .out;
     work.file("mine.obi", &text);
     work.run(&["runtime", "register", "mine", "mine.obi"], 0);
-    assert_eq!(conclusion("app:mine", "validate"), "decoy");
+    assert_eq!(conclusion("interface:mine", "validate"), "decoy");
     assert_eq!(conclusion("mine.obi", "validate"), "decoy");
     assert!(text.contains("The document's text"));
     let edited = text.replacen("The document's text", "My text", 1);
@@ -2886,15 +2951,69 @@ fn a_shipped_document_is_run_by_the_ob_that_ships_it() {
     rewrite(&work, "mine", |facts| {
         facts["origin"] = json!({"type": "bundled", "name": "documents", "distribution": "ob"});
     });
-    assert_eq!(conclusion("app:mine", "validate"), "decoy");
+    assert_eq!(conclusion("interface:mine", "validate"), "decoy");
 
     // One that a call registered is nobody's own, so ob asks first.
     let given = json!({"name": "called", "document": text});
-    let registered = invoke("app:runtime", "registerApplication", Some(given), 0);
+    let registered = invoke("interface:runtime", "registerInterface", Some(given), 0);
     assert_eq!(value(registered)["outcome"], "registered");
-    let asked = invoke("app:called", "validate", Some(checked.clone()), 3);
-    let question = "app:called, which a call registered, runs a program on this computer:";
+    let asked = invoke("interface:called", "validate", Some(checked.clone()), 3);
+    let question = "interface:called, which a call registered, runs a program on this computer:";
     assert!(asked.err.contains(question), "{asked:?}");
+}
+
+/// What ob keeps under a name is an interface, and an application is a program
+/// that uses one. No name that a program reads says otherwise.
+#[test]
+fn no_public_name_calls_an_interface_an_application() {
+    fn members(value: &Value, names: &mut Vec<String>) {
+        match value {
+            Value::Object(all) => all.iter().for_each(|(name, value)| {
+                names.push(name.clone());
+                members(value, names);
+            }),
+            Value::Array(all) => all.iter().for_each(|value| members(value, names)),
+            _ => {}
+        }
+    }
+    let work = Work::new();
+    // The keys of operations and schemas, and every member they describe.
+    let runtime = work
+        .run(&["show", "interface:runtime", "-F", "json"], 0)
+        .out;
+    // A code of a refusal is a word of a description there.
+    assert!(!runtime.contains("-application"), "{runtime}");
+    let mut names = vec![];
+    members(&serde_json::from_str(&runtime).unwrap(), &mut names);
+    let reports = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
+    for report in fs::read_dir(reports).unwrap() {
+        let report = report.unwrap();
+        names.push(report.file_name().into_string().unwrap());
+        let schema = fs::read_to_string(report.path()).unwrap();
+        members(&serde_json::from_str(&schema).unwrap(), &mut names);
+    }
+    let codes = work.run(&["help", "interfaces"], 0).out;
+    names.extend(
+        (codes
+            .split_whitespace()
+            .filter(|word| word.starts_with("ERR_")))
+        .map(Into::into),
+    );
+    work.file("tasks.obi", document(NOWHERE));
+    names.push(
+        work.run(&["runtime", "register", "tasks", "tasks.obi"], 0)
+            .out,
+    );
+    for name in [
+        "listInterfaces",
+        "interfaces",
+        "ERR_REGISTERED_INTERFACE",
+        "interface:tasks\n",
+    ] {
+        assert!(names.iter().any(|one| one == name), "{name}");
+    }
+    names.retain(|name| name.to_lowercase().contains("application"));
+    assert!(names.is_empty(), "{names:?}");
 }
 
 #[test]
@@ -2912,7 +3031,7 @@ fn published_schemas_accept_the_reports() {
     );
     let shown = work.run(&["runtime", "show", "piped", "-F", "json"], 0).out;
     let given = json!({"name": "called", "document": document(NOWHERE)});
-    answer(&work, "registerApplication", given);
+    answer(&work, "registerInterface", given);
     let called = work
         .run(&["runtime", "show", "called", "-F", "json"], 0)
         .out;
@@ -2922,12 +3041,12 @@ fn published_schemas_accept_the_reports() {
     let resources = ExternalSchemas::new(
         [
             (
-                "application",
-                include_str!("../schemas/reports/1/application.json"),
+                "interface",
+                include_str!("../schemas/reports/1/interface.json"),
             ),
             (
-                "application-list",
-                include_str!("../schemas/reports/1/application-list.json"),
+                "interface-list",
+                include_str!("../schemas/reports/1/interface-list.json"),
             ),
             ("common", include_str!("../schemas/reports/1/common.json")),
         ]
@@ -2938,11 +3057,11 @@ fn published_schemas_accept_the_reports() {
     )
     .unwrap();
     for (name, report) in [
-        ("application", registered),
-        ("application", shown),
-        ("application", called),
-        ("application", restored),
-        ("application-list", listed),
+        ("interface", registered),
+        ("interface", shown),
+        ("interface", called),
+        ("interface", restored),
+        ("interface-list", listed),
     ] {
         let schema = resources
             .prepare(&uri(name), &DefaultEvaluator::new())
@@ -2973,15 +3092,15 @@ fn an_update_shows_what_it_would_change() {
     work.run(&expose, 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let before = kept(&work);
     let same = work.run(&UPDATE, 0);
     let place = work.path("tasks.obi");
     let nothing = format!(
-        "nothing differs: app:acme is what {} has\n",
+        "nothing differs: interface:acme is what {} has\n",
         place.display()
     );
-    assert_eq!((&*same.out, &*same.err), ("app:acme\n", &*nothing));
+    assert_eq!((&*same.out, &*same.err), ("interface:acme\n", &*nothing));
 
     // `list-tasks` is another operation, `secret` calls another path, `broken`
     // is gone, and the key goes to a second place in another header.
@@ -3005,7 +3124,7 @@ fn an_update_shows_what_it_would_change() {
     let update = [&UPDATE[..], &["new.obi"]].concat();
     let refused = work.run(&update, 3);
     for part in [
-        "error: app:acme would change, and nothing was changed (ERR_APPLICATION)",
+        "error: interface:acme would change, and nothing was changed (ERR_REGISTERED_INTERFACE)",
         "new.obi, and not",
         "calls \"list-tasks\" now, which calls GET /open, and not \"listTasks\" (ob acme list-tasks). It can use a sign-in you gave",
         "calls \"secret\" in another way: GET /secret becomes GET /open; the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
@@ -3148,7 +3267,7 @@ fn an_update_reads_the_same_place_again() {
     assert!(
         absent
             .err
-            .contains("no interface is registered as app:acme"),
+            .contains("no interface is registered as interface:acme"),
         "{absent:?}"
     );
     work.file("tasks.obi", document(NOWHERE));
@@ -3180,7 +3299,7 @@ fn accept(work: &Work, name: &str, file: &str) -> Run {
 /// registration of the same document has none of the change.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_update_keeps_the_application_and_its_sign_in() {
+fn an_update_keeps_the_interface_and_its_sign_in() {
     let work = Work::new();
     let (origin, seen) = service();
     let old = commands(&origin);
@@ -3189,7 +3308,7 @@ fn an_update_keeps_the_application_and_its_sign_in() {
     work.file("key.json", key.to_string());
     for name in ["acme", "other"] {
         work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
-        let context = format!("app:{name}");
+        let context = format!("interface:{name}");
         work.run(&["context", "set", &context, "api", "@key.json"], 0);
     }
     work.run(&["runtime", "expose", "acme", "secret", "--at", "tell"], 0);
@@ -3205,14 +3324,14 @@ fn an_update_keeps_the_application_and_its_sign_in() {
     new["sources"]["api"]["data"]["document"]["info"]["title"] = json!("More");
     work.file("new.obi", new.to_string());
     let updated = accept(&work, "acme", "new.obi");
-    assert_eq!(updated.out, "app:acme\n");
+    assert_eq!(updated.out, "interface:acme\n");
     assert!(updated.err.contains("updated acme to what "), "{updated:?}");
     assert_eq!(id(&work, "acme"), was);
     let stored = fs::read_to_string(work.record("acme")).unwrap();
     assert!(stored.ends_with(&new.to_string()));
     let shown = work.json(&["runtime", "show", "acme"]);
     let commands = json!([{"path": "acme"}, {"path": "tell", "operation": "reveal"}]);
-    assert_eq!(shown["application"]["commands"], commands);
+    assert_eq!(shown["interface"]["commands"], commands);
     arrived(&seen);
     for call in [&["tell"][..], &["acme", "reveal"], &["other", "secret"]] {
         work.run(&[&["--no-input"][..], call].concat(), 0);
@@ -3234,7 +3353,7 @@ fn an_update_keeps_when_it_was_registered() {
     };
     work.file("a.obi", document("1"));
     work.run(&["runtime", "register", "acme", "a.obi"], 0);
-    let show = || work.json(&["runtime", "show", "acme"])["application"].clone();
+    let show = || work.json(&["runtime", "show", "acme"])["interface"].clone();
     let (now, first) = (show(), "2020-01-02T03:04:05Z");
     assert_eq!(now["updated"], Value::Null);
     rewrite(&work, "acme", |facts| facts["registered"] = json!(first));
@@ -3260,8 +3379,8 @@ fn an_update_keeps_when_it_was_registered() {
         let line = shown.lines().find(|line| line.starts_with(what)).unwrap();
         assert!(line.ends_with(time), "{shown}");
     }
-    let listed = answer(&work, "listApplications", json!({}));
-    let listed = &listed["applications"][0];
+    let listed = answer(&work, "listInterfaces", json!({}));
+    let listed = &listed["interfaces"][0];
     assert_eq!(listed["registered"], first);
     assert_eq!(listed["updated"], time);
 }
@@ -3280,8 +3399,8 @@ fn each_registration_has_its_own_sign_in() {
         work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
         let key = json!({"credentials": {(origin.clone()): {"key": value}}});
         work.file("key.json", key.to_string());
-        let app = format!("app:{name}");
-        work.run(&["context", "set", &app, "api", "@key.json"], 0);
+        let interface = format!("interface:{name}");
+        work.run(&["context", "set", &interface, "api", "@key.json"], 0);
     }
     for path in ["tell", "more"] {
         let expose = ["runtime", "expose", "acme", "secret", "--at", path];
@@ -3341,12 +3460,12 @@ fn each_registration_has_its_own_sign_in() {
     let again = ["runtime", "register", "acme", "tasks.obi", "--at", "acme"];
     let asked = work.run(&again, 3).err;
     assert!(
-        asked.contains("could now reach the new app:acme,"),
+        asked.contains("could now reach the new interface:acme,"),
         "{asked}"
     );
     work.run(&[&again[..], &["--reuse"]].concat(), 0);
     assert_ne!(id(&work, "acme"), was);
-    let of_other = format!("app:id:{}", id(&work, "other"));
+    let of_other = format!("interface:id:{}", id(&work, "other"));
     assert_eq!(work.stored(), [(of_other, json!(false))]);
     work.run(&["--no-input", "acme", "secret"], 3);
     assert_eq!(sent(&["acme", "secret"]), None);
@@ -3377,7 +3496,7 @@ fn an_update_keeps_only_what_was_checked() {
     let context = json!({"credentials": {(NOWHERE): held, "http://127.0.0.1:7": {"one": "k-4"}}});
     let set = |context: &Value, more: &[&str]| {
         work.file("key.json", context.to_string());
-        let set = ["context", "set", "app:acme", "api", "@key.json"];
+        let set = ["context", "set", "interface:acme", "api", "@key.json"];
         work.run(&[&set[..], more].concat(), 0);
     };
     set(&context, &[]);
@@ -3422,9 +3541,9 @@ fn an_update_keeps_only_what_was_checked() {
     }
     assert!(!review.contains("k-1"));
     let updated = accept(&work, "acme", "new.obi");
-    let hint = "hint: ob context set app:acme api - stores one\n";
+    let hint = "hint: ob context set interface:acme api - stores one\n";
     assert!(updated.err.contains(hint), "{updated:?}");
-    let list = work.json(&["context", "list", "app:acme"]);
+    let list = work.json(&["context", "list", "interface:acme"]);
     let stored = &list["contexts"][0];
     assert_eq!(stored["stale"], json!(false));
     let credentials = stored["context"]["credentials"].as_object().unwrap();
@@ -3463,7 +3582,7 @@ fn an_update_says_what_a_program_runs_now() {
     );
     let environment = json!({"environment": {"NOTES_TOKEN": "k-1"}});
     work.file("key.json", environment.to_string());
-    work.run(&["context", "set", "app:acme", "cli", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "cli", "@key.json"], 0);
     let review = |new: Value| {
         work.file("new.obi", new.to_string());
         work.run(&["runtime", "update", "acme", "new.obi"], 3).err
@@ -3515,12 +3634,15 @@ fn an_update_that_cannot_be_saved_changes_nothing() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let update = ["runtime", "update", "acme", "new.obi"];
     let digest = offered(&work.run(&update, 3));
     let before = kept(&work);
     // The sign-in goes first, so a document is never there without it.
-    for (folder, told) in [("contexts", "context"), ("applications", "ERR_APPLICATION")] {
+    for (folder, told) in [
+        ("contexts", "context"),
+        ("interfaces", "ERR_REGISTERED_INTERFACE"),
+    ] {
         let folder = work.path(&format!("config/{folder}"));
         close(&folder);
         let failed = work
@@ -3575,7 +3697,7 @@ fn an_update_says_which_sign_in_has_to_be_given_again() {
     work.file("key.json", key.to_string());
     let updated = |change: &dyn Fn(&mut Value)| {
         work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
-        work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+        work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
         let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
         change(&mut new);
         work.file("new.obi", new.to_string());
@@ -3584,7 +3706,7 @@ fn an_update_says_which_sign_in_has_to_be_given_again() {
         work.run(&["runtime", "remove", "acme"], 0);
         (updated.err, stored)
     };
-    let hint = "ob context set app:acme api - stores one";
+    let hint = "ob context set interface:acme api - stores one";
     let (told, stored) = updated(&|new| {
         let api = &mut new["sources"]["api"]["data"]["document"];
         api["components"]["securitySchemes"]["key"]["in"] = json!("query");
@@ -3618,7 +3740,7 @@ fn an_update_says_which_sign_in_has_to_be_given_again() {
 
 /// Updates `acme` to the document in `file` at a terminal, with this answer.
 fn answered(work: &Work, file: &str, answer: &Value) -> Output {
-    let steps = json!([["Update app:acme? [y/N] ", answer]]);
+    let steps = json!([["Update interface:acme? [y/N] ", answer]]);
     Command::new(programs::python())
         .arg(programs::support(programs::TERMINAL))
         .arg(env!("CARGO_BIN_EXE_ob"))
@@ -3645,7 +3767,7 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
     let updated = answered(&work, &name, &json!("y"));
     assert_eq!(updated.status.code(), Some(0), "{updated:?}");
     let said = String::from_utf8_lossy(&updated.stderr);
-    let (review, _) = said.split_once("Update app:acme? [y/N] ").unwrap();
+    let (review, _) = said.split_once("Update interface:acme? [y/N] ").unwrap();
     let change = "it calls itself \"Tasks\" \"5\", and not \"Tasks\" \"4\"";
     assert!(review.contains(change), "{said}");
     let record = fs::read_to_string(work.record("acme")).unwrap();
@@ -3655,14 +3777,14 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
 /// An ob that was stopped while it wrote a key leaves it in a file of no
 /// record, and removing the interface deletes that too.
 #[test]
-fn removing_an_application_deletes_what_a_stopped_ob_left() {
+fn removing_an_interface_deletes_what_a_stopped_ob_left() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
-    work.run(&["context", "remove", "app:acme", "api"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
+    work.run(&["context", "remove", "interface:acme", "api"], 0);
     work.file("config/contexts/.ob-a1b2c3", key.to_string());
     fs::create_dir(work.path("config/contexts/.ob-folder")).unwrap();
     work.run(&["runtime", "remove", "acme"], 0);
@@ -3688,7 +3810,7 @@ fn a_key_does_not_reach_the_address_over_two_updates() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
     let get = "/sources/api/data/document/paths/~1secret/get/security";
     *new.pointer_mut(get).unwrap() = json!([]);
@@ -3708,7 +3830,7 @@ fn a_key_does_not_reach_the_address_over_two_updates() {
     accept(&work, "acme", "three.obi");
     assert_eq!(work.stored()[0].1, json!(true));
     // It asks for one, and calls nothing.
-    let secret = ["invoke", "app:acme", "secret", "--no-input"];
+    let secret = ["invoke", "interface:acme", "secret", "--no-input"];
     work.run(&secret, 3);
 }
 
@@ -3723,11 +3845,11 @@ fn a_digest_is_for_the_sign_ins_that_were_shown() {
     let digest = offered(&work.run(&update, 3));
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let before = kept(&work);
     let refused = work.run(&[&update[..], &["--accept", &digest]].concat(), 3);
     for part in [
-        "--accept is for another update of app:acme than this one",
+        "--accept is for another update of interface:acme than this one",
         "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
     ] {
         assert!(refused.err.contains(part), "{part}: {refused:?}");
@@ -3745,7 +3867,7 @@ fn a_yes_is_for_the_sign_ins_that_were_shown() {
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
     let ob = env!("CARGO_BIN_EXE_ob");
-    let set = json!([ob, "context", "set", "app:acme", "api", "@key.json"]);
+    let set = json!([ob, "context", "set", "interface:acme", "api", "@key.json"]);
     let refused = answered(&work, "new.obi", &json!({"run": set, "reply": "y"}));
     assert_eq!(refused.status.code(), Some(3), "{refused:?}");
     let said = String::from_utf8_lossy(&refused.stderr);
@@ -3809,7 +3931,7 @@ fn a_document_cannot_bend_or_bury_its_review() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let mut new: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
     let said = " for the source \"old\" (the address it always had)";
     let api = &mut new["sources"]["api"]["data"]["document"];
@@ -3899,7 +4021,7 @@ fn a_digest_is_for_the_choices_that_were_shown() {
     let context = json!({"credentials": {(NOWHERE): {"user": "k-1", "admin": "k-2"}}});
     let set = |context: &Value, more: &[&str]| {
         work.file("key.json", context.to_string());
-        let set = ["context", "set", "app:acme", "api", "@key.json"];
+        let set = ["context", "set", "interface:acme", "api", "@key.json"];
         work.run(&[&set[..], more].concat(), 0);
     };
     set(&context, &[]);
@@ -4077,7 +4199,7 @@ fn a_login_that_an_update_takes_away_is_replaced_by_no_other() {
     let keys = json!({(origin.clone()): {"user": "k-1", "admin": "k-2"}});
     let set = |more: &[&str], context: Value| {
         work.file("key.json", context.to_string());
-        let set = ["context", "set", "app:acme", "api", "@key.json"];
+        let set = ["context", "set", "interface:acme", "api", "@key.json"];
         work.run(&[&set[..], more].concat(), 0);
     };
     set(&[], json!({"credentials": keys, "security": ["user"]}));
@@ -4178,7 +4300,7 @@ fn an_update_never_puts_an_optional_login_in_place_of_the_chosen_one() {
         );
         let context = json!({"credentials": {(origin.clone()): keys}, "security": chosen});
         work.file("key.json", context.to_string());
-        work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+        work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
         let call = ["--no-input", "acme", "open"];
         work.run(&call, 0);
         assert!(arrived(&seen).pop().unwrap().0.contains("k-1"));
@@ -4186,7 +4308,13 @@ fn an_update_never_puts_an_optional_login_in_place_of_the_chosen_one() {
         assert!(review.contains(says), "{is}: {review}");
         accept(&work, "acme", "new.obi");
         let code = if says == stops { 3 } else { 0 };
-        let preflight = ["invoke", "app:acme", "open", "--no-input", "--preflight"];
+        let preflight = [
+            "invoke",
+            "interface:acme",
+            "open",
+            "--no-input",
+            "--preflight",
+        ];
         work.run(&preflight, code);
         assert!(arrived(&seen).is_empty(), "{is}");
         work.run(&call, code);
@@ -4219,7 +4347,7 @@ fn a_choice_that_one_of_several_bindings_does_not_offer_is_told() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let keys = json!({"credentials": {(NOWHERE): {"user": "k-1"}}, "security": ["user"]});
     work.file("key.json", keys.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
     let told = "a call stops until you choose again: \"open\" through the binding \"open.more\"\n";
     assert!(review.contains(told), "{review}");
@@ -4325,7 +4453,7 @@ fn a_server_chosen_by_its_variables_goes_on_or_stops_the_call() {
             );
             let set = |more: &[&str], context: &Value| {
                 work.file("key.json", context.to_string());
-                let set = ["context", "set", "app:acme", "api", "@key.json"];
+                let set = ["context", "set", "interface:acme", "api", "@key.json"];
                 work.run(&[&set[..], more].concat(), 0);
             };
             let mut of_source = secret.clone();
@@ -4387,7 +4515,7 @@ fn a_choice_that_cannot_be_read_stops_the_call() {
                 0,
             );
             work.file("choice.json", context.to_string());
-            let set = ["context", "set", "app:acme", "api", "@choice.json"];
+            let set = ["context", "set", "interface:acme", "api", "@choice.json"];
             let scope = ["--operation", "open"];
             let scope = if of_operation {
                 &scope[..]
@@ -4435,7 +4563,7 @@ fn a_source_that_was_gone_comes_back_without_its_key() {
             work.run(&["runtime", "register", "acme", "first.obi"], 0);
             let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
             work.file("key.json", key.to_string());
-            work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+            work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
             let holds = || {
                 let held = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains("k-1");
                 kept(&work).iter().any(|(_, bytes)| held(bytes))
@@ -4454,7 +4582,7 @@ fn a_source_that_was_gone_comes_back_without_its_key() {
             assert!(!review.contains("sign-in for the source"), "{review}");
             accept(&work, "acme", "first.obi");
             assert!(work.stored().is_empty());
-            let secret = ["invoke", "app:acme", "secret", "--no-input"];
+            let secret = ["invoke", "interface:acme", "secret", "--no-input"];
             assert!(work.run(&secret, 3).err.contains("CONTEXT_REQUIRED"));
         }
     }
@@ -4479,7 +4607,7 @@ fn another_query_is_another_place_to_sign_in() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let review = |new: String| {
         work.file("new.obi", new);
         work.run(&["runtime", "update", "acme", "new.obi"], 3).err
@@ -4521,12 +4649,12 @@ fn a_login_whose_key_an_update_deleted_is_no_sign_in() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"security": ["key"], "credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     work.file("new.obi", of("query", "a"));
     accept(&work, "acme", "new.obi");
     assert!(
         !work
-            .json(&["context", "list", "app:acme"])
+            .json(&["context", "list", "interface:acme"])
             .to_string()
             .contains(NOWHERE)
     );
@@ -4579,8 +4707,8 @@ fn a_sign_in_that_cannot_be_read_is_told_and_keeps_a_credential_back() {
     ] {
         work.file("was.obi", was);
         work.run(&["runtime", "register", name, "was.obi"], 0);
-        let app = format!("app:{name}");
-        work.run(&["context", "set", &app, "api", "@key.json"], 0);
+        let interface = format!("interface:{name}");
+        work.run(&["context", "set", &interface, "api", "@key.json"], 0);
         work.file("new.obi", is);
         let said = work.run(&["runtime", "update", name, "new.obi"], 3).err;
         for part in all {
@@ -4601,7 +4729,7 @@ fn an_update_says_when_only_the_spacing_differs() {
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
     let key = json!({"credentials": {(NOWHERE): {"key": "k-1"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     work.file("tasks.obi", format!("{} ", document(NOWHERE)));
     let update = ["runtime", "update", "acme"];
     let review = work.run(&update, 3).err;
@@ -4629,11 +4757,11 @@ fn an_update_says_when_only_the_spacing_differs() {
 /// The ID of the one registration under this name, as a program reads it from
 /// the runtime's own interface, which is the one that a person is shown.
 fn told(work: &Work, name: &str) -> String {
-    let list = answer(work, "listApplications", json!(null));
-    let mut all = list["applications"].as_array().unwrap().iter();
+    let list = answer(work, "listInterfaces", json!(null));
+    let mut all = list["interfaces"].as_array().unwrap().iter();
     let id = &all.find(|one| one["name"] == name).unwrap()["id"];
     let shown = work.json(&["runtime", "show", name]);
-    assert_eq!(id, &shown["application"]["id"]);
+    assert_eq!(id, &shown["interface"]["id"]);
     id.as_str().unwrap().to_owned()
 }
 
@@ -4646,8 +4774,8 @@ fn a_program_can_tell_one_registration_from_another() {
     let text = document(NOWHERE);
     let register = |name: &str| {
         let given = json!({"name": name, "document": text});
-        let answer = answer(&work, "registerApplication", given);
-        let id = answer["application"]["id"].as_str().unwrap().to_owned();
+        let answer = answer(&work, "registerInterface", given);
+        let id = answer["interface"]["id"].as_str().unwrap().to_owned();
         assert_eq!(id, told(&work, name));
         id
     };
@@ -4661,19 +4789,19 @@ fn a_program_can_tell_one_registration_from_another() {
     assert_eq!(told(&work, "acme"), acme);
     work.file("new.obi", text.replace("\"4\"", "\"5\""));
     accept(&work, "acme", "new.obi");
-    let list = answer(&work, "listApplications", json!(null));
-    assert_eq!(list["applications"][0]["version"], "5");
+    let list = answer(&work, "listInterfaces", json!(null));
+    assert_eq!(list["interfaces"][0]["version"], "5");
     assert_eq!(told(&work, "acme"), acme);
 
-    answer(&work, "removeApplication", json!({"name": "acme"}));
+    answer(&work, "removeInterface", json!({"name": "acme"}));
     let again = register("acme");
     assert!(again != acme && again != other);
     assert_eq!(told(&work, "other"), other);
 
     // Nobody can say which one a damaged record is.
     fs::write(work.record("other"), "damaged").unwrap();
-    let list = answer(&work, "listApplications", json!(null));
-    assert_eq!(list["applications"].as_array().unwrap().len(), 1);
+    let list = answer(&work, "listInterfaces", json!(null));
+    assert_eq!(list["interfaces"].as_array().unwrap().len(), 1);
     let unreadable = list["unreadable"][0].as_object().unwrap();
     let members: Vec<_> = unreadable.keys().collect();
     assert_eq!(members, ["hints", "message", "name"]);
@@ -4735,7 +4863,9 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
         let (origin, seen) = service();
         tool(&work, "ob", false);
         work.run(&RESTORE, 0);
-        let text = work.run(&["show", "app:documents", "-F", "json"], 0).out;
+        let text = work
+            .run(&["show", "interface:documents", "-F", "json"], 0)
+            .out;
         work.file("mine.obi", text.replacen("The document's text", "Mine", 1));
         work.file("tasks.obi", document(&origin));
         for (name, file) in [("mine", "mine.obi"), ("other", "tasks.obi")] {
@@ -4746,10 +4876,10 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
             work.run(&["context", "set", name, source, "@value.json"], 0);
         };
         let token = |value: &str| json!({"environment": {"TOKEN": value}});
-        set("app:documents", "ob", token("k-lost"));
-        set("app:mine", "ob", token("k-mine"));
+        set("interface:documents", "ob", token("k-lost"));
+        set("interface:mine", "ob", token("k-mine"));
         set(
-            "app:other",
+            "interface:other",
             "api",
             json!({"credentials": {(origin.clone()): {"key": "k-1"}}}),
         );
@@ -4775,7 +4905,7 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
             work.ob(&RESTORE)
         } else {
             work.file("name.json", r#"{"name": "documents"}"#);
-            let mut call = work.ob(&["runtime", "call", "restoreBundledApplication"]);
+            let mut call = work.ob(&["runtime", "call", "restoreBundledInterface"]);
             call.stdin(fs::File::open(work.path("name.json")).unwrap());
             call
         };
@@ -4785,14 +4915,14 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
         arrived(&seen);
         let restored = Run::of(&["restore"], restore.output().unwrap(), 0);
         assert!(arrived(&seen).is_empty());
-        let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents";
+        let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of interface:documents";
         let [now, ..] = ids();
         assert_ne!(now, lost);
         if by_a_person {
             assert!(restored.err.contains(notice), "{restored:?}");
         } else {
             let answer: Value = serde_json::from_str(&restored.out).unwrap();
-            assert_eq!(answer["application"]["id"], now);
+            assert_eq!(answer["interface"]["id"], now);
             assert_eq!(answer["sameRegistration"], false);
             let warnings = answer["warnings"].as_array().unwrap();
             assert_eq!(
@@ -4801,7 +4931,7 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
             );
             // The advice too that a person gets.
             let hints = [
-                "ob context set app:documents <source> - stores one",
+                "ob context set interface:documents <source> - stores one",
                 "ob context list shows what is stored, also for a registration that is gone",
             ];
             assert_eq!(warnings[0]["hints"], json!(hints));
@@ -4810,7 +4940,7 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
         assert!(!signed_in());
         assert!(
             work.stored()
-                .contains(&(format!("app:id:{lost}"), json!(true)))
+                .contains(&(format!("interface:id:{lost}"), json!(true)))
         );
 
         let call = ["--no-input", "mine", "validate", "--document", "{}"];
@@ -4818,7 +4948,7 @@ fn a_lost_registration_comes_back_without_its_sign_in() {
         assert_eq!(Run::of(&call, copy, 0).out, "\"runtime k-mine\"\n");
         work.run(&["--no-input", "other", "secret"], 0);
         assert!(arrived(&seen)[0].0.contains("k-1"));
-        set("app:documents", "ob", token("k-new"));
+        set("interface:documents", "ob", token("k-new"));
         assert!(signed_in());
     }
 }
@@ -4832,7 +4962,7 @@ fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
     let whole = fs::read_to_string(work.record("documents")).unwrap();
     let first = if was.starts_with('0') { "1" } else { "0" };
     let another = was.replacen(&was[..1], first, 1);
-    let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of app:documents";
+    let notice = "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of interface:documents";
     for (damaged, says) in [
         (whole.replacen(&was, &another, 1), true),
         // The ID itself is whole, so the sign-in is found.
@@ -4844,13 +4974,13 @@ fn a_damaged_id_leaves_no_sign_in_behind_in_silence() {
         assert_ne!(damaged, whole);
         fs::write(work.record("documents"), damaged).unwrap();
         let name = json!({"name": "documents"});
-        let restored = answer(&work, "restoreBundledApplication", name);
+        let restored = answer(&work, "restoreBundledInterface", name);
         let warnings = restored["warnings"].to_string();
         assert_eq!(warnings.contains(notice), says, "{restored}");
         // Either way the line is damaged, so ob cannot say that it is the same.
         assert_eq!(restored["sameRegistration"], false, "{restored}");
         assert_eq!(id(&work, "documents") != was, says);
-        assert_eq!(work.stored()[0].0, format!("app:id:{was}"));
+        assert_eq!(work.stored()[0].0, format!("interface:id:{was}"));
     }
 }
 
@@ -4864,7 +4994,7 @@ fn nothing_is_stored_for_a_registration_that_is_gone() {
     work.run(&register, 0);
     let pipe = programs::Pipe::new(&work.path(""), "value.json");
     let value = format!("@{}", pipe.name);
-    let mut set = work.ob(&["context", "set", "app:acme", "api", &value]);
+    let mut set = work.ob(&["context", "set", "interface:acme", "api", &value]);
     set.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -4874,7 +5004,7 @@ fn nothing_is_stored_for_a_registration_that_is_gone() {
         work.run(&register, 0);
     });
     let ended = Run::of(&["set"], set.wait_with_output().unwrap(), 3);
-    let says = "app:acme was registered again before the value was given. Nothing was stored";
+    let says = "interface:acme was registered again before the value was given. Nothing was stored";
     assert!(ended.err.contains(says), "{ended:?}");
     assert_eq!(work.stored(), []);
 }
@@ -4918,7 +5048,7 @@ fn an_open_call_ends_on_the_version_it_began_with() {
     let key = |at: usize| {
         let key = json!({"credentials": {(origins[at].clone()): {"key": format!("k-{at}")}}});
         work.file("key.json", key.to_string());
-        work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+        work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     };
     work.file("tasks.obi", document(&origins[0]));
     let register = [
@@ -5006,7 +5136,10 @@ fn a_running_program_ends_on_the_version_it_began_with() {
     work.run(&["runtime", "expose", "acme", "read", "--at", "tell"], 0);
     let token = json!({"environment": {"TOKEN": "k-1"}});
     work.file("token.json", token.to_string());
-    work.run(&["context", "set", "app:acme", "cli", "@token.json"], 0);
+    work.run(
+        &["context", "set", "interface:acme", "cli", "@token.json"],
+        0,
+    );
     let paths = [&["--no-input", "acme", "read"][..], &["--no-input", "tell"]];
     let both_run = |command: &str| {
         for path in paths {
@@ -5124,7 +5257,7 @@ fn no_call_is_of_two_versions() {
     let other = ["runtime", "expose", "acme", "two", "--at", "tell"];
     let asked = work.run(&other, 3).err;
     assert!(
-        asked.contains("could now reach \"two\" of app:acme,"),
+        asked.contains("could now reach \"two\" of interface:acme,"),
         "{asked}"
     );
     work.run(&[&other[..], &["--reuse"]].concat(), 0);
@@ -5170,7 +5303,7 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
     work.file("key.json", key.to_string());
     work.file("tasks.obi", text);
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let first = fs::read(work.record("acme")).unwrap();
     fs::remove_file(work.record("acme")).unwrap();
     work.file("tasks.obi", text.replace("secret.http", "another.http"));
@@ -5181,7 +5314,7 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
         for _ in 0..200 {
             let call = [
                 "invoke",
-                "app:acme",
+                "interface:acme",
                 "secret",
                 "--preflight",
                 "--no-input",
@@ -5202,7 +5335,7 @@ fn is_of_one_registration(text: &str, key: &Value, more: &[&str]) {
                     continue;
                 }
                 _ => {
-                    let gone = "app:acme was removed after this call began, and another";
+                    let gone = "interface:acme was removed after this call began, and another";
                     assert!(said.contains(gone), "{said}");
                     continue;
                 }
@@ -5298,14 +5431,14 @@ fn the_caller_of_a_described_command_sees_no_stored_key() {
     work.run(&register, 0);
     let key = json!({"credentials": {(origin.clone()): {"key": "answered"}}});
     work.file("key.json", key.to_string());
-    work.run(&["context", "set", "app:acme", "api", "@key.json"], 0);
+    work.run(&["context", "set", "interface:acme", "api", "@key.json"], 0);
     let told = work.run(&["runtime", "describe", "acme"], 0);
     assert!(!told.out.contains("answered") && !told.err.contains("answered"));
     work.file("told.obi", &told.out);
     for way in [
         &["shop", "--exact", "secret"][..],
         &["-F", "json", "shop", "secret"],
-        &["invoke", "app:acme", "secret"],
+        &["invoke", "interface:acme", "secret"],
         &["invoke", "told.obi", "secret", "--no-input"],
         &["invoke", "told.obi", "secret", "--no-input", "-F", "json"],
     ] {
@@ -5384,7 +5517,7 @@ fn no_input_is_not_an_empty_object() {
     work.file("told.obi", &told.out);
     let ways: [&[&str]; 3] = [
         &["shop"],
-        &["invoke", "app:acme"],
+        &["invoke", "interface:acme"],
         &["invoke", "told.obi", "--no-input"],
     ];
     let empty: &[&str] = &["--input", "{}"];
@@ -5423,15 +5556,15 @@ fn no_input_is_not_an_empty_object() {
     }
 }
 
-/// Of an application that comes with ob too, whose call needs no network.
+/// Of an interface that comes with ob too, whose call needs no network.
 #[test]
-fn the_obi_of_a_bundled_applications_commands_calls_them() {
+fn the_obi_of_a_bundled_interfaces_commands_calls_them() {
     let work = Work::new();
     let nothing = work.run(&["runtime", "describe", "documents"], 2);
     assert!(
         nothing
             .err
-            .contains("no interface is registered as app:documents"),
+            .contains("no interface is registered as interface:documents"),
         "{nothing:?}"
     );
     work.run(&RESTORE, 0);
@@ -5448,12 +5581,12 @@ fn the_obi_of_a_bundled_applications_commands_calls_them() {
         work.run(&["runtime", "describe", "documents"], 2),
         Run {
             out: String::new(),
-            err: "error: app:documents has no command to describe\nhint: ob runtime expose documents --at documents gives it one for each operation\n".into(),
+            err: "error: interface:documents has no command to describe\nhint: ob runtime expose documents --at documents gives it one for each operation\n".into(),
         }
     );
 }
 
-/// Two applications that have nothing in common but the names of operations.
+/// Two interfaces that have nothing in common but the names of operations.
 fn two(origin: &str) -> Work {
     let work = Work::new();
     work.file("one.obi", commands(origin));
@@ -5464,19 +5597,19 @@ fn two(origin: &str) -> Work {
     work.run(&["runtime", "register", "two", "two.obi"], 0);
     work
 }
-/// Gives an application a path, or its operation listTasks alone.
+/// Gives an interface a path, or its operation listTasks alone.
 fn put(work: &Work, name: &str, (path, one): (&str, bool), more: &[&str], code: i32) -> Run {
     let operation = one.then_some("listTasks");
     let args = [&["runtime", "expose", name][..], operation.as_slice()].concat();
     work.run(&[&args[..], &["--at", path], more].concat(), code)
 }
-const USED: &str = ", and nothing was changed (ERR_APPLICATION)\nhint: the same command with --reuse goes on. Another path avoids this\n";
+const USED: &str = ", and nothing was changed (ERR_REGISTERED_INTERFACE)\nhint: the same command with --reuse goes on. Another path avoids this\n";
 
-/// A saved call may still name a path that an application gave up. In each of
+/// A saved call may still name a path that an interface gave up. In each of
 /// these cases it would reach another one, which the last call shows.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_old_path_leads_to_another_application_only_after_a_yes() {
+fn an_old_path_leads_to_another_interface_only_after_a_yes() {
     let (origin, seen) = service();
     for (was, is, call) in [
         (("shop", false), ("shop", false), "shop list-tasks"),
@@ -5506,17 +5639,20 @@ fn an_old_path_leads_to_another_application_only_after_a_yes() {
             for more in [&[][..], &["--no-input"]] {
                 let refused = put(&work, "two", is, more, 3);
                 let led = match was.1 {
-                    true => format!("error: ob {} led to \"listTasks\" of app:one until ", was.0),
+                    true => format!(
+                        "error: ob {} led to \"listTasks\" of interface:one until ",
+                        was.0
+                    ),
                     false => format!(
-                        "error: ob {} led to every operation of app:one until ",
+                        "error: ob {} led to every operation of interface:one until ",
                         was.0
                     ),
                 };
                 assert!(refused.err.starts_with(&led), "{was:?} {is:?}: {refused:?}");
                 assert!(refused.err.contains(" (UTC), and a saved "), "{refused:?}");
                 let now = match is.1 {
-                    true => ", and a saved call could now reach \"listTasks\" of app:two",
-                    false => ", and a saved call could now reach app:two",
+                    true => ", and a saved call could now reach \"listTasks\" of interface:two",
+                    false => ", and a saved call could now reach interface:two",
                 };
                 assert!(
                     refused.err.ends_with(&format!("{now}{USED}")),
@@ -5534,7 +5670,7 @@ fn an_old_path_leads_to_another_application_only_after_a_yes() {
 }
 
 /// Names that ob cannot keep, or that would take much more room than their
-/// document, stop no removal and take no other application's protection.
+/// document, stop no removal and take no other interface's protection.
 #[test]
 fn many_long_names_leave_the_old_paths_of_others_on_record() {
     let work = two("http://127.0.0.1:9");
@@ -5546,7 +5682,7 @@ fn many_long_names_leave_the_old_paths_of_others_on_record() {
     work.run(&["runtime", "unexpose", "one", "--at", "mine"], 0);
     let asked = |path: &str, of: &str| {
         let refused = put(&work, "two", (path, false), &[], 3);
-        let led = format!("error: ob {path} led to every operation of app:{of} until ");
+        let led = format!("error: ob {path} led to every operation of interface:{of} until ");
         assert!(refused.err.starts_with(&led), "{refused:?}");
     };
 
@@ -5556,7 +5692,7 @@ fn many_long_names_leave_the_old_paths_of_others_on_record() {
     );
     let gone = work.run(&["runtime", "unexpose", "long", "--at", "shop"], 0);
     assert!(!gone.err.contains("warning"), "{gone:?}");
-    let record = work.path("config/applications/former-paths.json");
+    let record = work.path("config/interfaces/former-paths.json");
     assert!(fs::metadata(&record).unwrap().len() < 500_000);
     asked("shop", "long");
     asked("mine", "one");
@@ -5596,7 +5732,7 @@ fn operations(origin: &str, all: &[(&str, &[&str], &str)]) -> String {
     document.to_string()
 }
 
-/// The same application can have another operation under an old name. The OBI
+/// The same interface can have another operation under an old name. The OBI
 /// that a caller saved shows in each case what the question is for.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -5651,13 +5787,13 @@ fn an_old_name_leads_to_another_operation_only_after_a_yes() {
             let refused = expose(&work, is, "listOrders", &["--no-input"], 3).err;
             assert!(
                 refused.starts_with(
-                    "error: ob shop list-orders led to \"list-orders\" of app:acme until "
+                    "error: ob shop list-orders led to \"list-orders\" of interface:acme until "
                 ),
                 "{refused}"
             );
             let reaches = match removed {
-                true => "could now reach \"listOrders\" of the new app:acme",
-                false => "could now reach \"listOrders\" of app:acme",
+                true => "could now reach \"listOrders\" of the new interface:acme",
+                false => "could now reach \"listOrders\" of interface:acme",
             };
             assert!(refused.ends_with(&format!("{reaches}{USED}")), "{refused}");
             assert_eq!(kept(&work), kept_before);
@@ -5676,7 +5812,7 @@ fn an_old_name_leads_to_another_operation_only_after_a_yes() {
     }
 }
 
-/// A saved OBI asks for the exact key, so no change of the application gives
+/// A saved OBI asks for the exact key, so no change of the interface gives
 /// its call to another operation, also where ob had nothing to ask.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -5849,7 +5985,7 @@ fn a_path_whose_operation_went_is_left_out_of_the_description() {
 
     // With nothing left there is no OBI, which a script could save.
     work.run(&["runtime", "unexpose", "acme", "--at", "shop"], 0);
-    let none = "error: app:acme has no command that can be described (ERR_APPLICATION)\nhint: ob runtime show acme lists its commands\n";
+    let none = "error: interface:acme has no command that can be described (ERR_REGISTERED_INTERFACE)\nhint: ob runtime show acme lists its commands\n";
     assert_eq!(
         work.run(&["runtime", "describe", "acme"], 2),
         Run {
@@ -6032,7 +6168,7 @@ fn an_old_name_that_means_the_same_or_nothing_is_no_question() {
     // It is still known what it led to when it leads somewhere again.
     file(&[("list-orders", &[], "/other")]);
     let asked = again(3);
-    let led = "error: ob shop list-orders led to \"listOrders\" of app:acme until ";
+    let led = "error: ob shop list-orders led to \"listOrders\" of interface:acme until ";
     assert!(asked.starts_with(led), "{asked}");
     assert_eq!(call(1), None);
     file(&[("listOrders", &[], "/one")]);
@@ -6062,7 +6198,7 @@ fn an_old_name_that_means_the_same_or_nothing_is_no_question() {
     expose("shop list-orders", &["--reuse"], 0);
 }
 
-/// No question where no saved call could arrive, and none for an application
+/// No question where no saved call could arrive, and none for an interface
 /// that comes back.
 #[test]
 fn an_old_path_is_free_for_what_no_saved_call_would_mistake() {
@@ -6111,11 +6247,11 @@ fn each_way_to_give_a_path_looks_for_old_ones() {
     assert!(refused.err.ends_with(USED), "{refused:?}");
     work.run(&["runtime", "show", "two"], 2);
     let refused = work.run(&RESTORE, 3);
-    let reach = "and a saved call could now reach app:documents, and nothing was changed";
+    let reach = "and a saved call could now reach interface:documents, and nothing was changed";
     assert!(refused.err.contains(reach), "{refused:?}");
     let refused = answer(
         &work,
-        "restoreBundledApplication",
+        "restoreBundledInterface",
         json!({"name": "documents"}),
     );
     let used = ("address-used-before", None, Some("docs"));
@@ -6124,35 +6260,35 @@ fn each_way_to_give_a_path_looks_for_old_ones() {
     let on = json!(["the same call with \"reuse\": true goes on"]);
     assert_eq!(refused["problems"][0]["hints"], on);
     let mut given = json!({"name": "documents", "reuse": false});
-    let refused = answer(&work, "restoreBundledApplication", given.clone());
+    let refused = answer(&work, "restoreBundledInterface", given.clone());
     assert_eq!(problems(&refused), [used]);
     given["reuse"] = json!(true);
-    let restored = answer(&work, "restoreBundledApplication", given);
+    let restored = answer(&work, "restoreBundledInterface", given);
     assert_eq!(restored["outcome"], "restored", "{restored}");
     // The yes was for the old path, so it is asked about no more.
-    let removed = answer(&work, "removeApplication", json!({"name": "documents"}));
+    let removed = answer(&work, "removeInterface", json!({"name": "documents"}));
     assert_eq!(removed["outcome"], "removed");
     let refused = work.run(&register, 3);
     assert!(
-        refused.err.contains(" of app:documents until "),
+        refused.err.contains(" of interface:documents until "),
         "{refused:?}"
     );
-    assert!(!refused.err.contains("app:one"), "{refused:?}");
+    assert!(!refused.err.contains("interface:one"), "{refused:?}");
     work.run(&[&register[..], &["--reuse"]].concat(), 0);
     work.run(&["runtime", "unexpose", "two", "--at", "docs"], 0);
     work.run(&["runtime", "register", "one", "one.obi"], 0);
     let before = kept(&work);
     let mut given = json!({"name": "one", "exposure": {"address": "docs"}});
-    let refused = answer(&work, "exposeApplication", given.clone());
+    let refused = answer(&work, "exposeInterface", given.clone());
     assert_eq!(problems(&refused), [used]);
     assert_eq!(refused["problems"][0]["hints"], on);
     assert_eq!(kept(&work), before);
     given["reuse"] = json!(true);
-    let exposed = answer(&work, "exposeApplication", given);
+    let exposed = answer(&work, "exposeInterface", given);
     assert_eq!(exposed["outcome"], "exposed", "{exposed}");
     // A word that ob keeps is refused in either way, and no option is named.
     let given = json!({"name": "one", "exposure": {"address": "invoke"}, "reuse": true});
-    let refused = answer(&work, "exposeApplication", given);
+    let refused = answer(&work, "exposeInterface", given);
     let kept = ("address-not-allowed", None, Some("invoke"));
     assert_eq!(problems(&refused), [kept]);
     let other = json!(["give an address that starts with another word"]);
@@ -6164,7 +6300,7 @@ fn each_way_to_give_a_path_looks_for_old_ones() {
 #[test]
 fn a_damaged_record_of_old_paths_stops_only_a_new_path() {
     let work = two(NOWHERE);
-    let record = work.path("config/applications/former-paths.json");
+    let record = work.path("config/interfaces/former-paths.json");
     put(&work, "one", ("shop", false), &[], 0);
     assert!(!record.exists());
     work.run(&["runtime", "unexpose", "one", "--at", "shop"], 0);
@@ -6175,7 +6311,7 @@ fn a_damaged_record_of_old_paths_stops_only_a_new_path() {
             assert_eq!(work.run(args, 0).err, "");
         }
         let refused = put(&work, "two", ("fresh", false), &[], 3);
-        let cannot = "error: ob cannot tell whether a saved call could now reach app:two: ";
+        let cannot = "error: ob cannot tell whether a saved call could now reach interface:two: ";
         assert!(refused.err.starts_with(cannot), "{refused:?}");
         assert!(
             refused.err.contains(" is damaged, and nothing was changed"),
@@ -6199,7 +6335,7 @@ fn an_old_path_is_asked_about_at_a_terminal() {
     put(&work, "one", ("shop", false), &[], 0);
     work.run(&["runtime", "remove", "one"], 0);
     let put = |answer: &str| {
-        let question = "and a saved call could now reach app:two. Go on? [y/N] ";
+        let question = "and a saved call could now reach interface:two. Go on? [y/N] ";
         programs::at_a_terminal()
             .arg(env!("CARGO_BIN_EXE_ob"))
             .args(["runtime", "expose", "two", "--at", "shop"])

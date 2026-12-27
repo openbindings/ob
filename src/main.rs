@@ -60,7 +60,7 @@ mod warnings;
 use clap::error::ErrorKind;
 use command_id::CommandId;
 use exit::Status;
-use install::applications::{Taken, run::Words};
+use install::interfaces::{Taken, run::Words};
 use run::Run;
 use std::{
     borrow::Cow,
@@ -444,7 +444,7 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
             &mut run.stdout(),
         ));
     }
-    let (args, taken) = match install::applications::run::words(&command, args) {
+    let (args, taken) = match install::interfaces::run::words(&command, args) {
         Words::Ob(args) => (syntax::end_of_help_options(args), None),
         Words::Call(args, taken) => (syntax::end_of_help_options(args), taken.map(|taken| *taken)),
         Words::Page(page) => return Err(print(page, run)),

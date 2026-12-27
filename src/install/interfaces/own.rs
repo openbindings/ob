@@ -1,5 +1,5 @@
 //! The calls that ob's own management commands make. Each goes the way of any
-//! call of `app:runtime`: by the ordinary invoker and the binding of the
+//! call of `interface:runtime`: by the ordinary invoker and the binding of the
 //! document, to `ob runtime call`, which ob enters in memory. The binding never
 //! names a command for people, so none can come back to itself. The caller
 //! holds no lock, since the operation takes its own.
@@ -142,7 +142,7 @@ pub(super) fn refusal(answer: &Value) -> Option<Problem> {
     let problem = answer["problems"].get(0)?;
     let message = problem["message"].as_str().unwrap_or_default().to_owned();
     let mut said = match problem["code"].as_str().unwrap_or_default() {
-        "unknown-application" | "record-not-usable" => {
+        "unknown-interface" | "record-not-usable" => {
             crate::obi::unread(crate::obi::Unread::NotReadable, None, message)
         }
         "unknown-operation" | "address-not-valid" => uncoded(message),
@@ -161,14 +161,14 @@ pub(super) fn warnings(answer: &Value) -> Vec<Warning> {
         .collect()
 }
 
-/// What `application` of the runtime wrote.
-pub(super) fn facts(application: &Value) -> Result<Facts, Unanswered> {
-    read(application).ok_or_else(|| unread("an operation"))
+/// What the function `interface` of the runtime wrote.
+pub(super) fn facts(interface: &Value) -> Result<Facts, Unanswered> {
+    read(interface).ok_or_else(|| unread("an operation"))
 }
-fn read(application: &Value) -> Option<Facts> {
+fn read(interface: &Value) -> Option<Facts> {
     let text = |of: &Value, member: &str| of[member].as_str().map(str::to_owned);
-    let own = |member: &str| text(application, member);
-    let from = &application["origin"];
+    let own = |member: &str| text(interface, member);
+    let from = &interface["origin"];
     let origin = match (text(from, "location"), own("bundled")) {
         (_, Some(name)) => Origin::Bundled {
             name,
@@ -180,10 +180,10 @@ fn read(application: &Value) -> Option<Facts> {
             shortened: from["shortened"] == true,
         },
         (Some(location), _) => Origin::File { location },
-        _ if application["suppliedBy"] == "call" => Origin::Supplied,
+        _ if interface["suppliedBy"] == "call" => Origin::Supplied,
         _ => Origin::Piped,
     };
-    let exposures = application["exposures"].as_array()?.iter();
+    let exposures = interface["exposures"].as_array()?.iter();
     let exposure = |of: &Value| {
         Some(Exposure {
             address: Path::read(of["address"].as_str()?).ok()?,
@@ -213,18 +213,18 @@ mod tests {
 
     #[test]
     fn a_call_without_an_answer_says_whether_the_operation_ended() {
-        let said = |ended| match unanswered("removeApplication", ended, "a\u{1b}") {
+        let said = |ended| match unanswered("removeInterface", ended, "a\u{1b}") {
             Unanswered::Problem(problem) => problem.message,
             Unanswered::Said(status) => status.to_string(),
         };
         assert_eq!(said(Some(3)), "3");
         assert_eq!(
             said(Some(0)),
-            "removeApplication of ob's own runtime ended, but gave no usable answer: a\\u001b"
+            "removeInterface of ob's own runtime ended, but gave no usable answer: a\\u001b"
         );
         assert_eq!(
             said(None),
-            "ob could not call removeApplication of its own runtime: a\\u001b"
+            "ob could not call removeInterface of its own runtime: a\\u001b"
         );
     }
 
@@ -278,7 +278,7 @@ mod tests {
                         exposure("acme-list all", claim("list")),
                     ],
                 };
-                let written = json::member_text(&super::super::runtime::application(&facts), 0);
+                let written = json::member_text(&super::super::runtime::interface(&facts), 0);
                 let read = read(&serde_json::from_str(&written).unwrap()).unwrap();
                 assert_eq!(read.registration, facts.registration);
                 assert_eq!(read.exposures, facts.exposures);

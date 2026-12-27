@@ -7,7 +7,7 @@
 //! that address.
 use super::{Error, Result, Warnings, copyable, invoke, obi, quoted, store, text};
 use crate::{
-    install::applications,
+    install::interfaces,
     installed_kinds,
     kinds::Provider,
     output::{self, Warning},
@@ -260,7 +260,7 @@ impl Noted {
             return (said, false);
         };
         let was = was.as_ref().map(JsonValue::view);
-        let told = applications::binding_told(was, is.view(), (named, same_name));
+        let told = interfaces::binding_told(was, is.view(), (named, same_name));
         let has = told.has.join("; ");
         if was.is_none() && !has.is_empty() {
             let with = if words.is_some() { ", with" } else { " has" };
@@ -491,7 +491,7 @@ impl Guard {
         let others = [
             format!("make the call at a terminal without --no-input, and ob asks. {HINT}"),
             format!(
-                "ob runtime register <name> {doc} keeps the OBI as it is now, and a sign-in stored for app:<name> goes out without this question"
+                "ob runtime register <name> {doc} keeps the OBI as it is now, and a sign-in stored for interface:<name> goes out without this question"
             ),
             "--context @FILE gives a sign-in for one call, which ob sends without this question. See ob help sign-ins"
                 .into(),

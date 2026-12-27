@@ -1,6 +1,6 @@
-//! The names ob takes for an application: lowercase words, so that one is the
+//! The names ob takes for an interface: lowercase words, so that one is the
 //! same file on every system. A name is no command, so ob's own words are
-//! free: `app:` always stands before it.
+//! free: `interface:` always stands before it.
 
 const LONGEST: usize = 64;
 
@@ -11,7 +11,7 @@ pub(super) fn shaped(name: &str) -> bool {
         && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Why ob registers no application under `name`; None where it may.
+/// Why ob registers no interface under `name`; None where it may.
 pub(super) fn refusal(name: &str) -> Option<String> {
     if !shaped(name) {
         return Some(format!(

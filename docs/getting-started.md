@@ -439,14 +439,14 @@ nothing is installed, and every call goes the same way as with `ob invoke`.
 
 ```console
 $ ob runtime register tasks tasks.obi.json
-app:tasks
+interface:tasks
 registered tasks from /home/sam/ob-practice/tasks.obi.json; it calls itself "Tasks"
-$ ob invoke app:tasks listTasks
+$ ob invoke interface:tasks listTasks
 using binding listTasks.api
 [{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
 ```
 
-`app:tasks` stands for the document wherever a command reads one, from any
+`interface:tasks` stands for the document wherever a command reads one, from any
 folder. `ob` keeps an exact copy, so a later change to `tasks.obi.json` does not
 reach it.
 
@@ -458,10 +458,10 @@ its operations below a path that you choose:
 ```console
 $ ob runtime expose tasks --at tasks
 ob tasks
-ob tasks now leads to every operation of app:tasks
+ob tasks now leads to every operation of interface:tasks
 $ ob tasks --help
 The registered interface tasks, which calls itself "Tasks"
-app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+interface:tasks was registered from /home/sam/ob-practice/tasks.obi.json
 
 Usage: ob [ob's options] tasks [--exact] <command> [options]
 
@@ -486,8 +486,8 @@ Add a task
 
 Usage: ob [ob's options] tasks create-task [options]
 
-It calls "createTask" of app:tasks.
-app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+It calls "createTask" of interface:tasks.
+interface:tasks was registered from /home/sam/ob-practice/tasks.obi.json
 
 Options:
       --payload <json>         (required; or the options below it)
@@ -540,7 +540,7 @@ One operation can also have a command to itself, with or without the group:
 ```console
 $ ob runtime expose tasks getTask --at task
 ob task
-ob task now leads to "getTask" of app:tasks
+ob task now leads to "getTask" of interface:tasks
 $ ob task --id t_2
 using binding getTask.api
 {"id":"t_2","title":"Water the beds"}
@@ -592,12 +592,12 @@ came from before you give it a key:
 $ ob --no-input tasks who-am-i
 using binding whoAmI.api
 error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
-  app:tasks was registered from /home/sam/ob-practice/tasks.obi.json
+  interface:tasks was registered from /home/sam/ob-practice/tasks.obi.json
   missing login for operation whoAmI: bearerAuth (no credential)
-hint: ob invoke app:tasks whoAmI --no-input --preflight prints what to supply; ob context set app:tasks api - stores it
+hint: ob invoke interface:tasks whoAmI --no-input --preflight prints what to supply; ob context set interface:tasks api - stores it
 $ echo '{"security":["bearerAuth"],"credentials":{"http://127.0.0.1:4010":{"bearerAuth":"example-token"}}}' > context.json
-$ ob context set app:tasks api @context.json
-stored context for app:tasks api
+$ ob context set interface:tasks api @context.json
+stored context for interface:tasks api
 $ rm context.json
 $ ob tasks who-am-i
 using binding whoAmI.api
@@ -612,11 +612,11 @@ update it:
 
 ```console
 $ ob runtime update tasks
-app:tasks would change:
+interface:tasks would change:
   it calls itself "Tasks" "2", and not "Tasks"
   the sign-in for the source "api" stays as it is, with the login "bearerAuth" that you chose
-Update app:tasks? [y/N] y
-app:tasks
+Update interface:tasks? [y/N] y
+interface:tasks
 updated tasks to what /home/sam/ob-practice/tasks.obi.json had
 ```
 
@@ -643,7 +643,7 @@ id             3f025f04a5c21b894db24ae90d0c7793
 command        ob tasks (every operation)
 command        ob task ("getTask")
 $ ob runtime unexpose tasks --at task
-removed ob task; app:tasks stays registered
+removed ob task; interface:tasks stays registered
 $ ob runtime remove tasks
 removed interface tasks and the context stored for it
 ```
@@ -659,11 +659,11 @@ service as they are.
 
 ```console
 $ ob runtime restore documents
-app:documents
+interface:documents
 restored documents as it comes with this ob; its commands: docs
 $ ob docs --help
 The registered interface documents, which calls itself "documents" "1"
-app:documents was registered from this ob, as documents
+interface:documents was registered from this ob, as documents
 
 Usage: ob [ob's options] docs [--exact] <command> [options]
 
@@ -687,8 +687,8 @@ Other registered interfaces, their commands and their keys stay as they are. If
 something else uses its name or one of its commands, `ob` says so and changes
 nothing.
 
-`ob help runtime` has the rest, and `ob show app:runtime` lists the operations
-that a program can call to manage registered interfaces.
+`ob help runtime` has the rest, and `ob show interface:runtime` lists the
+operations that a program can call to manage registered interfaces.
 
 ## Use your own description
 

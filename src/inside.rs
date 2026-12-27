@@ -9,7 +9,7 @@
 //! overflows, ends this ob too, and not the called command alone. That is ob's
 //! own choice, because one process of ob serves one command line. It is no rule
 //! for another host.
-use crate::{Asked, command_id::CommandId, install::applications, run::Run, values};
+use crate::{Asked, command_id::CommandId, install::interfaces, run::Run, values};
 use clap::parser::ValueSource;
 use ob_tool::{Code, Entered, Start};
 use std::{
@@ -168,7 +168,7 @@ impl Asked {
         let inside = match self.id {
             CommandId::RuntimeValidateDocument => only(&[]).then_some(true),
             CommandId::RuntimeCall => (only(&["operation"])
-                && text("operation").is_some_and(applications::runtime::only_reads))
+                && text("operation").is_some_and(interfaces::runtime::only_reads))
             .then_some(true),
             // The document is its input. The other options can name files, or ask
             // a delegate.
@@ -177,7 +177,7 @@ impl Asked {
             .then_some(true),
             // The command of a registered interface.
             CommandId::Invoke => {
-                let named = text("obi").is_some_and(applications::is_application);
+                let named = text("obi").is_some_and(interfaces::is_interface);
                 let options = [
                     "obi",
                     "operation",

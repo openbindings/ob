@@ -1,7 +1,7 @@
 //! What --native selects: registered resources and the detailed report. No URI loader.
 use crate::{
     exit::Status,
-    install::applications::Origin,
+    install::interfaces::Origin,
     json::{Json, Members},
     obi::{self, Problem},
     run::Run,
@@ -132,7 +132,7 @@ impl Inputs {
         Ok(resources.into())
     }
 
-    /// The assessment of a document, and where an application's came from.
+    /// The assessment of a document, and where a registered interface's came from.
     pub(crate) fn assess(
         &self,
         path: &str,

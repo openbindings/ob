@@ -5,10 +5,10 @@ use std::fmt;
 
 const MOST_WORDS: usize = 8;
 
-/// ob's own commands when applications first got theirs. They always win, so
+/// ob's own commands when interfaces first got theirs. They always win, so
 /// no record can take one of them, whoever wrote it. Never add a word here: a
 /// command ob gains later leaves a path that a user has already given to an
-/// application as it is.
+/// interface as it is.
 const FIXED: [&str; 15] = [
     "init",
     "show",
@@ -27,7 +27,7 @@ const FIXED: [&str; 15] = [
     "help",
 ];
 /// Words that people would take for ob's own, so no new path starts with one.
-/// A path that an application already has stays, as it does beside a command
+/// A path that an interface already has stays, as it does beside a command
 /// that ob gains later.
 const KEPT: [&str; 10] = [
     "login", "logout", "auth", "account", "update", "upgrade", "install", "trust", "config",
@@ -44,7 +44,7 @@ pub(super) fn kept(word: &str) -> bool {
     KEPT.contains(&word) || names::kept(word)
 }
 
-/// One or more words, each shaped as an application's name is.
+/// One or more words, each shaped as an interface's name is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
 pub(crate) struct Path(Vec<String>);

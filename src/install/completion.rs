@@ -12,7 +12,7 @@
 //! The commands of registered interfaces are in no script, since they come
 //! and go. For a line that is not plainly one of ob's own commands, a script
 //! asks ob while Tab is pressed ([answer]).
-use super::applications::{paths, run};
+use super::interfaces::{paths, run};
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -92,7 +92,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
     };
     out.write_all(script.replace("__OB_OWN__", &own).as_bytes())?;
     if shell == Shell::Fish {
-        out.write_all(FISH_APPLICATIONS.replace("__OB_OWN__", &own).as_bytes())?;
+        out.write_all(FISH_INTERFACES.replace("__OB_OWN__", &own).as_bytes())?;
         deep_fish(&model, &mut Vec::new(), out)?;
         for path in urls(&model) {
             writeln!(
@@ -365,7 +365,7 @@ _ob_at_files() {
 # Completes a word of ob: _ob for ob's own commands, and ob itself for those
 # of registered interfaces. ob gives a line for each word, the word before a
 # tab, and its status is 0 where only these can stand there.
-_ob_or_application() {
+_ob_or_interface() {
     # The person's own may split nothing at a space.
     local IFS=$' \t\n'
     local line="${COMP_LINE:0:COMP_POINT}" words=() n=-1 i cur found only
@@ -535,7 +535,7 @@ fn bash(script: &str, blocks: &BTreeMap<String, Block>) -> String {
                 {
                     words.next();
                 } else if word == "_ob" {
-                    kept.push("_ob_or_application");
+                    kept.push("_ob_or_interface");
                 } else {
                     kept.push(word);
                 }
@@ -629,15 +629,15 @@ _ob_at_files_always() {
 
 /// The zsh function that completes a word of ob: `_ob_own`, as clap wrote it,
 /// for ob's own commands, and ob itself for those of registered interfaces.
-const ZSH_APPLICATIONS: &str = r#"
+const ZSH_INTERFACES: &str = r#"
 _ob() {
     local -i more=0
-    _ob_applications && return
+    _ob_interfaces && return
     _ob_own "$@" || (( more ))
 }
 # The words of registered interfaces: a line for each, with a tab between
 # the word and what it is. The status is 0 where only these can stand there.
-_ob_applications() {
+_ob_interfaces() {
     (( CURRENT > 1 )) || return 1
     (( CURRENT > 2 )) && [[ " __OB_OWN__ " == *" $words[2] "* ]] && return 1
     local found line word said
@@ -653,25 +653,25 @@ _ob_applications() {
         said="${said//\\/\\\\}"
         [[ -n $word ]] && all+=("${word//:/\\:}${said:+:$said}")
     done
-    (( $#all )) && _describe -t applications 'command of a registered interface' all && more=1
+    (( $#all )) && _describe -t interfaces 'command of a registered interface' all && more=1
     return only
 }
 "#;
 
 /// The fish functions that ask ob for the words of registered interfaces,
 /// in the form fish reads: a word, a tab and what it is.
-const FISH_APPLICATIONS: &str = r#"
-function __fish_ob_may_be_application
+const FISH_INTERFACES: &str = r#"
+function __fish_ob_may_be_interface
     set -l words (commandline -opc)
     not contains -- "$words[2]" __OB_OWN__
 end
-function __fish_ob_applications
+function __fish_ob_interfaces
     set -l words (commandline -opc)
     set -l last (commandline -ct)
     set -e words[1]
     command ob ob-complete "--last=$last" $words 2>/dev/null </dev/null
 end
-complete -c ob -n "__fish_ob_may_be_application" -f -a "(__fish_ob_applications)"
+complete -c ob -n "__fish_ob_may_be_interface" -f -a "(__fish_ob_interfaces)"
 "#;
 
 /// Three corrections to clap's zsh specs. A URL argument offers the schemes
@@ -688,7 +688,7 @@ fn zsh(script: &str) -> String {
     );
     let script = script.replacen(
         "autoload -U is-at-least\n",
-        &format!("autoload -U is-at-least\n{ZSH_AT_FILES}{ZSH_APPLICATIONS}"),
+        &format!("autoload -U is-at-least\n{ZSH_AT_FILES}{ZSH_INTERFACES}"),
         1,
     );
     let script = script.replacen("\n_ob() {\n    typeset", "\n_ob_own() {\n    typeset", 1);

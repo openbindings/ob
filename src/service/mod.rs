@@ -33,7 +33,7 @@ mod windows;
 use crate::{
     command_id::CommandId,
     exit::Status,
-    install::applications,
+    install::interfaces,
     json::quoted,
     obi::{self, Loaded, Problem},
     output::{self, Warnings},

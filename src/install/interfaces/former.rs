@@ -1,10 +1,10 @@
-//! The paths that applications gave up. Whoever saved a call, in a script or
+//! The paths that interfaces gave up. Whoever saved a call, in a script or
 //! as an OBI from `ob runtime describe`, may still make it, and would not
 //! notice that it now reaches something else. So ob asks a person before it
 //! puts anything else where such a call arrives.
 //!
 //! This is for calls that were forgotten. It is no security boundary, and
-//! what shows that an application is the same one need not prove it.
+//! what shows that an interface is the same one need not prove it.
 use super::{
     Origin, Registration, argument, commands::leads, exposure::Exposure, paths::Path, run,
     store::Facts,
@@ -19,12 +19,12 @@ use std::collections::BTreeMap;
 pub(super) type Names = BTreeMap<String, Vec<String>>;
 /// The words of each call that a path receives, and the operation's key.
 type Calls<'a> = BTreeMap<Vec<&'a str>, &'a str>;
-/// How much text the names of one application may take on record, in bytes, at
+/// How much text the names of one interface may take on record, in bytes, at
 /// all the paths that it gives up together. It leaves room for the paths of
 /// others.
 const MOST_NAMES: usize = 1 << 20;
 
-/// One path that an application gave up.
+/// One path that an interface gave up.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Former {
     #[serde(flatten)]
@@ -43,7 +43,7 @@ pub(super) struct Former {
     until: String,
 }
 
-/// An application that is to have a new path.
+/// An interface that is to have a new path.
 pub(super) struct New<'a> {
     pub registration: &'a Registration,
     pub document: &'a ConformantDocument,
@@ -78,7 +78,7 @@ fn calls<'a>(at: &'a Exposure<Path>, names: Option<&'a Names>) -> Calls<'a> {
 }
 /// Whether one call could arrive at both, whatever names there are. A path
 /// takes only options after its own words and, where it leads to a whole
-/// application, the name of an operation. So a call that has more words is
+/// interface, the name of an operation. So a call that has more words is
 /// refused, and so is one that has fewer.
 fn meet(one: &Exposure<Path>, other: &Exposure<Path>) -> bool {
     let (a, b) = (one.address.words(), other.address.words());
@@ -90,7 +90,7 @@ fn meet(one: &Exposure<Path>, other: &Exposure<Path>) -> bool {
     }
 }
 
-/// The records of the paths that an application gives up together, and whether
+/// The records of the paths that an interface gives up together, and whether
 /// the names below them are too many to keep. Then ob knows only the paths, and
 /// asks before one leads to any other document.
 pub(super) fn given_up(
@@ -203,7 +203,7 @@ impl Former {
             .filter(|(key, _, was)| !same || is(was).as_deref() != Some(*key))
             .collect();
         let whole = to.operation.is_none();
-        // An update can give another application any name later.
+        // An update can give another interface any name later.
         let any = (nameless && !its_own) || (whole && !same);
         let question = match &other[..] {
             [(key, words, was), more @ ..] if same && !any => {
@@ -239,17 +239,17 @@ impl Former {
     }
     /// Where a saved call would arrive.
     fn arrives(&self, new: &Registration, operation: Option<&str>) -> String {
-        let application = argument(&new.name);
-        let application = match self.name == new.name && self.id != new.id {
-            true => format!("the new {application}"),
-            false => application,
+        let interface = argument(&new.name);
+        let interface = match self.name == new.name && self.id != new.id {
+            true => format!("the new {interface}"),
+            false => interface,
         };
         match operation {
             Some(key) => {
                 let key = crate::json::quoted(key);
-                format!("{} of {application}", text::visible(&key))
+                format!("{} of {interface}", text::visible(&key))
             }
-            None => application,
+            None => interface,
         }
     }
 }
@@ -276,7 +276,7 @@ pub(super) fn concerned(
             let Some(question) = met.question else {
                 continue;
             };
-            // One application can have given up one path more than once.
+            // One interface can have given up one path more than once.
             match led.iter_mut().find(|(said, _)| *said == question.led) {
                 Some((_, until)) => *until = question.until,
                 None => led.push((question.led, question.until)),
@@ -333,7 +333,7 @@ mod tests {
         };
         Registration::new(id.into(), "it".into(), document, origin, String::new())
     }
-    /// Whether giving up one path and putting another application, or the same
+    /// Whether giving up one path and putting another interface, or the same
     /// one again, at a second needs a yes.
     fn asks(was: (&str, Option<&str>), is: (&str, Option<&str>), same: bool) -> bool {
         let old = document(&["cancelOrder", "list"]);
@@ -355,9 +355,9 @@ mod tests {
     }
 
     /// Each pair here is one that a saved call can really get through, as
-    /// tests/applications.rs shows with the program.
+    /// tests/interfaces.rs shows with the program.
     #[test]
-    fn another_application_is_asked_about_where_a_call_could_reach_it() {
+    fn another_interface_is_asked_about_where_a_call_could_reach_it() {
         for (was, is) in [
             (("shop", None), ("shop", None)),
             (("shop", Some("list")), ("shop", Some("list"))),
@@ -387,7 +387,7 @@ mod tests {
         }
     }
     #[test]
-    fn the_same_application_is_asked_about_only_for_another_operation() {
+    fn the_same_interface_is_asked_about_only_for_another_operation() {
         for (was, is, asked) in [
             (("shop", None), ("shop", None), false),
             (("shop", Some("list")), ("shop", Some("list")), false),
@@ -407,7 +407,7 @@ mod tests {
     }
     /// The place it came from or its document is enough, and its name is not.
     #[test]
-    fn an_application_that_comes_back_is_known_again() {
+    fn an_interface_that_comes_back_is_known_again() {
         let (one, two) = (document(&["a"]), document(&["b"]));
         let url = |location: &str, shortened| Origin::Url {
             location: location.into(),
@@ -454,7 +454,7 @@ mod tests {
             assert_eq!(!asked, same, "{was:?}");
         }
     }
-    /// One application that has these operations now, each a key and an alias.
+    /// One interface that has these operations now, each a key and an alias.
     fn now(operations: &[(&str, &str)]) -> ConformantDocument {
         let operations: Vec<_> = (operations.iter())
             .map(|(key, alias)| format!("\"{key}\":{{\"aliases\":[\"{alias}\"]}}"))
@@ -513,13 +513,11 @@ mod tests {
         // And here it only has the old alias.
         let (why, left) = next(had(), &now(&[("first", "x")]), whole);
         let why = why.unwrap();
+        assert!(why.starts_with(
+            "ob shop first led to \"one\" of interface:it until 2026-12-24 (UTC), and a "
+        ));
         assert!(
-            why.starts_with(
-                "ob shop first led to \"one\" of app:it until 2026-12-24 (UTC), and a "
-            )
-        );
-        assert!(
-            why.ends_with(" could now reach \"first\" of the new app:it"),
+            why.ends_with(" could now reach \"first\" of the new interface:it"),
             "{why}"
         );
         assert_eq!(left, ["shop one", "shop second", "shop two"]);
@@ -568,7 +566,7 @@ mod tests {
         let (why, left) = next(vec![former], &now(&[("two", "x")]), ("shop", None));
         assert!(
             why.unwrap()
-                .starts_with("ob shop led to every operation of app:it until ")
+                .starts_with("ob shop led to every operation of interface:it until ")
         );
         assert!(left.is_empty());
     }
@@ -606,7 +604,7 @@ mod tests {
         let written = serde_json::to_vec(&all).unwrap().len();
         assert!(written < 500_000, "{written}");
         assert_eq!(all[0].calls().len(), 701);
-        // The bound counts what all the paths of the application take.
+        // The bound counts what all the paths of the interface take.
         let more = (0..9).map(|count| at(&format!("p{count}"), None));
         let (all, many) = given(&document, &more.collect::<Vec<_>>());
         assert_eq!((known(&all), many), (vec![false; 9], true));

@@ -1,6 +1,6 @@
 //! Read a description once and ask the built-in readers which kind takes it.
 use super::*;
-use crate::install::applications;
+use crate::install::interfaces;
 use crate::kinds::{DescriptionHints, DescriptionInput, DescriptionText, Ingested, Retrieval};
 use crate::network;
 use std::io::Read;
@@ -136,7 +136,7 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
         kind: kind.into_owned(),
         data: entry.get("data").map(|v| v.to_owned()),
         warnings: vec![],
-        asked_about: applications::asked_about(path, loaded.origin.as_ref()),
+        asked_about: interfaces::asked_about(path, loaded.origin.as_ref()),
     }))
 }
 
