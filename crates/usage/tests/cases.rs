@@ -97,6 +97,7 @@ async fn call(
         Err(NotStarted::Refused(message)) => End::Refused(Refusal {
             class: Class::NotSupported,
             message,
+            at: None,
         }),
         Ok(outcome) => match binding.answer(&outcome, JsonLimits::default()) {
             Ok(value) => End::Value(value),

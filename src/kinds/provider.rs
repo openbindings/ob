@@ -305,8 +305,9 @@ pub fn explanation(error: &io::Error) -> Option<&Explanation> {
 pub struct BindingProblem {
     /// The qualified kind code for the failed rule.
     pub code: String,
-    /// A JSON Pointer into the binding's data.
-    pub at: &'static str,
+    /// A JSON Pointer into the binding's data, or none if the problem is not there
+    /// or the kind does not say where.
+    pub at: Option<Cow<'static, str>>,
     /// The check's summary for the host.
     pub message: String,
     pub hint: Option<String>,
@@ -315,9 +316,18 @@ pub struct BindingProblem {
 
 impl BindingProblem {
     pub fn at(&self) -> &str {
-        self.explanation
-            .as_ref()
-            .map_or(self.at, |detail| &detail.at)
+        match &self.explanation {
+            Some(detail) => &detail.at,
+            None => self.at.as_deref().unwrap_or_default(),
+        }
+    }
+
+    /// Where in the binding's data the problem is, if it is there.
+    pub fn in_data(&self) -> Option<&str> {
+        match &self.explanation {
+            Some(detail) => (detail.remedy.kind == "bindingData").then_some(&*detail.at),
+            None => self.at.as_deref(),
+        }
     }
 
     pub fn message(&self) -> &str {

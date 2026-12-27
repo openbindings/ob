@@ -2486,7 +2486,9 @@ enum Form {
     Refused {
         at: String,
         why: String,
-        /// The words are the kind's own, about the same member.
+        /// Of the words above: the kind's own code, or the schema's keyword.
+        code: String,
+        /// The words are the kind's own.
         explained: bool,
     },
     /// There is no data, or no verdict on it.
@@ -2516,23 +2518,28 @@ impl Form {
         match schema.explain(&data) {
             ValueOutcome::Satisfies => Some(Self::Accepted),
             ValueOutcome::Fails { problems, .. } => {
-                // The kind explains the same member better than its schema does.
+                // The kind explains the same part of the data better than its schema.
                 let explained = problem.filter(|problem| {
-                    let here =
-                        |p: &openbindings::ValueProblem| p.instance.as_str() == Some(problem.at());
-                    problem.remedy().is_some() && problems.iter().any(here)
+                    let within = |p: &openbindings::ValueProblem| {
+                        let rest = p.instance.as_str()?.strip_prefix(problem.in_data()?)?;
+                        Some(rest.is_empty() || rest.starts_with('/'))
+                    };
+                    problems.iter().any(|p| within(p) == Some(true))
                 });
-                Some(match explained {
-                    Some(problem) => Self::Refused {
+                if let Some(problem) = explained {
+                    return Some(Self::Refused {
                         at: problem.at().to_owned(),
                         why: kinds::openapi_invocation_problem_message(problem).into_owned(),
+                        code: problem.code.clone(),
                         explained: true,
-                    },
-                    None => Self::Refused {
-                        at: problems.first()?.instance.to_string(),
-                        why: crate::kind_data::detail(problems.first()?),
-                        explained: false,
-                    },
+                    });
+                }
+                let first = problems.first()?;
+                Some(Self::Refused {
+                    at: first.instance.to_string(),
+                    why: crate::kind_data::detail(first),
+                    code: crate::values::keyword(first).to_owned(),
+                    explained: false,
                 })
             }
             _ => None,
@@ -2580,8 +2587,8 @@ impl Unavailable {
                 key,
                 source,
                 location: location(),
+                form: Form::of(provider, binding, why.problem.as_ref()),
                 why,
-                form: Form::of(provider, binding, None),
             }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
                 key,
@@ -2643,9 +2650,9 @@ impl Unavailable {
         let subject = format!("binding {}'s data", text::visible(self.key()));
         if let Some((at, said)) = self.form().refusal(&subject) {
             let said = text::visible(&said);
-            return match &*text::visible(at) {
-                "" => said.into_owned(),
-                at => format!("{said} (at {at})"),
+            return match unsaid(&text::visible(at), &said) {
+                Some(at) => format!("{said} (at {at})"),
+                None => said.into_owned(),
             };
         }
         match self {
@@ -2731,18 +2738,16 @@ impl Unavailable {
                 ),
             },
         };
-        let (at, message, problem) = match self.form().refusal("the binding's data") {
-            Some((at, said)) => {
-                let explained = matches!(
-                    self.form(),
-                    Form::Refused {
-                        explained: true,
-                        ..
-                    }
-                );
-                (at, said, problem.filter(|_| explained))
-            }
-            None => (at, message, problem),
+        // Its place, code, words and remedy are all the kind's or all the schema's.
+        let form = self.form();
+        let (at, code, message, problem) = match (form, form.refusal("the binding's data")) {
+            (
+                Form::Refused {
+                    code, explained, ..
+                },
+                Some((at, said)),
+            ) => (at, &**code, said, problem.filter(|_| *explained)),
+            _ => (at, code, message, problem),
         };
         let pointer = |to: String| Json::Line(vec![("pointer", Json::string(to))]);
         let location = match problem.and_then(kinds::BindingProblem::remedy) {
@@ -2791,11 +2796,14 @@ fn problem_location(problem: &kinds::BindingProblem, message: &str) -> Option<St
         Some(remedy) => text::visible(&remedy.target),
         None => text::visible(problem.at()),
     };
-    (!at.is_empty()
-        && !message.split_whitespace().any(|part| {
-            part == at || part.trim_matches(['"', '\'', '`', '(', ')', ',', '.']) == at
-        }))
-    .then(|| at.into_owned())
+    unsaid(&at, message).map(str::to_owned)
+}
+
+/// The place `at`, unless it is the whole or the message names it.
+fn unsaid<'a>(at: &'a str, message: &str) -> Option<&'a str> {
+    let names =
+        |part: &str| part == at || part.trim_matches(['"', '\'', '`', '(', ')', ',', '.']) == at;
+    (!at.is_empty() && !message.split_whitespace().any(names)).then_some(at)
 }
 
 fn invoke_provider<'a>(registry: &'a Registry, binding: &Binding) -> Option<&'a Provider> {

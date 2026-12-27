@@ -193,19 +193,34 @@ fn required(form: JsonRef<'_>) -> Vec<std::borrow::Cow<'_, str>> {
         .collect()
 }
 
-/// The forms a value may take, each named by the members it requires and
-/// its title: `origin (Reference the document at a URL)`.
+/// The forms a value may take, each named by the members it requires, or else its
+/// type, and by its title or description: `origin (Reference the document at a URL)`.
 fn forms_message(code: &str, forms: JsonRef<'_>, node: JsonRef<'_>) -> Option<String> {
     let named = forms
         .elements()?
         .map(|form| {
+            let said = |name: &str| Some(form.get(name)?.as_str()?.into_owned());
             let members = required(form).join(" and ");
-            let title = form.get("title").and_then(|t| t.as_str());
-            match (members.is_empty(), title) {
+            match (members.is_empty(), said("title")) {
                 (false, Some(title)) => format!("{members} ({title})"),
                 (false, None) => members,
-                (true, Some(title)) => title.into_owned(),
-                (true, None) => "a form with no required member".to_owned(),
+                (true, Some(title)) => title,
+                (true, None) => {
+                    let of = match said("type").as_deref() {
+                        Some("object") => "an object",
+                        Some("array") => "an array",
+                        Some("string") => "a string",
+                        Some("number") => "a number",
+                        Some("integer") => "a whole number",
+                        Some("boolean") => "true or false",
+                        Some("null") => "null",
+                        _ => "another form",
+                    };
+                    match said("description") {
+                        Some(what) => format!("{of} ({})", what.trim_end_matches('.')),
+                        None => of.to_owned(),
+                    }
+                }
             }
         })
         .collect::<Vec<_>>();
@@ -230,4 +245,32 @@ fn forms_message(code: &str, forms: JsonRef<'_>, node: JsonRef<'_>) -> Option<St
 /// rewrote it.
 pub(crate) fn detail(problem: &ValueProblem) -> String {
     problem.message.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A form that requires no member is named by its type, and by what the schema
+    /// says of it.
+    #[test]
+    fn a_form_without_a_required_member_is_named_by_its_type() {
+        let says = |forms: &str, value: &str| {
+            let schema = JsonValue::parse(format!("{{\"oneOf\":{forms}}}")).unwrap();
+            let schema = prepare(schema).unwrap();
+            let ValueOutcome::Fails { problems, .. } =
+                schema.explain(&JsonValue::parse(value).unwrap())
+            else {
+                panic!("{forms} accepts {value}")
+            };
+            detail(&problems[0])
+        };
+        let forms = r#"[{"type":"string","pattern":"^a","description":"A name."},
+            {"type":"array","minItems":1},{"type":"object","required":["const"]},
+            {"title":"Nothing","type":"null"},{"enum":[1]}]"#;
+        assert_eq!(
+            says(forms, "\"b\""),
+            "the string is not exactly one of the accepted forms: a string (A name), an array, const, Nothing or another form"
+        );
+    }
 }

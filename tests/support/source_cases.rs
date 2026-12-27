@@ -4026,6 +4026,10 @@ fn keys_with_slashes_and_tildes_are_the_same_keys_in_every_label() {
         said.contains("operations/other/input with operations/other/input"),
         "{said}"
     );
+    // The label of an input goes on after the key, and it is a part of that operation.
+    let slot = conflict("operations/new", "operations/other/input");
+    assert!(run(key, slot.clone(), "other").contains(both));
+    assert!(!run("other/input", slot, "other/input").contains(both));
     // The operations that refer to a schema are found by its key.
     let schema = conflict("operations/new", "schemas/T~1x~0y");
     let said = run(key, schema, "uses");

@@ -100,47 +100,62 @@ impl<'a> Data<'a> {
         };
         let Some(members) = data.members() else {
             let message = "the binding's data must be an object";
-            return Err(Refusal::new(Class::NotValid, message));
+            return Err(Refusal {
+                at: Some(String::new()),
+                ..Refusal::new(Class::NotValid, message)
+            });
         };
         for member in members {
-            let (name, value) = (name(member.name), member.value);
-            let text = || value.as_str().ok_or(());
-            match &*name {
-                "command" => {
-                    let allowed =
-                        "one or more command names, in a list or with single spaces between them";
-                    read.command = names(value).ok_or_else(|| must_be(&name, allowed))?;
+            let name = name(member.name);
+            read.take(&name, member.value).map_err(|refusal| {
+                let key = name.replace('~', "~0").replace('/', "~1");
+                Refusal {
+                    at: Some(format!("/{key}")),
+                    ..refusal
                 }
-                "format" => {
-                    let format = text().map_err(|()| must_be(&name, "the name of an output"))?;
-                    read.format = Some(format);
-                }
-                "stdinFraming" => read.stdin = Some(framing(&name, value)?),
-                "stdoutFraming" => read.stdout = Some(framing(&name, value)?),
-                "input" if value.members().is_some() => read.input = Input::Map(map(value)?),
-                "input" => read.input = Input::Expression(expression(&name, value, INPUT)?),
-                "output" if value.members().is_some() => {
-                    let message = "a map is not supported for output: use a JSONata expression";
-                    return Err(Refusal::new(Class::Excluded, message));
-                }
-                "output" => {
-                    read.output = Some(expression(&name, value, "a JSONata expression")?);
-                }
-                "failure" => {
-                    let allowed = "a list of exit statuses above 0 or a JSONata expression";
-                    read.failure = match value.elements() {
-                        None => Answers::Expression(expression(&name, value, allowed)?),
-                        Some(elements) => {
-                            let statuses = elements.map(status).collect::<Option<Vec<_>>>();
-                            Answers::These(statuses.ok_or_else(|| must_be(&name, allowed))?)
-                        }
-                    };
-                }
-                _ if name.starts_with("x-") => {}
-                _ => return Err(unread(&name)),
-            }
+            })?;
         }
         Ok(read)
+    }
+
+    /// Take one member of the binding's data.
+    fn take(&mut self, name: &str, value: JsonRef<'a>) -> Result<(), Refusal> {
+        let text = || value.as_str().ok_or(());
+        match name {
+            "command" => {
+                let allowed =
+                    "one or more command names, in a list or with single spaces between them";
+                self.command = names(value).ok_or_else(|| must_be(name, allowed))?;
+            }
+            "format" => {
+                let format = text().map_err(|()| must_be(name, "the name of an output"))?;
+                self.format = Some(format);
+            }
+            "stdinFraming" => self.stdin = Some(framing(name, value)?),
+            "stdoutFraming" => self.stdout = Some(framing(name, value)?),
+            "input" if value.members().is_some() => self.input = Input::Map(map(value)?),
+            "input" => self.input = Input::Expression(expression(name, value, INPUT)?),
+            "output" if value.members().is_some() => {
+                let message = "a map is not supported for output: use a JSONata expression";
+                return Err(Refusal::new(Class::Excluded, message));
+            }
+            "output" => {
+                self.output = Some(expression(name, value, "a JSONata expression")?);
+            }
+            "failure" => {
+                let allowed = "a list of exit statuses above 0 or a JSONata expression";
+                self.failure = match value.elements() {
+                    None => Answers::Expression(expression(name, value, allowed)?),
+                    Some(elements) => {
+                        let statuses = elements.map(status).collect::<Option<Vec<_>>>();
+                        Answers::These(statuses.ok_or_else(|| must_be(name, allowed))?)
+                    }
+                };
+            }
+            _ if name.starts_with("x-") => {}
+            _ => return Err(unread(name)),
+        }
+        Ok(())
     }
 
     /// Check the places of a map against the command (US77-039).

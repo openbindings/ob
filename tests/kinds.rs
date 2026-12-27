@@ -139,20 +139,20 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
     };
     let problem = |source: Value, path: &str, method: &str| match check(Some(source), path, method)
     {
-        kinds::BindingCheck::Problem(p) => Some((p.at, p.message)),
+        kinds::BindingCheck::Problem(p) => Some((p.at().to_owned(), p.message)),
         _ => None,
     };
     assert_eq!(
         problem(data(), "/nope", "get"),
         Some((
-            "/path",
+            "/path".to_owned(),
             "the embedded OpenAPI document has no path /nope".to_owned()
         ))
     );
     assert_eq!(
         problem(data(), "/tasks", "put"),
         Some((
-            "/method",
+            "/method".to_owned(),
             "the embedded OpenAPI document has no PUT operation at /tasks".to_owned()
         ))
     );

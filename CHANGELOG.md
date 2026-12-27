@@ -884,12 +884,17 @@ and is not kept.
 
 ### Fixed
 
-- `ob invoke` tells three things apart that it said alike. Data that the kind's
-  schema refuses is named as that, with the place, in the words of `ob validate
-  --kinds`. Of data that the schema accepts and this `ob` cannot use, `ob` says
-  so. A kind that `ob` does not know is named as unknown to it. Before, it said
-  "satisfies its kind's schema" without having asked the schema, also of data
-  that `ob validate --kinds` refused.
+- For the kinds that `ob` has itself, `ob invoke` tells three things apart that it
+  said alike. Data that the kind's schema refuses is named as that, with the place.
+  Of data that the schema accepts and this `ob` cannot use, `ob` says so. A kind that
+  `ob` does not know is named as unknown to it. Before, it said "satisfies its kind's
+  schema" without having asked the schema, also of data that `ob validate --kinds`
+  refused. A binding of a delegate's kind goes to the delegate, as before.
+- `ob validate --kinds` says what is wrong with the data of a Usage binding in the
+  words of the kind, such as "failure must be a list of exit statuses above 0 or a
+  JSONata expression", and names the member. Before, it could say "a form with no
+  required member or a form with no required member". Where a kind has no words of its
+  own, the forms are named by their type and description.
 - `ob validate --kinds` accepts a list of names as `command` of a Usage binding, as
   the kind defines it and `ob invoke` runs it.
 - `ob source pull` finds an entry whose key holds a slash or a tilde when it names

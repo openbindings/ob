@@ -87,7 +87,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         .with_binding_check(Rc::new(move |document, key| {
             match check.with_binding(document, key, |_| Ok(())) {
                 Ok(()) => BindingCheck::Met,
-                Err(refusal) => problem("", refusal),
+                Err(refusal) => problem(refusal),
             }
         }))
         .with_used_input(Rc::new(move |binding| {
@@ -178,10 +178,10 @@ fn code(class: Class) -> &'static str {
 
 /// A binding that ob cannot call, or cannot tell, for `ob validate` and for
 /// choosing among bindings.
-fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
+fn problem(refusal: Refusal) -> BindingCheck {
     let problem = BindingProblem {
         code: code(refusal.class).into(),
-        at,
+        at: refusal.at.map(Into::into),
         message: refusal.message,
         // Nothing can be pulled again: the file does not hold the binding.
         hint: Some("correct the binding's data or the Usage file in its source".into()),
@@ -189,7 +189,7 @@ fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
     };
     match refusal.class {
         Class::NotRead => BindingCheck::NotChecked(Unchecked {
-            at,
+            at: "",
             what: "data",
             why: format!(
                 "has a Usage file that ob did not read, because {}; calling one of its bindings alone can still work",
@@ -202,7 +202,7 @@ fn problem(at: &'static str, refusal: Refusal) -> BindingCheck {
         // The data may be right for another version or another ob.
         Class::Excluded | Class::NotSupported | Class::CannotBeSent => {
             BindingCheck::Uncallable(Uncallable {
-                at,
+                at: "",
                 reason: problem.message.clone(),
                 problem: Some(problem),
             })

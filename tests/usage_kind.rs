@@ -1796,39 +1796,89 @@ fn wrong_data_unsupported_data_and_an_unknown_kind_are_told_apart() {
     let binding = |member: &'static str, value: Value| {
         move |d: &mut Value| d["bindings"]["addNote.notes"]["data"][member] = value.clone()
     };
-    // The text of the kind names the first two as left out, and its schema refuses them.
-    for (member, value, says, at) in [
+    // Each time in the kind's own words. Its text names the first two as left out, and
+    // its schema refuses them.
+    let command =
+        "command must be one or more command names, in a list or with single spaces between them";
+    let failure = "failure must be a list of exit statuses above 0 or a JSONata expression";
+    let unread = "the binding's data has a member this kind does not read";
+    for (member, value, says, code) in [
         (
             "stdinFraming",
             json!("jsonl"),
-            r#"the string is not one of "text", "json""#,
-            "/stdinFraming",
+            "stdinFraming cannot be jsonl: JSON Lines is not supported",
+            "excluded",
         ),
-        ("output", json!({"a": "b"}), "", "/output"),
+        (
+            "output",
+            json!({"a": "b"}),
+            "a map is not supported for output: use a JSONata expression",
+            "excluded",
+        ),
         (
             "stdinFraming",
             json!("xml"),
-            r#"the string is not one of "text", "json""#,
-            "/stdinFraming",
+            "stdinFraming must be text or json",
+            "notValid",
         ),
-        ("nothing", json!(1), "", "/nothing"),
+        ("command", json!(""), command, "notValid"),
+        ("command", json!([]), command, "notValid"),
+        ("failure", json!([0]), failure, "notValid"),
+        (
+            "input",
+            json!({"flag": {"tag": "tag"}}),
+            &format!("{unread}: input.flag"),
+            "notValid",
+        ),
+        (
+            "nothing",
+            json!(1),
+            &format!("{unread}: nothing"),
+            "notValid",
+        ),
     ] {
         let (check, call, named, json) = try_out(&binding(member, value));
-        let place = format!("(at /bindings/addNote.notes/data{at})");
+        let at = format!("/bindings/addNote.notes/data/{member}");
         assert_eq!(check.code, Some(1), "{check:?}");
-        assert!(check.out.contains(&place), "{check:?}");
-        let sentence = format!("binding addNote.notes's data {WRONG}: {says}");
+        assert!(
+            check.out.contains(&format!("{says} (at {at})")),
+            "{check:?}"
+        );
+        let sentence = format!("binding addNote.notes's data {WRONG}: {says} (at /{member})");
         for end in [&check, &call, &named, &json] {
             assert!(!end.err.contains("satisfies"), "{end:?}");
+            assert!(
+                !format!("{}{}", end.out, end.err).contains("accepted forms"),
+                "{end:?}"
+            );
         }
         for end in [&call, &named] {
             assert!(end.err.contains(&sentence), "{end:?}");
-            assert!(end.err.contains(&format!("(at {at})")), "{end:?}");
         }
-        assert!(json.err.contains(WRONG), "{json:?}");
-        let pointer = format!(r#""pointer":"/bindings/addNote.notes/data{at}""#);
-        assert!(json.err.contains(&pointer), "{json:?}");
+        let report: Value = serde_json::from_str(json.err.lines().last().unwrap()).unwrap();
+        let problem = &report["problems"][0];
+        assert_eq!(problem["location"]["pointer"], at);
+        assert_eq!(problem["code"], format!("openbindings.usage.{code}"));
+        assert_eq!(
+            problem["message"],
+            format!("the binding's data {WRONG}: {says}")
+        );
     }
+    // The kind stops at the include and says nothing of the data. Then the schema's
+    // words come with the schema's keyword as their code.
+    let both = |d: &mut Value| {
+        d["bindings"]["addNote.notes"]["data"]["nothing"] = json!(1);
+        d["sources"]["cli"]["data"]["document"] = json!("bin \"notes\"\ninclude file=\"more.kdl\"");
+    };
+    let (_, call, _, json) = try_out(&both);
+    assert!(call.err.contains(WRONG), "{call:?}");
+    assert!(!call.err.contains("include"), "{call:?}");
+    let report: Value = serde_json::from_str(json.err.lines().last().unwrap()).unwrap();
+    let problem = &report["problems"][0];
+    assert_eq!(problem["code"], "additionalProperties");
+    let message = problem["message"].as_str().unwrap();
+    assert!(message.contains("\"nothing\" is not allowed"), "{message}");
+
     let star = |d: &mut Value| {
         d["bindings"]["addNote.notes"]["data"]["input"]["stdin"] = json!("*");
     };

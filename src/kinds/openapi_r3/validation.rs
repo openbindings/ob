@@ -194,7 +194,7 @@ fn refusal_problem(refusal: &openbindings_openapi::Refusal, message: String) -> 
         ""
     };
     BindingProblem {
-        at: "",
+        at: None,
         message: message.clone(),
         code: qualified(refusal.code()),
         hint: (remedy.kind() == "context").then(|| {
@@ -233,7 +233,7 @@ fn binding_data_check(refusal: &openbindings_openapi::Refusal) -> Option<Binding
     let at = remedy.target();
     let message = refusal.message().unwrap_or(code);
     let problem = BindingProblem {
-        at: "",
+        at: None,
         message: summary.into(),
         code: qualified(code),
         hint: None,
@@ -264,9 +264,9 @@ fn bound_refusal(refusal: &openbindings_openapi::Refusal) -> BindingCheck {
         return check;
     }
     let code = refusal.code();
-    let problem = |at, message| {
+    let problem = |at: &'static str, message| {
         BindingCheck::Problem(BindingProblem {
-            at,
+            at: Some(at.into()),
             message,
             code: qualified(code),
             hint: None,
@@ -404,7 +404,7 @@ impl Checks {
                 .expect("preflight read the binding data"),
         );
         BindingCheck::Problem(BindingProblem {
-            at,
+            at: Some(at.into()),
             message,
             code: qualified(refusal.code()),
             hint: None,
