@@ -16,6 +16,12 @@ and is not kept.
 
 ### Added
 
+- `ob get <address> [<file>]` saves the OBI that a service publishes, or one at
+  its own address, exactly as it was served. It names the file after the address
+  where no name is given, and says how many operations the document has, which
+  servers they call and which programs they start, as far as the document tells.
+  An existing file stays unless `--force` is given, and a failed fetch leaves no
+  file. `-F json` gives the same as a report.
 - A file can be the first word of `ob`, and its operations are then commands:
   `ob tasks.obi.json list-tasks --status open` is the call `ob invoke
   tasks.obi.json listTasks --input '{"status":"open"}'`, with the same output,
@@ -426,6 +432,10 @@ and is not kept.
 
 ### Changed
 
+- A 401 for a document or a description asks for sign-in, also where the
+  answer names no way to sign in. A 403 for a document refuses access, also where
+  it names one, and the hint says that a sign-in may be needed. In JSON reports
+  the `reason` is `sign-in` for the first and `http-status` for the second.
 - Stored context and delegate registrations carry a version. A record written by a newer `ob` is left as it is: a command that needs it refuses, a listing names it in a warning, and neither tells you to remove it. The other records keep working. `ob context remove` and `ob delegate remove` still remove one you name.
 - One `ob source pull` has a fixed limit on all the comparing it does, however
   many changes its sources offer, and the same on every machine. Only very

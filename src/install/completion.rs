@@ -649,11 +649,13 @@ _ob_at_files_always() {
 /// interface.
 const ZSH_INTERFACES: &str = r#"
 _ob() {
-    local -i more=0
+    local -i more=0 ret=0
     _ob_interfaces && return
-    _ob_own "$@" || (( more ))
+    # zsh tries its other ways to match only where this reports that none did.
+    _ob_own "$@" || (( more )) || ret=1
     # A file can go first too, where no command begins so.
-    (( CURRENT > 2 || compstate[nmatches] )) || _files
+    (( CURRENT > 2 || compstate[nmatches] )) && return ret
+    _files
 }
 # The words of files and registered interfaces: a line for each, with a tab between
 # the word and what it is. The status is 0 where only these can stand there.

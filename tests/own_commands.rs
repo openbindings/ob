@@ -20,11 +20,16 @@ const LEFT_OUT: [(&str, &str); 1] = [(
 )];
 
 /// An operation for each other command: its name, and the data of its binding.
-const BINDINGS: [(&str, &str); 29] = [
+const BINDINGS: [(&str, &str); 30] = [
     (
         "createDocument",
         r#"{"command": "init", "stdoutFraming": "json",
         "input": {"args": {"obi": {"const": "-"}}, "flags": {"name": "name"}}}"#,
+    ),
+    (
+        "getDocument",
+        r#"{"command": "get", "format": "json",
+        "input": {"args": {"address": "address", "file": "file"}}}"#,
     ),
     (
         "showDocument",
@@ -282,7 +287,7 @@ fn ob_is_called_through_its_own_usage_file() {
             let any = json!({
                 "file": "interface:documents", "key": "k", "from": "f", "operation": "validate", "input": {},
                 "document": "{}", "contract": "c", "source": "s", "name": "n", "id": "i", "jobs": ["pull"],
-                "shell": "zsh", "path": "p", "folder": ".", "word": "w"
+                "shell": "zsh", "path": "p", "address": "https://a.test", "folder": ".", "word": "w"
             });
             let any = if data.contains("input") {
                 any
@@ -320,6 +325,10 @@ fn documents(desk: &Desk) {
         desk.call("showDocument", json!({"document": text})),
         tasks()
     );
+    // Refused before anything is fetched, since the file is there.
+    let get = json!({"address": "http://127.0.0.1:9", "file": "ob.obi"});
+    let why = desk.fails("getDocument", get, 1);
+    assert!(why.contains("ended with exit status 3: refused"), "{why}");
     let checked = desk.call("checkDocument", json!({"document": text}));
     assert_eq!(
         checked["documents"][0]["conclusion"], "conformant",

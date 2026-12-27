@@ -18,7 +18,7 @@ that begin with "x-". ob then says that not all of the call is shown. Do not
 look at the URL again to read the rest, since its server can answer with
 something else. Save the OBI to a file, and read and call that file:
 
-  ob show https://tasks.example.com/obi.json -F json > saved.obi.json
+  ob get https://tasks.example.com/obi.json saved.obi.json
   ob show saved.obi.json bindings/listTasks.http
   ob context set saved.obi.json api @sign-in.json
   ob invoke saved.obi.json listTasks

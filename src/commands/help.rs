@@ -23,6 +23,7 @@ Write and change a document in any editor; ob validate checks the result
 
 Documents:
   init          Create a new document
+  get           Save a published document to a file
   show          Show what a document describes
   validate      Check a document, values, or examples
   compat        Check a document against a shared contract

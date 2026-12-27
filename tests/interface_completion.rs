@@ -684,7 +684,7 @@ fn zsh_completes_the_commands_of_interfaces() {
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
-    let lines: [(&str, &[&str], &[&str]); 22] = [
+    let lines: [(&str, &[&str], &[&str]); 25] = [
         ("ob wor", &["ob word "], &[]),
         ("ob word li", &["list-tasks "], &[]),
         ("ob shortcut remove wo", &["remove word "], &[]),
@@ -692,6 +692,10 @@ fn zsh_completes_the_commands_of_interfaces() {
         // A file, which zsh itself completes where no command begins so.
         ("ob docu", &["ob document.obi "], &[]),
         ("ob ./docu", &["ob ./document.obi "], &[]),
+        // Only the second way to match finds these.
+        ("ob DOCU", &["document.obi "], &[]),
+        ("ob show DOCU", &["document.obi "], &[]),
+        ("ob validate --QUI", &["--quiet "], &[]),
         ("ob document.obi sag", &["document.obi saga:x "], &[]),
         ("ob my\\ orders.json l", &["orders.json list-tasks "], &[]),
         (

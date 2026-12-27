@@ -1,6 +1,7 @@
 //! Document command entry points and common diagnostics.
 mod canonical;
 mod fmt;
+mod get;
 mod guard;
 pub(crate) use guard::Guard;
 
@@ -72,6 +73,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
     finish(match id {
         CommandId::Init => init(m, warnings),
         CommandId::Fmt => fmt::run(m, warnings),
+        CommandId::Get => get::run(m, warnings),
         CommandId::Show => show::run(m, warnings),
         _ => unreachable!("document command dispatch"),
     })
@@ -87,7 +89,7 @@ fn arg<'a>(m: &'a ArgMatches, name: &str) -> &'a str {
 fn local(id: CommandId, path: &str) -> Result<()> {
     if obi::read_only(path) {
         let verb = match id {
-            CommandId::Init => "write",
+            CommandId::Init | CommandId::Get => "write",
             CommandId::Fmt => "format",
             _ => "change",
         };
@@ -197,6 +199,14 @@ pub(crate) fn description_hint(input: &Loaded, argument: &str) -> Option<String>
         text::document_argument(argument)
     };
     Some(recognised.hint(&format!("ob source add '<obi>' '<key>' --from {from}")))
+}
+
+/// `error`, with [description_hint] where the input is a description.
+fn described(error: Error, input: &Loaded, argument: &str) -> Error {
+    match description_hint(input, argument) {
+        Some(hint) => error.hint(hint),
+        None => error,
+    }
 }
 
 /// Whether a text declares a version, by §8.1's test: an object with exactly

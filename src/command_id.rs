@@ -2,6 +2,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandId {
     Init,
+    Get,
     Show,
     Validate,
     Compat,
@@ -34,8 +35,9 @@ pub(crate) enum CommandId {
     RuntimeValidateDocument,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 31] = [
+const COMMANDS: [(&str, CommandId); 32] = [
     ("ob init", CommandId::Init),
+    ("ob get", CommandId::Get),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
     ("ob compat", CommandId::Compat),

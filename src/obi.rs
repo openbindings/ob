@@ -528,8 +528,11 @@ pub(crate) fn later(refusal: &VersionRefusal) -> bool {
     line(refusal.declared()).is_none_or(|declared| Some(declared) > line(refusal.supported_line))
 }
 
+/// How to read a document that needs a sign-in.
+pub(crate) const HAND_OVER: &str = "fetch it with a tool that holds the credential, then give ob the file or the document on standard input";
+
 pub(crate) fn gated(requested: &str, status: u16) -> Problem {
-    gated_with_hint(requested, status, "fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
+    gated_with_hint(requested, status, HAND_OVER.to_owned())
 }
 
 pub(crate) fn gated_with_hint(requested: &str, status: u16, hint: String) -> Problem {

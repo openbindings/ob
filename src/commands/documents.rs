@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn commands() -> Vec<Command> {
     vec![
         cmd_init(),
+        cmd_get(),
         cmd_show(),
         cmd_validate(),
         cmd_compat(),
@@ -84,6 +85,81 @@ Exit status:
        written
   See 'ob help exit-codes'."####;
 
+pub(super) fn cmd_get() -> Command {
+    leaf(
+        "get",
+        "Save a published document to a file",
+        PAGE_GET,
+        "ob get [options] <address> [<file>]",
+    )
+    .arg(positional("address", true, false))
+    .arg(positional("file", false, false))
+    .arg(boolean("force"))
+    .arg(format(&["text", "json"]))
+}
+const PAGE_GET: &str = r####"Save a published document to a file
+
+Usage: ob get [options] <address> [<file>]
+
+Fetch the OBI at an address and save it exactly as it was served. An
+origin, such as https://api.example.com, is looked up at
+/.well-known/openbindings; any other address is the document's own. The
+limits, redirects and warnings are those of every command that reads a
+URL (ob help documents).
+
+ob then says how many operations the document has, which servers its
+calls go to and which programs they start, as far as it can tell from
+the document alone. It calls none of them.
+
+The file is yours from then on: ob starts the programs of a saved
+document without asking first (ob help programs). Look at the document
+before you call it.
+
+Without <file>, the name is the last part of the address, such as
+tasks.obi.json, with .obi.json added where it does not end in .json. For
+an origin, or where that part cannot be a file name on every system, it
+is the host's: api.example.com.obi.json, or localhost-8080.obi.json with
+a port. The file is in the current folder.
+
+A document that breaks a rule of OpenBindings is saved with a warning.
+What is no OBI, or declares a version outside the 0.2 line, is not
+saved. A failed or interrupted fetch leaves no file and changes none.
+
+Arguments:
+  <address>    An http or https URL: an origin or a document's address
+  <file>       The file to create, or - for standard output [default:
+               a name from the address]
+
+Options:
+      --force              Replace an existing file
+  -F, --format <format>    Output format: text or json, a report of what
+                           was saved [default: text]
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # The document a service publishes, as api.example.com.obi.json
+  ob get https://api.example.com
+
+  # A document at its own address, under a name you choose
+  ob get https://example.com/apis/tasks.obi.json tasks.obi.json
+
+  # Fetch it again over the file you have
+  ob get https://api.example.com tasks.obi.json --force
+
+  # Print it instead of writing a file
+  ob get https://api.example.com -
+
+Exit status:
+  0    the document was saved
+  1    no OBI is published at the origin given
+  2    bad arguments, a URL that does not exist or asks for a sign-in,
+       something that is no OBI, a network failure, or a file ob cannot
+       write
+  3    refused: the file exists and --force was not given, or the
+       document declares a version outside the 0.2 line; nothing was
+       written
+  See 'ob help exit-codes'."####;
+
 pub(super) fn cmd_show() -> Command {
     leaf(
         "show",
@@ -138,8 +214,8 @@ Examples:
   # A named schema as stored, for jq and other JSON tools
   ob show tasks.obi.json schemas/Task -F json
 
-  # Keep a copy of the document a service publishes
-  ob show https://api.example.com -F json > published.obi.json
+  # What a service publishes (ob get saves it)
+  ob show https://api.example.com
 
   # An earlier revision, read from standard input
   git show HEAD~1:tasks.obi.json | ob show -

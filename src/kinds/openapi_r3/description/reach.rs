@@ -2,12 +2,14 @@
 //! in an address.
 use super::{
     super::credential_path,
-    OpenApi, Value, binding_method, embedded,
+    OpenApi, Value, binding_method, default_server_url, embedded,
     kept_server::{kept_url, kept_variables, said_variables},
     servers,
 };
 use crate::{
-    kinds::{Address, Destination, Given, Held, Reach, Sent, Server, unread_choice},
+    kinds::{
+        Address, Destination, Given, Held, Reach, Sent, Server, Template, Variable, unread_choice,
+    },
     text,
 };
 use dynamic_openapi_client::{
@@ -25,15 +27,17 @@ pub(in crate::kinds::openapi_r3) fn reach(
         return Reach::default();
     };
     let base = servers::base(source);
-    // Of an operation that ob does not find it can tell nothing.
-    let operations: Option<Vec<_>> = match bindings {
+    let operations: Vec<_> = match bindings {
         Some(bindings) => (bindings.iter())
-            .map(|binding| called(&description, *binding))
+            .filter_map(|binding| called(&description, *binding))
             .collect(),
-        None => Some(description.operations().collect()),
+        None => description.operations().collect(),
     };
-    let Some(operations) = operations else {
-        return Reach::default();
+    // Of an operation that ob does not find it can tell nothing.
+    let found = bindings.is_none_or(|bindings| bindings.len() == operations.len());
+    let (credentials, partial) = match found {
+        true => credentials(&description, &operations, base.as_ref(), bindings.is_none()),
+        false => (None, true),
     };
     let to = |operation: &Operation| {
         let servers = servers::of(&description, operation)?;
@@ -44,10 +48,10 @@ pub(in crate::kinds::openapi_r3) fn reach(
         )
     };
     let to: Option<Vec<_>> = operations.iter().map(to).collect();
-    let (credentials, partial) =
-        credentials(&description, &operations, base.as_ref(), bindings.is_none());
     Reach {
-        to: to.map(|to| to.into_iter().flatten().collect()),
+        to: to
+            .filter(|to| found || !to.is_empty())
+            .map(|to| to.into_iter().flatten().collect()),
         credentials,
         partial,
         ..Reach::default()
@@ -171,7 +175,7 @@ fn address(server: &ServerDescription, base: Option<&reqwest::Url>) -> Destinati
         true => text::uncredentialed(&server.url).into_owned(),
     };
     let (mut exact, mut shown) = (url.clone(), text::address_excerpt(&url));
-    let mut left = 0;
+    let (mut left, mut known) = (0, vec![]);
     let variables = server.variables.as_ref().and_then(Value::members);
     let used =
         (variables.into_iter().flatten()).filter(|(name, _)| url.contains(&format!("{{{name}}}")));
@@ -185,6 +189,11 @@ fn address(server: &ServerDescription, base: Option<&reqwest::Url>) -> Destinati
                 .collect()
         });
         exact.push_str(&format!(", {name:?}: {default:?} of {values:?}"));
+        known.push(Variable {
+            name: name.to_string(),
+            default: default.map(str::to_owned),
+            values: values.clone(),
+        });
         if index >= SOME {
             left += 1;
             continue;
@@ -207,12 +216,28 @@ fn address(server: &ServerDescription, base: Option<&reqwest::Url>) -> Destinati
     if left > 0 {
         shown.push_str(&format!(", and {} more variables", text::grouped(left)));
     }
-    if let Some(base) = base.filter(|_| !url.contains("://")) {
-        let at = format!(", at {}", base.origin().ascii_serialization());
+    let origin =
+        (base.filter(|_| !url.contains("://"))).map(|it| it.origin().ascii_serialization());
+    if let Some(origin) = &origin {
+        let at = format!(", at {origin}");
         exact.push_str(&at);
         shown.push_str(&at);
     }
-    Destination::Address(Address { exact, shown })
+    // As a call without a choice expands it.
+    let used = default_server_url(server.url.clone(), server.variables.as_ref());
+    let used = (reqwest::Url::options().base_url(base).parse(&used).ok())
+        .filter(|_| !used.contains(['{', '}']))
+        .map(|used| text::uncredentialed(used.as_str()).into_owned());
+    Destination::Address(Address {
+        exact,
+        shown,
+        url: used,
+        template: server.url.contains('{').then_some(Template {
+            url,
+            base: origin,
+            variables: known,
+        }),
+    })
 }
 /// An address without the parts that can hold a secret.
 fn resolved(address: &str, base: Option<&reqwest::Url>) -> String {
@@ -349,6 +374,8 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
                 let place = flow.location().map_or("", |at| &at.pointer);
                 Address {
                     exact: format!("{place} {}", *written),
+                    url: None,
+                    template: None,
                     shown: text::excerpt(place),
                 }
             })
@@ -361,8 +388,13 @@ fn sent(needed: &SecurityRequirement, base: Option<&reqwest::Url>) -> Sent {
 fn place_of(address: &str, base: Option<&reqwest::Url>) -> Address {
     let resolved = reqwest::Url::options().base_url(base).parse(address);
     let exact = resolved.map_or_else(|_| address.to_owned(), String::from);
-    let shown = text::address_excerpt(&text::resource_url(&exact));
-    Address { exact, shown }
+    let url = text::resource_url(&exact).into_owned();
+    Address {
+        exact,
+        shown: text::address_excerpt(&url),
+        url: Some(url),
+        template: None,
+    }
 }
 
 #[cfg(test)]
@@ -458,10 +490,15 @@ mod tests {
         assert!(told(broken.clone(), &["/a"]).credentials.is_some());
         assert!(told(broken, &["/b"]).credentials.is_none());
         let unread = json!({"document": "no description"});
-        for (source, paths) in [(source, &["/a", "/gone"][..]), (unread, &["/a"][..])] {
-            let told = told(source, paths);
+        for (source, paths) in [(source.clone(), "/gone"), (unread, "/a")] {
+            let told = told(source, &[paths]);
             assert!(told.to.is_none() && told.credentials.is_none(), "{told:?}");
         }
+        // One that is not found hides no server of the others, and nothing that
+        // is stored goes on by what they say.
+        let part = told(source, &["/a", "/gone"]);
+        assert_eq!(shown(&part), shown(&one));
+        assert!(part.partial && part.credentials.is_none(), "{part:?}");
     }
 
     #[test]
@@ -527,6 +564,8 @@ mod tests {
         let credentials = told(source(&document), &["/a"]).credentials.unwrap();
         let place = |exact: &str, shown: &str| Address {
             exact: exact.into(),
+            url: Some(shown.into()),
+            template: None,
             shown: format!("{shown:?}"),
         };
         let same = |url: &str| place(url, url);

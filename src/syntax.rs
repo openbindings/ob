@@ -102,6 +102,12 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             "-F json needs --dry-run when <obi> is -: standard output carries the document",
         );
     }
+    if id == Get
+        && values(m, "file").first() == Some(&"-")
+        && values(m, "format").first() == Some(&"json")
+    {
+        return usage("-F json needs a file: with - standard output carries the document");
+    }
     if matches!(id, SourceAdd | SourcePull)
         && let Some(prefix) = values(m, "prefix").first()
     {

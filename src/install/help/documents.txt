@@ -14,11 +14,10 @@ Commands that read a document take it as <obi>:
 
 Commands that change a document take a path, or - to read standard input
 and write the result to standard output. To keep a copy of a published
-document without overwriting your copy on a failed fetch, save it to a
-new file and move it into place after ob succeeds:
+document, save it with ob get. With --force it replaces a copy you have,
+and only once the new one has arrived whole:
 
-  ob show https://api.example.com -F json > tasks.new.json \
-    && mv tasks.new.json tasks.obi.json
+  ob get https://api.example.com tasks.obi.json --force
 
 A path that starts with -, such as -h.obi.json, is written
 ./-h.obi.json, or given after --, so that ob does not read it as an
@@ -116,17 +115,18 @@ one by a program that has the file open. On any share, two ob wait for each
 other only if both run on Windows and use the share. One on macOS or Linux, or
 on the computer that has the folder, does not, so of two changes at once one
 can be lost. They never replace a read-only file in place (exit 2); --force on
-ob init does, except on Windows on a FAT32 or exFAT volume or a share. All but
-ob init take --dry-run and -F json: --dry-run prints the change instead of
-writing it, a unified diff, or with -F json a report holding the RFC 6902
-patch. An applied change prints nothing on standard output in text; with -F
-json it prints that report after writing, holding the patch it applied, and
-refuses -F json when it reads - (exit 2), since standard output then carries
-the document. ob fmt's report holds no patch, since formatting changes no
-value. Each also prints a one-line summary of what changed on standard error,
-or no change; with --dry-run, of what would change (would add operation
-acme.tasks.deleteTask). An interrupted change removes the temporary file (.ob-
-and a suffix) it was writing beside the document; a killed one can leave it.
+ob init and ob get does, except on Windows on a FAT32 or exFAT volume or a
+share. All but ob init take --dry-run and -F json: --dry-run prints the change
+instead of writing it, a unified diff, or with -F json a report holding the
+RFC 6902 patch. An applied change prints nothing on standard output in text;
+with -F json it prints that report after writing, holding the patch it
+applied, and refuses -F json when it reads - (exit 2), since standard output
+then carries the document. ob fmt's report holds no patch, since formatting
+changes no value. Each also prints a one-line summary of what changed on
+standard error, or no change; with --dry-run, of what would change (would add
+operation acme.tasks.deleteTask). An interrupted change removes the temporary
+file (.ob- and a suffix) it was writing beside the document; a killed one can
+leave it.
 
 Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).

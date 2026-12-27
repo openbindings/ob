@@ -5109,6 +5109,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "delegate-list.json",
             "delegate.json",
             "fmt.json",
+            "get.json",
             "interface-list.json",
             "interface.json",
             "invoke-note.json",
