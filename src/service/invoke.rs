@@ -2496,14 +2496,22 @@ enum Form {
 }
 
 impl Form {
-    fn of(provider: &Provider, binding: &Binding, problem: Option<&kinds::BindingProblem>) -> Self {
-        Self::told(provider, binding, problem).unwrap_or(Self::Untold)
+    /// `problem` is what the kind's rule found, and `invalid` that it calls the data
+    /// wrong, and not only something that this ob cannot use.
+    fn of(
+        provider: &Provider,
+        binding: &Binding,
+        problem: Option<&kinds::BindingProblem>,
+        invalid: bool,
+    ) -> Self {
+        Self::told(provider, binding, problem, invalid).unwrap_or(Self::Untold)
     }
 
     fn told(
         provider: &Provider,
         binding: &Binding,
         problem: Option<&kinds::BindingProblem>,
+        invalid: bool,
     ) -> Option<Self> {
         let data = binding.data()?;
         let request = DescribeKindRequest::new(provider.kind()).ok()?;
@@ -2519,12 +2527,17 @@ impl Form {
             ValueOutcome::Satisfies => Some(Self::Accepted),
             ValueOutcome::Fails { problems, .. } => {
                 // The kind explains the same part of the data better than its schema.
+                // It can also be more exact: the schema stops at a member with several
+                // forms. What the kind calls valid is no reason for the schema.
+                let within = |inner: &str, outer: &str| {
+                    let rest = inner.strip_prefix(outer);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                };
                 let explained = problem.filter(|problem| {
-                    let within = |p: &openbindings::ValueProblem| {
-                        let rest = p.instance.as_str()?.strip_prefix(problem.in_data()?)?;
-                        Some(rest.is_empty() || rest.starts_with('/'))
-                    };
-                    problems.iter().any(|p| within(p) == Some(true))
+                    problem.in_data().is_some_and(|at| {
+                        let mut places = problems.iter().filter_map(refused_place);
+                        places.any(|place| within(&place, at) || invalid && within(at, &place))
+                    })
                 });
                 if let Some(problem) = explained {
                     return Some(Self::Refused {
@@ -2557,6 +2570,17 @@ impl Form {
     }
 }
 
+/// Where a schema refuses a value. A missing member has the place that it would have.
+fn refused_place(problem: &openbindings::ValueProblem) -> Option<String> {
+    let at = problem.instance.as_str()?;
+    Some(match &problem.details {
+        Some(openbindings::ValueProblemDetails::Required { member }) => {
+            format!("{at}/{}", challenge::token(member))
+        }
+        _ => at.to_owned(),
+    })
+}
+
 impl Unavailable {
     fn key(&self) -> &str {
         match self {
@@ -2587,14 +2611,14 @@ impl Unavailable {
                 key,
                 source,
                 location: location(),
-                form: Form::of(provider, binding, why.problem.as_ref()),
+                form: Form::of(provider, binding, why.problem.as_ref(), false),
                 why,
             }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
                 key,
                 source,
                 location: location(),
-                form: Form::of(provider, binding, Some(&problem)),
+                form: Form::of(provider, binding, Some(&problem), true),
                 problem,
             }),
             _ => None,

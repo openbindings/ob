@@ -1831,6 +1831,13 @@ fn wrong_data_unsupported_data_and_an_unknown_kind_are_told_apart() {
             "notValid",
         ),
         (
+            "input",
+            // The unread member comes after "*", as the document is written in order.
+            json!({"stdin": "*", "tags": {}}),
+            &format!("{unread}: input.tags"),
+            "notValid",
+        ),
+        (
             "nothing",
             json!(1),
             &format!("{unread}: nothing"),
