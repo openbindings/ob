@@ -103,8 +103,8 @@ ob runtime remove tasks                    # the interface, its commands and sto
 ob runtime restore documents               # an interface that comes with ob
 ```
 
-A registration needs no command: `ob invoke interface:tasks listTasks` works without
-one. [Getting started](docs/getting-started.md#give-a-document-its-own-commands)
+A registration needs no command: `ob invoke interface:tasks listTasks` works
+without one. [Getting started](docs/getting-started.md#give-a-document-its-own-commands)
 goes through these steps with the practice API.
 
 ## Command families

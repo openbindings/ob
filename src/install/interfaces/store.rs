@@ -2,8 +2,8 @@
 //! interface is. Its first line holds the facts of the registration, and
 //! the document's exact bytes follow, so one rename saves both and a list
 //! reads no document. Writers take the folder's lock. Readers take none: a
-//! call that stores a sign-in reads the application while it holds the
-//! context store's lock, and removing an application takes the two locks the
+//! call that stores a sign-in reads the interface while it holds the
+//! context store's lock, and removing an interface takes the two locks the
 //! other way around. So a reader on Windows makes sure of a record that it does
 //! not find ([REPLACED]).
 use super::{
@@ -47,7 +47,7 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// More than the facts ob writes can take.
 const FACTS: u64 = 1 << 20;
 
-/// What ob keeps of an application beside its document. Its commands stand
+/// What ob keeps of an interface beside its document. Its commands stand
 /// with the registration they lead to, so they change and go with it, and no
 /// name has to find it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,8 +66,8 @@ struct Line<F> {
     facts: F,
 }
 
-/// The paths that applications gave up, in a file of their own: no record of an
-/// application says it, and most of those applications are gone.
+/// The paths that interfaces gave up, in a file of their own: no record of an
+/// interface says it, and most of those interfaces are gone.
 const FORMER: &str = "former-paths.json";
 /// Far more than a person comes to. It keeps ob from reading a file without end,
 /// and from writing one that it would not read whole.
@@ -130,7 +130,7 @@ pub(super) struct Writing {
 }
 
 impl Store {
-    /// The store to read; None where ob has kept no application.
+    /// The store to read; None where ob has kept no interface.
     pub fn read() -> Result<Option<Self>> {
         let folder = Folder::of(&INTERFACES)?;
         if !folder.exists()? {
@@ -163,7 +163,7 @@ impl Store {
             }
         }
     }
-    /// The paths that applications gave up, for a writer.
+    /// The paths that interfaces gave up, for a writer.
     pub fn former(&self) -> Record<Vec<Former>> {
         let file = (self.0.open(&self.former_paths())).map_err(Unreadable::Exposed)?;
         let file = match file {

@@ -1,4 +1,4 @@
-//! The applications that come inside this ob: ordinary documents and the
+//! The interfaces that come inside this ob: ordinary documents and the
 //! commands each starts with. Coming with ob gives one no permission and no
 //! sign-in, and it runs as a document of anyone's does. Only this is known of
 //! it: the ob that its source names is this one, and not the first in `PATH`.
@@ -12,7 +12,7 @@ use super::{
 };
 use openbindings::{ConformantDocument, Source};
 
-/// This build of ob. Another that comes with applications of its own has
+/// This build of ob. Another that comes with interfaces of its own has
 /// another name here, so that theirs are never taken for these.
 pub(super) const DISTRIBUTION: &str = "ob";
 
@@ -34,7 +34,7 @@ pub(super) static RUNTIME: Bundled = Bundled {
     commands: &[],
 };
 
-/// One, as an example. How the tools of ob divide into applications is open.
+/// One, as an example. How the tools of ob divide into interfaces is open.
 pub(super) static ALL: [Bundled; 1] = [Bundled {
     name: "documents",
     document: include_str!("bundled/documents.obi.json"),
@@ -54,7 +54,7 @@ pub(super) fn shipped(registration: &Registration) -> Option<&'static Bundled> {
         registration.origin == bundled.origin() && registration.digest == bundled.digest()
     })
 }
-/// The application that starts with a command at `path`, above it or below.
+/// The interface that starts with a command at `path`, above it or below.
 pub(super) fn holder(path: &Path) -> Option<&'static Bundled> {
     let holds = |bundled: &&Bundled| {
         let mut own = bundled.exposures().into_iter();
@@ -62,7 +62,7 @@ pub(super) fn holder(path: &Path) -> Option<&'static Bundled> {
     };
     ALL.iter().find(holds)
 }
-/// The application whose command these words start with, and that command.
+/// The interface whose command these words start with, and that command.
 pub(super) fn leading(words: &[String]) -> Option<(&'static Bundled, Path)> {
     ALL.iter().find_map(|bundled| {
         let mut own = bundled.exposures().into_iter();

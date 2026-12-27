@@ -82,7 +82,7 @@ fn arg<'a>(m: &'a ArgMatches, name: &str) -> &'a str {
     m.get_one::<String>(name)
         .expect("required or defaulted argument")
 }
-/// A URL or an application where the command writes a document: bad
+/// A URL or a registered interface where the command writes a document: bad
 /// arguments, with the syntax hint every usage error gives (STYLE S4).
 fn local(id: CommandId, path: &str) -> Result<()> {
     if obi::read_only(path) {

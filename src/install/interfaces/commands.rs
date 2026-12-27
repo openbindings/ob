@@ -40,7 +40,7 @@ pub(super) enum Stopped {
 pub(super) struct Reason {
     /// For a program that calls the runtime.
     pub code: &'static str,
-    /// The application, and the path of ob, that stand in the way.
+    /// The interface, and the path of ob, that stand in the way.
     pub interface: Option<String>,
     pub address: Option<String>,
     pub problem: Problem,
@@ -75,7 +75,7 @@ const USED_BEFORE: &str = "address-used-before";
 const KEPT: &str = "address-not-allowed";
 
 impl Stopped {
-    /// One reason, which concerns `application`.
+    /// One reason, which concerns `interface`.
     pub fn by(code: &'static str, interface: &str, problem: Problem) -> Self {
         Self::Refused(vec![Reason {
             interface: Some(interface.to_owned()),
@@ -211,7 +211,7 @@ fn asking<T>(args: &ArgMatches, act: impl Fn(Agreed<'_>) -> Change<T>) -> Change
         _ => first,
     }
 }
-/// Refuses paths where a call that was saved for another application could
+/// Refuses paths where a call that was saved for another interface could
 /// reach this one, unless a person agreed. Gives the records of old paths that
 /// are left once the new ones are saved, if they are others than before.
 fn settled(
@@ -256,7 +256,7 @@ fn settled(
 fn forget(store: &super::store::Writing, left: Option<Vec<Former>>) {
     _ = left.map(|left| store.save_former(left));
 }
-/// Why ob does not know which paths applications gave up.
+/// Why ob does not know which paths interfaces gave up.
 fn unusable_paths(store: &Store, unread: &Unreadable) -> String {
     let path = store.former_paths();
     match unread {
@@ -271,7 +271,7 @@ fn forgetting(store: &Store, unread: &Unreadable) -> Option<String> {
         format!("rm {path} makes ob forget every path that was given up")
     })
 }
-/// Notes the paths that an application is about to give up. What stands in
+/// Notes the paths that an interface is about to give up. What stands in
 /// the way of that is for a person to know, and keeps no path in place.
 fn give_up(
     store: &super::store::Writing,
@@ -323,7 +323,7 @@ pub(super) fn free(store: &Store, name: &str) -> Change<()> {
     Err(Stopped::by("name-taken", name, taken))
 }
 
-/// Warns of an application that a person could take for one that comes with
+/// Warns of an interface that a person could take for one that comes with
 /// ob, because of its name or a command. Either is anyone's to use.
 pub(super) fn mistaken(
     registration: &Registration,
@@ -431,7 +431,7 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> C
     Err(Stopped::Refused(found.iter().map(reason).collect()))
 }
 
-/// Reads one application for a change, held against every other writer.
+/// Reads one interface for a change, held against every other writer.
 fn changing(
     name: &str,
     read: impl Fn(&Store, &str) -> Record<(Facts, Vec<u8>)>,
@@ -473,7 +473,7 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
         .done(format!("{command} was added"))
         .warnings(warnings))
 }
-/// Gives an application a command: what it has then, whether it had this one
+/// Gives an interface a command: what it has then, whether it had this one
 /// already, and what a person should know.
 pub(super) fn exposed(
     name: &str,
@@ -556,11 +556,11 @@ fn syntax(problem: Problem, answer: &serde_json::Value, command: &str) -> Proble
     }
     problem
 }
-/// Takes a command of an application away: what a person should know. None
+/// Takes a command of an interface away: what a person should know. None
 /// where it did not have it.
 pub(super) fn unexposed(name: &str, path: &str) -> Change<Option<Vec<Warning>>> {
     let path = given(path)?;
-    // A damaged document keeps no path from another application.
+    // A damaged document keeps no path from another interface.
     let (store, mut facts, bytes) = changing(name, Store::whatever_follows)?;
     let (gone, stay): (Vec<_>, _) =
         (facts.exposures.drain(..)).partition(|exposure| exposure.address == path);
@@ -573,7 +573,7 @@ pub(super) fn unexposed(name: &str, path: &str) -> Change<Option<Vec<Warning>>> 
     Ok(Some(warning.into_iter().collect()))
 }
 
-/// Brings back an application that comes with ob, and the commands it starts
+/// Brings back an interface that comes with ob, and the commands it starts
 /// with. It reads no document but its own, and calls nothing.
 pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answer> {
     let name = arg(args, "name")?;
@@ -642,7 +642,7 @@ pub(super) enum Restored {
     /// The saved document is whole and another one. It has this digest.
     Differs(String, Vec<String>),
 }
-/// A restored application.
+/// A restored interface.
 pub(super) struct Back {
     pub facts: Facts,
     /// Whether it has the ID it had, and so what is stored for it.
@@ -668,7 +668,7 @@ impl Back {
 }
 /// Restores under one lock and with one rename. `agreed` says whether a whole
 /// document with a digest may give way to another version, and `reuse` whether
-/// a saved call of another application may reach a command.
+/// a saved call of another interface may reach a command.
 pub(super) fn restored(
     bundled: &bundled::Bundled,
     initial: &[Exposure<Path>],
@@ -763,7 +763,7 @@ pub(super) fn restored(
     let mut exposures = Vec::new();
     for new in initial.iter().filter(|new| !kept.contains(new)) {
         match kept.iter().find(|own| own.address.overlaps(&new.address)) {
-            // The person gave the application another command there.
+            // The person gave the interface another command there.
             Some(own) => warnings.push(Warning::new(format!(
                 "left out ob {}, since ob {} leads to {}",
                 new.address,
@@ -890,7 +890,7 @@ fn differences(old: &[u8], new: &[u8]) -> Vec<String> {
     found
 }
 
-/// What a command leads to: one operation, or every one of an application.
+/// What a command leads to: one operation, or every one of an interface.
 pub(super) fn leads(operation: Option<&str>, name: &str) -> String {
     let interface = argument(name);
     match operation {
@@ -950,7 +950,7 @@ pub(in crate::install) fn list(json: bool) -> Called {
     Ok(answer.warnings(warnings))
 }
 
-/// One application as it is saved, for a command that changes nothing.
+/// One interface as it is saved, for a command that changes nothing.
 fn saved(name: &str) -> Result<(Facts, Vec<u8>)> {
     let store = Store::read()?.ok_or_else(|| absent(&argument(name)))?;
     if !names::shaped(name) {
@@ -959,7 +959,7 @@ fn saved(name: &str) -> Result<(Facts, Vec<u8>)> {
     (store.document(name)).map_err(|unread| unreadable(&store, name, unread))
 }
 
-/// Prints the OBI of an application's commands, for callers that have no more
+/// Prints the OBI of an interface's commands, for callers that have no more
 /// than this.
 pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     let name = arg(args, "name")?;
@@ -1053,7 +1053,7 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Called {
         .summary(summary)
         .warnings(own::warnings(&removed)))
 }
-/// Finishes what is left where there is no such application: whether context
+/// Finishes what is left where there is no such interface: whether context
 /// went, and what stays. An earlier removal can have been stopped, or its file
 /// deleted by hand, so this finishes the one, and names what is left of the
 /// other: nothing says any more which name it had.
@@ -1068,8 +1068,8 @@ pub(super) fn finished() -> (bool, Option<Warning>) {
     let warning = (!hints.is_empty()).then(|| Warning::new(said.to_owned()).hints(hints));
     (finished, warning)
 }
-/// Removes an application and what is stored for it: how many entries that
-/// were, and what a person should know. None where there is no application.
+/// Removes an interface and what is stored for it: how many entries that
+/// were, and what a person should know. None where there is no interface.
 pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
     if !names::shaped(name) || Store::read()?.is_none() {
         return Ok(None);
@@ -1079,7 +1079,7 @@ pub(super) fn removed(name: &str) -> Change<Option<(usize, Vec<Warning>)>> {
         Ok(id) => id,
         Err(Unreadable::Missing) => return Ok(None),
         // The file may be whole. Once it can be opened, ob can tell what is
-        // stored for the application.
+        // stored for the interface.
         Err(unread @ (Unreadable::Exposed(_) | Unreadable::Io(_))) => {
             return Err(Stopped::unusable(&store, name, unread));
         }
@@ -1150,7 +1150,7 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
         None => text::visible(&name).into_owned(),
     })
 }
-/// Where an application came from, for its help and for whoever is asked to
+/// Where an interface came from, for its help and for whoever is asked to
 /// trust it with something. It names no secret, since none is kept.
 pub(super) fn registered(registration: &Registration) -> String {
     let interface = argument(&registration.name);

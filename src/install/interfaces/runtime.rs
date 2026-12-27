@@ -1,5 +1,5 @@
-//! What answers the operations of `interface:runtime`, the OBI of ob's own
-//! applications: `ob runtime call`, for a program. Each answer is made by the
+//! What answers the operations of `interface:runtime`, the OBI for ob's
+//! registered interfaces: `ob runtime call`, for a program. Each answer is made by the
 //! function that the command for a person uses, and a refusal is an answer.
 //! The OBI is part of ob. No file of ob's holds it, so none can damage it.
 use super::{
@@ -117,7 +117,7 @@ impl Input {
         self.given(member).expect("the schema requires it")
     }
     /// Whether the call says that a path may be taken although a saved call of
-    /// another application could now arrive there, as `--reuse` does.
+    /// another interface could now arrive there, as `--reuse` does.
     fn reuse(&self) -> bool {
         let value = self.0.as_ref().and_then(|input| input.get("reuse"));
         value.and_then(|value| value.as_bool()).unwrap_or(false)

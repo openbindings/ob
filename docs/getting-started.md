@@ -687,8 +687,8 @@ Other registered interfaces, their commands and their keys stay as they are. If
 something else uses its name or one of its commands, `ob` says so and changes
 nothing.
 
-`ob help runtime` has the rest, and `ob show interface:runtime` lists the operations
-that a program can call to manage registered interfaces.
+`ob help runtime` has the rest, and `ob show interface:runtime` lists the
+operations that a program can call to manage registered interfaces.
 
 ## Use your own description
 

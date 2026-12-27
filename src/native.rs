@@ -132,7 +132,7 @@ impl Inputs {
         Ok(resources.into())
     }
 
-    /// The assessment of a document, and where an application's came from.
+    /// The assessment of a document, and where a registered interface's came from.
     pub(crate) fn assess(
         &self,
         path: &str,

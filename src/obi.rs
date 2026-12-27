@@ -262,8 +262,8 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
     local_for(argument, &Run::here())
 }
 
-/// [`local`] for a command that takes its streams and folder from `run`. An
-/// application's document keeps where it came from.
+/// [`local`] for a command that takes its streams and folder from `run`. A
+/// registered interface's document keeps where it came from.
 fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
     let (bytes, origin) = local_bytes(argument, run)?;
     Ok(match interfaces::validated(argument) {
@@ -280,13 +280,13 @@ fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
 }
 
 /// Whether an argument names a document that ob reads and never writes: a
-/// URL, or an application, which only registering it again changes.
+/// URL, or a registered interface, which only registering it again changes.
 pub(crate) fn read_only(argument: &str) -> bool {
     is_url(argument) || is_interface(argument)
 }
 
-/// The bytes of such an argument, and where an application's came from, both
-/// from one read: its name may lead to another registration at the next one.
+/// The bytes of such an argument, and where a registered interface's came from,
+/// both from one read: its name may lead to another registration at the next.
 pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<Origin>), Problem> {
     if is_interface(argument) {
         let (bytes, origin) = interfaces::document(argument)?;

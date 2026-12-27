@@ -161,7 +161,7 @@ pub(super) fn warnings(answer: &Value) -> Vec<Warning> {
         .collect()
 }
 
-/// What `application` of the runtime wrote.
+/// What the function `interface` of the runtime wrote.
 pub(super) fn facts(interface: &Value) -> Result<Facts, Unanswered> {
     read(interface).ok_or_else(|| unread("an operation"))
 }

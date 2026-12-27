@@ -1,4 +1,4 @@
-//! Registered applications, through the program a person runs: a private
+//! Registered interfaces, through the program a person runs: a private
 //! config directory for each test, and a service on loopback that records
 //! what it is asked.
 use openbindings_openapi::KIND_31;
@@ -28,7 +28,7 @@ fn digest(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text))
 }
 
-/// Changes what a record says of its application, as a hand that also makes
+/// Changes what a record says of its interface, as a hand that also makes
 /// its check fit would. Gives the ID.
 fn rewrite(work: &Work, name: &str, change: impl FnOnce(&mut Value)) -> String {
     let record = fs::read_to_string(work.record(name)).unwrap();
@@ -290,7 +290,7 @@ fn an_interface_is_called_as_its_file_is() {
         let (file, from_file) = call("tasks.obi");
         let (interface, from_interface) = call("interface:tasks");
         assert_eq!(interface.out, file.out, "{args:?}");
-        // Where it came from is said only for an application, to whoever has to
+        // Where it came from is said only for an interface, to whoever has to
         // give a key.
         let missing = file.err.contains("CONTEXT_REQUIRED");
         assert_eq!(
@@ -298,7 +298,7 @@ fn an_interface_is_called_as_its_file_is() {
             missing,
             "{args:?} {interface:?}"
         );
-        // A pull reads files, so what it is asked of an application is piped.
+        // A pull reads files, so what it is asked of an interface is piped.
         let err = (interface.err.replace(&from, "")).replace(
             "ob show interface:tasks -F json | ob source pull - --check",
             "ob source pull tasks.obi --check",
@@ -462,8 +462,8 @@ fn a_fetched_document_stays_fetched_once_it_is_saved() {
     assert_eq!(facts("file"), (file, json!(false)));
 }
 
-/// What is stored for an application is its registration's: the file it
-/// came from does not share it, removal takes it, and a later application
+/// What is stored for an interface is its registration's: the file it
+/// came from does not share it, removal takes it, and a later interface
 /// of the same name starts with nothing.
 #[test]
 fn a_sign_in_belongs_to_one_registration() {
@@ -490,7 +490,7 @@ fn a_sign_in_belongs_to_one_registration() {
     let (key, stale) = &stored[0];
     assert!(key.starts_with("interface:id:"), "{key}");
     assert_eq!(stale, false);
-    // The key itself names the application too.
+    // The key itself names the interface too.
     let by_key = ["invoke", key, "secret", "--preflight", "--no-input"];
     work.run(&by_key, 0);
 
@@ -611,7 +611,7 @@ fn a_command_of_one_named_id_uses_its_sign_in() {
     assert!(work.stored().is_empty());
 }
 
-/// With its document damaged an application can still give up a path and be
+/// With its document damaged an interface can still give up a path and be
 /// removed with what is stored for it, since neither needs the document.
 #[test]
 fn a_damaged_document_holds_no_path_and_no_sign_in() {
@@ -949,7 +949,7 @@ fn a_name_is_checked_before_the_document_is_read() {
     assert_eq!(fs::read(work.record("acme")).unwrap(), before);
 }
 
-/// Only registering again changes an application, so each command that
+/// Only registering again changes an interface, so each command that
 /// changes a document refuses one, and no hint suggests such a command.
 #[test]
 fn no_command_changes_an_interface() {
@@ -1210,7 +1210,7 @@ fn a_graph_of_requests_works_on_every_system() {
     assert_eq!(paths(), ["/open", "/broken"]);
 }
 
-/// One operation at two paths. Each goes alone, and the application stays
+/// One operation at two paths. Each goes alone, and the interface stays
 /// callable with none. Removing it takes what is left, and a later one of
 /// the name gets nothing back.
 #[test]
@@ -1404,9 +1404,9 @@ fn a_command_path_holds_no_dot_slash_backslash_or_colon() {
     assert_eq!(fs::read(work.record("tasks")).unwrap(), before);
 }
 
-/// What is stored for an application is found by its registration, so it
+/// What is stored for an interface is found by its registration, so it
 /// stays when a command moves, and the same operation of another
-/// application, at a path of its own, has none of it.
+/// interface, at a path of its own, has none of it.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_sign_in_does_not_move_with_a_command() {
@@ -1608,7 +1608,7 @@ fn a_command_ob_cannot_read_is_refused() {
     assert_eq!(report["mayHaveTakenEffect"], false);
 }
 
-/// The advice about an operation that is not there works for an application.
+/// The advice about an operation that is not there works for an interface.
 #[test]
 fn an_unknown_operation_of_an_interface_gets_a_check_that_runs() {
     let work = Work::new();
@@ -1622,7 +1622,7 @@ fn an_unknown_operation_of_an_interface_gets_a_check_that_runs() {
     assert!(check.out.contains("bindings/open.http"), "{check:?}");
 }
 
-/// An application that has no command yet is not taken for one that is not
+/// An interface that has no command yet is not taken for one that is not
 /// there.
 #[test]
 fn an_interface_without_commands_says_how_to_get_them() {
@@ -1720,7 +1720,7 @@ fn every_listed_name_is_a_command() {
 }
 
 /// A damaged record takes only its own commands with it, and no record can
-/// take a command of ob or, unseen, one of another application.
+/// take a command of ob or, unseen, one of another interface.
 #[test]
 fn a_damaged_record_takes_no_other_command() {
     let work = Work::new();
@@ -1787,7 +1787,7 @@ fn a_damaged_record_takes_no_other_command() {
     );
 }
 
-/// ob bundle changes the document it is given, so for an application the hint
+/// ob bundle changes the document it is given, so for an interface the hint
 /// of ob validate bundles a copy, for the document and for a value alike.
 #[test]
 fn an_external_schema_is_embedded_in_a_copy() {
@@ -1816,7 +1816,7 @@ fn an_external_schema_is_embedded_in_a_copy() {
     assert!(value.err.ends_with(hint), "{value:?}");
 }
 
-/// A registered application is no file, so a file named as its operation is
+/// A registered interface is no file, so a file named as its operation is
 /// does not make the two look swapped. Swapped ones are still recognized.
 #[test]
 fn a_file_named_as_an_operation_is_not_the_document() {
@@ -1832,8 +1832,8 @@ fn a_file_named_as_an_operation_is_not_the_document() {
     );
 }
 
-/// A call that stores a sign-in reads the application while it holds the
-/// context store, and removing an application takes both the other way
+/// A call that stores a sign-in reads the interface while it holds the
+/// context store, and removing an interface takes both the other way
 /// around, so nothing that reads one may wait for a writer.
 #[test]
 fn reading_an_interface_waits_for_no_writer() {
@@ -1914,12 +1914,12 @@ fn kept(work: &Work) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 const RESTORE: [&str; 3] = ["runtime", "restore", "documents"];
-/// An application named `documents` that did not come with ob.
+/// An interface named `documents` that did not come with ob.
 fn foreign(work: &Work) {
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "documents", "tasks.obi"], 0);
 }
-/// An application `mine` with commands below `path`.
+/// An interface `mine` with commands below `path`.
 fn mine(work: &Work, path: &str) {
     work.file("tasks.obi", document(NOWHERE));
     let register = ["runtime", "register", "mine", "tasks.obi", "--at", path];
@@ -2189,7 +2189,7 @@ fn a_restore_takes_nothing_from_another_interface() {
             "{refused:?}"
         );
         assert_eq!(kept(&work), before);
-        // Another path is the way on, and the other application keeps its own.
+        // Another path is the way on, and the other interface keeps its own.
         assert!(refused.err.contains("--at <path>"), "{refused:?}");
         work.run(&[&RESTORE[..], &["--at", "papers"]].concat(), 0);
         let shown = work.json(&["runtime", "show", "documents"]);
@@ -2201,7 +2201,7 @@ fn a_restore_takes_nothing_from_another_interface() {
 }
 
 /// The names and commands of what comes with ob are anyone's. ob says that
-/// the application is not that one, and never tells them apart by name.
+/// the interface is not that one, and never tells them apart by name.
 #[test]
 fn anyone_may_use_a_name_or_command_of_what_comes_with_ob() {
     let work = Work::new();
@@ -2263,7 +2263,7 @@ fn a_restore_shows_what_differs_and_waits_for_a_yes() {
 }
 
 /// With its first line damaged a record keeps no path, and gives its ID only
-/// where it says that it is this application and no other record has it.
+/// where it says that it is this interface and no other record has it.
 #[test]
 fn a_restore_reads_no_more_of_a_damaged_record_than_it_can_trust() {
     let work = Work::new();
@@ -2464,7 +2464,7 @@ fn a_persons_own_is_never_restored_over() {
     }
 }
 
-/// An application that has a command above or below one it starts with keeps
+/// An interface that has a command above or below one it starts with keeps
 /// its own, and the restore says what it left out.
 #[test]
 fn a_restore_leaves_out_a_command_that_its_own_ones_cover() {
@@ -2555,7 +2555,7 @@ fn answer(work: &Work, operation: &str, input: Value) -> Value {
     work.piped(&schema, &out, 0);
     serde_json::from_str(&out).unwrap()
 }
-/// The code of each problem of a refusal, with the application and the path.
+/// The code of each problem of a refusal, with the interface and the path.
 fn problems(answer: &Value) -> Vec<(&str, Option<&str>, Option<&str>)> {
     assert_eq!(answer["outcome"], "refused", "{answer}");
     let problems = answer["problems"].as_array().unwrap().iter();
@@ -5502,7 +5502,7 @@ fn no_input_is_not_an_empty_object() {
     }
 }
 
-/// Of an application that comes with ob too, whose call needs no network.
+/// Of an interface that comes with ob too, whose call needs no network.
 #[test]
 fn the_obi_of_a_bundled_interfaces_commands_calls_them() {
     let work = Work::new();
@@ -5532,7 +5532,7 @@ fn the_obi_of_a_bundled_interfaces_commands_calls_them() {
     );
 }
 
-/// Two applications that have nothing in common but the names of operations.
+/// Two interfaces that have nothing in common but the names of operations.
 fn two(origin: &str) -> Work {
     let work = Work::new();
     work.file("one.obi", commands(origin));
@@ -5543,7 +5543,7 @@ fn two(origin: &str) -> Work {
     work.run(&["runtime", "register", "two", "two.obi"], 0);
     work
 }
-/// Gives an application a path, or its operation listTasks alone.
+/// Gives an interface a path, or its operation listTasks alone.
 fn put(work: &Work, name: &str, (path, one): (&str, bool), more: &[&str], code: i32) -> Run {
     let operation = one.then_some("listTasks");
     let args = [&["runtime", "expose", name][..], operation.as_slice()].concat();
@@ -5551,7 +5551,7 @@ fn put(work: &Work, name: &str, (path, one): (&str, bool), more: &[&str], code: 
 }
 const USED: &str = ", and nothing was changed (ERR_REGISTERED_INTERFACE)\nhint: the same command with --reuse goes on. Another path avoids this\n";
 
-/// A saved call may still name a path that an application gave up. In each of
+/// A saved call may still name a path that an interface gave up. In each of
 /// these cases it would reach another one, which the last call shows.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -5616,7 +5616,7 @@ fn an_old_path_leads_to_another_interface_only_after_a_yes() {
 }
 
 /// Names that ob cannot keep, or that would take much more room than their
-/// document, stop no removal and take no other application's protection.
+/// document, stop no removal and take no other interface's protection.
 #[test]
 fn many_long_names_leave_the_old_paths_of_others_on_record() {
     let work = two("http://127.0.0.1:9");
@@ -5678,7 +5678,7 @@ fn operations(origin: &str, all: &[(&str, &[&str], &str)]) -> String {
     document.to_string()
 }
 
-/// The same application can have another operation under an old name. The OBI
+/// The same interface can have another operation under an old name. The OBI
 /// that a caller saved shows in each case what the question is for.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -5758,7 +5758,7 @@ fn an_old_name_leads_to_another_operation_only_after_a_yes() {
     }
 }
 
-/// A saved OBI asks for the exact key, so no change of the application gives
+/// A saved OBI asks for the exact key, so no change of the interface gives
 /// its call to another operation, also where ob had nothing to ask.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -6144,7 +6144,7 @@ fn an_old_name_that_means_the_same_or_nothing_is_no_question() {
     expose("shop list-orders", &["--reuse"], 0);
 }
 
-/// No question where no saved call could arrive, and none for an application
+/// No question where no saved call could arrive, and none for an interface
 /// that comes back.
 #[test]
 fn an_old_path_is_free_for_what_no_saved_call_would_mistake() {

@@ -388,7 +388,7 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     assert_eq!(desk.starts(), before);
 }
 
-/// Nothing that ob does with a fetched application makes its document the
+/// Nothing that ob does with a fetched interface makes its document the
 /// person's own: a copy of a copy, a command given or taken, a restore of
 /// another one. The file that holds its record is no document.
 #[test]
@@ -471,7 +471,7 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
     assert_eq!(desk.starts(), 0);
 }
 
-/// The application that comes with ob runs this ob as a program, and what is
+/// The interface that comes with ob runs this ob as a program, and what is
 /// wrong with a document is its answer.
 #[test]
 fn the_interface_that_comes_with_ob_answers_about_a_document() {
@@ -490,7 +490,7 @@ fn the_interface_that_comes_with_ob_answers_about_a_document() {
     }
 }
 
-/// The list of an application's commands offers what a call could do. The
+/// The list of an interface's commands offers what a call could do. The
 /// kind is asked, nothing starts, and a call still says it in its own way.
 #[test]
 fn a_list_of_commands_offers_what_ob_can_call() {
@@ -607,7 +607,7 @@ fn a_list_of_commands_offers_what_ob_can_call() {
     assert_eq!(desk.starts(), 0);
 }
 
-/// Whoever gives an application a key is told where that application came
+/// Whoever gives an interface a key is told where that interface came
 /// from, as its help tells them, and never what the address kept secret.
 #[test]
 fn a_question_for_a_key_says_where_the_interface_came_from() {
@@ -1298,7 +1298,7 @@ fn a_file_that_others_left_no_steps_for_can_still_be_called() {
     );
 }
 
-/// The commands of an application are for one call each, so one whose file the
+/// The commands of an interface are for one call each, so one whose file the
 /// others left no steps for is not a command that ob cannot call.
 #[test]
 fn a_command_whose_file_was_not_read_is_listed_like_any_other() {
@@ -2047,7 +2047,7 @@ fn a_deadline_or_a_signal_stops_a_tool_between_two_lines() {
     assert_feed_gone(&desk);
 }
 
-/// An application's command for such a tool is listed, described and called as
+/// An interface's command for such a tool is listed, described and called as
 /// any other, and one that ob cannot read by line says why.
 #[test]
 fn a_command_that_is_read_by_line_is_offered_and_gives_each_line() {

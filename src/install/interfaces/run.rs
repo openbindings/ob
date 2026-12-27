@@ -34,7 +34,7 @@ use std::{
     ffi::OsString,
 };
 
-/// What ob's words are, once those of an application are read.
+/// What ob's words are, once those of an interface are read.
 pub(crate) enum Words {
     /// Words for ob's own commands.
     Ob(Vec<OsString>),
@@ -48,11 +48,11 @@ pub(crate) enum Words {
     Refused { usage: Usage, invoke: Vec<String> },
 }
 
-/// Finds the command of an application that ob's words name.
+/// Finds the command of an interface that ob's words name.
 pub(crate) fn words(root: &Command, args: Vec<OsString>) -> Words {
     among(root, args, interfaces)
 }
-/// What ob can read of the applications, and why it cannot read another.
+/// What ob can read of the interfaces, and why it cannot read another.
 type Interfaces = (Vec<Facts>, Option<Unread>);
 struct Unread {
     why: String,
@@ -129,7 +129,7 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                 return Words::Refused { usage, invoke };
             }
             return match unread {
-                // A command ob gained since may be an application's here.
+                // A command ob gained since may be an interface's here.
                 Some(Unread { why, .. })
                     if !paths::kept(first) && !crate::REMOVED.iter().any(advised) =>
                 {
@@ -374,7 +374,7 @@ fn find<'a>(all: &'a [Facts], words: &[String]) -> Found<'a> {
     }
 }
 
-/// ob's own page with the commands of applications, where there are any.
+/// ob's own page with the commands of interfaces, where there are any.
 fn root_page(root: &Command, short: bool, all: &[Facts], unread: Option<String>) -> Option<String> {
     let mut end = String::new();
     if every(all).next().is_some() {
@@ -1039,7 +1039,7 @@ impl<'a> Supported<'a> {
 fn like_an_option(word: &str) -> bool {
     word.starts_with('-') && word.len() > 1
 }
-/// The name of a command as a person types it after an application's path.
+/// The name of a command as a person types it after an interface's path.
 fn typed(name: &str) -> String {
     let dashes = if like_an_option(name) { "-- " } else { "" };
     format!("{dashes}{}", text::shell(name))
@@ -1262,7 +1262,7 @@ mod tests {
         among(root, args.map(OsString::from).collect(), interfaces)
     }
 
-    /// A saved key can be an alias in a later document of the application. The
+    /// A saved key can be an alias in a later document of the interface. The
     /// call is of that operation, with its input, and a gone one calls nothing.
     #[test]
     fn a_saved_key_that_is_an_alias_keeps_the_input() {
@@ -1386,7 +1386,7 @@ mod tests {
             usage.message,
             "ob trace may be the command of a registered interface: mine.obi is damaged"
         );
-        // No application can have these.
+        // No interface can have these.
         for words in [&["login"][..], &["validate", "it"]] {
             assert!(matches!(read(words), Words::Ob(_)), "{words:?}");
         }

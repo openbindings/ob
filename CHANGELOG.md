@@ -52,17 +52,21 @@ and is not kept.
   now keeps a key by the same rule, and no longer all of the record. A server
   chosen by `server.variables` alone goes on too, and where the new version does
   not take it the next call stops.
-  `ob runtime restore` brings back an interface that comes inside `ob`,
-  without a network. There is one, as an example: `documents`. `interface:runtime`, an OBI that is part of `ob`, has
-  operations that register, list, remove and restore interfaces, give and
-  take their commands and check a document, for `ob invoke` to call. `ob runtime
-  list`, `show`, `remove` and `unexpose` call the same operations. `ob` asks before it runs a program that a
-  document registered by such a call names. Each registration has an `id` there
-  that an update leaves alone and that the same name registered again does not
-  get. A file whose name starts with `interface:`
-  is now written `./interface:<name>`. The scripts of `ob completion` complete these
-  commands, their options and fixed choices, and need not be saved again when
-  a registered interface changes.
+  `ob runtime restore` brings back an interface that comes inside `ob`, without
+  a network. There is one, as an example: `documents`. `interface:runtime`, an
+  OBI that is part of `ob`, has operations that register, list, remove and
+  restore interfaces, give and take their commands and check a document, for `ob
+  invoke` to call. `ob runtime list`, `show`, `remove` and `unexpose` call the
+  same operations. `ob` asks before it runs a program that a document registered
+  by such a call names. Each registration has an `id` there that an update
+  leaves alone and that the same name registered again does not get. A file
+  whose name starts with `interface:` is now written `./interface:<name>`. The
+  scripts of `ob completion` complete these commands, their options and fixed
+  choices, and need not be saved again when a registered interface changes. An
+  interface that an earlier 0.2 preview registered is unknown to this `ob`:
+  remove it with that preview's own `ob runtime remove`, which also deletes the
+  sign-ins stored for it, and register it here, since `ob context remove` cannot
+  reach those sign-ins.
 - A sign-in stored for an OBI at a URL goes out only for the calls that it was given
   for. If the name you call is new, or its binding is new or not what it was,
   `ob invoke` shows what the call does now, with all that the binding fixes, and what
@@ -83,8 +87,8 @@ and is not kept.
   saved call could now reach it. `ob runtime register`, `expose` and `restore`
   ask at a terminal, and elsewhere refuse with status 3 unless `--reuse` is
   given. A program that calls `exposeInterface` or `restoreBundledInterface` of
-  `interface:runtime` gives `"reuse": true` instead. An interface that comes back, from
-  the same place or with the same document, is not asked about.
+  `interface:runtime` gives `"reuse": true` instead. An interface that comes
+  back, from the same place or with the same document, is not asked about.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
