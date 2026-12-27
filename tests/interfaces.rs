@@ -1544,7 +1544,7 @@ fn a_command_ob_cannot_read_is_refused() {
         0,
     );
     work.run(
-        &["runtime", "expose", "tasks", "listTasks", "--at", "list"],
+        &["runtime", "expose", "tasks", "listTasks", "--at", "find"],
         0,
     );
     for (args, message, hint) in [
@@ -1569,9 +1569,9 @@ fn a_command_ob_cannot_read_is_refused() {
             "ob tasks list-tasks --help shows its options",
         ),
         (
-            &["list", "--status", "open", "--yes"],
-            "ob list: this command has no option \"--yes\"",
-            "ob's own options go first: ob --yes ... list",
+            &["find", "--status", "open", "--yes"],
+            "ob find: this command has no option \"--yes\"",
+            "ob's own options go first: ob --yes ... find",
         ),
         (
             &["tasks", "--timeout", "5s", "list-tasks"],
@@ -1589,9 +1589,9 @@ fn a_command_ob_cannot_read_is_refused() {
             "ob tasks --help lists the commands",
         ),
         (
-            &["list"],
-            "ob list: missing --status. --input gives an input without this check",
-            "ob list --help shows its options",
+            &["find"],
+            "ob find: missing --status. --input gives an input without this check",
+            "ob find --help shows its options",
         ),
     ] {
         let run = work.run(args, 2);
@@ -1754,7 +1754,7 @@ fn a_damaged_record_takes_no_other_command() {
     work.run(&["good", "--help"], 0);
     work.run(&["validate", "tasks.obi"], 0);
     let run = work.run(
-        &["runtime", "expose", "good", "listTasks", "--at", "list"],
+        &["runtime", "expose", "good", "listTasks", "--at", "find"],
         0,
     );
     assert!(

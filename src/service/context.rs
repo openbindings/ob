@@ -1007,9 +1007,13 @@ pub(super) fn freshness<'a>(
 }
 /// A stored document as it is typed from here, where that can be told: a
 /// path under the current directory relative to it, as every other context
-/// command's messages name it; any other path absolute, and a URL as stored.
+/// command's messages name it; any other path absolute, and a URL as stored, or as
+/// the shortcut that it was given as.
 /// JSON keeps the store's key, the absolute path.
 pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(word) = obi::word(document) {
+        return word.into();
+    }
     if obi::is_url(document) {
         return document.into();
     }
@@ -1195,7 +1199,13 @@ fn list(
             .iter()
             .map(|(record, _, masked, choices, stale, gone, _, renewal)| {
                 let mut fields = vec![
-                    ("document", Json::string(record.document.as_str())),
+                    (
+                        "document",
+                        match obi::word(&record.document) {
+                            Some(_) => Json::string(obi::reported(&record.document)),
+                            None => Json::string(record.document.as_str()),
+                        },
+                    ),
                     ("source", Json::string(record.source.as_str())),
                     ("context", masked.clone()),
                 ];

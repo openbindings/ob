@@ -6,12 +6,12 @@ Print a completion script for bash, zsh, fish or powershell on standard
 output. It completes command names, option names and fixed choices, such
 as -F text|json and the names of help topics.
 
-It also completes the commands of a file that goes first, such as
-ob tasks.obi.json, those of registered interfaces, and their options. The
-script asks ob for them each time, so it need not be saved again when a
-document changes. This reads the file or what ob has saved, and calls
-nothing. Other names from a document, such as the operation for
-ob invoke, are not completed.
+It also completes your shortcuts, the commands of a file that goes first,
+such as ob tasks.obi.json, or of the file a shortcut stands for, those of
+registered interfaces, and their options. The script asks ob for them each
+time, so it need not be saved again when a document changes. This reads the
+file or what ob has saved, and calls nothing. Other names from a document,
+such as the operation for ob invoke, are not completed.
 
 Save the script where your shell loads completions, as its own
 instructions say, for example:

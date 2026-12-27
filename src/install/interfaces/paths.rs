@@ -44,6 +44,10 @@ pub(crate) fn fixed(word: &str) -> bool {
 pub(super) fn is_file(word: &str) -> bool {
     is_file_on(word, cfg!(windows))
 }
+/// Whether it is one on some system.
+pub(in crate::install) fn is_file_anywhere(word: &str) -> bool {
+    is_file_on(word, true)
+}
 fn is_file_on(word: &str, windows: bool) -> bool {
     let drive = || matches!(word.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
     (word.contains(['.', '/']) || windows && (word.contains('\\') || drive()))
@@ -53,7 +57,7 @@ fn is_file_on(word: &str, windows: bool) -> bool {
 }
 
 /// Whether ob keeps a first word back that need be no command of its own.
-pub(super) fn kept(word: &str) -> bool {
+pub(in crate::install) fn kept(word: &str) -> bool {
     KEPT.contains(&word) || names::kept(word)
 }
 

@@ -6,7 +6,7 @@ pub(super) mod commands;
 mod differences;
 mod exposure;
 mod former;
-mod names;
+pub(super) mod names;
 pub(super) mod operations;
 pub(super) mod own;
 pub(crate) mod paths;
@@ -55,6 +55,10 @@ const RUNTIME: &str = "interface:runtime";
 /// Whether an argument names a registered interface, and not a file or a URL.
 pub(crate) fn is_interface(argument: &str) -> bool {
     argument.starts_with(PREFIX)
+}
+/// Whether an argument can be a shortcut's word, and is no path by its look.
+pub(crate) fn is_word(argument: &str) -> bool {
+    names::shaped(argument)
 }
 fn argument(name: &str) -> String {
     format!("{PREFIX}{name}")
