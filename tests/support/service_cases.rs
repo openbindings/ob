@@ -4870,7 +4870,7 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
     let (status, code, message, report) = call("echo", "", &["--input", "7"]);
     assert_eq!(
         (status, &*code),
-        (1, "local.operation-graph.r1.failed"),
+        (1, "openbindings.operation-graph.failed"),
         "{message}"
     );
     assert_eq!(

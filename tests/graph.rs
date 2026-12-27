@@ -448,7 +448,10 @@ fn a_refusal_after_an_effect_is_a_failure() {
     assert_eq!((end.code, &*end.out), (Some(1), ""), "{end:?}");
     assert_eq!(desk.log(), ["check o1", "reserve o1"]);
     let error = end.json();
-    assert_eq!(error["code"], "local.operation-graph.r1.failed", "{error}");
+    assert_eq!(
+        error["code"], "openbindings.operation-graph.failed",
+        "{error}"
+    );
     assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
     let report = end.graph();
     let members = ["cause", "node", "outcome"].map(|name| report[name].as_str().unwrap());
@@ -522,7 +525,7 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
         let end = End::of(ob.wait_with_output().unwrap());
         assert_eq!(end.code, Some(1), "{end:?}");
         assert!(desk.path("paid").exists(), "the payment was cut off");
-        assert_eq!(end.json()["code"], "local.operation-graph.r1.failed");
+        assert_eq!(end.json()["code"], "openbindings.operation-graph.failed");
         assert!(end.err.contains("--input"), "{end:?}");
         let report = end.graph();
         assert_eq!(report["cause"], "input", "{end:?}");
@@ -655,7 +658,7 @@ fn a_long_report_is_shortened_and_not_lost() {
     assert_eq!(end.code, Some(1), "{said}");
     assert_eq!(
         end.json()["code"],
-        "local.operation-graph.r1.failed",
+        "openbindings.operation-graph.failed",
         "{said}"
     );
     let report = &end.json()["graph"];
@@ -910,7 +913,10 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
     let report = json!({"cause": "host", "node": "reserve", "calls": {"check": {"completed": 1}}});
     assert_eq!(end.graph(), report, "{end:?}");
     let error = end.json();
-    assert_eq!(error["code"], "local.operation-graph.r1.failed", "{error}");
+    assert_eq!(
+        error["code"], "openbindings.operation-graph.failed",
+        "{error}"
+    );
     assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
     let why = "interface:store was removed while the graph ran, so nothing more of it starts";
     let said = error["message"].as_str().unwrap();

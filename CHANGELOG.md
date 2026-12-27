@@ -884,6 +884,8 @@ and is not kept.
 
 ### Fixed
 
+- A graph that failed is reported with the code `openbindings.operation-graph.failed`,
+  the name in the rules of the kind. It was `local.operation-graph.r1.failed`.
 - An option that a command takes, given before the command's name, is no longer
   called unknown. `ob` says that options follow the command and shows where.
 - `ob invoke` says that a call was not sent only when it knows. A call that gave an
