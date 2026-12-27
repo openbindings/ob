@@ -336,14 +336,14 @@ fn an_existing_name_is_refused_before_anything_is_fetched() {
     let (site, desk) = (Site::publishing(TASKS), Desk::new());
     fs::write(desk.path("here/file"), "mine").unwrap();
     fs::create_dir(desk.path("here/folder")).unwrap();
-    let mut names = vec![("file", 3), ("folder", 2)];
+    let names = [("file", 3), ("folder", 2)];
     #[cfg(unix)]
-    {
+    let names = {
         let link = |to, name| std::os::unix::fs::symlink(to, desk.path("here").join(name)).unwrap();
         link("file", "link");
         link("nowhere", "dangling");
-        names.extend([("link", 3), ("dangling", 3)]);
-    }
+        [&names[..], &[("link", 3), ("dangling", 3)]].concat()
+    };
     for (name, code) in names {
         let said = desk.fails(&[&site.url, name], code);
         assert!(said.contains(name), "{said}");

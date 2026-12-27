@@ -18,8 +18,16 @@ mod system {
     pub fn real(path: &Path) -> PathBuf {
         path.canonicalize().unwrap()
     }
+    /// Makes a program of a file that this process wrote. Linux starts no program
+    /// that somebody has open for writing, and a program that another test starts
+    /// meanwhile holds our open files for a moment. So `cp` writes the one that runs.
     pub fn executable(file: &Path) {
-        fs::set_permissions(file, PermissionsExt::from_mode(0o755)).unwrap();
+        let mut made = file.as_os_str().to_owned();
+        made.push(".made");
+        let copied = Command::new("/bin/cp").arg(file).arg(&made).status();
+        assert!(copied.unwrap().success(), "{}", file.display());
+        fs::set_permissions(&made, PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(made, file).unwrap();
     }
     pub fn send(signal: &str, id: &str) -> bool {
         let mut kill = Command::new("kill");
