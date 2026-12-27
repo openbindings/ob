@@ -602,33 +602,33 @@ fn a_command_of_an_address_is_the_call_it_stands_for() {
     ] {
         let fetch = format!("GET {path} HTTP/1.1");
         let open = r#"{"status":"open","limit":5}"#;
-        for (options, after, call, code, calls) in [
+        for (options, after, call, code, count) in [
             (
                 &[][..],
                 &["list-tasks", "--status", "open", "--limit", "5"][..],
                 &["listTasks", "--input", open][..],
                 0,
-                1,
+                2,
             ),
-            (&["--timeout", "9s"], &["show"], &["show"], 0, 1),
-            (&["-Fjson"], &["broken"], &["broken"], 1, 1),
-            (&["--no-input"], &["secret"], &["secret"], 3, 0),
-            (&["--context", "@key.json"], &["secret"], &["secret"], 0, 1),
+            (&["--timeout", "9s"], &["show"], &["show"], 0, 2),
+            (&["-Fjson"], &["broken"], &["broken"], 1, 2),
+            (&["--no-input"], &["secret"], &["secret"], 3, 1),
+            (&["--context", "@key.json"], &["secret"], &["secret"], 0, 2),
+            // These are refused before anything is fetched.
             (&["--native"], &["show"], &["show"], 2, 0),
+            (&["--timeout", "nope"], &["show"], &["show"], 2, 0),
+            (&["--timeout=0s"], &["show"], &["show"], 2, 0),
+            (&["--timeout", "-1s"], &["show"], &["show"], 2, 0),
+            (&["--format", "bogus"], &["show"], &["show"], 2, 0),
         ] {
             let by_invoke = work.ends(&[&["invoke"], options, &[address], call].concat(), code);
-            let mut requests = service.arrived();
+            let requests = service.arrived();
             let by_address = work.run(&[options, &[address], after].concat());
             assert_eq!(by_address, by_invoke, "{address} {after:?}");
-            // Only ob invoke --native can refuse an address before it reads it.
-            if options == ["--native"] {
-                assert!(requests.is_empty());
-                requests = service.arrived();
-            } else {
-                assert_eq!(service.arrived(), requests, "{address} {after:?}");
-            }
-            assert_eq!(requests.len(), 1 + calls, "{requests:?}");
-            assert!(requests[0].starts_with(&fetch), "{requests:?}");
+            assert_eq!(service.arrived(), requests, "{address} {after:?}");
+            assert_eq!(requests.len(), count, "{requests:?}");
+            let mut first = requests.iter().take(1);
+            assert!(first.all(|it| it.starts_with(&fetch)), "{requests:?}");
         }
         for args in [
             &[address][..],

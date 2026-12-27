@@ -85,6 +85,11 @@ pub(crate) fn code(start: &Start<'_>) -> Result<Code, String> {
     if start.words.iter().map(String::len).sum::<usize>() > WORDS {
         return Err("its words are very long".into());
     }
+    // Its words mean something only once the document is read, which is for the
+    // process: nothing is read or fetched before a program starts.
+    if interfaces::run::leads_to_a_document(start.words) {
+        return Err("its first word is a file or an address".into());
+    }
     let asked = Asked::by(start.words).ok_or("its words lead to no command")?;
     let only_reads = asked.only_reads()?;
     // It reads a document that the caller gives it, and names no file.

@@ -94,9 +94,8 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
     let asks = prompt::interactive() && !options.iter().any(|it| it == "--no-input");
     let native = options.iter().any(|it| it == "--native");
     if file {
-        let timeout = timeout(options);
         let asked = match all_unicode(&args, &text::shell(obi::typed(first))) {
-            Ok(()) => of_a_file(root, first, timeout, &named[1..], help, (asks, native)),
+            Ok(()) => of_a_file(root, options, first, &named[1..], help, (asks, native)),
             Err(usage) => Err(usage),
         };
         return asked_for(args, invoke, asked);
@@ -219,16 +218,21 @@ fn all_unicode(args: &[OsString], path: &str) -> Result<(), Usage> {
 /// its help.
 fn of_a_file(
     root: &Command,
+    options: &[String],
     file: &str,
-    timeout: Option<Duration>,
     after: &[String],
     help: bool,
     (asks, native): (bool, bool),
 ) -> Result<(Asked, String, Option<Taken>), Usage> {
     let is_url = obi::is_url(file);
-    let mut taken = match is_url {
-        true => Taken::of_address(file, timeout),
-        false => Taken::of_file(file),
+    let mut taken = if !is_url {
+        Taken::of_file(file)
+    } else if let Some(timeout) = timeout(root, options) {
+        Taken::of_address(file, timeout)
+    } else {
+        // Nothing is fetched: ob invoke says what is wrong with the options.
+        let asked = Asked::Call(after.first().cloned(), vec![]);
+        return Ok((asked, file.to_owned(), None));
     };
     let document = taken.conformant();
     let name = document.as_ref().and_then(|document| document.name());
@@ -247,8 +251,7 @@ fn of_a_file(
         support: Supported::new(file.to_owned(), None),
     };
     let help = help || after.is_empty();
-    // --native takes no address, and ob invoke says so.
-    let how = (asks, native && !is_url && taken.document().is_some());
+    let how = (asks, native && taken.document().is_some());
     let asked = command(&place, document, root, after, help, how)?;
     // A call takes what was served itself, with its warnings.
     if matches!(asked, Asked::Page(_))
@@ -568,14 +571,35 @@ fn own_options(invoke: &Command, given: &[String]) -> usize {
     at
 }
 
-/// The --timeout among these options, where it is one that ob invoke takes.
-fn timeout(options: &[String]) -> Option<Duration> {
-    let at = |it: &String| it == "--timeout" || it.starts_with("--timeout=");
-    let at = options.iter().position(at)?;
-    let attached = options[at].strip_prefix("--timeout=");
-    let nanos = syntax::duration_nanos(attached.or(options.get(at + 1).map(String::as_str))?);
-    let nanos = u64::try_from(nanos.ok()?).ok()?;
-    (nanos > 0).then(|| Duration::from_nanos(nanos))
+/// The time that ob's own `options` give a call of the document at an address. None
+/// where `ob invoke` refuses them before it reads anything, and --native always.
+fn timeout(root: &Command, options: &[String]) -> Option<Option<Duration>> {
+    let before = ["ob", "invoke"].into_iter();
+    let words =
+        (before.chain(options.iter().map(String::as_str))).chain(["--", "obi", "operation"]);
+    let given = root.clone().try_get_matches_from(words).ok()?;
+    let (_, given) = given.subcommand()?;
+    if crate::native::enabled(given) {
+        return None;
+    }
+    let Some(timeout) = given.get_one::<String>("timeout") else {
+        return Some(None);
+    };
+    let nanos = u64::try_from(syntax::duration_nanos(timeout).ok()?).ok()?;
+    (nanos > 0).then(|| Some(Duration::from_nanos(nanos)))
+}
+
+/// Whether the first of ob's `words` after its options is a file or an address. This
+/// reads neither.
+pub(crate) fn leads_to_a_document(words: &[String]) -> bool {
+    // To know the options takes ob's commands, and few words need that.
+    words.iter().any(|word| paths::is_file(word)) && {
+        let root = commands::root();
+        let own = root.find_subcommand("invoke").expect("invoke command");
+        let (options, named) = words.split_at(own_options(own, words).min(words.len()));
+        let (_, named) = after_help(options, named);
+        named.first().is_some_and(|first| paths::is_file(first))
+    }
 }
 
 /// The exact key of an operation of a document, and why ob cannot call it if

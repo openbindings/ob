@@ -618,10 +618,14 @@ fn zsh_completes_the_commands_of_interfaces() {
     work.register("tasks", &tasks(), &[GROUP, ONE]);
     work.register("evil", &hostile(), &[&["--at", "evil"]]);
     fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
-    let lines: [(&str, &[&str], &[&str]); 18] = [
+    let lines: [(&str, &[&str], &[&str]); 21] = [
         // A file, which zsh itself completes where no command begins so.
         ("ob docu", &["ob document.obi "], &[]),
         ("ob ./docu", &["ob ./document.obi "], &[]),
+        // Only the second way to match finds these.
+        ("ob DOCU", &["document.obi "], &[]),
+        ("ob show DOCU", &["document.obi "], &[]),
+        ("ob validate --QUI", &["--quiet "], &[]),
         ("ob document.obi sag", &["document.obi saga:x "], &[]),
         ("ob my\\ orders.json l", &["orders.json list-tasks "], &[]),
         (
