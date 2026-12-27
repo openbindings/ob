@@ -11,11 +11,13 @@ pub(super) mod operations;
 pub(super) mod own;
 pub(crate) mod paths;
 mod registration;
+mod replaced;
 mod review;
 pub(crate) mod run;
 pub(crate) mod runtime;
 mod store;
 pub(super) mod update;
+pub(crate) use replaced::Replaced;
 pub(crate) use update::binding_told;
 
 use super::folder::Unreadable;

@@ -312,10 +312,26 @@ fn documents(desk: &Desk) {
         desk.call("showDocument", json!({"document": text})),
         tasks()
     );
-    // Refused before anything is fetched, since the file is there.
-    let get = json!({"address": "http://127.0.0.1:9", "file": "ob.obi"});
+    // Refused, since the file is there.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let site = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        let obi = r#"{"openbindings":"0.2.0","operations":{}}"#;
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+        write!(
+            stream,
+            "{head}\r\ncontent-length: {}\r\n\r\n{obi}",
+            obi.len()
+        )
+        .unwrap();
+    });
+    let get = json!({"address": address, "file": "ob.obi"});
     let why = desk.fails("getDocument", get, 1);
     assert!(why.contains("ended with exit status 3: refused"), "{why}");
+    site.join().unwrap();
     let checked = desk.call("checkDocument", json!({"document": text}));
     assert_eq!(
         checked["documents"][0]["conclusion"], "conformant",

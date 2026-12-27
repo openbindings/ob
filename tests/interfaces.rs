@@ -3127,7 +3127,7 @@ fn an_update_shows_what_it_would_change() {
         "error: interface:acme would change, and nothing was changed (ERR_REGISTERED_INTERFACE)",
         "new.obi, and not",
         "calls \"list-tasks\" now, which calls GET /open, and not \"listTasks\" (ob acme list-tasks). It can use a sign-in you gave",
-        "calls \"secret\" in another way: GET /secret becomes GET /open; the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
+        "calls \"secret\" in another way: GET /open, and before GET /secret; the binding \"secret.http\" has path \"/open\", and not \"/secret\" (ob acme secret)",
         "calls an address it did not: \"http://127.0.0.1:8/\", for the source \"api\"\n",
         "the sign-in for the source \"api\" stays in use; ob will ask for one for http://127.0.0.1:8\n",
         "sends \"key\" of the source \"api\" in the header \"X-Other\", and not in the header \"X-Key\"",
@@ -3213,8 +3213,8 @@ fn an_update_tells_what_each_earlier_name_calls_now() {
                 bindings["list"] = calls(is, method);
             });
             let (was, line) = match method {
-                "get" => (gone, "DELETE /t becomes GET /t"),
-                _ => ("list", "GET /t becomes DELETE /t"),
+                "get" => (gone, "GET /t, and before DELETE /t"),
+                _ => ("list", "DELETE /t, and before GET /t"),
             };
             let of = match was == is {
                 true => format!("\"{is}\""),
@@ -3434,7 +3434,7 @@ fn each_registration_has_its_own_sign_in() {
     let first = review.lines().nth(1).unwrap();
     assert!(
         first
-            == "  calls \"secret\" in another way: GET /secret becomes DELETE /secret; the binding \"secret.http\" has method \"delete\", and not \"get\" (ob acme secret, ob more, ob tell). It can use a sign-in you gave",
+            == "  calls \"secret\" in another way: DELETE /secret, and before GET /secret; the binding \"secret.http\" has method \"delete\", and not \"get\" (ob acme secret, ob more, ob tell). It can use a sign-in you gave",
         "{review}"
     );
     assert!(
@@ -4100,7 +4100,7 @@ fn a_review_always_shows_a_changed_method() {
     new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
     let said = first(&work, &new);
     let whole = format!(
-        "  calls \"secret\" in another way: GET /secret becomes DELETE /secret; the binding \"secret.http\" has {method} (ob acme"
+        "  calls \"secret\" in another way: DELETE /secret, and before GET /secret; the binding \"secret.http\" has {method} (ob acme"
     );
     assert!(said.starts_with(&whole), "{said}");
     // A constant in the input, and what a document puts beside a method.
@@ -4122,7 +4122,7 @@ fn a_review_always_shows_a_changed_method() {
         bindings.insert("z".into(), binding);
         let said = first(&work, &new);
         let other = format!(
-            "GET /secret becomes DELETE /secret; the binding \"z\", in place of \"secret.http\", has {method}"
+            "DELETE /secret, and before GET /secret; the binding \"z\", in place of \"secret.http\", has {method}"
         );
         assert!(said.contains(&other), "{said}");
     }
@@ -4131,12 +4131,12 @@ fn a_review_always_shows_a_changed_method() {
     new["sources"]["api"]["kind"] = json!("local.openapi-3.0.r3");
     new["sources"]["api"]["data"]["document"]["openapi"] = json!("3.0.4");
     new["bindings"]["secret.http"]["data"]["method"] = json!("delete");
-    let becomes = "in another way: GET /secret becomes DELETE /secret; ";
+    let calls = "in another way: DELETE /secret, and before GET /secret; ";
     let said = first(&work, &new);
-    assert!(said.contains(becomes), "{said}");
+    assert!(said.contains(calls), "{said}");
     // A path cannot write the words of ob, or push the methods out.
     let hostile = [
-        "/secret becomes GET /secret; ob",
+        "/secret, and before GET /secret; ob",
         &format!("/{}", "s".repeat(5_000)),
     ];
     for path in hostile {
@@ -4145,10 +4145,10 @@ fn a_review_always_shows_a_changed_method() {
         (data["path"], data["method"]) = (json!(path), json!("delete"));
         let said = first(&work, &new);
         let shown = match path.contains(' ') {
-            true => format!("{path:?}; "),
-            false => format!("/{}... (5,001 characters); ", "s".repeat(199)),
+            true => format!("{path:?}"),
+            false => format!("/{}... (5,001 characters)", "s".repeat(199)),
         };
-        let start = format!("GET /secret becomes DELETE {shown}the binding");
+        let start = format!("DELETE {shown}, and before GET /secret; the binding");
         assert!(said.contains(&start), "{start}: {said}");
     }
     // A new command says what it calls.
@@ -4181,7 +4181,7 @@ fn a_binding_given_by_reference_shows_its_method_and_path() {
     new["bindings"]["secret.http"] = json!({"$ref": "#/x-calls/delete"});
     work.file("new.obi", new.to_string());
     let review = work.run(&["runtime", "update", "acme", "new.obi"], 3).err;
-    let said = "  calls \"secret\" in another way: GET /secret becomes DELETE /secret; ";
+    let said = "  calls \"secret\" in another way: DELETE /secret, and before GET /secret; ";
     assert!(review.contains(said), "{review}");
 }
 

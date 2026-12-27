@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ob get report, format version 1",
-  "description": "The report of ob get: the file it wrote, what the document in it says of itself, and where its calls go, as far as that can be told from the document alone.",
+  "description": "The report of ob get: the file, whether it was written, what changes in one that existed, what the document says of itself, and where its calls go, as far as that can be told from the document alone. A refusal to replace a file gives it too.",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -9,11 +9,26 @@
     },
     "file": {
       "type": "string",
-      "description": "The file that was written."
+      "description": "The file that was given, or named after the address."
     },
     "address": {
       "type": "string",
       "description": "The address that was given, without its credentials."
+    },
+    "saved": {
+      "type": "boolean",
+      "description": "Whether the file was written. False for a refusal, which leaves it as it was."
+    },
+    "changes": {
+      "description": "What the file has otherwise from now on, or would have, each in a sentence for a person. Present where the file existed, and where a yes is needed. Empty for the same bytes.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "accept": {
+      "description": "The digest that --accept takes to make exactly this change. Present for a refusal that needs a yes beyond --force.",
+      "type": "string"
     },
     "conclusion": {
       "enum": [
@@ -45,6 +60,7 @@
     "formatVersion",
     "file",
     "address",
+    "saved",
     "conclusion",
     "operations",
     "warnings"

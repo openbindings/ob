@@ -32,7 +32,12 @@ use crate::{
 use clap::Command;
 use ob_expose::{Candidate, EXACT, Exposure};
 use openbindings::{Binding, ConformantDocument, JsonValue, Operation};
-use std::{cell::RefCell, collections::BTreeMap, ffi::OsString, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    time::Duration,
+};
 
 /// What ob's words are, once those of an interface are read.
 pub(crate) enum Words {
@@ -267,7 +272,7 @@ fn of_a_file(
 /// The place of a registered interface's commands.
 fn place<'a>(facts: &Facts, exposed: &'a Exposed<Path>) -> Place<'a> {
     let its = &facts.registration;
-    let claimed = title(its).map_or(String::new(), |title| {
+    let claimed = title(&its.claims).map_or(String::new(), |title| {
         format!(", which calls itself {title}")
     });
     Place {
@@ -681,7 +686,22 @@ pub(super) fn version(
     exposures: &[Exposed<Path>],
     document: &ConformantDocument,
 ) -> Version {
-    let supported = supported(registration);
+    let paths = (exposures.iter())
+        .map(|exposed| (exposed.address.to_string(), exposed.operation.as_deref()));
+    version_at(&supported(registration), paths, document)
+}
+/// The same for a document that is in this file, or takes its place.
+pub(super) fn version_in(file: &str, document: &ConformantDocument) -> Version {
+    let path = paths::is_file(file).then(|| (text::shell(file).into_owned(), None));
+    let supported = Supported::new(file.to_owned(), None);
+    version_at(&supported, path.into_iter(), document)
+}
+/// `paths` are the words after `ob`, each for one operation or for all of them.
+fn version_at<'a>(
+    supported: &Supported,
+    paths: impl Iterator<Item = (String, Option<&'a str>)>,
+    document: &ConformantDocument,
+) -> Version {
     let limits = document_limits::preparation();
     let callable = RefCell::new(BTreeMap::new());
     let commands = Exposure::new(document, limits, |operation| {
@@ -705,12 +725,11 @@ pub(super) fn version(
         }
     }
     let (mut groups, mut single) = (vec![], vec![]);
-    for exposed in exposures {
-        let path = &exposed.address;
-        if let Some(operation) = &exposed.operation {
+    for (path, operation) in paths {
+        if let Some(operation) = operation {
             single.push(Called {
                 name: format!("ob {path}"),
-                operation: operation.clone(),
+                operation: operation.to_owned(),
             });
             continue;
         }
@@ -874,6 +893,33 @@ pub(super) fn call_name(
     let binding = document.binding(binding)?;
     let data = binding.data()?;
     (builtins.for_invoke(&binding.source().kind())?).call_name(data.view())
+}
+
+/// The logins that a call through a binding can use. None where its kind cannot
+/// tell.
+pub(super) fn logins(
+    builtins: &Registry,
+    document: &ConformantDocument,
+    binding: &str,
+) -> Option<BTreeSet<String>> {
+    let binding = document.binding(binding)?;
+    let source = binding.source();
+    let kind = builtins.for_invoke(&source.kind())?;
+    let data = binding.value().get("data");
+    let reach = kind.reach(source.value().get("data"), Some(data.as_slice()));
+    Some(reach.credentials?.into_keys().collect())
+}
+/// Whether a call through a binding makes calls of other operations.
+pub(super) fn makes_calls(
+    builtins: &Registry,
+    document: &ConformantDocument,
+    binding: &str,
+) -> bool {
+    let kind = document
+        .binding(binding)
+        .map(|it| it.source().kind().into_owned());
+    kind.and_then(|kind| builtins.for_invoke(&kind))
+        .is_some_and(|kind| kind.makes_calls())
 }
 
 #[cfg(test)]

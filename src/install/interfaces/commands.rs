@@ -147,7 +147,7 @@ pub(in crate::install) fn register(
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     let registration = &facts.registration;
     let mut summary = format!("registered {name} from {}", shown(registration));
-    if let Some(title) = title(registration) {
+    if let Some(title) = title(&registration.claims) {
         summary.push_str(&format!("; it calls itself {title}"));
     }
     for exposure in &facts.exposures {
@@ -926,7 +926,7 @@ pub(in crate::install) fn list(json: bool) -> Called {
         }
         rows.push(vec![
             facts.registration.name.clone(),
-            title(&facts.registration).unwrap_or_else(|| "(unnamed)".into()),
+            title(&facts.registration.claims).unwrap_or_else(|| "(unnamed)".into()),
             commands(&facts.exposures),
             shown(&facts.registration),
             facts.registration.registered,
@@ -1008,7 +1008,7 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Called {
         ("name", registration.name.clone()),
         (
             "calls itself",
-            title(registration).unwrap_or_else(|| "(unnamed)".into()),
+            title(&registration.claims).unwrap_or_else(|| "(unnamed)".into()),
         ),
         ("origin", shown(registration)),
         ("digest", registration.digest.clone()),
@@ -1139,8 +1139,7 @@ fn source_keys(document: &[u8]) -> Vec<String> {
 }
 
 /// What the document calls itself, quoted, since it is only its own claim.
-pub(super) fn title(registration: &Registration) -> Option<String> {
-    let claims = &registration.claims;
+pub(super) fn title(claims: &Claims) -> Option<String> {
     let name = crate::json::quoted(claims.name.as_deref()?);
     Some(match &claims.version {
         Some(version) => {

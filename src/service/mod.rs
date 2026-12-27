@@ -539,30 +539,63 @@ pub(crate) fn follow(
     empty: &[openbindings::Source],
     save: impl FnOnce() -> std::result::Result<(), Problem>,
 ) -> std::result::Result<(), Problem> {
-    use store::{Key, Next};
     let builtins = crate::installed_kinds::builtins();
-    let changes = || -> Result<Vec<_>> {
-        let mut changes = vec![];
-        for (was, is, passage) in passed {
-            let provider = builtins.for_invoke(&was.kind());
-            let rule = move |found: &store::Found| {
-                let data = was.value().get("data");
-                passage.keep(&carry::Stored::read(provider, found, data))
-            };
-            let was = Key::from_source(document, was)?;
-            let is = Key::from_source(document, is)?;
-            changes.push((is, Next::Checked(was, Box::new(rule))));
-        }
-        for source in empty {
-            changes.push((Key::from_source(document, source)?, Next::Nothing));
-        }
-        Ok(changes)
-    };
-    let changes = changes().map_err(told)?;
+    let mut changes = checked(&builtins, document, passed).map_err(told)?;
+    for source in empty {
+        let key = store::Key::from_source(document, source).map_err(told)?;
+        changes.push((key, store::Next::Nothing));
+    }
     let store = store::Store::configured().map_err(told)?;
     saving(save, |save| {
         store.pass_on((document, sources), version, &changes, save)
     })
+}
+
+/// The same for a document in a file, which has no record of its version: what
+/// goes on is stored for the new one just before `save`, and is as it was where
+/// that fails.
+pub(crate) fn follow_file(
+    file: &str,
+    passed: &[Passed],
+    save: impl FnOnce() -> crate::error::Result<()>,
+) -> crate::error::Result<()> {
+    let builtins = crate::installed_kinds::builtins();
+    let mut unsaved = None;
+    let publish = || {
+        save().map_err(|error| {
+            unsaved = Some(error);
+            crate::error::Error::usage("")
+        })
+    };
+    let published = checked(&builtins, file, passed)
+        .and_then(|changes| store::Store::configured()?.publish(&changes, publish));
+    match published {
+        Ok(_) => Ok(()),
+        // Any other message is of what is stored.
+        Err(error) if error.message.is_empty() => Err(unsaved.unwrap_or(told(error).into())),
+        Err(error) => Err(told(error).into()),
+    }
+}
+/// What goes on to the second source of each, by the rule of its passage.
+fn checked<'a>(
+    builtins: &'a crate::kinds::Registry,
+    document: &str,
+    passed: &'a [Passed],
+) -> Result<Vec<(store::Key, store::Next<'a>)>> {
+    use store::{Key, Next};
+    let one = |(was, is, passage): &'a Passed| {
+        let provider = builtins.for_invoke(&was.kind());
+        let rule = move |found: &store::Found| {
+            let data = was.value().get("data");
+            passage.keep(&carry::Stored::read(provider, found, data))
+        };
+        let (from, to) = (
+            Key::from_source(document, was)?,
+            Key::from_source(document, is)?,
+        );
+        Ok((to, Next::Checked(from, Box::new(rule))))
+    };
+    passed.iter().map(one).collect()
 }
 
 /// Read on a worker outside the Tokio blocking pool. Dropping a pending

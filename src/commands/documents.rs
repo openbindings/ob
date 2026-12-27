@@ -95,6 +95,7 @@ pub(super) fn cmd_get() -> Command {
     .arg(positional("address", true, false))
     .arg(positional("file", false, false))
     .arg(boolean("force"))
+    .arg(text("accept").value_name("digest"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_GET: &str = r####"Save a published document to a file
@@ -110,6 +111,14 @@ URL (ob help documents).
 ob then says how many operations the document has, which servers its
 calls go to and which programs they start, as far as it can tell from
 the document alone. It calls none of them.
+
+Where the file exists, ob compares it with what the address has and says
+what would change: routes and methods, servers, programs, logins,
+operations gone or new, and what it cannot compare. Without --force that
+is all it does. A sign-in stored for the file stays in use where its calls
+stay as they were. Where a call would use one in another way, or ob cannot
+tell, --force also asks at a terminal. A script is refused, and says yes
+to exactly this change with the --accept that the refusal gives.
 
 The file is yours from then on: ob starts the programs of a saved
 document without asking first (ob help programs). Look at the document
@@ -132,6 +141,8 @@ Arguments:
 
 Options:
       --force              Replace an existing file
+      --accept <digest>    Make the change that a refusal gave this
+                           digest for, and no other
   -F, --format <format>    Output format: text or json, a report of what
                            was saved [default: text]
   -h, --help               Print help (see a summary with '-h')
@@ -142,6 +153,9 @@ Examples:
 
   # A document at its own address, under a name you choose
   ob get https://example.com/apis/tasks.obi.json tasks.obi.json
+
+  # See what would change in the file you have, and write nothing
+  ob get https://api.example.com tasks.obi.json
 
   # Fetch it again over the file you have
   ob get https://api.example.com tasks.obi.json --force
@@ -155,7 +169,8 @@ Exit status:
   2    bad arguments, a URL that does not exist or asks for a sign-in,
        something that is no OBI, a network failure, or a file ob cannot
        write
-  3    refused: the file exists and --force was not given, or the
+  3    refused: the file exists and --force was not given, a stored
+       sign-in would be used in another way and nobody agreed, or the
        document declares a version outside the 0.2 line; nothing was
        written
   See 'ob help exit-codes'."####;
