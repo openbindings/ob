@@ -67,9 +67,8 @@ fn own(command: &Command) -> String {
     own.join(" ")
 }
 
-/// Those of them that take no interface either. After each other one a shortcut can
-/// stand. PowerShell offers file names only where nothing else is offered, so its
-/// script asks for none of them.
+/// Those of them that take no interface either, for which no script asks. After each
+/// other one a shortcut can stand.
 fn alone(command: &Command) -> String {
     let own: Vec<_> = (own(command).split(' '))
         .filter(|name| {
@@ -97,7 +96,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         return out.write_all(
             include_str!("powershell.ps1")
                 .replace("__OB_COMMANDS__", &json)
-                .replace("__OB_OWN__", &own)
+                .replace("__OB_ALONE__", &alone)
                 .as_bytes(),
         );
     }
@@ -118,13 +117,19 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         let asks = FISH_INTERFACES.replace("__OB_ALONE__", &alone);
         out.write_all(asks.replace("__OB_OWN__", &own).as_bytes())?;
         deep_fish(&model, &mut Vec::new(), out)?;
-        for path in urls(&model) {
-            writeln!(
-                out,
-                "complete -c ob -n \"{}\" -f -a \"{}\"",
-                fish_condition(&path),
-                SCHEMES.join(" ")
-            )?;
+        // The rules above offer no file name beside ob's words, and -F does.
+        for (hint, offers) in [
+            (ValueHint::Url, format!("-f -a \"{}\"", SCHEMES.join(" "))),
+            (ValueHint::FilePath, "-F".to_owned()),
+            (
+                ValueHint::DirPath,
+                "-f -a \"(__fish_complete_directories)\"".to_owned(),
+            ),
+        ] {
+            for path in taking(&model, hint) {
+                let condition = fish_condition(&path);
+                writeln!(out, "complete -c ob -n \"{condition}\" {offers}")?;
+            }
         }
     }
     Ok(())
@@ -148,24 +153,29 @@ fn attached(command: Command) -> Command {
         .mut_subcommands(attached)
 }
 
-/// The paths, below `ob`, of the commands with a URL argument.
-fn urls(command: &Command) -> BTreeSet<Vec<String>> {
-    fn visit(command: &Command, path: &mut Vec<String>, found: &mut BTreeSet<Vec<String>>) {
-        if command
-            .get_positionals()
-            .any(|arg| arg.get_value_hint() == ValueHint::Url)
-        {
+/// The paths, below `ob`, of the commands with an argument of this kind.
+fn taking(command: &Command, hint: ValueHint) -> BTreeSet<Vec<String>> {
+    fn visit(
+        command: &Command,
+        hint: ValueHint,
+        path: &mut Vec<String>,
+        found: &mut BTreeSet<Vec<String>>,
+    ) {
+        if takes_argument(command, hint) {
             found.insert(path.clone());
         }
         for child in command.get_subcommands() {
             path.push(child.get_name().to_owned());
-            visit(child, path, found);
+            visit(child, hint, path, found);
             path.pop();
         }
     }
     let mut found = BTreeSet::new();
-    visit(command, &mut Vec::new(), &mut found);
+    visit(command, hint, &mut Vec::new(), &mut found);
     found
+}
+fn takes_argument(command: &Command, hint: ValueHint) -> bool {
+    (command.get_positionals()).any(|arg| arg.get_value_hint() == hint)
 }
 
 /// What a word can be at one position: a file name, a JSON value that may
@@ -839,9 +849,14 @@ struct Options {
     /// Fixed values of a positional argument, such as completion's <shell>,
     /// or the URL schemes ob reads for a URL argument.
     values: Vec<String>,
+    /// Whether an argument is a file.
+    files: bool,
 }
 fn collect(command: &Command, path: String, tree: &mut BTreeMap<String, Options>) {
-    let mut options = Options::default();
+    let mut options = Options {
+        files: takes_argument(command, ValueHint::FilePath),
+        ..Options::default()
+    };
     for arg in command.get_arguments().filter(|a| !a.is_hide_set()) {
         let names = arg
             .get_long()
