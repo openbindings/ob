@@ -345,6 +345,9 @@ and is not kept.
   step of a graph the step, and the exit status stays 0. Nothing is said where the
   operation has `"output": false`, or no `output` and the expression is `()`. A graph
   also passes on what its steps say of an empty response.
+- A graph says which binding a step uses when `ob` passed over another one, and why,
+  before the first step and with `--preflight`, as a call of that operation does.
+
 - Invoke's JSON error report carries the challenge, whether supplied context
   was rejected, candidate bindings and a
   suggested name when available. The OpenAPI diagnostic identifies the request

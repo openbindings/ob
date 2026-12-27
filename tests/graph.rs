@@ -1251,6 +1251,50 @@ fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
     assert_eq!(desk.log(), ["feed o1", "feed o1"]);
 }
 
+/// Whether somebody hears that a step does not go the way that its document prefers.
+#[test]
+fn a_graph_says_which_binding_a_step_uses_if_another_was_passed_over() {
+    let inner = graph(&[("$input", "pay"), ("pay", "$output")]);
+    let around = [
+        ("$input", "reserve"),
+        ("reserve", "inner"),
+        ("inner", "tell"),
+    ];
+    let mut obi = obi(&[("order", graph(&around)), ("inner", inner)]);
+    // One of a kind that this ob does not know, and one that names no command.
+    obi["sources"]["bank"] = json!({"kind": "example.bank"});
+    obi["bindings"]["pay.bank"] =
+        json!({"operation": "pay", "source": "bank", "data": {}, "preference": 9});
+    obi["bindings"]["tell.wrong"] = json!({"operation": "tell", "source": "cli",
+        "data": {"command": "absent"}, "preference": 9});
+    let desk = Shop::of(&obi);
+    let alone = ["pay", "tell"].map(|it| {
+        let end = desk.run(&["invoke", "shop.obi.json", it, "--input", "\"o0\""]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        end.err
+    });
+    assert!(alone[0].contains("using binding pay.cli; "), "{alone:?}");
+    assert!(alone[0].contains("example.bank"), "{alone:?}");
+    let calls = desk.log().len();
+    // The same words as for a call of its own, each once, and before the first step.
+    let looked = desk.order(&["--preflight"]);
+    assert_eq!(
+        (looked.code, desk.log().len()),
+        (Some(0), calls),
+        "{looked:?}"
+    );
+    let called = desk.order(&["-F", "json"]);
+    assert_eq!(called.code, Some(0), "{called:?}");
+    assert_eq!(desk.log()[calls..], ["reserve o1", "pay o1", "tell o1"]);
+    for end in [looked, called] {
+        for (name, alone) in ["pay", "tell"].iter().zip(&alone) {
+            let said = format!("operation \"{name}\": {alone}");
+            assert_eq!(end.err.matches(&said).count(), 1, "{said}: {end:?}");
+        }
+        assert!(!end.err.contains("operation \"reserve\""), "{end:?}");
+    }
+}
+
 /// The same for the description of what a step needs, with a schema that is dropped
 /// at the place of its step, and without a place at all.
 #[test]

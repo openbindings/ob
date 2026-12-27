@@ -103,6 +103,8 @@ pub(crate) struct Step {
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
     taken: AtomicUsize,
+    /// The binding that a look took, if others were passed over, and why each was.
+    chosen: OnceLock<String>,
     /// What the kind had to say of a call that ended well, and how to go on.
     notes: Mutex<(Vec<String>, Vec<String>)>,
     /// Whether the call gave up on something that it tried to stop. It says so as
@@ -123,6 +125,7 @@ impl Step {
             acted: Arc::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
+            chosen: OnceLock::new(),
             notes: Mutex::default(),
             gave_up: OnceLock::new(),
         }
@@ -189,6 +192,9 @@ impl Step {
                 format!("{name} was still waiting: {asks}{asking}{sent}")
             }
         })
+    }
+    pub(super) fn chooses(&self, line: String) {
+        let _ = self.chosen.set(line);
     }
     pub(super) fn notes(&self, of: &Explanation) {
         *self.notes.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -1188,6 +1194,12 @@ impl Suppliers for Session {
         let nothing = async |_: &[u8]| Continue(());
         let ended = self.invoke(operation, words, io::empty(), &step, nothing);
         let ended = ended.await.map_err(|why| Stop::said(Cause::Host, why))?;
+        // As a call of its own says it, before anything begins.
+        if let Some(line) = step.chosen.get()
+            && invoke::is_new(operation, line)
+        {
+            step.notice(line);
+        }
         // Why a call would not do, if ob knows that already.
         let trouble = match ended.failed {
             None => None,
