@@ -76,6 +76,37 @@ fn invoke_and_validate_keep_binding_rule_details() {
         }
     }
 
+    // The schema stops at /input, which has two forms. The kind says which place is wrong.
+    for (input, at, cause) in [
+        (
+            json!({"boddy":"x"}),
+            "/input/boddy",
+            "the input location is undefined",
+        ),
+        (
+            json!({"query":{"a":7}}),
+            "/input/query/a",
+            "the slot must name an input member or hold one const member",
+        ),
+    ] {
+        let mut doc = original.clone();
+        doc["bindings"]["read.kiln"]["data"]["input"] = input;
+        j.file(DOC, doc.to_string());
+        let result = call(&j, "read", &["-Fjson"], 2);
+        let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
+        let problem = &report["problems"][0];
+        assert_eq!(problem["code"], code);
+        assert_eq!(
+            problem["location"]["pointer"],
+            format!("/bindings/read.kiln/data{at}")
+        );
+        assert_eq!(problem["remedy"], json!({"kind":"bindingData","target":at}));
+        result.says(&["does not satisfy its kind's schema", cause, rule]);
+        let text = call(&j, "read", &[], 2);
+        text.says(&["does not satisfy its kind's schema", cause, at]);
+        assert!(!text.err.contains("accepted forms"), "{}", text.err);
+    }
+
     let mut doc = original;
     doc["bindings"]["read.kiln"]["data"]["input"] = json!({"query":{"stockCode":{"const":"A"}}});
     j.file(DOC, doc.to_string());

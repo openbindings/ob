@@ -230,12 +230,13 @@ fn names(value: JsonRef<'_>) -> Option<Vec<String>> {
 fn map(map: JsonRef<'_>) -> Result<Vec<Place<'_>>, Refusal> {
     let shape = || must_be("input", INPUT);
     let mut places = Vec::new();
+    let mut rest = false;
     for group in map.members().into_iter().flatten() {
         let (name, value) = (name(group.name), group.value);
         let at = match &*name {
             "stdin" if value.as_str().as_deref() == Some("*") => {
-                let message = "\"*\" is not supported for stdin: name one member of the input";
-                return Err(Refusal::new(Class::Excluded, message));
+                rest = true;
+                continue;
             }
             "stdin" => {
                 let slot = slot(value).ok_or_else(shape)?;
@@ -255,6 +256,11 @@ fn map(map: JsonRef<'_>) -> Result<Vec<Place<'_>>, Refusal> {
                 slot: slot(place.value).ok_or_else(shape)?,
             });
         }
+    }
+    // Only once the rest of the map is right: this form is left out, and not wrong.
+    if rest {
+        let message = "\"*\" is not supported for stdin: name one member of the input";
+        return Err(Refusal::new(Class::Excluded, message));
     }
     Ok(places)
 }
