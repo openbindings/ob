@@ -27,6 +27,9 @@ cmd init display_order=0 args_override_self=#false help="Create a new document" 
 }
 cmd get display_order=1 args_override_self=#false help="Save a published document to a file" unknown_flags=error {
     flag --force help="Replace an existing file" default="false"
+    flag --accept help="Make the change that a refusal gave this digest for, and no other" {
+        arg <digest>
+    }
     flag "-F --format" help="Output format: text or json, a report of what was saved [default: text]" default=text {
         arg <format> {
             choices text json
@@ -40,9 +43,10 @@ cmd get display_order=1 args_override_self=#false help="Save a published documen
     exit_code 0 "the document was saved"
     exit_code 1 "no OBI is published at the origin given"
     exit_code 2 "bad arguments, a URL that does not exist or asks for a sign-in, something that is no OBI, a network failure, or a file ob cannot write"
-    exit_code 3 "refused: the file exists and --force was not given, or the document declares a version outside the 0.2 line; nothing was written"
+    exit_code 3 "refused: the file exists and --force was not given, a stored sign-in would be used in another way and nobody agreed, or the document declares a version outside the 0.2 line; nothing was written"
     complete address type=none
     complete file type=path
+    complete digest type=none
     complete format type=none
 }
 cmd show display_order=2 args_override_self=#false help="Show what a document describes" unknown_flags=error {

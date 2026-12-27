@@ -164,9 +164,9 @@ fn a_published_document_is_saved_as_it_was_served() {
 
     // The address of discovery itself says nothing of the interface either.
     let said = desk.fails(&[&site.at(WELL_KNOWN)], 3);
-    let taken = format!("error: {name} already exists; give --force to replace it\n");
-    assert_eq!(said, taken);
-    assert_eq!(site.asked().len(), 1);
+    let same = "already exists, and is what the address has; nothing was written";
+    assert_eq!(said, format!("error: {name} {same}\n"));
+    assert_eq!(site.asked(), [WELL_KNOWN; 2]);
 
     // A name of one's own, in another folder too.
     fs::create_dir(desk.path("here/apis")).unwrap();
@@ -332,7 +332,7 @@ fn a_document_that_breaks_a_rule_is_saved_with_a_warning() {
 
 #[test]
 #[ignore = "requires permission to bind a loopback listener"]
-fn an_existing_name_is_refused_before_anything_is_fetched() {
+fn what_has_the_name_already_is_refused() {
     let (site, desk) = (Site::publishing(TASKS), Desk::new());
     fs::write(desk.path("here/file"), "mine").unwrap();
     fs::create_dir(desk.path("here/folder")).unwrap();
@@ -344,12 +344,14 @@ fn an_existing_name_is_refused_before_anything_is_fetched() {
         link("nowhere", "dangling");
         [&names[..], &[("link", 3), ("dangling", 3)]].concat()
     };
+    // --force does not help with a folder, so ob fetches nothing for it.
+    desk.fails(&[&site.url, "folder", "--force"], 2);
+    desk.fails(&[&site.url, "folder"], 2);
+    assert_eq!(site.asked(), [""; 0]);
     for (name, code) in names {
         let said = desk.fails(&[&site.url, name], code);
         assert!(said.contains(name), "{said}");
     }
-    desk.fails(&[&site.url, "folder", "--force"], 2);
-    assert_eq!(site.asked(), [""; 0]);
 }
 
 #[test]
@@ -461,7 +463,7 @@ fn it_says_where_calls_go_and_calls_nothing() {
         report,
         json!({
             "formatVersion": 1, "file": "again.json", "address": site.url, "conclusion": "conformant",
-            "name": "All \u{1b}[31mof it", "operations": 1, "warnings": null,
+            "saved": true, "name": "All \u{1b}[31mof it", "operations": 1, "warnings": null,
             "sources": [
                 source("api", json!([{"url": "https://api.example.com/v1"}]), json!([]), true),
                 source("cli", json!([]), json!([{"name": "notes", "file": path}]), true),
@@ -556,7 +558,9 @@ fn text_and_report_name_the_same_servers() {
         let text = called_at(server, location, paths).to_string();
         let site = Site::publishing(&text);
         let told = desk.done(&[&site.url, "x.json", "--force"]);
-        let (_, lines) = told.split_once('\n').unwrap();
+        // The changes of the file come first.
+        let (_, saved) = told.split_once("saved ").unwrap();
+        let (_, lines) = saved.split_once('\n').unwrap();
         assert_eq!(lines, said, "{text}");
         let ended = desk.get(&[&site.url, "x.json", "--force", "-F", "json"]);
         let report: Value = serde_json::from_slice(&ended.out).unwrap();

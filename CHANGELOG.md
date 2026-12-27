@@ -20,8 +20,14 @@ and is not kept.
   its own address, exactly as it was served. It names the file after the address
   where no name is given, and says how many operations the document has, which
   servers they call and which programs they start, as far as the document tells.
-  An existing file stays unless `--force` is given, and a failed fetch leaves no
-  file. `-F json` gives the same as a report.
+  A failed fetch leaves no file. An existing file stays unless `--force` is given,
+  and `ob` says what would change in it: routes and methods, servers, programs,
+  logins, operations gone or new, and what it cannot compare. Where a call would
+  use a stored sign-in in another way, `--force` asks at a terminal and refuses a
+  script, which agrees to that one change with `--accept <digest>`. A stored
+  sign-in stays in use where its calls stay as they were. `-F json` gives the same
+  as a report, for a refusal too. `ob runtime update` now writes a changed call as
+  "DELETE /tasks/all, and before GET /tasks", and names changed logins.
 - A file can be the first word of `ob`, and its operations are then commands:
   `ob tasks.obi.json list-tasks --status open` is the call `ob invoke
   tasks.obi.json listTasks --input '{"status":"open"}'`, with the same output,

@@ -54,6 +54,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             body = b"echoed hdr%20secret%2fValue9 and hdr+secret%2FValue9"
         elif route == "/changed.obi":
             body = json.dumps(signed_in(next(CHANGES, "/401"))).encode()
+        elif route in ("/before.obi", "/after.obi"):
+            body = json.dumps(signed_in("/ok" if route == "/before.obi" else "/401")).encode()
         elif route == "/description":
             body = json.dumps(SPEC).encode()
         elif route == "/description-forbidden-basic":

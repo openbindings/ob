@@ -1,6 +1,7 @@
 //! A sign-in stored for an OBI at a URL goes out only for the calls that it was
 //! given for. One server here publishes the OBI and answers its calls, and notes
-//! each call with the key it got, so what was sent is not told by `ob`.
+//! each call with the key it got, so what was sent is not told by `ob`. The last tests
+//! are of a saved OBI, whose changes `ob get` shows before it replaces the file.
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
@@ -138,7 +139,10 @@ impl World {
         self.terminal(operation, &json!([[QUESTION, {"run": run, "reply": "y"}]]))
     }
     fn terminal(&self, operation: &str, steps: &Value) -> End {
-        let ob = self.desk.ob(&["invoke", &self.url, operation]);
+        self.at_a_terminal(&["invoke", &self.url, operation], steps)
+    }
+    fn at_a_terminal(&self, args: &[&str], steps: &Value) -> End {
+        let ob = self.desk.ob(args);
         let mut command = programs::at_a_terminal();
         command.arg(ob.get_program()).args(ob.get_args());
         for (key, value) in ob.get_envs() {
@@ -1177,4 +1181,414 @@ fn a_sign_in_that_changes_during_the_question_is_not_sent() {
             world.change(wipes_instead);
         }
     }
+}
+
+const FILE: &str = "tasks.obi.json";
+/// The OBI is saved with `ob get`, and the key is stored for the file.
+impl World {
+    fn saved(change: impl FnOnce(&mut Value)) -> Self {
+        let world = Self::without_key(change);
+        world.desk.done(&["get", &world.url]);
+        world.keep("@key.json");
+        world
+    }
+    fn keep(&self, key: &str) {
+        self.desk.done(&["context", "set", FILE, "api", key]);
+    }
+    fn get(&self, more: &[&str]) -> End {
+        self.desk.run(&[&["get", &self.url, FILE], more].concat())
+    }
+    /// The file is replaced, and nobody had to say more than --force.
+    #[track_caller]
+    fn replaces(&self) -> String {
+        let end = self.get(&["--force"]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        assert_eq!(self.desk.read(FILE), *self.published.lock().unwrap());
+        end.err
+    }
+    /// The file stays as it was, and no call was made for that.
+    #[track_caller]
+    fn keeps(&self, more: &[&str]) -> End {
+        let before = self.desk.read(FILE);
+        let end = self.get(more);
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert_eq!(self.desk.read(FILE), before, "{end:?}");
+        assert_eq!(self.got(), [""; 0], "{end:?}");
+        end
+    }
+    /// The yes of a script, as the refusal gives it.
+    #[track_caller]
+    fn accepts(&self) -> End {
+        let refused = self.keeps(&["--force"]);
+        let hint = refused.err.split(" --accept ").nth(1);
+        let digest = hint.unwrap_or_else(|| panic!("{refused:?}"));
+        let end = self.get(&["--accept", digest.split(' ').next().unwrap()]);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        end
+    }
+    /// What the service gets of a call of the file.
+    #[track_caller]
+    fn calls(&self, operation: &str) -> Vec<String> {
+        let end = self.desk.run(&["invoke", FILE, operation, "--no-input"]);
+        let got = self.got();
+        assert_eq!(end.code == Some(0), !got.is_empty(), "{end:?}");
+        got
+    }
+}
+const OTHER_CALL: &str =
+    "\n  calls \"listTasks\" in another way: DELETE /all, and before GET /tasks; ";
+
+/// `ob get --force` once replaced the file without a word, and the next call of
+/// `listTasks` deleted everything, with a key that was given for reading.
+#[test]
+fn a_replaced_file_calls_nothing_else_with_a_key_without_a_yes() {
+    let world = World::saved(as_it_is);
+    assert_eq!(world.calls("listTasks"), [READ]);
+    world.change(wipes_instead);
+
+    let end = world.keeps(&["--force"]);
+    let said = "error: tasks.obi.json would change what a stored sign-in is used for; nothing was written\n";
+    assert!(end.err.starts_with(said), "{end:?}");
+    assert!(end.err.contains(OTHER_CALL), "{end:?}");
+    assert!(
+        end.err.contains(". It can use a sign-in you gave"),
+        "{end:?}"
+    );
+    // Without --force too, and with the yes to something else.
+    let end = world.keeps(&[]);
+    let said = "error: tasks.obi.json already exists and would change; nothing was written\n";
+    assert!(end.err.starts_with(said), "{end:?}");
+    assert!(end.err.contains(OTHER_CALL), "{end:?}");
+    let end = world.keeps(&["--force", "--accept", "sha256:0"]);
+    let said = "error: --accept is for another change of tasks.obi.json than this one; ";
+    assert!(end.err.starts_with(said), "{end:?}");
+    assert_eq!(world.calls("listTasks"), [READ]);
+
+    world.accepts();
+    assert_eq!(world.calls("listTasks"), [WIPE]);
+}
+
+/// A report has the same words, also of a file that was not replaced.
+#[test]
+fn the_report_of_a_refusal_has_the_changes_and_the_yes() {
+    let world = World::saved(as_it_is);
+    world.change(wipes_instead);
+    let text = world.keeps(&[]).err;
+    for force in [&[][..], &["--force"]] {
+        let end = world.keeps(&[force, &["-F", "json"]].concat());
+        let report: Value = serde_json::from_str(&end.out).unwrap();
+        assert_eq!(report["saved"], false, "{report}");
+        let changes = report["changes"].as_array().unwrap();
+        assert!(!changes.is_empty());
+        for change in changes {
+            let line = format!("\n  {}\n", change.as_str().unwrap());
+            assert!(
+                text.contains(&line) && end.err.contains(&line),
+                "{line}: {end:?}"
+            );
+        }
+        let accept = report["accept"].as_str().unwrap();
+        assert!(text.contains(accept), "{text}");
+    }
+    let accept = world.keeps(&["-F", "json"]);
+    let accept: Value = serde_json::from_str(&accept.out).unwrap();
+    let end = world.get(&["--accept", accept["accept"].as_str().unwrap(), "-F", "json"]);
+    let report: Value = serde_json::from_str(&end.out).unwrap();
+    assert_eq!((end.code, &report["saved"]), (Some(0), &json!(true)));
+    assert_eq!(report["changes"], accept["changes"]);
+    assert!(report.get("accept").is_none(), "{report}");
+}
+
+#[test]
+fn a_person_at_a_terminal_sees_the_change_and_then_says_yes_or_no() {
+    let world = World::saved(as_it_is);
+    world.change(wipes_instead);
+    let before = world.desk.read(FILE);
+    let get = ["get", &world.url, FILE, "--force"];
+    let question = "Replace tasks.obi.json? [y/N] ";
+    let end = world.at_a_terminal(&get, &json!([[question, "n"]]));
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert_eq!(world.desk.read(FILE), before);
+    let (seen, _) = end.err.split_once(question).unwrap();
+    assert!(seen.replace('\r', "").contains(OTHER_CALL), "{end:?}");
+
+    // What was shown is not what it is by then: the file, and the key.
+    let edit = ["/bin/sh", "-c", "echo ' ' >> tasks.obi.json"];
+    let ob = env!("CARGO_BIN_EXE_ob");
+    let forget = [ob, "context", "remove", FILE, "api"];
+    for (happens, is_edited) in [(&edit[..], true), (&forget, false)] {
+        let step = json!([[question, {"run": happens, "reply": "y"}]]);
+        let end = world.at_a_terminal(&get, &step);
+        assert_eq!(end.code, Some(3), "{end:?}");
+        let now = world.desk.read(FILE);
+        assert_eq!(now != before, is_edited, "{end:?}");
+        assert_ne!(now, *world.published.lock().unwrap());
+        world.desk.write(FILE, &before);
+    }
+    world.keep("@key.json");
+
+    let end = world.at_a_terminal(&get, &json!([[question, "y"]]));
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(world.calls("listTasks"), [WIPE]);
+}
+
+/// Nothing is asked where no key could go another way, and a key goes on where the
+/// document says other things of the same service.
+#[test]
+fn what_leaves_the_calls_as_they_are_asks_nothing_and_keeps_the_key() {
+    let world = World::saved(as_it_is);
+    world.change(|obi| {
+        obi["name"] = json!("Tasks");
+        obi["sources"]["api"]["data"]["document"]["info"]["title"] = json!("All tasks");
+        obi["bindings"]["listTasks.http"]["x-note"] = json!("new");
+        obi["operations"]["listClosed"] = json!({});
+        obi["bindings"]["listClosed.http"] = json!({"operation": "listClosed", "source": "api",
+            "data": {"path": "/closed", "method": "get"}});
+    });
+    let said = world.replaces();
+    for line in [
+        "\n  it calls itself \"Tasks\", and not (unnamed)\n",
+        "\n  changes the source \"api\", which \"deleteAll\" and \"listTasks\" use\n",
+        "\n  the sign-in for the source \"api\" stays in use, with the login \"key\" that you chose\n",
+        "\n  adds \"listClosed\", which calls GET /closed (ob tasks.obi.json list-closed). It can use a sign-in you gave, with the login \"key\" that you chose\n",
+        "\nsaved tasks.obi.json: \"Tasks\", 3 operations\n",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert_eq!(world.calls("listTasks"), [READ]);
+
+    // The same bytes, and other bytes that say the same.
+    assert!(!world.replaces().contains("changes"));
+    let end = world.keeps(&[]);
+    let said =
+        "error: tasks.obi.json already exists, and is what the address has; nothing was written\n";
+    assert_eq!(end.err, said);
+    world.published.lock().unwrap().push('\n');
+    let said = world.replaces();
+    assert!(
+        said.contains("\n  it says the same in other bytes\n"),
+        "{said}"
+    );
+    assert_eq!(world.calls("listTasks"), [READ]);
+}
+
+/// Without a key, --force is enough, and the changes are there to read.
+#[test]
+fn a_file_without_a_key_is_replaced_and_every_change_is_told() {
+    let world = World::without_key(|obi| {
+        obi["operations"]["show"] = json!({});
+        obi["sources"]["cli"] = json!({"kind": "local.usage-7.7.r1",
+            "data": {"document": "bin \"tool\"\ncmd \"show\" { }\n"}});
+        obi["bindings"]["show.cli"] =
+            json!({"operation": "show", "source": "cli", "data": {"command": "show"}});
+        obi["sources"]["queue"] = json!({"kind": "acme.queue", "data": 1});
+        obi["operations"]["push"] = json!({});
+        obi["bindings"]["push.queue"] = json!({"operation": "push", "source": "queue"});
+    });
+    world.desk.done(&["get", &world.url]);
+    world.change(|obi| {
+        wipes_instead(obi);
+        let api = &mut obi["sources"]["api"]["data"]["document"];
+        api["servers"][0]["url"] = json!("https://elsewhere.test/v2");
+        obi["sources"]["cli"]["data"]["document"] = json!("bin \"other\"\ncmd \"show\" { }\n");
+        obi["sources"]["queue"]["data"] = json!(2);
+        let operations = obi["operations"].as_object_mut().unwrap();
+        operations.remove("deleteAll");
+        operations.insert("addTask".into(), json!({}));
+        obi["bindings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("deleteAll.http");
+    });
+    let refused = world.keeps(&[]).err;
+    assert!(
+        refused.contains(&format!(
+            "\nhint: ob get {} tasks.obi.json --force replaces it\n",
+            world.url
+        )),
+        "{refused}"
+    );
+    let said = world.replaces();
+    for line in [
+        OTHER_CALL,
+        "\n  calls an address it did not: \"https://elsewhere.test/v2\", for the source \"api\"\n",
+        "\n  starts a program it did not: \"other\", ",
+        "\n  ob cannot tell where the source \"queue\" leads\n",
+        "\n  no longer has \"deleteAll\" (ob tasks.obi.json delete-all)\n",
+        "\n  adds \"addTask\" (ob tasks.obi.json add-task)\n",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+        assert!(refused.contains(line), "{line}: {refused}");
+    }
+    assert!(!said.contains("sign-in"), "{said}");
+}
+
+/// The key stays with its server, whatever a person agrees to.
+#[test]
+fn another_server_or_login_takes_a_yes_and_gets_no_key() {
+    let other = World::without_key(as_it_is);
+    let to = other
+        .url
+        .strip_suffix("/tasks.obi.json")
+        .unwrap()
+        .to_owned();
+    let world = World::saved(as_it_is);
+    world.change(|obi| {
+        obi["sources"]["api"]["data"]["document"]["servers"][0]["url"] = json!(to);
+    });
+    let end = world.accepts();
+    let line = format!("\n  calls an address it did not: \"{to}/\", for the source \"api\"\n");
+    assert!(end.err.contains(&line), "{end:?}");
+    assert_eq!(world.calls("listTasks"), [""; 0]);
+    assert_eq!(other.got(), [""; 0]);
+
+    // An operation that asks for another login, and one that asked for none.
+    let logins = |obi: &mut Value, login: &str| {
+        let api = &mut obi["sources"]["api"]["data"]["document"];
+        api["components"]["securitySchemes"]["admin"] =
+            json!({"type": "apiKey", "in": "header", "name": "X-Admin"});
+        api["paths"]["/tasks"]["get"]["security"] = match login {
+            "" => json!([]),
+            login => json!([{login: []}]),
+        };
+    };
+    for (was, is, line) in [
+        (
+            "key",
+            "admin",
+            "\"listTasks\" can use the login \"admin\", and before the login \"key\"",
+        ),
+        (
+            "",
+            "key",
+            "\"listTasks\" can use the login \"key\", and before none",
+        ),
+    ] {
+        let world = World::saved(|obi| logins(obi, was));
+        world.change(|obi| logins(obi, is));
+        let end = world.keeps(&["--force"]);
+        assert!(end.err.contains(&format!("\n  {line} (")), "{end:?}");
+    }
+}
+
+/// Two names can change places, and a graph can call what it did not.
+#[test]
+fn a_name_or_a_graph_that_leads_elsewhere_takes_a_yes() {
+    let world = World::saved(as_it_is);
+    world.change(has_its_name);
+    let end = world.keeps(&["--force"]);
+    let line = "\n  calls \"deleteAll\" (before: \"listTasks\") in another way: DELETE /all, and before GET /tasks; ";
+    assert!(end.err.contains(line), "{end:?}");
+
+    let world = World::saved(with_graphs);
+    world.change(|obi| obi["bindings"]["closed.graph"]["data"] = graph(&["deleteAll"]));
+    let end = world.keeps(&["--force"]);
+    let line = "\"closed\"";
+    assert!(end.err.contains(line), "{end:?}");
+    assert_eq!(world.calls("closed"), ["GET /closed k-1"]);
+    world.accepts();
+    assert_eq!(world.calls("closed"), [WIPE]);
+}
+
+/// The environment for a program counts as a sign-in, and stays with the program.
+#[test]
+fn another_program_takes_a_yes_where_an_environment_is_stored() {
+    let world = World::without_key(|obi| {
+        obi["sources"]["cli"] = json!({"kind": "local.usage-7.7.r1", "data": {
+            "document": "bin \"tool\"\ncmd \"show\" { }\ncmd \"drop\" { }\n"}});
+        obi["operations"]["show"] = json!({});
+        obi["bindings"]["show.cli"] =
+            json!({"operation": "show", "source": "cli", "data": {"command": "show"}});
+    });
+    let desk = &world.desk;
+    for tool in ["tool", "other"] {
+        let script = "#!/bin/sh\necho \"$0 $1 $TOKEN\" >> \"$(dirname \"$0\")/log\"\n";
+        desk.script(tool, script);
+    }
+    desk.write("env.json", r#"{"environment":{"TOKEN":"t-1"}}"#);
+    desk.done(&["get", &world.url]);
+    desk.done(&["context", "set", FILE, "cli", "@env.json"]);
+    let before = desk.read(FILE);
+    world.change(|obi| obi["bindings"]["show.cli"]["data"]["command"] = json!("drop"));
+    let end = world.keeps(&["--force"]);
+    let line = "\n  \"show\" now runs \"tool drop\", and not \"tool show\": ";
+    assert!(end.err.contains(line), "{end:?}");
+
+    *world.published.lock().unwrap() = before;
+    world.change(|obi| {
+        let file = &mut obi["sources"]["cli"]["data"]["document"];
+        *file = json!(file.as_str().unwrap().replace("tool", "other"));
+    });
+    let end = world.accepts();
+    assert!(
+        end.err
+            .contains("\n  starts a program it did not: \"other\", "),
+        "{end:?}"
+    );
+    desk.run(&["invoke", FILE, "show", "--no-input"]);
+    assert!(
+        !desk.read("log").contains("other show t-1"),
+        "{}",
+        desk.read("log")
+    );
+}
+
+/// There is nothing to compare, and a key is there that the calls can use.
+#[test]
+fn what_ob_cannot_compare_takes_a_yes_where_a_key_is_stored() {
+    let world = World::saved(as_it_is);
+    world.change(wipes_instead);
+    let stored = "calls can use the sign-in that is stored for \"api\", and ob cannot tell whether you gave it for them\n";
+    for (held, why) in [
+        ("{", "the file now holds no OBI that conforms"),
+        (
+            r#"{"openbindings":"0.2.0"}"#,
+            "the file now holds no OBI that conforms",
+        ),
+    ] {
+        world.desk.write(FILE, held);
+        let end = world.keeps(&["--force"]);
+        let said = format!("\n  {stored}  ob cannot tell what changes: {why}\n");
+        assert!(end.err.contains(&said), "{end:?}");
+    }
+    // Nor does it help to delete the file first.
+    fs::remove_file(world.desk.path(FILE)).unwrap();
+    let end = world.keeps(&[]);
+    assert!(end.err.contains(&format!("\n  {stored}")), "{end:?}");
+    assert!(!world.desk.path(FILE).exists());
+
+    world.desk.done(&["context", "remove", FILE, "api"]);
+    assert_eq!(world.get(&[]).code, Some(0));
+    world.desk.write(FILE, "{");
+    let said = world.replaces();
+    assert!(
+        said.contains("\n  ob cannot tell what changes: the file"),
+        "{said}"
+    );
+    // One that does not conform is called by nobody.
+    world.keep("@key.json");
+    world.change(|obi| obi["operations"]["listTasks"]["input"] = json!(5));
+    let said = world.replaces();
+    let why =
+        "\n  ob cannot tell what changes, since the document at the address does not conform\n";
+    assert!(said.contains(why), "{said}");
+    assert_eq!(world.calls("listTasks"), [""; 0]);
+}
+
+/// The source is gone for a day, and its key is not.
+#[test]
+fn a_key_that_does_not_go_on_stays_for_the_source_that_it_is_for() {
+    let world = World::saved(as_it_is);
+    let first = world.published.lock().unwrap().clone();
+    world.change(|obi| {
+        obi["sources"].as_object_mut().unwrap().remove("api");
+        obi["bindings"] = json!({});
+    });
+    let end = world.accepts();
+    let line = "\n  the sign-in for the source \"api\", with the login \"key\" that you chose, is not used: the source is gone\n";
+    assert!(end.err.contains(line), "{end:?}");
+    *world.published.lock().unwrap() = first;
+    // Nobody can tell from this file what the key was given for.
+    world.accepts();
+    assert_eq!(world.calls("listTasks"), [READ]);
 }

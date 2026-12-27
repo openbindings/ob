@@ -4,7 +4,7 @@
 //! and saves the answer.
 use crate::{
     kinds::{Destination, Held, Reach, Then},
-    service::carry::{Credential, Fate, Passage, Scopes, Side, Stored, same},
+    service::carry::{Credential, Fate, Passage, Scopes, Side, Stored, left, same},
 };
 use openbindings::{ConformantDocument, JsonRef, JsonValue, Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,6 +135,9 @@ pub(crate) struct SignIn {
     pub unoffered: Vec<Unoffered>,
     /// Set where no call of the source uses the sign-in for that reason.
     pub idle: bool,
+    /// Whether the runtime deletes what does not go on since the source is gone or
+    /// has another kind. Else it stays where it is, and no call uses it.
+    pub deletes: bool,
 }
 /// One stored choice that calls of these operations do not have any more.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +195,15 @@ pub(crate) struct Unavailable {
     pub before: bool,
 }
 
+impl Binding {
+    /// Whether only members differ to which no kind gives a meaning.
+    pub fn is_same_to_a_kind(&self) -> bool {
+        let (Some(was), Some(is)) = (&self.was, &self.is) else {
+            return false;
+        };
+        (differing(was.view(), is.view()).iter()).all(|name| name.starts_with("x-"))
+    }
+}
 impl SignIn {
     fn new(
         source: &str,
@@ -227,6 +239,7 @@ impl SignIn {
             scopes: vec![],
             unoffered: vec![],
             idle: false,
+            deletes: true,
             credentials: vec![],
             stored: None,
         };
@@ -260,6 +273,14 @@ impl SignIn {
             Fate::Untold => self.stored.as_ref().is_some_and(Stored::is_known),
             fate => fate.goes_on(),
         }
+    }
+    /// Whether calls no longer use what is stored as they did: some of it stays
+    /// behind, or goes another way, to more places or with other scopes.
+    pub fn is_other(&self) -> bool {
+        !left(self.fate, self.stored.as_ref(), &self.credentials).is_empty()
+            || !(self.asks.is_empty() && self.resent.is_empty() && self.scopes.is_empty())
+            || self.unoffered.iter().any(|one| one.before)
+            || self.chosen.iter().any(|one| !one.goes_on)
     }
     /// Whether the kind knows something of what is stored for the source.
     pub fn is_any(&self) -> bool {

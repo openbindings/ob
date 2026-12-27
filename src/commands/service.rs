@@ -167,34 +167,34 @@ command that prints the schema, if that gives the same challenge:
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's path,
-made absolute, or its URL, and the source's exact entry in it, its key,
-its kind and its data, with absent data distinct from null. A source whose
-key, kind or data changes starts with no stored context, and its kind asks
-again for what it needs. A document read from standard input has no key
-and so no stored context. A binding gets only the context stored for its
-own source's entry. A choice stored for the operation wins over one stored
-for the source. Where an operation does not offer the one stored for the
-source, ob asks or stops, and takes no other in its place. A stored
-credential never chooses a login. If the service rejects its credentials,
-ob asks again at a terminal if it can ask for those credentials alone.
-Otherwise it returns the challenge with both repair commands. Source
-checks and pulls use the source object. Renaming, changing or removing a
-source leaves its record unused. ob context list marks it stale and gives
-the ob context remove command. If this document has no context for a
-source and one stale record holds the same entry under another path, ob
-invoke at a terminal offers to move that record, its choices included, the
-first time the binding asks for context; the original of a copy still has
-the entry, so its record stays. A registered interface takes no part in
-this. ob source add --replace keeps a source's record when the kind and
-data are unchanged, and otherwise removes it. If the kind stays the same
-and new data cannot redirect a credential from its bound destination,
---keep-context or a yes at a terminal keeps what the new entry can use as
-before, choices included (see 'ob help adding-sources'). For example, the
-built-in OpenAPI kinds bind each credential to its origin. A replacement
-that removes the record names --keep-context in a hint. ob source pull
---apply drops it when it changes the source entry. A document's URL names
-its records, query included, in listings and commands, so keep a secret
-out of it.
+made absolute, or its URL, and the source's exact entry in it, its key, its
+kind and its data, with absent data distinct from null. A source whose key,
+kind or data changes starts with no stored context, and its kind asks again.
+Where ob get changes a file, calls that stay the same keep theirs. A
+document read from standard input has no key and so no stored context. A
+binding gets only the context stored for its own source's entry. A choice
+stored for the operation wins over one stored for the source. Where an
+operation does not offer the one stored for the source, ob asks or stops,
+and takes no other in its place. A stored credential never chooses a login.
+If the service rejects its credentials, ob asks again at a terminal if it
+can ask for those credentials alone. Otherwise it returns the challenge with
+both repair commands. Source checks and pulls use the source object.
+Renaming, changing or removing a source leaves its record unused. ob context
+list marks it stale and gives the ob context remove command. If this
+document has no context for a source and one stale record holds the same
+entry under another path, ob invoke at a terminal offers to move that
+record, its choices included, the first time the binding asks for context;
+the original of a copy still has the entry, so its record stays. A
+registered interface takes no part in this. ob source add --replace keeps a
+source's record when the kind and data are unchanged, and otherwise removes
+it. If the kind stays the same and new data cannot redirect a credential
+from its bound destination, --keep-context or a yes at a terminal keeps what
+the new entry can use as before, choices included (see 'ob help
+adding-sources'). For example, the built-in OpenAPI kinds bind each
+credential to its origin. A replacement that removes the record names
+--keep-context in a hint. ob source pull --apply drops it when it changes
+the source entry. A document's URL names its records, query included, in
+listings and commands, so keep a secret out of it.
 
 --context on ob invoke, ob source add and ob source pull gives one run its
 context in place of what is stored; the two never merge. ob never changes

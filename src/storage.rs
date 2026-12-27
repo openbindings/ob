@@ -775,6 +775,11 @@ pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
     stage(path, new, Over::Document)?.replace(old)
 }
 
+/// The same for --force, which replaces a file also where it is read-only.
+pub(crate) fn force(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
+    stage(path, new, Over::Any)?.replace(old)
+}
+
 /// A file and how it was before its bytes were read; a document's is locked,
 /// and held the bytes a change was planned from.
 pub(crate) struct Snapshot {
