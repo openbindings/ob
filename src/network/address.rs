@@ -14,8 +14,10 @@ use reqwest::{
     dns::{Addrs, Name, Resolve, Resolving},
 };
 use std::{
+    collections::BTreeSet,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// Where an address leads.
@@ -151,6 +153,7 @@ impl HandedOut {
     /// Resolves the names of calls to `url`.
     pub(crate) fn resolver(&self, url: &Url) -> Outside {
         Outside {
+            refused: Refused::default(),
             but: self.at.filter(|_| self.is_at(url)),
             #[cfg(test)]
             answers: None,
@@ -162,17 +165,45 @@ impl HandedOut {
 /// client does not ask it for an address that is written in the URL.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Outside {
+    refused: Refused,
     /// The address inside that handed out the JSON, for its own host and port. The
     /// same name can lead to others there.
     but: Option<IpAddr>,
     #[cfg(test)]
     pub(super) answers: Option<Vec<IpAddr>>,
 }
+/// The names that were refused, for a client that does not hand on why a connection
+/// failed. Two resolvers that refuse the same are the same, whatever they were asked.
+#[derive(Clone, Debug, Default)]
+struct Refused(Arc<Mutex<BTreeSet<String>>>);
+impl PartialEq for Refused {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Refused {}
+impl std::hash::Hash for Refused {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
 impl Outside {
+    /// Whether the connection to this failed because its name leads inside. Says it
+    /// once.
+    pub(crate) fn has_refused(&self, url: &Url) -> bool {
+        let mut names = self
+            .refused
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        url.host_str().is_some_and(|name| names.remove(name))
+    }
     async fn addresses(&self, name: &str) -> std::io::Result<Vec<SocketAddr>> {
         #[cfg(test)]
         if let Some(answers) = &self.answers {
             return Ok(answers.iter().map(|ip| (*ip, 0).into()).collect());
+        }
+        #[cfg(test)]
+        if name == "leads-here.test" {
+            return Ok(vec![(Ipv4Addr::LOCALHOST, 0).into()]);
         }
         // The client puts in the port of the URL.
         Ok(tokio::net::lookup_host((name, 0)).await?.collect())
@@ -190,6 +221,9 @@ impl Resolve for Outside {
                 there == Reach::Outside || resolver.but.is_some_and(|own| reach(own) == there)
             });
             if all.is_empty() && found > 0 {
+                let mut names = resolver.refused.0.lock();
+                let names = names.as_mut().unwrap_or_else(|poisoned| poisoned.get_mut());
+                names.insert(name.as_str().to_owned());
                 return Err(LeadsInside.into());
             }
             Ok(Box::new(all.into_iter()) as Addrs)
@@ -212,10 +246,7 @@ pub(super) const NAME_LEADS_INSIDE: &str = "the name leads to this computer or i
 mod tests {
     use super::*;
     use crate::network::Client;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn url(text: &str) -> Url {
@@ -349,6 +380,7 @@ mod tests {
 
     async fn resolved(but: Option<&str>, answers: &[&str]) -> Result<Vec<IpAddr>, String> {
         let resolver = Outside {
+            refused: Refused::default(),
             but: but.map(|ip| ip.parse().unwrap()),
             answers: Some(answers.iter().map(|ip| ip.parse().unwrap()).collect()),
         };
@@ -406,6 +438,7 @@ mod tests {
         let client = reqwest::Client::builder()
             .no_proxy()
             .dns_resolver(Arc::new(Outside {
+                refused: Refused::default(),
                 but,
                 answers: Some(vec![Ipv4Addr::LOCALHOST.into()]),
             }))

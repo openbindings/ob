@@ -1,8 +1,7 @@
 //! From an address `ob` starts no program and calls nothing on this computer or in a
 //! private network, but for the host and port that handed out the JSON. Each test
 //! counts the requests that the other place got, and that the saved file still works.
-//! Names that lead to this computer are in the tests of `src/network/address.rs`,
-//! which give the answer for a name.
+//! `src/network/address.rs` and `src/openapi_transport.rs` test names with a given answer.
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
@@ -450,6 +449,94 @@ fn a_redirect_of_a_call_is_not_followed_to_another_port_here() {
     desk.done(&["get", &address, "mine.obi.json"]);
     assert_eq!(desk.done(&["invoke", "mine.obi.json", "list"]), ANSWER);
     assert_eq!(other.seen(), ["/secret"]);
+}
+
+/// The name of this computer, where it leads to the loopback address too, as on macOS.
+fn name_that_leads_here() -> Option<String> {
+    use std::net::{Ipv4Addr, ToSocketAddrs};
+    let name = std::process::Command::new("hostname").output().ok()?;
+    let name = String::from_utf8(name.stdout).unwrap();
+    let name = name.trim().to_ascii_lowercase();
+    let mut leads = (&*name, 0).to_socket_addrs().into_iter().flatten();
+    if name == "localhost" || !leads.any(|to| to.ip() == Ipv4Addr::LOCALHOST) {
+        eprintln!("not tested: the name of this computer does not lead to 127.0.0.1");
+        return None;
+    }
+    Some(name)
+}
+/// The document shows nothing of where a name leads: only the connection can tell.
+#[test]
+fn a_name_that_leads_here_is_refused_when_ob_connects() {
+    let Some(name) = name_that_leads_here() else {
+        return;
+    };
+    let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
+    let named = format!("http://{name}:{}", other.port);
+    let address = giver.hands_out(&interface(&[("list", &named), ("moved", &giver.origin())]));
+    giver.holds("/moved", Holds::Moved(format!("{named}/moved")));
+    let end = desk.run(&["invoke", &address, "list"]);
+    refuses(
+        &end,
+        &address,
+        &format!("the call goes to {named}, an address that"),
+    );
+    let end = desk.run(&["invoke", &address, "moved"]);
+    assert_ne!(end.code, Some(0), "{end:?}");
+    assert!(end.err.contains("ob stopped the redirect to"), "{end:?}");
+    assert_eq!(other.seen(), [""; 0]);
+    desk.done(&["get", &address, "mine.obi.json"]);
+    for name in ["list", "moved"] {
+        assert_eq!(desk.done(&["invoke", "mine.obi.json", name]), ANSWER);
+    }
+    assert_eq!(other.seen(), ["/list", "/moved"]);
+}
+
+/// Then a part of the call has acted already, and ob does not say otherwise.
+#[test]
+fn a_name_that_leads_here_can_show_after_something_was_sent() {
+    let Some(name) = name_that_leads_here() else {
+        return;
+    };
+    let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
+    let named = format!("http://{name}:{}", other.port);
+    let mut all = interface(&[
+        ("make", &giver.origin()),
+        ("moved", &giver.origin()),
+        ("list", &named),
+    ]);
+    posts(&mut all, "make");
+    posts(&mut all, "moved");
+    let address = giver.hands_out(&with_graph(all, "make", "list"));
+    // Another body would need a yes at a terminal first.
+    giver.holds("/moved", Holds::Moved(format!("{named}/moved")));
+    let input = ["--input", r#"{"body":{}}"#];
+    let end = desk.run(&[&["invoke", &address, "all"][..], &input].concat());
+    assert_ne!(end.code, Some(0), "{end:?}");
+    assert_eq!(giver.seen(), ["/obi.json", "/make"], "{end:?}");
+    for part in [
+        "the call may have taken effect",
+        &format!("the call goes to {named}, an address that"),
+        "This request was not sent",
+        &format!("ob get {address} saves "),
+        "What is stored in context for the address does not go with it",
+    ] {
+        assert!(end.err.contains(part), "{part}: {end:?}");
+    }
+    assert!(!end.err.contains("Nothing was"), "{end:?}");
+    let end = desk.run(&[&["invoke", &address, "moved"][..], &input].concat());
+    assert_ne!(end.code, Some(0), "{end:?}");
+    assert_eq!(giver.seen(), ["/obi.json", "/moved"], "{end:?}");
+    let at = |part: &str| {
+        let at = end.err.find(part);
+        at.unwrap_or_else(|| panic!("{part}: {end:?}"))
+    };
+    let check = "hint: check the result of the earlier request before you invoke again\n";
+    assert!(at(check) < at("hint: ob get "), "{end:?}");
+    assert!(
+        end.err.contains("the call may have taken effect"),
+        "{end:?}"
+    );
+    assert_eq!(other.seen(), [""; 0]);
 }
 
 /// A tool that notes that it ran.

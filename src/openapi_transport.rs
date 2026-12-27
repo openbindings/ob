@@ -5,6 +5,7 @@ use crate::{
     },
     network::{
         self,
+        address::{Barred, Outside},
         proxy::{self, Route},
     },
     service::{self, prompt},
@@ -15,7 +16,7 @@ use openbindings_openapi::{
     diagnostics::{Code, DiagnosticReason, LimitKind},
     transport::{
         BodyState, DispatchEvidence, HeaderDelivery, HostCapabilities, PreparedRequest, Provenance,
-        ResponseInput, StreamEvidence, TransportResult,
+        ResponseInput, StreamEvidence, TransportResult, UploadState,
     },
 };
 use reqwest::Url;
@@ -25,6 +26,7 @@ use std::{
     future::Future,
     pin::Pin,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -102,9 +104,13 @@ impl RequestLimits {
     }
 }
 
+/// What a client is kept for. The names are those of an interface that ob reads from
+/// an address.
+type Kept = (Route, RequestLimits, Option<Outside>);
+
 #[derive(Default)]
 pub(crate) struct Native {
-    clients: RefCell<HashMap<(Route, RequestLimits), Client>>,
+    clients: RefCell<HashMap<Kept, (Client, Option<Outside>)>>,
 }
 
 impl Native {
@@ -112,20 +118,25 @@ impl Native {
         &self,
         route: Route,
         limits: RequestLimits,
+        names: Option<Outside>,
         mut builder: ClientBuilder,
-    ) -> Result<Client, String> {
+    ) -> Result<(Client, Option<Outside>), String> {
         let mut clients = self.clients.borrow_mut();
-        let key = (route, limits);
+        let key = (route, limits, names);
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
-        if let (Route::Proxy(endpoint), _) = &key {
+        if let Route::Proxy(endpoint) = &key.0 {
             builder = builder.proxy(endpoint.proxy()?);
+        }
+        if let Some(names) = &key.2 {
+            builder = builder.dns_resolver(Arc::new(names.clone()));
         }
         let client = limits
             .configure(builder.decode_gzip(true))
             .build()
             .map_err(|error| error.to_string())?;
+        let client = (client, key.2.clone());
         clients.insert(key, client.clone());
         Ok(client)
     }
@@ -148,7 +159,12 @@ impl Native {
             _ => None,
         };
         let (previous, shown_origin) = Exchange::request_origins(&origin);
-        let barred = service::handed_out()
+        let from = service::handed_out();
+        // The connection to a proxy is no call of the interface.
+        let names = (from.as_ref())
+            .filter(|_| matches!(route, Ok(Route::Direct)))
+            .map(|from| from.resolver(&url));
+        let barred = from
             .zip(route.as_ref().ok())
             .and_then(|(from, route)| from.bars_on(&url, route));
         if let Some(why) = barred.filter(|_| previous.is_none()) {
@@ -157,9 +173,9 @@ impl Native {
         let refusal = if let Some(why) = barred {
             Some(RedirectConsent::Barred(why.message()))
         } else if request.body().is_some()
-            && let Some(previous) = previous
+            && let Some(previous) = &previous
         {
-            confirm_redirect(&previous, &shown_origin).await
+            confirm_redirect(previous, &shown_origin).await
         } else {
             None
         };
@@ -168,7 +184,7 @@ impl Native {
                 Exchange::stopped(reason, barred.map(|_| service::saved_file_hint()));
                 Err(reason.message().into())
             }
-            None => route.and_then(|route| self.client(route, limits, builder)),
+            None => route.and_then(|route| self.client(route, limits, names, builder)),
         };
         let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
         let method = request.method();
@@ -189,7 +205,7 @@ impl Native {
         }
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
-            Ok(client) => {
+            Ok((client, names)) => {
                 // Client construction and redirect consent can take time.
                 service::invocation_checkpoint().await;
                 // The dispatch record shares the handle so it outlives this future
@@ -219,7 +235,7 @@ impl Native {
                     });
                     flag
                 });
-                let outcome = answered(
+                let mut outcome = answered(
                     &client,
                     &request,
                     cancellation,
@@ -243,6 +259,18 @@ impl Native {
                         // the deadline.
                         std::future::pending::<()>().await;
                     }
+                }
+                // The name leads inside, which only the connection could tell. An answer
+                // that arrived counts for more.
+                if outcome.upload() == UploadState::NotStarted
+                    && names.is_some_and(|names| names.has_refused(&url))
+                {
+                    let reason = RedirectConsent::Barred(Barred::Inside.message());
+                    match previous {
+                        None => service::bar_call(&shown_origin, Barred::Inside),
+                        Some(_) => Exchange::stopped(reason, Some(service::saved_file_hint())),
+                    }
+                    outcome = unsent(reason.message().into(), &Cancellation::default());
                 }
                 (outcome, Some((dispatched, progress)))
             }
@@ -678,7 +706,7 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<RedirectConsen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dynamic_openapi_client::{Document, Limits, transport::UploadState};
+    use dynamic_openapi_client::{Document, Limits};
     use std::sync::Arc;
 
     #[tokio::test]
@@ -927,6 +955,63 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// A name that leads to this computer gets no connection in a call of an interface
+    /// from an address, and in any other call it does. The clients are apart.
+    #[tokio::test]
+    #[ignore = "requires a loopback listener"]
+    async fn a_name_that_leads_here_is_not_called_from_an_address() {
+        use crate::{network::address::HandedOut, service::in_a_call_from};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!(
+            "http://leads-here.test:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let source = serde_json::json!({"openapi":"3.1.0","info":{"title":"t","version":"1"},
+            "servers":[{"url":origin}],
+            "paths":{"/":{"get":{"operationId":"get","responses":{"200":{"description":"done"}}}}}});
+        let document = Document::parse(source.to_string(), None, Limits::default()).unwrap();
+        let native = Native::default();
+        let call = async || {
+            Exchange::observe(false, async {
+                let request = document.operation_id("get").unwrap().request();
+                native
+                    .execute_with(
+                        request.prepare().unwrap(),
+                        Cancellation::default(),
+                        Ok(Route::Direct),
+                        RequestLimits::current(),
+                        Client::builder(),
+                        TransportReport::default(),
+                    )
+                    .await
+            })
+            .await
+        };
+        let by = |text: &str, peer: Option<std::net::IpAddr>| {
+            HandedOut::by(&Url::parse(text).unwrap(), peer).unwrap()
+        };
+        let far = by("https://api.example.com/obi.json", None);
+        let outcome = in_a_call_from(far, call()).await;
+        assert_eq!(outcome.dispatch(), DispatchEvidence::NotDispatched);
+        assert_eq!(outcome.host_error_detail(), Some(Barred::Inside.message()));
+        let nobody = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+        assert!(nobody.is_err(), "a connection came");
+        // The host and port that handed out the JSON, read from this computer.
+        let own = by(&origin, Some([127, 0, 0, 1].into()));
+        let answer = async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let done = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(done).await.unwrap();
+        };
+        let (outcome, ()) = tokio::join!(in_a_call_from(own, call()), answer);
+        assert_eq!(outcome.status(), Some(200), "{outcome:?}");
     }
 
     /// The outcome of a GET with a limit of a second on the wait for an answer, of

@@ -1257,7 +1257,7 @@ pub(crate) async fn in_a_call<T>(work: impl Future<Output = T>) -> T {
 }
 /// The same for an OBI that this handed out.
 #[cfg(test)]
-pub(super) async fn in_a_call_from<T>(by: HandedOut, work: impl Future<Output = T>) -> T {
+pub(crate) async fn in_a_call_from<T>(by: HandedOut, work: impl Future<Output = T>) -> T {
     let deadline = Rc::new(Deadline::new(None));
     deadline.handed_out.replace(Some(by));
     INVOKE_DEADLINE.scope(deadline, work).await
