@@ -7,7 +7,7 @@
 //! that address.
 use super::{Error, Result, Warnings, copyable, invoke, obi, quoted, store, text};
 use crate::{
-    install::applications,
+    install::interfaces,
     installed_kinds,
     kinds::Provider,
     output::{self, Warning},
@@ -260,7 +260,7 @@ impl Noted {
             return (said, false);
         };
         let was = was.as_ref().map(JsonValue::view);
-        let told = applications::binding_told(was, is.view(), (named, same_name));
+        let told = interfaces::binding_told(was, is.view(), (named, same_name));
         let has = told.has.join("; ");
         if was.is_none() && !has.is_empty() {
             let with = if words.is_some() { ", with" } else { " has" };

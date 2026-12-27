@@ -1,7 +1,7 @@
 //! What --native selects: registered resources and the detailed report. No URI loader.
 use crate::{
     exit::Status,
-    install::applications::Origin,
+    install::interfaces::Origin,
     json::{Json, Members},
     obi::{self, Problem},
     run::Run,

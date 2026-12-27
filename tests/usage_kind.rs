@@ -340,8 +340,8 @@ fn a_saved_obi_keeps_whether_ob_asks() {
         ("moved", format!("app:moved from {moved}, served by {url},")),
         ("called", "app:called, which a call registered,".to_owned()),
     ] {
-        let app = format!("app:{name}");
-        let call = ["invoke", &app, "addNote", "--input", NOTE];
+        let interface = format!("app:{name}");
+        let call = ["invoke", &interface, "addNote", "--input", NOTE];
         let shown = format!("{}\n", shown(&desk, &about));
         desk.run(&call).is(3, "", &format!("{shown}{refused}"));
         assert_eq!(desk.starts(), 0, "{name}");
@@ -391,8 +391,8 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
         serde_json::from_str::<Value>(&shown).unwrap()["application"].clone()
     };
     let asks = |name: &str| {
-        let app = format!("app:{name}");
-        let called = desk.run(&["invoke", &app, "addNote", "--input", NOTE]);
+        let interface = format!("app:{name}");
+        let called = desk.run(&["invoke", &interface, "addNote", "--input", NOTE]);
         assert_eq!(called.code, Some(3), "{called:?}");
         let asked = format!("app:{name} from {url} runs a program on this computer:");
         assert!(called.err.contains(&asked), "{called:?}");
@@ -460,7 +460,7 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
 /// The application that comes with ob runs this ob as a program, and what is
 /// wrong with a document is its answer.
 #[test]
-fn the_application_that_comes_with_ob_answers_about_a_document() {
+fn the_interface_that_comes_with_ob_answers_about_a_document() {
     let desk = Desk::new();
     let restored = desk.run(&["runtime", "restore", "documents"]);
     assert_eq!(restored.code, Some(0), "{restored:?}");
@@ -596,7 +596,7 @@ fn a_list_of_commands_offers_what_ob_can_call() {
 /// Whoever gives an application a key is told where that application came
 /// from, as its help tells them, and never what the address kept secret.
 #[test]
-fn a_question_for_a_key_says_where_the_application_came_from() {
+fn a_question_for_a_key_says_where_the_interface_came_from() {
     let desk = Desk::new();
     let api = json!({
         "openapi": "3.1.0", "info": {"title": "Kettle", "version": "1"},

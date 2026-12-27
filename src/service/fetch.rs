@@ -55,7 +55,7 @@ pub(super) async fn load(
         warnings.warn(warning);
     }
     obi::Versioned {
-        origin: Some(applications::served(name, served.redirected.as_deref())),
+        origin: Some(interfaces::served(name, served.redirected.as_deref())),
         text: served.bytes,
         validation: served.validation,
     }

@@ -41,7 +41,7 @@ pub(super) struct Reason {
     /// For a program that calls the runtime.
     pub code: &'static str,
     /// The application, and the path of ob, that stand in the way.
-    pub application: Option<String>,
+    pub interface: Option<String>,
     pub address: Option<String>,
     pub problem: Problem,
 }
@@ -49,7 +49,7 @@ impl Reason {
     pub fn of(code: &'static str, problem: Problem) -> Self {
         Self {
             code,
-            application: None,
+            interface: None,
             address: None,
             problem,
         }
@@ -76,9 +76,9 @@ const KEPT: &str = "address-not-allowed";
 
 impl Stopped {
     /// One reason, which concerns `application`.
-    pub fn by(code: &'static str, application: &str, problem: Problem) -> Self {
+    pub fn by(code: &'static str, interface: &str, problem: Problem) -> Self {
         Self::Refused(vec![Reason {
-            application: Some(application.to_owned()),
+            interface: Some(interface.to_owned()),
             ..Reason::of(code, problem)
         }])
     }
@@ -229,9 +229,9 @@ fn settled(
             (why, (left != all).then_some(left), None)
         }
         Err(unread) => {
-            let application = argument(&new.registration.name);
+            let interface = argument(&new.registration.name);
             let why = format!(
-                "ob cannot tell whether a saved call could now reach {application}: {}",
+                "ob cannot tell whether a saved call could now reach {interface}: {}",
                 unusable_paths(store, &unread)
             );
             (Some(why), None, forgetting(store, &unread))
@@ -422,7 +422,7 @@ fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> C
             ));
             Reason {
                 code: "address-taken",
-                application: Some(holder.to_owned()),
+                interface: Some(holder.to_owned()),
                 address: Some(taken.to_string()),
                 problem,
             }
@@ -600,8 +600,8 @@ pub(in crate::install) fn restore(args: &ArgMatches, json: bool) -> Result<Answe
         Restored::Done(back) => return Ok(back.answer(json)),
         Restored::Differs(digest, differences) => (digest, differences),
     };
-    let application = argument(name);
-    let differs = format!("this ob comes with another version of {application}");
+    let interface = argument(name);
+    let differs = format!("this ob comes with another version of {interface}");
     // No lock is held while a person reads, so a yes is for the document they
     // were shown the difference from.
     if !args.get_flag("no-input") && crate::service::prompt::interactive() {
@@ -816,13 +816,13 @@ pub(super) fn restored(
     // none is used, also where the file was deleted. An ID read from a damaged
     // line may be another one, and then a sign-in is left behind too.
     if lost && crate::service::store::may_hold_for(super::lost) {
-        let application = argument(name);
+        let interface = argument(name);
         warnings.push(
             Warning::new(format!(
-                "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of {application}"
+                "a sign-in may have to be given again: ob uses none that was stored for an earlier registration of {interface}"
             ))
             .hints(vec![
-                format!("ob context set {application} <source> - stores one"),
+                format!("ob context set {interface} <source> - stores one"),
                 "ob context list shows what is stored, also for a registration that is gone".into(),
             ]),
         );
@@ -892,13 +892,13 @@ fn differences(old: &[u8], new: &[u8]) -> Vec<String> {
 
 /// What a command leads to: one operation, or every one of an application.
 pub(super) fn leads(operation: Option<&str>, name: &str) -> String {
-    let application = argument(name);
+    let interface = argument(name);
     match operation {
         Some(key) => {
             let key = crate::json::quoted(key);
-            format!("{} of {application}", text::visible(&key))
+            format!("{} of {interface}", text::visible(&key))
         }
-        None => format!("every operation of {application}"),
+        None => format!("every operation of {interface}"),
     }
 }
 fn commands(exposures: &[Exposure<Path>]) -> String {
@@ -918,8 +918,8 @@ pub(in crate::install) fn list(json: bool) -> Called {
             .to_vec(),
     ];
     let mut entries = Vec::new();
-    for application in listed["applications"].as_array().into_iter().flatten() {
-        let facts = own::facts(application)?;
+    for interface in listed["applications"].as_array().into_iter().flatten() {
+        let facts = own::facts(interface)?;
         if json {
             entries.push(report(&facts));
             continue;
@@ -964,10 +964,10 @@ fn saved(name: &str) -> Result<(Facts, Vec<u8>)> {
 pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     let name = arg(args, "name")?;
     let (facts, bytes) = saved(name)?;
-    let application = argument(name);
+    let interface = argument(name);
     if facts.exposures.is_empty() {
         return Err(
-            uncoded(format!("{application} has no command to describe")).hint(format!(
+            uncoded(format!("{interface} has no command to describe")).hint(format!(
                 "ob runtime expose {name} --at {name} gives it one for each operation"
             )),
         );
@@ -976,7 +976,7 @@ pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Re
         .map_err(|why| {
             let why = text::visible(&why);
             trouble(format!(
-                "cannot describe the commands of {application}: {why}"
+                "cannot describe the commands of {interface}: {why}"
             ))
         })?;
     let left_out = left_out.iter().map(|what| {
@@ -985,7 +985,7 @@ pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Re
     });
     if document.operations().is_empty() {
         left_out.for_each(|warning| warnings.warn(warning));
-        let message = format!("{application} has no command that can be described");
+        let message = format!("{interface} has no command that can be described");
         return Err(trouble(message).hint(format!("ob runtime show {name} lists its commands")));
     }
     let text = crate::json::member_text(&Json::Laid(document.value().to_owned()), 0);
@@ -1153,8 +1153,8 @@ pub(super) fn title(registration: &Registration) -> Option<String> {
 /// Where an application came from, for its help and for whoever is asked to
 /// trust it with something. It names no secret, since none is kept.
 pub(super) fn registered(registration: &Registration) -> String {
-    let application = argument(&registration.name);
-    format!("{application} was registered from {}", shown(registration))
+    let interface = argument(&registration.name);
+    format!("{interface} was registered from {}", shown(registration))
 }
 pub(super) fn shown(registration: &Registration) -> String {
     match &registration.origin {

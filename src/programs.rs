@@ -26,7 +26,7 @@ pub(crate) struct Local;
 /// nobody has changed since. The tool of any other source is found as programs
 /// are. `document` is how the call names the document that has it.
 pub(crate) fn itself(document: &str, source: &openbindings::Source) -> Option<PathBuf> {
-    let ships = crate::install::applications::is_run_by_ob(document, source);
+    let ships = crate::install::interfaces::is_run_by_ob(document, source);
     ships.then(inside::file).flatten()
 }
 

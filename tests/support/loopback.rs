@@ -1325,7 +1325,7 @@ fn an_open_call_keeps_its_program() {
     desk.path = env::join_paths([desk.at("other"), desk.at("own")]).unwrap();
     let context = desk.context(&json!({"environment": {"TOKEN": "k-1"}}));
     let mut newer: Value = serde_json::from_str(include_str!(
-        "../../src/install/applications/bundled/documents.obi.json"
+        "../../src/install/interfaces/bundled/documents.obi.json"
     ))
     .unwrap();
     newer["version"] = json!("another");

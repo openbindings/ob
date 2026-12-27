@@ -287,7 +287,7 @@ fn ob_is_called_through_its_own_usage_file() {
         documents(&desk);
         sources(&desk);
         this_installation(&desk);
-        applications(&desk);
+        interfaces(&desk);
     }
 }
 
@@ -439,7 +439,7 @@ fn this_installation(desk: &Desk) {
     assert!(!there());
 }
 
-fn applications(desk: &Desk) {
+fn interfaces(desk: &Desk) {
     let register = json!({"name": "acme", "file": "contract.obi", "path": "shop"});
     desk.call("registerApplication", register.clone());
     let names = || {

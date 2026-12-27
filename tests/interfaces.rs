@@ -250,7 +250,7 @@ fn service() -> (String, mpsc::Receiver<Request>) {
 /// what is printed, how it ends, and what the service gets.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_application_is_called_as_its_file_is() {
+fn an_interface_is_called_as_its_file_is() {
     let work = Work::new();
     let (origin, seen) = service();
     work.file("tasks.obi", document(&origin));
@@ -288,23 +288,23 @@ fn an_application_is_called_as_its_file_is() {
             (run, requests())
         };
         let (file, from_file) = call("tasks.obi");
-        let (application, from_application) = call("app:tasks");
-        assert_eq!(application.out, file.out, "{args:?}");
+        let (interface, from_interface) = call("app:tasks");
+        assert_eq!(interface.out, file.out, "{args:?}");
         // Where it came from is said only for an application, to whoever has to
         // give a key.
         let missing = file.err.contains("CONTEXT_REQUIRED");
         assert_eq!(
-            application.err.contains(&from),
+            interface.err.contains(&from),
             missing,
-            "{args:?} {application:?}"
+            "{args:?} {interface:?}"
         );
         // A pull reads files, so what it is asked of an application is piped.
-        let err = (application.err.replace(&from, "")).replace(
+        let err = (interface.err.replace(&from, "")).replace(
             "ob show app:tasks -F json | ob source pull - --check",
             "ob source pull tasks.obi --check",
         );
         assert_eq!(err.replace("app:tasks", "tasks.obi"), file.err, "{args:?}");
-        assert_eq!(from_application, from_file, "{args:?}");
+        assert_eq!(from_interface, from_file, "{args:?}");
         sent += from_file.len();
     }
     assert!(sent >= 5, "{sent}");
@@ -706,7 +706,7 @@ fn a_registration_and_a_file_offer_each_other_no_sign_in() {
 /// cannot read one, a sign-in it cannot place is not called abandoned, and
 /// ob gives no advice to remove it and offers it to no other document.
 #[test]
-fn an_unreadable_application_keeps_its_sign_in() {
+fn an_unreadable_interface_keeps_its_sign_in() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.file(
@@ -933,7 +933,7 @@ fn a_name_is_checked_before_the_document_is_read() {
 /// Only registering again changes an application, so each command that
 /// changes a document refuses one, and no hint suggests such a command.
 #[test]
-fn no_command_changes_an_application() {
+fn no_command_changes_an_interface() {
     let work = Work::new();
     let nowhere = "https://api.example.test/openapi.json";
     let mut unread: Value = serde_json::from_str(&document(NOWHERE)).unwrap();
@@ -962,22 +962,22 @@ fn no_command_changes_an_application() {
     assert!(!work.path("app:lost").exists());
     let mut advised = 0;
     for name in ["unread", "lost"] {
-        let application = format!("app:{name}");
+        let interface = format!("app:{name}");
         for args in [
-            &["invoke", &application, "open", "--no-input"][..],
+            &["invoke", &interface, "open", "--no-input"][..],
             &[
                 "invoke",
-                &application,
+                &interface,
                 "open",
                 "--preflight",
                 "--binding",
                 "open.http",
             ],
-            &["validate", &application, "--kinds"],
+            &["validate", &interface, "--kinds"],
         ] {
             let said = |document: &str| {
                 let args: Vec<_> = (args.iter())
-                    .map(|arg| if *arg == application { document } else { *arg })
+                    .map(|arg| if *arg == interface { document } else { *arg })
                     .collect();
                 let output = work.ob(&args).output().unwrap();
                 String::from_utf8(output.stderr).unwrap()
@@ -988,8 +988,8 @@ fn no_command_changes_an_application() {
                     .any(|command| text.contains(&format!("ob source {command} {document}")))
             };
             advised += usize::from(changes(&said(name), name));
-            let text = said(&application);
-            assert!(!changes(&text, &application), "{args:?}: {text}");
+            let text = said(&interface);
+            assert!(!changes(&text, &interface), "{args:?}: {text}");
         }
     }
     assert!(
@@ -1061,7 +1061,7 @@ fn arrived(seen: &mpsc::Receiver<Request>) -> Vec<(String, Vec<u8>)> {
 /// a group's alike: what is printed, how it ends, and what the service gets.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn a_command_of_an_application_is_the_call_it_stands_for() {
+fn a_command_of_an_interface_is_the_call_it_stands_for() {
     let work = Work::new();
     let (origin, seen) = service();
     work.file("tasks.obi", commands(&origin));
@@ -1410,7 +1410,7 @@ fn a_sign_in_does_not_move_with_a_command() {
 /// can pass for a line of ob's or reach the terminal raw.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn the_help_of_an_application_calls_nothing() {
+fn the_help_of_an_interface_calls_nothing() {
     let work = Work::new();
     let (origin, seen) = service();
     work.file("tasks.obi", commands(&origin));
@@ -1582,7 +1582,7 @@ fn a_command_ob_cannot_read_is_refused() {
 
 /// The advice about an operation that is not there works for an application.
 #[test]
-fn an_unknown_operation_of_an_application_gets_a_check_that_runs() {
+fn an_unknown_operation_of_an_interface_gets_a_check_that_runs() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
@@ -1597,7 +1597,7 @@ fn an_unknown_operation_of_an_application_gets_a_check_that_runs() {
 /// An application that has no command yet is not taken for one that is not
 /// there.
 #[test]
-fn an_application_without_commands_says_how_to_get_them() {
+fn an_interface_without_commands_says_how_to_get_them() {
     let work = Work::new();
     work.file("tasks.obi", commands(NOWHERE));
     work.run(&["runtime", "register", "idle", "tasks.obi"], 0);
@@ -1801,7 +1801,7 @@ fn a_file_named_as_an_operation_is_not_the_document() {
 /// context store, and removing an application takes both the other way
 /// around, so nothing that reads one may wait for a writer.
 #[test]
-fn reading_an_application_waits_for_no_writer() {
+fn reading_an_interface_waits_for_no_writer() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.file("value.json", r#"{"security":["key"]}"#);
@@ -1910,7 +1910,7 @@ fn id(work: &Work, name: &str) -> String {
 }
 
 #[test]
-fn an_application_that_comes_with_ob_is_an_ordinary_one() {
+fn an_interface_that_comes_with_ob_is_an_ordinary_one() {
     let work = Work::new();
     // Nothing is there until someone asks for it.
     let list = work.json(&["runtime", "list"]);
@@ -2121,7 +2121,7 @@ fn a_restore_without_the_id_takes_no_sign_in() {
 }
 
 #[test]
-fn a_restore_takes_nothing_from_another_application() {
+fn a_restore_takes_nothing_from_another_interface() {
     let work = Work::new();
     foreign(&work);
     let before = kept(&work);
@@ -2564,18 +2564,18 @@ fn a_program_registers_and_removes_through_the_runtime() {
     let registered = answer(&work, "registerApplication", given.clone());
     assert_eq!(registered["outcome"], "registered");
     assert_eq!(registered["warnings"], json!([]));
-    let application = &registered["application"];
-    assert_eq!(application["name"], "tasks");
-    assert_eq!(application["digest"], digest(&text));
+    let interface = &registered["application"];
+    assert_eq!(interface["name"], "tasks");
+    assert_eq!(interface["digest"], digest(&text));
     // It has no command, and nothing says where it came from.
-    assert_eq!(application["exposures"], json!([]));
-    assert_eq!(application.get("origin"), None);
-    assert_eq!(application["suppliedBy"], "call");
+    assert_eq!(interface["exposures"], json!([]));
+    assert_eq!(interface.get("origin"), None);
+    assert_eq!(interface["suppliedBy"], "call");
     let shown = work.json(&["runtime", "show", "tasks"]);
     assert_eq!(shown["application"]["origin"], json!({"type": "supplied"}));
     assert_eq!(work.run(&["show", "app:tasks", "-F", "json"], 0).out, text);
     let list = answer(&work, "listApplications", json!(null));
-    assert_eq!(list["applications"], json!([application]));
+    assert_eq!(list["applications"], json!([interface]));
     // Every reason at once, and nothing changed.
     let before = kept(&work);
     let again = answer(&work, "registerApplication", given);
@@ -2617,7 +2617,7 @@ fn a_program_registers_and_removes_through_the_runtime() {
 }
 
 #[test]
-fn a_program_reads_one_application_and_changes_its_commands() {
+fn a_program_reads_one_interface_and_changes_its_commands() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     let name = json!({"name": "tasks"});
@@ -3180,7 +3180,7 @@ fn accept(work: &Work, name: &str, file: &str) -> Run {
 /// registration of the same document has none of the change.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_update_keeps_the_application_and_its_sign_in() {
+fn an_update_keeps_the_interface_and_its_sign_in() {
     let work = Work::new();
     let (origin, seen) = service();
     let old = commands(&origin);
@@ -3280,8 +3280,8 @@ fn each_registration_has_its_own_sign_in() {
         work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
         let key = json!({"credentials": {(origin.clone()): {"key": value}}});
         work.file("key.json", key.to_string());
-        let app = format!("app:{name}");
-        work.run(&["context", "set", &app, "api", "@key.json"], 0);
+        let interface = format!("app:{name}");
+        work.run(&["context", "set", &interface, "api", "@key.json"], 0);
     }
     for path in ["tell", "more"] {
         let expose = ["runtime", "expose", "acme", "secret", "--at", path];
@@ -3655,7 +3655,7 @@ fn a_yes_at_a_terminal_saves_what_was_shown() {
 /// An ob that was stopped while it wrote a key leaves it in a file of no
 /// record, and removing the interface deletes that too.
 #[test]
-fn removing_an_application_deletes_what_a_stopped_ob_left() {
+fn removing_an_interface_deletes_what_a_stopped_ob_left() {
     let work = Work::new();
     work.file("tasks.obi", document(NOWHERE));
     work.run(&["runtime", "register", "acme", "tasks.obi"], 0);
@@ -4579,8 +4579,8 @@ fn a_sign_in_that_cannot_be_read_is_told_and_keeps_a_credential_back() {
     ] {
         work.file("was.obi", was);
         work.run(&["runtime", "register", name, "was.obi"], 0);
-        let app = format!("app:{name}");
-        work.run(&["context", "set", &app, "api", "@key.json"], 0);
+        let interface = format!("app:{name}");
+        work.run(&["context", "set", &interface, "api", "@key.json"], 0);
         work.file("new.obi", is);
         let said = work.run(&["runtime", "update", name, "new.obi"], 3).err;
         for part in all {
@@ -5425,7 +5425,7 @@ fn no_input_is_not_an_empty_object() {
 
 /// Of an application that comes with ob too, whose call needs no network.
 #[test]
-fn the_obi_of_a_bundled_applications_commands_calls_them() {
+fn the_obi_of_a_bundled_interfaces_commands_calls_them() {
     let work = Work::new();
     let nothing = work.run(&["runtime", "describe", "documents"], 2);
     assert!(
@@ -5476,7 +5476,7 @@ const USED: &str = ", and nothing was changed (ERR_APPLICATION)\nhint: the same 
 /// these cases it would reach another one, which the last call shows.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn an_old_path_leads_to_another_application_only_after_a_yes() {
+fn an_old_path_leads_to_another_interface_only_after_a_yes() {
     let (origin, seen) = service();
     for (was, is, call) in [
         (("shop", false), ("shop", false), "shop list-tasks"),

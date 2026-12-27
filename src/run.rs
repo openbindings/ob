@@ -8,7 +8,7 @@
 //! so is the folder, but for what [`Run::path`] finds: a caller gives another
 //! folder only to a command that names no other file.
 use crate::{
-    install::applications::Taken,
+    install::interfaces::Taken,
     obi,
     output::{self, Stderr, Stdout},
     service::Step,

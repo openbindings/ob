@@ -239,17 +239,17 @@ impl Former {
     }
     /// Where a saved call would arrive.
     fn arrives(&self, new: &Registration, operation: Option<&str>) -> String {
-        let application = argument(&new.name);
-        let application = match self.name == new.name && self.id != new.id {
-            true => format!("the new {application}"),
-            false => application,
+        let interface = argument(&new.name);
+        let interface = match self.name == new.name && self.id != new.id {
+            true => format!("the new {interface}"),
+            false => interface,
         };
         match operation {
             Some(key) => {
                 let key = crate::json::quoted(key);
-                format!("{} of {application}", text::visible(&key))
+                format!("{} of {interface}", text::visible(&key))
             }
-            None => application,
+            None => interface,
         }
     }
 }
@@ -355,9 +355,9 @@ mod tests {
     }
 
     /// Each pair here is one that a saved call can really get through, as
-    /// tests/applications.rs shows with the program.
+    /// tests/interfaces.rs shows with the program.
     #[test]
-    fn another_application_is_asked_about_where_a_call_could_reach_it() {
+    fn another_interface_is_asked_about_where_a_call_could_reach_it() {
         for (was, is) in [
             (("shop", None), ("shop", None)),
             (("shop", Some("list")), ("shop", Some("list"))),
@@ -387,7 +387,7 @@ mod tests {
         }
     }
     #[test]
-    fn the_same_application_is_asked_about_only_for_another_operation() {
+    fn the_same_interface_is_asked_about_only_for_another_operation() {
         for (was, is, asked) in [
             (("shop", None), ("shop", None), false),
             (("shop", Some("list")), ("shop", Some("list")), false),
@@ -407,7 +407,7 @@ mod tests {
     }
     /// The place it came from or its document is enough, and its name is not.
     #[test]
-    fn an_application_that_comes_back_is_known_again() {
+    fn an_interface_that_comes_back_is_known_again() {
         let (one, two) = (document(&["a"]), document(&["b"]));
         let url = |location: &str, shortened| Origin::Url {
             location: location.into(),

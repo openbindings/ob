@@ -129,7 +129,7 @@ impl Input {
 }
 
 fn list(_: &Input) -> Answered {
-    let (mut applications, mut unreadable, mut warnings) = (vec![], vec![], vec![]);
+    let (mut interfaces, mut unreadable, mut warnings) = (vec![], vec![], vec![]);
     if let Some(store) = Store::read()? {
         let all = store.all(|path| {
             warnings.push(
@@ -142,7 +142,7 @@ fn list(_: &Input) -> Answered {
         })?;
         for (name, facts) in all {
             match facts {
-                Ok(facts) => applications.push(application(&facts)),
+                Ok(facts) => interfaces.push(interface(&facts)),
                 Err(why) => {
                     let mut members = vec![
                         ("name", Json::string(&name)),
@@ -155,7 +155,7 @@ fn list(_: &Input) -> Answered {
         }
     }
     Ok(Json::Object(vec![
-        ("applications", Json::Array(applications)),
+        ("applications", Json::Array(interfaces)),
         ("unreadable", Json::Array(unreadable)),
         ("warnings", said(&warnings)),
     ]))
@@ -169,7 +169,7 @@ fn get(input: &Input) -> Answered {
         return Ok(none());
     };
     match store.document(&name) {
-        Ok((facts, _)) => Ok(Json::Object(vec![("application", application(&facts))])),
+        Ok((facts, _)) => Ok(Json::Object(vec![("application", interface(&facts))])),
         Err(Unreadable::Missing) => Ok(none()),
         Err(unread) => Err(unreadable(&store, &name, unread).into()),
     }
@@ -205,7 +205,7 @@ fn register(input: &Input) -> Answered {
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     Ok(Json::Object(vec![
         ("outcome", Json::string("registered")),
-        ("application", application(&facts)),
+        ("application", interface(&facts)),
         ("warnings", said(&warnings)),
     ]))
 }
@@ -259,7 +259,7 @@ fn expose(input: &Input) -> Answered {
     Ok(Json::Object(vec![
         ("outcome", Json::string("exposed")),
         ("already", Json::Bool(already)),
-        ("application", application(&facts)),
+        ("application", interface(&facts)),
         ("warnings", said(&warnings)),
     ]))
 }
@@ -304,7 +304,7 @@ fn restore(input: &Input) -> Answered {
     match restored(bundled, &bundled.exposures(), agreed, &|_| input.reuse())? {
         Restored::Done(back) => Ok(Json::Object(vec![
             ("outcome", Json::string("restored")),
-            ("application", application(&back.facts)),
+            ("application", interface(&back.facts)),
             ("sameRegistration", Json::Bool(back.same)),
             ("warnings", said(&back.warnings)),
         ])),
@@ -318,7 +318,7 @@ fn restore(input: &Input) -> Answered {
     }
 }
 
-pub(super) fn application(facts: &Facts) -> Json {
+pub(super) fn interface(facts: &Facts) -> Json {
     let registration = &facts.registration;
     let mut members = vec![
         ("name", Json::string(&registration.name)),
@@ -397,7 +397,7 @@ fn problem(reason: Reason) -> Json {
         ("message", Json::string(&reason.problem.message)),
     ];
     for (member, value) in [
-        ("application", reason.application),
+        ("application", reason.interface),
         ("address", reason.address),
     ] {
         members.extend(value.map(|value| (member, Json::string(value))));

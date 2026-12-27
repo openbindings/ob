@@ -162,13 +162,13 @@ pub(super) fn warnings(answer: &Value) -> Vec<Warning> {
 }
 
 /// What `application` of the runtime wrote.
-pub(super) fn facts(application: &Value) -> Result<Facts, Unanswered> {
-    read(application).ok_or_else(|| unread("an operation"))
+pub(super) fn facts(interface: &Value) -> Result<Facts, Unanswered> {
+    read(interface).ok_or_else(|| unread("an operation"))
 }
-fn read(application: &Value) -> Option<Facts> {
+fn read(interface: &Value) -> Option<Facts> {
     let text = |of: &Value, member: &str| of[member].as_str().map(str::to_owned);
-    let own = |member: &str| text(application, member);
-    let from = &application["origin"];
+    let own = |member: &str| text(interface, member);
+    let from = &interface["origin"];
     let origin = match (text(from, "location"), own("bundled")) {
         (_, Some(name)) => Origin::Bundled {
             name,
@@ -180,10 +180,10 @@ fn read(application: &Value) -> Option<Facts> {
             shortened: from["shortened"] == true,
         },
         (Some(location), _) => Origin::File { location },
-        _ if application["suppliedBy"] == "call" => Origin::Supplied,
+        _ if interface["suppliedBy"] == "call" => Origin::Supplied,
         _ => Origin::Piped,
     };
-    let exposures = application["exposures"].as_array()?.iter();
+    let exposures = interface["exposures"].as_array()?.iter();
     let exposure = |of: &Value| {
         Some(Exposure {
             address: Path::read(of["address"].as_str()?).ok()?,
@@ -278,7 +278,7 @@ mod tests {
                         exposure("acme-list all", claim("list")),
                     ],
                 };
-                let written = json::member_text(&super::super::runtime::application(&facts), 0);
+                let written = json::member_text(&super::super::runtime::interface(&facts), 0);
                 let read = read(&serde_json::from_str(&written).unwrap()).unwrap();
                 assert_eq!(read.registration, facts.registration);
                 assert_eq!(read.exposures, facts.exposures);

@@ -31,7 +31,7 @@ use std::{
 type Result<T> = std::result::Result<T, Problem>;
 pub(super) type Record<T> = std::result::Result<T, Unreadable>;
 
-static APPLICATIONS: Records = Records {
+static INTERFACES: Records = Records {
     folder: "applications",
     named: "registered interfaces",
     made_when: "registers an interface",
@@ -132,7 +132,7 @@ pub(super) struct Writing {
 impl Store {
     /// The store to read; None where ob has kept no application.
     pub fn read() -> Result<Option<Self>> {
-        let folder = Folder::of(&APPLICATIONS)?;
+        let folder = Folder::of(&INTERFACES)?;
         if !folder.exists()? {
             return Ok(None);
         }
@@ -140,7 +140,7 @@ impl Store {
         Ok(Some(Self(folder, REPLACED)))
     }
     pub fn write() -> Result<Writing> {
-        let folder = Folder::of(&APPLICATIONS)?;
+        let folder = Folder::of(&INTERFACES)?;
         folder.make()?;
         let lock = folder.lock(true)?;
         Ok(Writing {
@@ -463,7 +463,7 @@ mod tests {
 
     /// A store in a new folder, whose readers look again for this long.
     fn store(folder: &tempfile::TempDir, again: Duration) -> Store {
-        let folder = Folder::at(folder.path().join("applications"), &APPLICATIONS);
+        let folder = Folder::at(folder.path().join("applications"), &INTERFACES);
         folder.make().ok().unwrap();
         Store(folder, again)
     }

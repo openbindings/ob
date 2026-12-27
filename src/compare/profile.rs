@@ -1,6 +1,6 @@
 //! Adapt SDK slot outcomes to the report. No schema is compared by ob.
 use super::*;
-use crate::install::applications;
+use crate::install::interfaces;
 use ob_compat::dependency::Checked;
 pub(super) use ob_compat::roles::Roles;
 use openbindings::{Dependency, JsonRef, ReferenceReport, ReferenceResolution};
@@ -72,7 +72,7 @@ impl Side {
             ));
         }
         Ok(Self {
-            asked_about: applications::asked_about(arg, origin.as_ref()),
+            asked_about: interfaces::asked_about(arg, origin.as_ref()),
             ..Self::new(doc, name, arg.into(), operand.placeholder)
         })
     }

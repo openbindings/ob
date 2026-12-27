@@ -452,7 +452,7 @@ fn bashes() -> Vec<PathBuf> {
 /// A real interactive bash: Tab, then Enter, and what the command received.
 #[cfg(unix)]
 #[test]
-fn bash_completes_the_commands_of_applications() {
+fn bash_completes_the_commands_of_interfaces() {
     if !installed("bash") || !installed(PYTHON) {
         return;
     }
@@ -543,7 +543,7 @@ fn bash_completes_the_commands_of_applications() {
 /// A real interactive zsh, and what it shows after Tab.
 #[cfg(unix)]
 #[test]
-fn zsh_completes_the_commands_of_applications() {
+fn zsh_completes_the_commands_of_interfaces() {
     if !installed("zsh") || !installed(PYTHON) {
         return;
     }
@@ -601,7 +601,7 @@ fn zsh_completes_the_commands_of_applications() {
 }
 
 #[test]
-fn powershell_completes_the_commands_of_applications() {
+fn powershell_completes_the_commands_of_interfaces() {
     if !installed("pwsh") {
         return;
     }
@@ -672,7 +672,7 @@ if (!(Test-Path asked)) { throw 'the wrapper is not found' }
 }
 
 #[test]
-fn fish_completes_the_commands_of_applications() {
+fn fish_completes_the_commands_of_interfaces() {
     if !installed("fish") {
         return;
     }

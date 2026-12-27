@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    install::applications::Origin,
+    install::interfaces::Origin,
     kinds::{self, InvocationBindingCheck, Provider, Registry, Rejected},
     output::{Warning, display},
     programs::Runs,
@@ -80,7 +80,7 @@ impl<'a> Options<'a> {
             words: m,
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
-            doc: applications::called(arg(m, "obi")),
+            doc: interfaces::called(arg(m, "obi")),
             exact: match Run::here().taken() {
                 Some(taken) => taken.argument().to_owned().into(),
                 None => arg(m, "obi").into(),
@@ -211,7 +211,7 @@ async fn conformant(
     )
     .hint(format!(
         "ob validate {} lists the findings",
-        copyable(applications::called(name))
+        copyable(interfaces::called(name))
     ));
     error.details = crate::findings::first(&loaded);
     error.hints.extend(loaded.limit_hint());
@@ -436,7 +436,7 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
 /// Lets no step of a graph begin after a person removed what it is of. A new
 /// version of it changes nothing: the graph goes on with its copy.
 fn still_registered(run: &Run, opts: &Options<'_>) -> Result<()> {
-    let removed = |taken: &applications::Taken| taken.since() == applications::Since::Removed;
+    let removed = |taken: &interfaces::Taken| taken.since() == interfaces::Since::Removed;
     match run.taken().is_some_and(removed) {
         false => Ok(()),
         true => Err(Error::not_begun(format!(
@@ -481,7 +481,7 @@ async fn call(
     };
     // A graph has asked for its steps before the first one.
     if step.is_none() {
-        let asked = applications::asked_about(opts.doc, origin.as_ref());
+        let asked = interfaces::asked_about(opts.doc, origin.as_ref());
         opts.asked_about.replace(asked);
     }
     deadline.checkpoint().await;
@@ -1668,8 +1668,8 @@ impl<'a> StartingContext<'a> {
                             the binding's defaults";
         let source = binding.source_key();
         let run = Run::here();
-        let unsure = |taken: &applications::Taken| {
-            taken.stored(&source).is_none() && taken.since() != applications::Since::Same
+        let unsure = |taken: &interfaces::Taken| {
+            taken.stored(&source).is_none() && taken.since() != interfaces::Since::Same
         };
         if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting)
             .await
@@ -4421,7 +4421,7 @@ impl Call<'_> {
     /// call: with its first question, or with the end that names what is missing.
     fn registered_from(&self) -> Option<String> {
         let said = self.origin_said.replace(true);
-        (!said).then(|| applications::registered_from(&self.opts.exact))?
+        (!said).then(|| interfaces::registered_from(&self.opts.exact))?
     }
 
     fn warn_on_copy(&self) {

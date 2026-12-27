@@ -37,7 +37,7 @@ pub(crate) async fn supplied(arg: &str, option: &'static str, doc: &str) -> Resu
     let typed = arg == "-" && super::prompt::stdin_is_terminal();
     let _echo = prompt::hidden(typed)?;
     if typed {
-        if let Some(from) = applications::registered_from(doc) {
+        if let Some(from) = interfaces::registered_from(doc) {
             writeln!(crate::output::stderr(), "{from}")?;
         }
         prompt::reading("the context object", ", not echoed")?;
@@ -971,8 +971,8 @@ pub(super) fn freshness<'a>(
             .ok()
     });
     let Some(loaded) = loaded else {
-        if applications::is_application(&record.document) {
-            return if applications::gone(&record.document) {
+        if interfaces::is_interface(&record.document) {
+            return if interfaces::gone(&record.document) {
                 Freshness::Stale
             } else {
                 Freshness::Unknown
@@ -1013,14 +1013,14 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     if obi::is_url(document) {
         return document.into();
     }
-    if applications::is_application(document) {
-        return applications::typed(document).into();
+    if interfaces::is_interface(document) {
+        return interfaces::typed(document).into();
     }
     let relative = std::env::current_dir().ok().and_then(|here| {
         let rest = std::path::Path::new(document).strip_prefix(here).ok()?;
         let rest = rest.to_str().filter(|r| !r.is_empty())?;
         // A file whose name reads as an application's.
-        let dot = if applications::is_application(rest) {
+        let dot = if interfaces::is_interface(rest) {
             "./"
         } else {
             ""

@@ -47,7 +47,7 @@ const ID: &str = "id:";
 const RUNTIME: &str = "app:runtime";
 
 /// Whether an argument names a registered interface rather than a file.
-pub(crate) fn is_application(argument: &str) -> bool {
+pub(crate) fn is_interface(argument: &str) -> bool {
     argument.starts_with(PREFIX)
 }
 fn argument(name: &str) -> String {
@@ -85,7 +85,7 @@ pub(crate) enum Since {
 impl Taken {
     /// None for an argument that names no registration.
     pub(crate) fn by(argument: &str) -> Option<Self> {
-        if !is_application(argument) || argument == RUNTIME {
+        if !is_interface(argument) || argument == RUNTIME {
             return None;
         }
         let read = read(argument).map(|(its, bytes)| (its, bytes.into()));
@@ -223,7 +223,7 @@ pub(crate) fn asked_about(argument: &str, origin: Option<&Origin>) -> Option<Str
 /// application that gets it. None for any other document, whose argument says
 /// where it is.
 pub(crate) fn registered_from(argument: &str) -> Option<String> {
-    if !is_application(argument) || argument == RUNTIME {
+    if !is_interface(argument) || argument == RUNTIME {
         return None;
     }
     let registration = match taken(argument) {
@@ -487,7 +487,7 @@ pub(crate) fn origin(argument: &str, loaded: &Loaded) -> Result<Origin> {
     }
     // Every read of an application gives its origin. If one did not, nobody
     // could say who vouches for the document.
-    if is_application(argument) {
+    if is_interface(argument) {
         let argument = called(argument);
         return Err(trouble(format!("cannot tell where {argument} came from")));
     }
