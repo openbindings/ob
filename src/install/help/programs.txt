@@ -35,7 +35,7 @@ null. Give the --input of the call, since the words depend on it.
 
 Each command reads a URL again, so a later call can get another OBI than
 --preflight showed. To call the one you looked at, keep it as it is with
-ob runtime register, look at app:<name> and call that.
+ob runtime register, look at interface:<name> and call that.
 
 Which program
 ob takes the first program of the tool's name in the folders of PATH. Where
@@ -65,7 +65,7 @@ A binding can name ob as its tool. If the program file is the one this ob runs
 from, ob does some commands inside itself and starts no second process: those of
 a registered interface, such as ob tasks getTask, ob validate - with no options
 but --examples, --operation, --quiet and --format, and those operations of
-app:runtime that only read. The question, the sign-in that is used and the
+interface:runtime that only read. The question, the sign-in that is used and the
 result are the same.
 
 One thing differs. A command that runs out of memory or stack ends the whole ob,

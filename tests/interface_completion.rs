@@ -45,7 +45,7 @@ impl Work {
         }
     }
     fn record(&self, name: &str) -> PathBuf {
-        self.path(&format!("config/applications/{name}.obi"))
+        self.path(&format!("config/interfaces/{name}.obi"))
     }
     /// What a script gets for the last of these words: the lines, and whether
     /// words of ob's own can stand there too. Nothing is ever said beside it.
@@ -106,13 +106,16 @@ fn tab_knows_what_help_and_a_call_know() {
     assert_eq!(work.asked(&[""]), (vec![], true));
     work.register("tasks", &tasks(), &[GROUP, ONE]);
     // A path beside ob's own commands, and what it leads to.
-    let paths = ["list\t\"listTasks\" of app:tasks", "my\t"].map(String::from);
+    let paths = ["list\t\"listTasks\" of interface:tasks", "my\t"].map(String::from);
     assert_eq!(work.asked(&[""]), (paths.to_vec(), true));
     assert_eq!(work.asked(&["help", ""]), (paths.to_vec(), true));
     assert_eq!(work.asked(&["l"]).0, paths[..1]);
     assert_eq!(
         work.asked(&["my", ""]),
-        (vec!["tasks\tevery operation of app:tasks".into()], false)
+        (
+            vec!["tasks\tevery operation of interface:tasks".into()],
+            false
+        )
     );
     // The listing names a command that ob cannot call, and so does Tab.
     let commands = [
@@ -213,7 +216,7 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
     let login = json!({"security": ["staff-login"]});
     fs::write(work.path("key.json"), stored.to_string()).unwrap();
     fs::write(work.path("login.json"), login.to_string()).unwrap();
-    let set = ["context", "set", "app:tasks", "api"];
+    let set = ["context", "set", "interface:tasks", "api"];
     work.ob(&[&set[..], &["@key.json"]].concat());
     work.ob(&[&set[..], &["--operation", "listTasks", "@login.json"]].concat());
 
@@ -237,7 +240,7 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
     let before = offered();
     assert_eq!(before.0, ["close-task", "list-tasks"]);
     assert_eq!(before.1, ["open", "done"]);
-    assert!(before.2.contains("list\t\"listTasks\" of app:tasks"));
+    assert!(before.2.contains("list\t\"listTasks\" of interface:tasks"));
 
     fs::write(work.path("document.obi"), new.to_string()).unwrap();
     let refused = (work.program(env!("CARGO_BIN_EXE_ob")))
@@ -255,7 +258,7 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
     // The name before is an alias now, and stays a word of its own.
     assert_eq!(after.0, ["add-task", "find-tasks", "listTasks"]);
     assert_eq!(after.1, ["open", "later"]);
-    assert!(after.2.contains("list\t\"findTasks\" of app:tasks"));
+    assert!(after.2.contains("list\t\"findTasks\" of interface:tasks"));
     assert_eq!(
         work.words(&["my", "tasks", "listTasks", "--st"]),
         ["--status"]
@@ -276,10 +279,13 @@ fn what_ob_cannot_read_gives_no_word() {
     assert_eq!(work.asked(&[""]).0.len(), 2);
     fs::write(work.record("bad"), "damaged").unwrap();
     assert_eq!(work.asked(&["bad", ""]), (vec![], true));
-    assert_eq!(work.asked(&[""]).0, ["good\tevery operation of app:good"]);
+    assert_eq!(
+        work.asked(&[""]).0,
+        ["good\tevery operation of interface:good"]
+    );
     assert_eq!(work.words(&["good", "li"]), ["list-tasks"]);
-    fs::remove_dir_all(work.path("config/applications")).unwrap();
-    fs::write(work.path("config/applications"), "no folder").unwrap();
+    fs::remove_dir_all(work.path("config/interfaces")).unwrap();
+    fs::write(work.path("config/interfaces"), "no folder").unwrap();
     assert_eq!(work.asked(&["good", ""]), (vec![], true));
 }
 

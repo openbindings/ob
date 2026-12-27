@@ -101,7 +101,7 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                 |facts: &&Facts| facts.registration.name == *first && facts.exposures.is_empty();
             if !known(first) && !paths::kept(first) && all.iter().any(|facts| idle(&facts)) {
                 let usage = refused(
-                    format!("app:{first} is registered, but it has no commands"),
+                    format!("interface:{first} is registered, but it has no commands"),
                     format!(
                         "ob runtime expose {first} --at {first} gives it one for each operation"
                     ),
@@ -1305,7 +1305,7 @@ mod tests {
                 panic!("the person's commands");
             };
             assert!(
-                page.contains("\n  trace two   every operation of app:mine\n"),
+                page.contains("\n  trace two   every operation of interface:mine\n"),
                 "{page}"
             );
             // Its help is that of the command that runs.

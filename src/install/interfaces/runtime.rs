@@ -1,4 +1,4 @@
-//! What answers the operations of `app:runtime`, the OBI of ob's own
+//! What answers the operations of `interface:runtime`, the OBI of ob's own
 //! applications: `ob runtime call`, for a program. Each answer is made by the
 //! function that the command for a person uses, and a refusal is an answer.
 //! The OBI is part of ob. No file of ob's holds it, so none can damage it.
@@ -37,23 +37,23 @@ type Operation = fn(&Input) -> Answered;
 /// Each operation that `ob runtime call` answers. The last one of the OBI,
 /// `validateDocument`, has a command of its own, which ob can also run in memory.
 const OPERATIONS: [(&str, Operation); 9] = [
-    ("listApplications", list),
-    ("getApplication", get),
-    ("registerApplication", register),
-    ("removeApplication", remove),
-    ("exposeApplication", expose),
+    ("listInterfaces", list),
+    ("getInterface", get),
+    ("registerInterface", register),
+    ("removeInterface", remove),
+    ("exposeInterface", expose),
     ("removeExposure", unexpose),
-    ("listBundledApplications", list_bundled),
-    ("getBundledApplication", get_bundled),
-    ("restoreBundledApplication", restore),
+    ("listBundledInterfaces", list_bundled),
+    ("getBundledInterface", get_bundled),
+    ("restoreBundledInterface", restore),
 ];
 
 /// Those that change nothing.
 const READS: [&str; 4] = [
-    "listApplications",
-    "getApplication",
-    "listBundledApplications",
-    "getBundledApplication",
+    "listInterfaces",
+    "getInterface",
+    "listBundledInterfaces",
+    "getBundledInterface",
 ];
 pub(crate) fn only_reads(operation: &str) -> bool {
     READS.contains(&operation)
@@ -66,7 +66,7 @@ pub(in crate::install) fn call(args: &ArgMatches) -> Result<Answer> {
             "ob runtime call answers no operation {}",
             text::visible(&json::quoted(name))
         ))
-        .hint("ob show app:runtime lists the operations".into())
+        .hint("ob show interface:runtime lists the operations".into())
     })?;
     let answer = match operation(&Input::read(key)?) {
         Ok(answer) => answer,
@@ -88,7 +88,7 @@ struct Input(Option<JsonValue>);
 impl Input {
     fn read(operation: &str) -> Result<Self> {
         let unusable = |message: String| {
-            let hint = format!("ob show app:runtime {operation} describes its input");
+            let hint = format!("ob show interface:runtime {operation} describes its input");
             uncoded(message).hint(hint)
         };
         let runtime = bundled::RUNTIME.document();
@@ -155,7 +155,7 @@ fn list(_: &Input) -> Answered {
         }
     }
     Ok(Json::Object(vec![
-        ("applications", Json::Array(interfaces)),
+        ("interfaces", Json::Array(interfaces)),
         ("unreadable", Json::Array(unreadable)),
         ("warnings", said(&warnings)),
     ]))
@@ -169,7 +169,7 @@ fn get(input: &Input) -> Answered {
         return Ok(none());
     };
     match store.document(&name) {
-        Ok((facts, _)) => Ok(Json::Object(vec![("application", interface(&facts))])),
+        Ok((facts, _)) => Ok(Json::Object(vec![("interface", interface(&facts))])),
         Err(Unreadable::Missing) => Ok(none()),
         Err(unread) => Err(unreadable(&store, &name, unread).into()),
     }
@@ -205,7 +205,7 @@ fn register(input: &Input) -> Answered {
     warnings.extend(mistaken(&facts.registration, &facts.exposures));
     Ok(Json::Object(vec![
         ("outcome", Json::string("registered")),
-        ("application", interface(&facts)),
+        ("interface", interface(&facts)),
         ("warnings", said(&warnings)),
     ]))
 }
@@ -259,7 +259,7 @@ fn expose(input: &Input) -> Answered {
     Ok(Json::Object(vec![
         ("outcome", Json::string("exposed")),
         ("already", Json::Bool(already)),
-        ("application", interface(&facts)),
+        ("interface", interface(&facts)),
         ("warnings", said(&warnings)),
     ]))
 }
@@ -277,14 +277,14 @@ fn unexpose(input: &Input) -> Answered {
 
 fn list_bundled(_: &Input) -> Answered {
     let all = bundled::ALL.iter().map(shipped).collect();
-    Ok(Json::Object(vec![("applications", Json::Array(all))]))
+    Ok(Json::Object(vec![("interfaces", Json::Array(all))]))
 }
 
 fn get_bundled(input: &Input) -> Answered {
     Ok(match bundled::named(&input.text("name")) {
         None => Json::Exact(JsonValue::parse("null").expect("null is JSON")),
         Some(bundled) => Json::Object(vec![
-            ("application", shipped(bundled)),
+            ("interface", shipped(bundled)),
             ("document", Json::string(bundled.document)),
         ]),
     })
@@ -298,13 +298,13 @@ fn restore(input: &Input) -> Answered {
     };
     let Some(bundled) = bundled::named(&name) else {
         let message = format!("no interface {} comes with this ob", json::quoted(&name));
-        return refused("unknown-application", message);
+        return refused("unknown-interface", message);
     };
     let agreed = |saved: &str| replacing.as_deref() == Some(saved);
     match restored(bundled, &bundled.exposures(), agreed, &|_| input.reuse())? {
         Restored::Done(back) => Ok(Json::Object(vec![
             ("outcome", Json::string("restored")),
-            ("application", interface(&back.facts)),
+            ("interface", interface(&back.facts)),
             ("sameRegistration", Json::Bool(back.same)),
             ("warnings", said(&back.warnings)),
         ])),
@@ -396,10 +396,7 @@ fn problem(reason: Reason) -> Json {
         ("code", Json::string(reason.code)),
         ("message", Json::string(&reason.problem.message)),
     ];
-    for (member, value) in [
-        ("application", reason.interface),
-        ("address", reason.address),
-    ] {
+    for (member, value) in [("interface", reason.interface), ("address", reason.address)] {
         members.extend(value.map(|value| (member, Json::string(value))));
     }
     members.extend(hints(&reason.problem.hints));

@@ -498,12 +498,12 @@ fn a_file_and_a_registered_interface_stay_as_they_are() {
     let world = World::without_key(as_it_is);
     let desk = &world.desk;
     desk.done(&["runtime", "register", "tasks", &world.url]);
-    desk.done(&["context", "set", "app:tasks", "api", "@key.json"]);
+    desk.done(&["context", "set", "interface:tasks", "api", "@key.json"]);
     desk.write("tasks.obi.json", &world.published.lock().unwrap());
     desk.done(&["context", "set", "tasks.obi.json", "api", "@key.json"]);
     assert!(!desk.path("config/contexts/covered").exists());
     world.change(wipes_instead);
-    desk.done(&["invoke", "app:tasks", "listTasks", "--no-input"]);
+    desk.done(&["invoke", "interface:tasks", "listTasks", "--no-input"]);
     assert_eq!(world.got(), [READ]);
     desk.write("tasks.obi.json", &world.published.lock().unwrap());
     desk.done(&["invoke", "tasks.obi.json", "listTasks", "--no-input"]);

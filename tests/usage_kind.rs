@@ -319,7 +319,7 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     let args = ["runtime", "register", "fetched", &url, "--at", "fetched"];
     let registered = desk.run(&args);
     assert_eq!(registered.code, Some(0), "{registered:?}");
-    for (name, from) in [("again", "app:fetched"), ("mine", "notes.obi.json")] {
+    for (name, from) in [("again", "interface:fetched"), ("mine", "notes.obi.json")] {
         let done = desk.run(&["runtime", "register", name, from]);
         assert_eq!(done.code, Some(0), "{done:?}");
     }
@@ -330,31 +330,45 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     let done = desk.run(&["runtime", "register", "moved", &moved]);
     assert_eq!(done.code, Some(0), "{done:?}");
     let given = json!({"name": "called", "document": obi().to_string()}).to_string();
-    let register = ["invoke", "app:runtime", "registerApplication", "--input"];
+    let register = [
+        "invoke",
+        "interface:runtime",
+        "registerInterface",
+        "--input",
+    ];
     let done = desk.run(&[&register[..], &[&given]].concat());
     assert_eq!(done.code, Some(0), "{done:?}");
     let refused = "error: notes was not allowed to run; the program was not run (ERR_REFUSED)\nhint: --yes allows it, and --preflight shows what would run\n";
     for (name, about) in [
-        ("fetched", format!("app:fetched from {url}")),
-        ("again", format!("app:again from {url}")),
-        ("moved", format!("app:moved from {moved}, served by {url},")),
-        ("called", "app:called, which a call registered,".to_owned()),
+        ("fetched", format!("interface:fetched from {url}")),
+        ("again", format!("interface:again from {url}")),
+        (
+            "moved",
+            format!("interface:moved from {moved}, served by {url},"),
+        ),
+        (
+            "called",
+            "interface:called, which a call registered,".to_owned(),
+        ),
     ] {
-        let interface = format!("app:{name}");
+        let interface = format!("interface:{name}");
         let call = ["invoke", &interface, "addNote", "--input", NOTE];
         let shown = format!("{}\n", shown(&desk, &about));
         desk.run(&call).is(3, "", &format!("{shown}{refused}"));
         assert_eq!(desk.starts(), 0, "{name}");
     }
     let by_path = ["fetched", "add-note", "--input", NOTE];
-    let shown = format!("{}\n", shown(&desk, &format!("app:fetched from {url}")));
+    let shown = format!(
+        "{}\n",
+        shown(&desk, &format!("interface:fetched from {url}"))
+    );
     desk.run(&by_path).is(3, "", &format!("{shown}{refused}"));
     assert_eq!(desk.starts(), 0);
     let yes = [&["--yes"][..], &by_path].concat();
     desk.run(&yes).is(0, "\"added\"\n", &shown);
     assert_eq!(desk.starts(), 1);
     // The person's own file stays theirs.
-    let own = ["invoke", "app:mine", "addNote", "--input", NOTE];
+    let own = ["invoke", "interface:mine", "addNote", "--input", NOTE];
     for own in [&own[..], &[&own[..], &["--native"]].concat()] {
         let before = desk.starts();
         let own = desk.run(own);
@@ -363,7 +377,7 @@ fn a_saved_obi_keeps_whether_ob_asks() {
     }
     let draft = [
         "invoke",
-        "app:fetched",
+        "interface:fetched",
         "addNote",
         "--input",
         NOTE,
@@ -388,13 +402,13 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
     };
     let facts = |name: &str| {
         let shown = done(&["runtime", "show", name, "-F", "json"]);
-        serde_json::from_str::<Value>(&shown).unwrap()["application"].clone()
+        serde_json::from_str::<Value>(&shown).unwrap()["interface"].clone()
     };
     let asks = |name: &str| {
-        let interface = format!("app:{name}");
+        let interface = format!("interface:{name}");
         let called = desk.run(&["invoke", &interface, "addNote", "--input", NOTE]);
         assert_eq!(called.code, Some(3), "{called:?}");
-        let asked = format!("app:{name} from {url} runs a program on this computer:");
+        let asked = format!("interface:{name} from {url} runs a program on this computer:");
         assert!(called.err.contains(&asked), "{called:?}");
         assert_eq!(desk.starts(), 0, "{name}");
     };
@@ -404,10 +418,10 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
 
     // A copy, a copy of it, and one by the ID that a context list shows.
     let id = facts("fetched")["id"].as_str().unwrap().to_owned();
-    let by_id = format!("app:fetched:id:{id}");
+    let by_id = format!("interface:fetched:id:{id}");
     for (name, from) in [
-        ("copy", "app:fetched"),
-        ("second", "app:copy"),
+        ("copy", "interface:fetched"),
+        ("second", "interface:copy"),
         ("exact", &by_id),
     ] {
         done(&["runtime", "register", name, from]);
@@ -435,7 +449,7 @@ fn nothing_ob_does_makes_a_fetched_obi_the_persons_own() {
     asks("fetched");
 
     // The file of a registration, and a copy of that file.
-    let record = "config/applications/fetched.obi";
+    let record = "config/interfaces/fetched.obi";
     desk.write("copied.obi", &desk.read(record));
     for file in [record, "copied.obi"] {
         for (args, so) in [
@@ -581,7 +595,7 @@ fn a_list_of_commands_offers_what_ob_can_call() {
     assert_eq!(desk.starts(), 0);
 
     // A file that stored context may name is not called missing.
-    let stored = desk.run(&["context", "set", "app:mine", "other", "@context"]);
+    let stored = desk.run(&["context", "set", "interface:mine", "other", "@context"]);
     assert_eq!(stored.code, Some(0), "{stored:?}");
     assert_eq!(parts().0, ["add-note", "find", "wait"]);
 
@@ -617,7 +631,7 @@ fn a_question_for_a_key_says_where_the_interface_came_from() {
     let given = format!("{url}?token=SECRET");
     let registered = desk.run(&["runtime", "register", "kettle", &given, "--at", "kettle"]);
     assert_eq!(registered.code, Some(0), "{registered:?}");
-    let from = format!("app:kettle was registered from {url} (its query is left out)\n");
+    let from = format!("interface:kettle was registered from {url} (its query is left out)\n");
 
     let typed = desk.terminal(
         &["kettle", "warm"],
@@ -626,7 +640,7 @@ fn a_question_for_a_key_says_where_the_interface_came_from() {
     let lines = desk.run(&["kettle", "warm"]);
     assert_eq!(lines.code, Some(3), "{lines:?}");
     let stored = desk.terminal(
-        &["context", "set", "app:kettle", "api", "-"],
+        &["context", "set", "interface:kettle", "api", "-"],
         &[("<paste until EOF>", "{}")],
     );
     let list = desk.run(&["kettle", "--help"]);
@@ -673,7 +687,7 @@ fn a_merge_says_that_a_fetched_program_will_run_without_a_question() {
     };
     for (from, about) in [
         (&*url, url.clone()),
-        ("app:fetched", format!("app:fetched from {url}")),
+        ("interface:fetched", format!("interface:fetched from {url}")),
     ] {
         desk.write("mine.json", EMPTY);
         let merge = ["merge", "mine.json", from];
@@ -712,7 +726,7 @@ fn a_merge_says_that_a_fetched_program_will_run_without_a_question() {
     web["sources"]["cli"] =
         json!({"kind": "local.openapi-3.1.r3", "data": {"location": "https://a.test/api.json"}});
     let web = serve(web.to_string());
-    for from in ["notes.obi.json", "app:own", &web] {
+    for from in ["notes.obi.json", "interface:own", &web] {
         desk.write("mine.json", EMPTY);
         let merged = done(&["merge", "mine.json", from]);
         assert!(merged.err.contains("addNote"), "{merged:?}");
@@ -734,9 +748,9 @@ fn a_copied_source_says_the_same_of_the_bindings_that_use_it() {
     let other = USAGE.replace("bin \"notes\"", "bin \"other\"");
     mine["sources"]["cli"]["data"]["document"] = json!(other);
     let what = format!(
-        "mine.json now has 2 bindings of app:fetched from {url} that run programs on this computer"
+        "mine.json now has 2 bindings of interface:fetched from {url} that run programs on this computer"
     );
-    for (from, warns) in [("app:fetched", true), ("notes.obi.json", false)] {
+    for (from, warns) in [("interface:fetched", true), ("notes.obi.json", false)] {
         desk.write("mine.json", &mine.to_string());
         let from = format!("{from}#/sources/cli");
         let add = ["source", "add", "mine.json", "cli", "--from", &from];
@@ -766,7 +780,7 @@ fn a_fetched_obi_that_a_person_saved_is_their_own() {
     let url = serve(obi().to_string());
     let registered = desk.run(&["runtime", "register", "fetched", &url]);
     assert_eq!(registered.code, Some(0), "{registered:?}");
-    for from in ["app:fetched", &url] {
+    for from in ["interface:fetched", &url] {
         let shown = desk.run(&["show", from, "-F", "json"]);
         assert_eq!(shown.code, Some(0), "{shown:?}");
         desk.write("saved.json", &shown.out);
@@ -842,7 +856,7 @@ cmd "runtime" {
         "call.ob": {"operation": "call", "source": "ob", "data": {
             "command": "runtime call",
             "stdinFraming": "json",
-            "input": {"args": {"operation": {"const": "exposeApplication"}}, "stdin": {"const": input}},
+            "input": {"args": {"operation": {"const": "exposeInterface"}}, "stdin": {"const": input}},
         }},
         "expose.ob": {"operation": "expose", "source": "ob", "data": {
             "command": "runtime expose",
@@ -2257,7 +2271,7 @@ fn a_command_asks_at_a_terminal_for_what_it_lacks() {
     let from = desk.path("notes.obi.json");
     let from = from.display();
     let start = format!(
-        "ob notes add-note lacks --title, --key, --tags, --urgent, --level and --payload.state. app:notes was registered from {from}\n  --title <text>  What to \\u001b[2Jdo (required)\n  --title: 404\n"
+        "ob notes add-note lacks --title, --key, --tags, --urgent, --level and --payload.state. interface:notes was registered from {from}\n  --title <text>  What to \\u001b[2Jdo (required)\n  --title: 404\n"
     );
     assert!(added.err.starts_with(&start), "{}", added.err);
     for said in [

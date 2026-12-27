@@ -513,13 +513,11 @@ mod tests {
         // And here it only has the old alias.
         let (why, left) = next(had(), &now(&[("first", "x")]), whole);
         let why = why.unwrap();
+        assert!(why.starts_with(
+            "ob shop first led to \"one\" of interface:it until 2026-12-24 (UTC), and a "
+        ));
         assert!(
-            why.starts_with(
-                "ob shop first led to \"one\" of app:it until 2026-12-24 (UTC), and a "
-            )
-        );
-        assert!(
-            why.ends_with(" could now reach \"first\" of the new app:it"),
+            why.ends_with(" could now reach \"first\" of the new interface:it"),
             "{why}"
         );
         assert_eq!(left, ["shop one", "shop second", "shop two"]);
@@ -568,7 +566,7 @@ mod tests {
         let (why, left) = next(vec![former], &now(&[("two", "x")]), ("shop", None));
         assert!(
             why.unwrap()
-                .starts_with("ob shop led to every operation of app:it until ")
+                .starts_with("ob shop led to every operation of interface:it until ")
         );
         assert!(left.is_empty());
     }

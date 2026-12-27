@@ -47,7 +47,7 @@ Registered, it is a command like any other:
 
 ```console
 $ ob runtime register macros outline.obi.json --at my
-app:macros
+interface:macros
 registered macros from /home/sam/ob-graphs/outline.obi.json; it calls itself "My macros"; its commands are below ob my
 $ ob my outline --file folder.obi.json
 using binding outline.graph

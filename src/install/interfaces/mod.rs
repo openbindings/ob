@@ -1,4 +1,4 @@
-//! Applications registered with this ob: what `app:<name>` means wherever a
+//! Applications registered with this ob: what `interface:<name>` means wherever a
 //! command takes an OBI, and the `ob runtime` commands.
 mod ask;
 mod bundled;
@@ -37,14 +37,14 @@ use store::{Facts, Store};
 type Result<T> = std::result::Result<T, Problem>;
 
 /// The code of a failure of the registered interfaces.
-const CODE: &str = "ERR_APPLICATION";
-const PREFIX: &str = "app:";
+const CODE: &str = "ERR_REGISTERED_INTERFACE";
+const PREFIX: &str = "interface:";
 /// What follows [PREFIX] where an ID does, which no name can start with. The
 /// context store's key for an application is of this form, so what is stored
 /// for one is never used for another registered later under its name.
 const ID: &str = "id:";
 /// The runtime's own OBI. No registration can have the name.
-const RUNTIME: &str = "app:runtime";
+const RUNTIME: &str = "interface:runtime";
 
 /// Whether an argument names a registered interface rather than a file.
 pub(crate) fn is_interface(argument: &str) -> bool {
@@ -172,7 +172,7 @@ fn read(argument: &str) -> Result<(Registration, Vec<u8>)> {
     Ok((facts.registration, bytes))
 }
 
-/// The document an `app:` argument names: its exact bytes, and where they
+/// The document an `interface:` argument names: its exact bytes, and where they
 /// came from when it was registered.
 pub(crate) fn document(argument: &str) -> Result<(Vec<u8>, Origin)> {
     if argument == RUNTIME {
@@ -238,7 +238,7 @@ pub(crate) fn registered_from(argument: &str) -> Option<String> {
     Some(commands::registered(&registration))
 }
 
-/// The context store's key for an `app:` argument.
+/// The context store's key for an `interface:` argument.
 pub(crate) fn key(argument: &str) -> Result<String> {
     // Of an application named `id`, what [exactly] gives starts like a key.
     let its_key = |rest: &str| rest.starts_with(ID) && exact(argument).is_none();
@@ -364,7 +364,7 @@ pub(crate) fn is_run_by_ob(argument: &str, source: &openbindings::Source) -> boo
     shipped.is_some_and(|bundled| bundled.is_run_by(source))
 }
 
-/// The store, and what `read` gives of the application an `app:` argument
+/// The store, and what `read` gives of the application an `interface:` argument
 /// names. Where the argument says which registration it is, what was read says
 /// whether it is that one: the name may have gone to another at any moment.
 fn found<T>(
@@ -527,8 +527,8 @@ mod tests {
         assert!(runs(RUNTIME, "ob", &|_| ()));
         for place in [
             "/tmp/runtime.obi.json",
-            "https://a.test/app:runtime",
-            "app:other",
+            "https://a.test/interface:runtime",
+            "interface:other",
         ] {
             assert!(!runs(place, "ob", &|_| ()), "{place}");
         }
@@ -548,7 +548,7 @@ mod tests {
     fn a_document_without_an_origin_never_becomes_the_persons_own() {
         for (argument, asks) in [
             ("https://a.test/x", true),
-            ("app:acme", true),
+            ("interface:acme", true),
             ("tasks.obi", false),
             ("-", false),
         ] {

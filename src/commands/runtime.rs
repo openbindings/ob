@@ -29,10 +29,10 @@ const PAGE_RUNTIME: &str = r####"Register interfaces by name (preview)
 Usage: ob runtime <command> [options]
 
 A registered interface is an OBI that ob keeps under a name you choose.
-Every command that reads an OBI then takes app:<name> in its place, from
-any directory, and calls what was registered even after the original file
-or page changes. ob runtime update puts a new version in place after a
-review.
+Every command that reads an OBI then takes interface:<name> in its place,
+from any directory, and calls what was registered even after the original
+file or page changes. ob runtime update puts a new version in place after
+a review.
 
 A registered interface has no command until you give it one. ob runtime
 expose puts all its operations below a path you choose, or one operation
@@ -40,18 +40,20 @@ at the path itself. ob --help then lists the path, and --help after it
 shows what it takes. ob runtime describe prints an OBI of these commands,
 for programs and people that call them on this computer.
 
-ob keeps an exact copy of the document. What you store for app:<name>
-with ob context set, or at a prompt during a call, belongs to that
-registration alone. Commands that change a document refuse app:<name>.
-A file whose own name starts with app: is ./app:<name>.
+ob keeps an exact copy of the document. What you store for
+interface:<name> with ob context set, or at a prompt during a call,
+belongs to that registration alone. Commands that change a document refuse
+interface:<name>. A file whose own name starts with interface: is
+./interface:<name>.
 
-app:runtime is an OBI for programs that do this: its operations register,
-list, remove and restore interfaces, give and take their commands, and
-check a document. ob invoke calls them, and ob show app:runtime lists them.
-ob runtime list, show, remove and unexpose call them too.
+interface:runtime is an OBI for programs that do this: its operations
+register, list, remove and restore interfaces, give and take their
+commands, and check a document. ob invoke calls them, and
+ob show interface:runtime lists them. ob runtime list, show, remove and
+unexpose call them too.
 
-These commands, and the app: form, are a preview and may change before
-the next release.
+These commands, and the interface: form, are a preview and may change
+before the next release.
 
 Commands:
   register   Register an interface
@@ -87,10 +89,10 @@ const PAGE_REGISTER: &str = r####"Register an interface
 
 Usage: ob runtime register [options] <name> <obi>
 
-Keep an exact copy of an OBI under a name, and print app:<name>, which
-stands for it in other commands. The OBI must be conformant, as it must
-be for ob invoke. Registering calls nothing, and makes no command unless
-you ask for one with --at.
+Keep an exact copy of an OBI under a name, and print interface:<name>,
+which stands for it in other commands. The OBI must be conformant, as it
+must be for ob invoke. Registering calls nothing, and makes no command
+unless you ask for one with --at.
 
 A name is up to 64 lowercase letters, digits and hyphens, and starts with
 a letter. A name that is taken is refused: ob runtime update gives that
@@ -122,7 +124,7 @@ Options:
 Examples:
   # Keep an OBI under a name, then call it
   ob runtime register tasks tasks.obi.json
-  ob invoke app:tasks getTask --input '{"id":"t_1"}'
+  ob invoke interface:tasks getTask --input '{"id":"t_1"}'
 
   # One that a service publishes, with its operations below ob tasks
   ob runtime register tasks https://tasks.example.com --at tasks
@@ -134,8 +136,8 @@ Exit status:
        read
   3    refused, nothing registered: the name or the path is taken, or a
        call saved for another interface could now reach this one
-       (ERR_APPLICATION), or the OBI declares another OpenBindings line
-       (ERR_UNSUPPORTED_VERSION), does not conform
+       (ERR_REGISTERED_INTERFACE), or the OBI declares another
+       OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED)
   See 'ob help exit-codes'."####;
@@ -167,7 +169,7 @@ Examples:
   ob runtime list
 
   # Their names, for a script
-  ob runtime list -F json | jq -r '.applications[].name'
+  ob runtime list -F json | jq -r '.interfaces[].name'
 
 Exit status:
   0    listed, including when nothing is registered
@@ -194,8 +196,9 @@ it came from, the SHA-256 digest of its exact bytes, when it was
 registered and last updated, the registration's ID, and its commands. ob
 checks the copy it keeps against the digest.
 
-To see the document itself, run ob show app:<name>. To check whether ob
-can use its sources and bindings, run ob validate app:<name> --kinds.
+To see the document itself, run ob show interface:<name>. To check
+whether ob can use its sources and bindings, run
+ob validate interface:<name> --kinds.
 
 Arguments:
   <name>    The registered interface's name, as ob runtime list shows it
@@ -282,9 +285,9 @@ const PAGE_REMOVE: &str = r####"Remove a registered interface and what is stored
 Usage: ob runtime remove <name>
 
 Remove a registered interface: ob's copy of its document, its commands,
-and the context stored for app:<name>, sign-ins included. The file or page
-it came from stays as it is. A name that no registered interface has is
-already absent: ob says so and exits 0, so a script can run twice.
+and the context stored for interface:<name>, sign-ins included. The file
+or page it came from stays as it is. A name that no registered interface
+has is already absent: ob says so and exits 0, so a script can run twice.
 
 Arguments:
   <name>    The registered interface's name, as ob runtime list shows it
@@ -350,7 +353,7 @@ of paths given up here: it cannot ask about a call that comes from another
 computer, or once its directory of registered interfaces was deleted.
 
 A command gives nobody a permission, and an operation without one can
-still be called with ob invoke app:<name>.
+still be called with ob invoke interface:<name>.
 
 Arguments:
   <name>         The registered interface's name, as ob runtime list shows it
@@ -377,7 +380,8 @@ Exit status:
   2    bad arguments, no such interface or operation, or a registration ob
        cannot read
   3    refused, nothing changed: the path is ob's own or overlaps another,
-       or a saved call could now reach something else (ERR_APPLICATION)
+       or a saved call could now reach something else
+       (ERR_REGISTERED_INTERFACE)
   See 'ob help exit-codes'."####;
 
 fn cmd_unexpose() -> Command {
@@ -477,7 +481,7 @@ Exit status:
   3    refused, nothing changed: its name or a command it starts with
        belongs to another interface, a call saved for another could now
        reach this one, or the saved document is whole and another version
-       (ERR_APPLICATION)
+       (ERR_REGISTERED_INTERFACE)
   See 'ob help exit-codes'."####;
 
 fn cmd_update() -> Command {
@@ -520,7 +524,7 @@ too, for the source or for one operation. Where it is no longer offered, a
 call stops and asks, and no other login takes its place. For a source that
 is gone or has another kind all is deleted. A yes is no approval of a
 call: what a command asked before, it asks again. ob keeps no earlier
-version: ob show app:<name> -F json prints the one you have.
+version: ob show interface:<name> -F json prints the one you have.
 
 Arguments:
   <name>    The registered interface's name, as ob runtime list shows it
@@ -548,49 +552,50 @@ Exit status:
   2    bad arguments, no such interface, a document ob cannot read, or no
        place to read it from again
   3    refused, nothing changed: nobody said yes, --accept is for another
-       change, or the registration was changed meanwhile (ERR_APPLICATION),
-       or the OBI declares another OpenBindings line
-       (ERR_UNSUPPORTED_VERSION), does not conform
+       change, or the registration was changed meanwhile
+       (ERR_REGISTERED_INTERFACE), or the OBI declares another
+       OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED)
   See 'ob help exit-codes'."####;
 
-/// For the bindings of app:runtime, so no list names it.
+/// For the bindings of interface:runtime, so no list names it.
 fn cmd_call() -> Command {
     page(
         "call",
-        "Answer an operation of app:runtime, for a program",
+        "Answer an operation of interface:runtime, for a program",
         PAGE_CALL,
         "ob runtime call <operation>",
     )
     .arg(positional("operation", true, false))
     .hide(true)
 }
-const PAGE_CALL: &str = r####"Answer an operation of app:runtime, for a program
+const PAGE_CALL: &str = r####"Answer an operation of interface:runtime, for a program
 
 Usage: ob runtime call <operation>
 
-app:runtime is the OBI for managing ob's registered interfaces. It is part
-of ob, and is there whatever has happened to ob's files. ob invoke calls its
-operations, and each call runs this command, which reads the operation's
-input from standard input and prints its output, each as one JSON value.
+interface:runtime is the OBI for managing ob's registered interfaces. It
+is part of ob, and is there whatever has happened to ob's files. ob invoke
+calls its operations, and each call runs this command, which reads the
+operation's input from standard input and prints its output, each as one
+JSON value.
 
 A change that ob refuses is an output too: its outcome is refused, and
-problems says why. ob show app:runtime lists the operations, and
-ob show app:runtime <operation> describes one.
+problems says why. ob show interface:runtime lists the operations, and
+ob show interface:runtime <operation> describes one.
 
 Arguments:
-  <operation>    The operation's name, as app:runtime has it
+  <operation>    The operation's name, as interface:runtime has it
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
   # The registered interfaces
-  ob runtime call listApplications
+  ob runtime call listInterfaces
 
   # The same operation through its OBI
-  ob invoke app:runtime listApplications
+  ob invoke interface:runtime listInterfaces
 
 Exit status:
   0    answered, also when the answer is that nothing was changed

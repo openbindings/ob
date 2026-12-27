@@ -154,7 +154,7 @@ pub(in crate::install) fn register(
         summary.push_str(&format!("; its commands are below ob {}", exposure.address));
     }
     let answer = if json {
-        Answer::report("application", report(&facts))
+        Answer::report("interface", report(&facts))
     } else {
         Answer::text(format!("{}\n", argument(name)))
     };
@@ -436,7 +436,7 @@ fn changing(
     name: &str,
     read: impl Fn(&Store, &str) -> Record<(Facts, Vec<u8>)>,
 ) -> Change<(super::store::Writing, Facts, Vec<u8>)> {
-    let missing = || Stopped::by("unknown-application", name, absent(&argument(name)));
+    let missing = || Stopped::by("unknown-interface", name, absent(&argument(name)));
     if !names::shaped(name) || Store::read()?.is_none() {
         return Err(missing());
     }
@@ -463,7 +463,7 @@ pub(in crate::install) fn expose(args: &ArgMatches, json: bool) -> Result<Answer
     let operation = facts.exposures.iter().find(at);
     let leads = leads(operation.and_then(|it| it.operation.as_deref()), name);
     let answer = if json {
-        Answer::report("application", report(&facts))
+        Answer::report("interface", report(&facts))
     } else {
         Answer::text(format!("{command}\n"))
     };
@@ -653,7 +653,7 @@ impl Back {
     fn answer(self, json: bool) -> Answer {
         let name = &self.facts.registration.name;
         let answer = if json {
-            Answer::report("application", report(&self.facts))
+            Answer::report("interface", report(&self.facts))
         } else {
             Answer::text(format!("{}\n", argument(name)))
         };
@@ -911,14 +911,14 @@ fn commands(exposures: &[Exposure<Path>]) -> String {
     paths.join(", ")
 }
 pub(in crate::install) fn list(json: bool) -> Called {
-    let listed = own::call("listApplications", None)?;
+    let listed = own::call("listInterfaces", None)?;
     let mut rows = vec![
         ["NAME", "CALLS ITSELF", "COMMANDS", "ORIGIN", "REGISTERED"]
             .map(String::from)
             .to_vec(),
     ];
     let mut entries = Vec::new();
-    for interface in listed["applications"].as_array().into_iter().flatten() {
+    for interface in listed["interfaces"].as_array().into_iter().flatten() {
         let facts = own::facts(interface)?;
         if json {
             entries.push(report(&facts));
@@ -943,7 +943,7 @@ pub(in crate::install) fn list(json: bool) -> Called {
         warnings.push(Warning::new(skipped).hints(own::hints(unread)));
     }
     let answer = if json {
-        Answer::report("applications", Json::Array(entries))
+        Answer::report("interfaces", Json::Array(entries))
     } else {
         Answer::text(table(&rows, &[3, 3, 3, 3]))
     };
@@ -995,13 +995,13 @@ pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Re
 pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Called {
     let name = arg(args, "name")?;
     let input = Json::Object(vec![("name", Json::string(name))]);
-    let found = own::call("getApplication", Some(input))?;
+    let found = own::call("getInterface", Some(input))?;
     if found.is_null() {
         return Err(absent(&argument(name)).into());
     }
-    let facts = own::facts(&found["application"])?;
+    let facts = own::facts(&found["interface"])?;
     if json {
-        return Ok(Answer::report("application", report(&facts)));
+        return Ok(Answer::report("interface", report(&facts)));
     }
     let registration = &facts.registration;
     let mut rows = vec![
@@ -1034,7 +1034,7 @@ pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Called {
 pub(in crate::install) fn remove(args: &ArgMatches) -> Called {
     let name = arg(args, "name")?;
     let input = Json::Object(vec![("name", Json::string(name))]);
-    let removed = own::call("removeApplication", Some(input))?;
+    let removed = own::call("removeInterface", Some(input))?;
     if let Some(problem) = own::refusal(&removed) {
         return Err(problem.into());
     }
@@ -1184,7 +1184,7 @@ pub(super) fn shown(registration: &Registration) -> String {
             format!("{from}, as {}", text::visible(name))
         }
         Origin::Piped => "a pipe".into(),
-        Origin::Supplied => "a call to app:runtime".into(),
+        Origin::Supplied => "a call to interface:runtime".into(),
     }
 }
 pub(super) fn report(facts: &Facts) -> Json {

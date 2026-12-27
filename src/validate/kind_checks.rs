@@ -924,7 +924,10 @@ mod tests {
         };
         for (argument, pull) in [
             ("doc.obi", "ob source pull doc.obi"),
-            ("app:acme", "ob show app:acme -F json | ob source pull -"),
+            (
+                "interface:acme",
+                "ob show interface:acme -F json | ob source pull -",
+            ),
             (
                 "https://a.test/obi",
                 "ob show https://a.test/obi -F json | ob source pull -",

@@ -1,6 +1,6 @@
 //! The names ob takes for an application: lowercase words, so that one is the
 //! same file on every system. A name is no command, so ob's own words are
-//! free: `app:` always stands before it.
+//! free: `interface:` always stands before it.
 
 const LONGEST: usize = 64;
 

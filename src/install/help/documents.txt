@@ -2,15 +2,15 @@ Documents
 
 Commands that read a document take it as <obi>:
 
-  a path        tasks.obi.json, ./api/tasks.json (any name; ob never
-                looks for a document by name)
-  -             standard input, read to its end
-  a URL         https://api.example.com/tasks.obi.json, fetched as given
-  an origin     https://api.example.com (a path of / or none, and no
-                query or fragment), looked up at
-                /.well-known/openbindings (HTTP Discovery)
-  app:<name>    an interface registered with this ob (a preview:
-                ob runtime --help); write ./app:x for a file of that name
+  a path            tasks.obi.json, ./api/tasks.json (any name; ob never
+                    looks for a document by name)
+  -                 standard input, read to its end
+  a URL             https://api.example.com/tasks.obi.json, fetched as given
+  an origin         https://api.example.com (a path of / or none, and no
+                    query or fragment), looked up at
+                    /.well-known/openbindings (HTTP Discovery)
+  interface:<name>  an interface registered with this ob (a preview:
+                    ob runtime --help); write ./interface:x for such a file
 
 Commands that change a document take a path, or - to read standard input
 and write the result to standard output. To keep a copy of a published

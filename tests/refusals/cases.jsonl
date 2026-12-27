@@ -707,30 +707,30 @@
 {"name": "runtime-expose-path", "args": ["runtime", "register", "acme", "doc.obi", "--at", "Docs"], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "runtime-expose-operation", "args": ["runtime", "expose", "acme", "nope", "--at", "nope"], "setup": [["runtime", "register", "acme", "doc.obi"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "runtime-register-taken", "args": ["runtime", "register", "acme", "doc.obi"], "setup": [["runtime", "register", "acme", "doc.obi"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "application-absent", "args": ["show", "app:acme"], "files": {}}
-{"name": "application-damaged", "args": ["show", "app:acme"], "files": {"config/applications/acme.obi": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "interface-absent", "args": ["show", "interface:acme"], "files": {}}
+{"name": "interface-damaged", "args": ["show", "interface:acme"], "files": {"config/interfaces/acme.obi": "store-corrupt/config/delegates/d_0001.obi"}}
 {"name": "runtime-restore-unknown", "args": ["runtime", "restore", "acme"], "files": {}}
 {"name": "runtime-call-unknown", "args": ["runtime", "call", "nothing"], "files": {}}
-{"name": "runtime-call-not-json", "args": ["runtime", "call", "removeApplication"], "stdin": "{", "files": {}}
-{"name": "runtime-call-missing", "args": ["runtime", "call", "removeApplication"], "stdin": "{}", "files": {}}
-{"name": "runtime-call-no-text", "args": ["runtime", "call", "removeApplication"], "stdin": "{\"name\":1}", "files": {}}
-{"name": "runtime-call-misspelt", "args": ["runtime", "call", "restoreBundledApplication"], "stdin": "{\"name\": \"documents\", \"replacng\": \"x\"}", "files": {}}
-{"name": "runtime-restore-taken", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/documents.obi"}}
-{"name": "runtime-restore-overlap", "args": ["runtime", "restore", "documents"], "files": {"config/applications/mine.obi": "runtime-restore/mine.obi"}}
-{"name": "runtime-restore-differs", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/earlier.obi"}}
-{"name": "runtime-restore-declined", "args": ["runtime", "restore", "documents"], "terminal": [["Put it in place", "n\n"]], "files": {"config/applications/documents.obi": "runtime-restore/earlier.obi"}}
-{"name": "runtime-restore-damaged-other", "args": ["runtime", "restore", "documents"], "files": {"config/applications/documents.obi": "runtime-restore/damaged.obi"}}
+{"name": "runtime-call-not-json", "args": ["runtime", "call", "removeInterface"], "stdin": "{", "files": {}}
+{"name": "runtime-call-missing", "args": ["runtime", "call", "removeInterface"], "stdin": "{}", "files": {}}
+{"name": "runtime-call-no-text", "args": ["runtime", "call", "removeInterface"], "stdin": "{\"name\":1}", "files": {}}
+{"name": "runtime-call-misspelt", "args": ["runtime", "call", "restoreBundledInterface"], "stdin": "{\"name\": \"documents\", \"replacng\": \"x\"}", "files": {}}
+{"name": "runtime-restore-taken", "args": ["runtime", "restore", "documents"], "files": {"config/interfaces/documents.obi": "runtime-restore/documents.obi"}}
+{"name": "runtime-restore-overlap", "args": ["runtime", "restore", "documents"], "files": {"config/interfaces/mine.obi": "runtime-restore/mine.obi"}}
+{"name": "runtime-restore-differs", "args": ["runtime", "restore", "documents"], "files": {"config/interfaces/documents.obi": "runtime-restore/earlier.obi"}}
+{"name": "runtime-restore-declined", "args": ["runtime", "restore", "documents"], "terminal": [["Put it in place", "n\n"]], "files": {"config/interfaces/documents.obi": "runtime-restore/earlier.obi"}}
+{"name": "runtime-restore-damaged-other", "args": ["runtime", "restore", "documents"], "files": {"config/interfaces/documents.obi": "runtime-restore/damaged.obi"}}
 {"name": "bundled-command-absent", "args": ["docs", "validate"], "files": {}}
-{"name": "runtime-update-unattended", "args": ["runtime", "update", "acme", "new.obi"], "files": {"config/applications/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
-{"name": "runtime-update-declined", "args": ["runtime", "update", "acme", "new.obi"], "terminal": [["Update app:acme?", "n\n"]], "files": {"config/applications/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
-{"name": "runtime-update-other-digest", "args": ["runtime", "update", "acme", "new.obi", "--accept", "sha256:0"], "files": {"config/applications/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
-{"name": "runtime-update-overtaken", "args": ["runtime", "update", "acme", "new.obi"], "terminal": [["Update app:acme?", {"write": {"config/applications/acme.obi": "{\"check\":\"sha256:389da823098afbff0119fb60ecc46596f006fc02874440c0e66f23c6f7360e5c\",\"version\":1,\"id\":\"00000000000000000000000000000000\",\"name\":\"acme\",\"claims\":{},\"origin\":{\"type\":\"file\",\"location\":\"/doc.obi\"},\"digest\":\"sha256:ce512ddc287e48849931f153fb98215c243cc2a4a6e4da28698576b059070667\",\"registered\":\"2026-12-23T00:00:00Z\",\"exposures\":[{\"address\":[\"docs\"]}]}\n{\"openbindings\": \"0.2.0\", \"operations\": {}}"}, "reply": "y\n"}]], "files": {"config/applications/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
-{"name": "runtime-update-piped", "args": ["runtime", "update", "acme"], "files": {"config/applications/acme.obi": "runtime-update/piped.obi"}}
-{"name": "runtime-update-shortened", "args": ["runtime", "update", "acme"], "files": {"config/applications/acme.obi": "runtime-update/shortened.obi"}}
-{"name": "runtime-update-bundled", "args": ["runtime", "update", "documents"], "files": {"config/applications/documents.obi": "runtime-update/bundled.obi"}}
+{"name": "runtime-update-unattended", "args": ["runtime", "update", "acme", "new.obi"], "files": {"config/interfaces/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
+{"name": "runtime-update-declined", "args": ["runtime", "update", "acme", "new.obi"], "terminal": [["Update interface:acme?", "n\n"]], "files": {"config/interfaces/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
+{"name": "runtime-update-other-digest", "args": ["runtime", "update", "acme", "new.obi", "--accept", "sha256:0"], "files": {"config/interfaces/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
+{"name": "runtime-update-overtaken", "args": ["runtime", "update", "acme", "new.obi"], "terminal": [["Update interface:acme?", {"write": {"config/interfaces/acme.obi": "{\"check\":\"sha256:389da823098afbff0119fb60ecc46596f006fc02874440c0e66f23c6f7360e5c\",\"version\":1,\"id\":\"00000000000000000000000000000000\",\"name\":\"acme\",\"claims\":{},\"origin\":{\"type\":\"file\",\"location\":\"/doc.obi\"},\"digest\":\"sha256:ce512ddc287e48849931f153fb98215c243cc2a4a6e4da28698576b059070667\",\"registered\":\"2026-12-23T00:00:00Z\",\"exposures\":[{\"address\":[\"docs\"]}]}\n{\"openbindings\": \"0.2.0\", \"operations\": {}}"}, "reply": "y\n"}]], "files": {"config/interfaces/acme.obi": "runtime-update/acme.obi", "new.obi": "runtime-update/new.obi"}}
+{"name": "runtime-update-piped", "args": ["runtime", "update", "acme"], "files": {"config/interfaces/acme.obi": "runtime-update/piped.obi"}}
+{"name": "runtime-update-shortened", "args": ["runtime", "update", "acme"], "files": {"config/interfaces/acme.obi": "runtime-update/shortened.obi"}}
+{"name": "runtime-update-bundled", "args": ["runtime", "update", "documents"], "files": {"config/interfaces/documents.obi": "runtime-update/bundled.obi"}}
 {"name": "runtime-reuse-unattended", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "setup": [["runtime", "register", "acme", "doc.obi", "--at", "papers"], ["runtime", "remove", "acme"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi"}}
 {"name": "runtime-reuse-declined", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "terminal": [["Go on?", "n\n"]], "setup": [["runtime", "register", "acme", "doc.obi", "--at", "papers"], ["runtime", "remove", "acme"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi"}}
-{"name": "runtime-reuse-damaged", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi", "config/applications/former-paths.json": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "runtime-reuse-damaged", "args": ["runtime", "register", "other", "other.obi", "--at", "papers"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "other.obi": "runtime-reuse/other.obi", "config/interfaces/former-paths.json": "store-corrupt/config/delegates/d_0001.obi"}}
 {"name": "runtime-describe-idle", "args": ["runtime", "describe", "acme"], "setup": [["runtime", "register", "acme", "doc.obi"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "invoke-sequence-object", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"cone\":6}}"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "invoke-sequence-object/api.json"}}
 {"name": "invoke-encoded-query-unused", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"q\":\"a\"}"], "files": {"doc.obi": "invoke-encoded-query-unused/doc.obi"}}

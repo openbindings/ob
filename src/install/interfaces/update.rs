@@ -385,7 +385,7 @@ fn save(name: &str, new: &New, digest: &str, json: bool) -> Result<Answer> {
 
 fn answer(facts: &Facts, json: bool) -> Answer {
     match json {
-        true => Answer::report("application", report(facts)),
+        true => Answer::report("interface", report(facts)),
         false => Answer::text(format!("{}\n", argument(&facts.registration.name))),
     }
 }

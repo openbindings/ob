@@ -92,7 +92,7 @@ provider needs.
 commands. This is a preview.
 
 ```sh
-ob runtime register tasks tasks.obi.json   # app:tasks now stands for a copy of it
+ob runtime register tasks tasks.obi.json   # interface:tasks now stands for a copy of it
 ob runtime expose tasks --at tasks         # every operation, below ob tasks
 ob tasks create-task --payload.title "Fix the gate"
 ob tasks --exact createTask --input -      # for scripts: the exact key, never a look-alike
@@ -103,7 +103,7 @@ ob runtime remove tasks                    # the interface, its commands and sto
 ob runtime restore documents               # an interface that comes with ob
 ```
 
-A registration needs no command: `ob invoke app:tasks listTasks` works without
+A registration needs no command: `ob invoke interface:tasks listTasks` works without
 one. [Getting started](docs/getting-started.md#give-a-document-its-own-commands)
 goes through these steps with the practice API.
 

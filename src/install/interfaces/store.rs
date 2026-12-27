@@ -32,7 +32,7 @@ type Result<T> = std::result::Result<T, Problem>;
 pub(super) type Record<T> = std::result::Result<T, Unreadable>;
 
 static INTERFACES: Records = Records {
-    folder: "applications",
+    folder: "interfaces",
     named: "registered interfaces",
     made_when: "registers an interface",
     code: super::CODE,
@@ -463,7 +463,7 @@ mod tests {
 
     /// A store in a new folder, whose readers look again for this long.
     fn store(folder: &tempfile::TempDir, again: Duration) -> Store {
-        let folder = Folder::at(folder.path().join("applications"), &INTERFACES);
+        let folder = Folder::at(folder.path().join("interfaces"), &INTERFACES);
         folder.make().ok().unwrap();
         Store(folder, again)
     }

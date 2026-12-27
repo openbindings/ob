@@ -1,5 +1,5 @@
 //! The calls that ob's own management commands make. Each goes the way of any
-//! call of `app:runtime`: by the ordinary invoker and the binding of the
+//! call of `interface:runtime`: by the ordinary invoker and the binding of the
 //! document, to `ob runtime call`, which ob enters in memory. The binding never
 //! names a command for people, so none can come back to itself. The caller
 //! holds no lock, since the operation takes its own.
@@ -142,7 +142,7 @@ pub(super) fn refusal(answer: &Value) -> Option<Problem> {
     let problem = answer["problems"].get(0)?;
     let message = problem["message"].as_str().unwrap_or_default().to_owned();
     let mut said = match problem["code"].as_str().unwrap_or_default() {
-        "unknown-application" | "record-not-usable" => {
+        "unknown-interface" | "record-not-usable" => {
             crate::obi::unread(crate::obi::Unread::NotReadable, None, message)
         }
         "unknown-operation" | "address-not-valid" => uncoded(message),
@@ -213,18 +213,18 @@ mod tests {
 
     #[test]
     fn a_call_without_an_answer_says_whether_the_operation_ended() {
-        let said = |ended| match unanswered("removeApplication", ended, "a\u{1b}") {
+        let said = |ended| match unanswered("removeInterface", ended, "a\u{1b}") {
             Unanswered::Problem(problem) => problem.message,
             Unanswered::Said(status) => status.to_string(),
         };
         assert_eq!(said(Some(3)), "3");
         assert_eq!(
             said(Some(0)),
-            "removeApplication of ob's own runtime ended, but gave no usable answer: a\\u001b"
+            "removeInterface of ob's own runtime ended, but gave no usable answer: a\\u001b"
         );
         assert_eq!(
             said(None),
-            "ob could not call removeApplication of its own runtime: a\\u001b"
+            "ob could not call removeInterface of its own runtime: a\\u001b"
         );
     }
 

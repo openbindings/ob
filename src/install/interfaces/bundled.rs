@@ -26,7 +26,7 @@ pub(super) struct Bundled {
 /// The key of the source, in each of these documents, whose tool is this ob.
 const ITSELF: &str = "ob";
 
-/// The runtime's own OBI, `app:runtime`. It is always there, so it is no
+/// The runtime's own OBI, `interface:runtime`. It is always there, so it is no
 /// registration, and nothing restores, exposes or removes it.
 pub(super) static RUNTIME: Bundled = Bundled {
     name: "runtime",

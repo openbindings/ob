@@ -511,27 +511,27 @@ fn ob_runs_these_commands_inside_itself_and_no_other() {
     };
     for words in [
         "runtime validate-document",
-        "runtime call listApplications",
-        "runtime call listBundledApplications",
-        "runtime call getBundledApplication",
+        "runtime call listInterfaces",
+        "runtime call listBundledInterfaces",
+        "runtime call getBundledInterface",
         "validate -",
         "validate - -q -F json --operation a --examples",
     ] {
         assert_eq!(inside(words), Some(true), "{words}");
     }
     for words in [
-        "invoke app:a op",
-        "invoke app:a op --input {} --binding b --yes --no-input --timeout 1s",
-        "invoke app:a op -F json --preflight",
-        "invoke app:a op --frames",
-        "invoke app:a op --input -",
+        "invoke interface:a op",
+        "invoke interface:a op --input {} --binding b --yes --no-input --timeout 1s",
+        "invoke interface:a op -F json --preflight",
+        "invoke interface:a op --frames",
+        "invoke interface:a op --input -",
     ] {
         assert_eq!(inside(words), Some(false), "{words}");
     }
     for words in [
-        "runtime call registerApplication",
-        "runtime call removeApplication",
-        "runtime call restoreBundledApplication",
+        "runtime call registerInterface",
+        "runtime call removeInterface",
+        "runtime call restoreBundledInterface",
         "runtime call other",
         "runtime list",
         "runtime show a",
@@ -548,10 +548,10 @@ fn ob_runs_these_commands_inside_itself_and_no_other() {
         "invoke a.json op",
         "invoke - op",
         "invoke https://a.example op",
-        "invoke app:a op --input @a.json",
-        "invoke app:a op --context @a.json",
+        "invoke interface:a op --input @a.json",
+        "invoke interface:a op --context @a.json",
         "init a.json",
-        "show app:a",
+        "show interface:a",
         "fmt a.json",
         "merge a.json b.json",
         "bundle a.json",

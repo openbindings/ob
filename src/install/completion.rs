@@ -653,7 +653,7 @@ _ob_interfaces() {
         said="${said//\\/\\\\}"
         [[ -n $word ]] && all+=("${word//:/\\:}${said:+:$said}")
     done
-    (( $#all )) && _describe -t applications 'command of a registered interface' all && more=1
+    (( $#all )) && _describe -t interfaces 'command of a registered interface' all && more=1
     return only
 }
 "#;

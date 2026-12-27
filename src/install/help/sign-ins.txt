@@ -42,8 +42,8 @@ come. The ways out are
   - to register the interface, which then stays as it is until you update it:
 
       ob runtime register tasks https://tasks.example.com/obi.json
-      ob context set app:tasks api @sign-in.json
-      ob invoke app:tasks listTasks
+      ob context set interface:tasks api @sign-in.json
+      ob invoke interface:tasks listTasks
 
 ob context set asks nothing. It says that the sign-in counts for the OBI as it
 is now, with all its calls, and lists those that are not what they were for the

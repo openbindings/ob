@@ -192,7 +192,13 @@ fn install(desk: &Desk, name: &str, origin: &str, key: &str) {
     desk.done(&["runtime", "register", name, "harbor.obi.json", "--at", name]);
     let context = json!({"credentials": {origin: {"key": key}}});
     desk.write("key.json", &context.to_string());
-    desk.done(&["context", "set", &format!("app:{name}"), "api", "@key.json"]);
+    desk.done(&[
+        "context",
+        "set",
+        &format!("interface:{name}"),
+        "api",
+        "@key.json",
+    ]);
 }
 const RELEASE: &str = r#"{"service":"web","file":"release.txt"}"#;
 fn deploy(desk: &Desk, name: &str) -> End {
@@ -258,7 +264,7 @@ fn deploy_writes_nothing_without_a_yes_or_without_what_it_needs() {
     desk.write("answer", "yes");
     // The sign-in of the write is missing, which shows before the first step.
     let before = desk.log().len();
-    desk.done(&["context", "remove", "app:harbor", "api"]);
+    desk.done(&["context", "remove", "interface:harbor", "api"]);
     let end = deploy(&desk, "harbor");
     assert_eq!(end.code, Some(3), "{end:?}");
     let error = end.json();
@@ -322,7 +328,7 @@ fn a_successor_does_not_lend_its_sign_in_to_a_run() {
         "meanwhile",
         "{ \"$OB\" runtime remove harbor
            \"$OB\" runtime register harbor harbor.obi.json --at harbor
-           \"$OB\" context set app:harbor api @new.json; } > \"$here/did\" 2>&1 || exit 9
+           \"$OB\" context set interface:harbor api @new.json; } > \"$here/did\" 2>&1 || exit 9
 ",
     );
     let end = deploy(&desk, "harbor");
@@ -355,7 +361,7 @@ fn steps_at_the_same_time_wait_for_the_login_store_in_turn() {
         "bin \"ob\"\ncmd \"context\" { cmd \"set\" { arg \"<file>\"; arg \"<source>\"; arg \"<value>\"; } }"}});
     document["bindings"]["signIn.ob"] = json!({"operation": "signIn", "source": "ob", "data": {
         "command": "context set",
-        "input": {"args": {"file": {"const": "app:dock"}, "source": {"const": "api"}, "value": {"const": "@key.json"}}}
+        "input": {"args": {"file": {"const": "interface:dock"}, "source": {"const": "api"}, "value": {"const": "@key.json"}}}
     }});
     document["bindings"]["twice.graph"] = json!({"operation": "twice", "source": "graphs", "data": {
         "nodes": {"wait": "approve", "one": "writeRelease", "two": "writeRelease", "keep": "signIn"},
@@ -367,7 +373,7 @@ fn steps_at_the_same_time_wait_for_the_login_store_in_turn() {
     desk.write("harbor.obi.json", &document.to_string());
     install(&desk, "harbor", &origin, "k-1");
     install(&desk, "dock", &origin, "k-1");
-    desk.done(&["context", "remove", "app:dock", "api"]);
+    desk.done(&["context", "remove", "interface:dock", "api"]);
     assert_eq!(deploy(&desk, "dock").code, Some(3));
     let before = desk.log().len();
 

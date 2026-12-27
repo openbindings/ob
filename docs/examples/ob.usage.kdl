@@ -546,7 +546,7 @@ cmd runtime display_order=12 args_override_self=#false help="Register interfaces
         exit_code 0 registered
         exit_code 1 "no OBI is published at the URL given"
         exit_code 2 "bad arguments, a file that does not exist, or a document ob cannot read"
-        exit_code 3 "refused, nothing registered: the name or the path is taken, or a call saved for another interface could now reach this one (ERR_APPLICATION), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
+        exit_code 3 "refused, nothing registered: the name or the path is taken, or a call saved for another interface could now reach this one (ERR_REGISTERED_INTERFACE), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
         complete name type=none
         complete obi type=path
         complete path type=none
@@ -610,7 +610,7 @@ cmd runtime display_order=12 args_override_self=#false help="Register interfaces
         select "--format"
         exit_code 0 "the command is there, also when it was before"
         exit_code 2 "bad arguments, no such interface or operation, or a registration ob cannot read"
-        exit_code 3 "refused, nothing changed: the path is ob's own or overlaps another, or a saved call could now reach something else (ERR_APPLICATION)"
+        exit_code 3 "refused, nothing changed: the path is ob's own or overlaps another, or a saved call could now reach something else (ERR_REGISTERED_INTERFACE)"
         complete name type=none
         complete operation type=none
         complete path type=none
@@ -644,7 +644,7 @@ cmd runtime display_order=12 args_override_self=#false help="Register interfaces
         select "--format"
         exit_code 0 restored
         exit_code 2 "bad arguments, no such interface comes with ob, or ob cannot open or read a file it needs, and then nothing is changed"
-        exit_code 3 "refused, nothing changed: its name or a command it starts with belongs to another interface, a call saved for another could now reach this one, or the saved document is whole and another version (ERR_APPLICATION)"
+        exit_code 3 "refused, nothing changed: its name or a command it starts with belongs to another interface, a call saved for another could now reach this one, or the saved document is whole and another version (ERR_REGISTERED_INTERFACE)"
         complete name type=none
         complete path type=none
         complete format type=none
@@ -667,7 +667,7 @@ cmd runtime display_order=12 args_override_self=#false help="Register interfaces
         exit_code 0 "updated, or nothing differs"
         exit_code 1 "no OBI is published at the URL"
         exit_code 2 "bad arguments, no such interface, a document ob cannot read, or no place to read it from again"
-        exit_code 3 "refused, nothing changed: nobody said yes, --accept is for another change, or the registration was changed meanwhile (ERR_APPLICATION), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
+        exit_code 3 "refused, nothing changed: nobody said yes, --accept is for another change, or the registration was changed meanwhile (ERR_REGISTERED_INTERFACE), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
         complete name type=none
         complete obi type=path
         complete digest type=none

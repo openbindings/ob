@@ -140,7 +140,7 @@ fn a_graph_is_called_like_any_other_operation() {
     assert_eq!(desk.log(), [all, all].concat());
     // What each step makes of the value is what the next one gets.
     desk.write("check.out", "o2");
-    let changed = desk.done(&["invoke", "app:store", "order", "--input", "\"o1\""]);
+    let changed = desk.done(&["invoke", "interface:store", "order", "--input", "\"o1\""]);
     assert_eq!(changed, "\"o2\"\n");
     assert_eq!(desk.log()[6..], ["check o1", "reserve o2", "pay o2"]);
 }
@@ -873,7 +873,7 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
     desk.write("new.obi.json", &new.to_string());
     let call = [
         "invoke",
-        "app:store",
+        "interface:store",
         "order",
         "--input",
         "\"o1\"",
@@ -912,7 +912,7 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
     let error = end.json();
     assert_eq!(error["code"], "local.operation-graph.r1.failed", "{error}");
     assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
-    let why = "app:store was removed while the graph ran, so nothing more of it starts";
+    let why = "interface:store was removed while the graph ran, so nothing more of it starts";
     let said = error["message"].as_str().unwrap();
     assert!(said.contains(why), "{said}");
 }
@@ -1230,7 +1230,7 @@ fn the_documented_examples_work() {
     let outline = desk.done(&["my", "outline", "--input", r#"{"file":"folder.obi.json"}"#]);
     assert_eq!(outline, "[\"largest\",\"rank\",\"sizes\"]\n");
     // It reads what is registered too, this one as well.
-    let own = desk.done(&["my", "outline", "--input", r#"{"file":"app:my"}"#]);
+    let own = desk.done(&["my", "outline", "--input", r#"{"file":"interface:my"}"#]);
     assert_eq!(own, "[\"inOrder\",\"operationsOf\",\"outline\"]\n");
 }
 
