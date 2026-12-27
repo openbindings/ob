@@ -6,7 +6,7 @@ use std::time::Duration;
 /// One spelling for each document a URL reads: an origin as its serialization
 /// (lowercase scheme and host, no default port, no trailing slash), and any
 /// other URL as it is requested, without the fragment no request carries.
-pub(super) fn document_key(name: &str) -> Result<String> {
+pub(crate) fn document_key(name: &str) -> Result<String> {
     let mut url = parse_url(name)?;
     if network::is_origin(name) {
         return Ok(url.origin().ascii_serialization());

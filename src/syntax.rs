@@ -660,13 +660,12 @@ fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> 
                 .find(|a| a.get_long() == Some(name) && needs_value(a))
                 .map_or(0, |a| a.get_num_args().map_or(1, |n| n.min_values()));
         } else if word.len() > 1 && word.starts_with('-') {
-            value_next = usize::from(
-                word.len() == 2
-                    && word[1..]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| short_takes_value(leaf, c)),
-            );
+            // Switches can be joined, and the value of the last option follows, or is
+            // what is left of the word.
+            let mut letters = word[1..].chars();
+            let takes = letters.find(|&c| !short_flag(leaf, c));
+            let takes = takes.is_some_and(|c| short_takes_value(leaf, c));
+            value_next = usize::from(takes && letters.as_str().is_empty());
         } else if named < skip {
             named += 1;
         } else {

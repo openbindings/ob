@@ -50,7 +50,7 @@ pub(super) fn unfit(loaded: &obi::Loaded, argument: &str, placeholder: &str, so:
             text::visible(&loaded.name)
         ),
     )
-    .hint(if obi::is_url(argument) && argument.contains(['?', '#']) {
+    .hint(if hides(argument) {
         "save the document locally and run ob validate on the file".into()
     } else {
         format!("{} lists the findings", validate(argument, placeholder))
@@ -72,9 +72,14 @@ pub(super) struct Supplied<'a> {
 pub(super) fn validate(argument: &str, placeholder: &str) -> String {
     format!("ob validate {}", operand(argument, placeholder))
 }
+/// Whether a command to copy cannot name the address: the query may be a secret, and
+/// no shortcut was given that stands for it.
+fn hides(argument: &str) -> bool {
+    obi::is_url(argument) && argument.contains(['?', '#']) && obi::word(argument).is_none()
+}
 /// The argument in another copyable command, as [validate] names it.
 pub(super) fn operand(argument: &str, placeholder: &str) -> String {
-    if obi::is_url(argument) && argument.contains(['?', '#']) {
+    if hides(argument) {
         crate::text::shell(placeholder)
     } else {
         crate::validate::operand(argument, placeholder)

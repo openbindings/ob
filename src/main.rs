@@ -504,7 +504,7 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     }
     let short = short_help(&command, &words);
     // What is wrong with the words themselves is said first.
-    let (args, changed) = install::shortcuts::settled(&command, args.clone(), run);
+    let (args, changed) = install::shortcuts::settled(&command, args.clone());
     let mut leaf = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
         Ok(matches) => matches,
         Err(error) => {

@@ -306,9 +306,14 @@ fn tab_knows_a_shortcut_and_what_it_stands_for() {
     fs::write(work.path("my tasks.json"), tasks().to_string()).unwrap();
     work.ob(&["shortcut", "add", "tt", "my tasks.json"]);
     work.ob(&["shortcut", "add", "gone", "my tasks.json"]);
-    let whole = work.0.path().canonicalize().unwrap().join("my tasks.json");
-    let whole = whole.to_str().unwrap();
-    let whole = whole.strip_prefix(r"\\?\").unwrap_or(whole);
+    // The folder as the system names it to ob, which looks nothing up: Windows keeps the
+    // spelling a person came by, even a short one such as RUNNER~1.
+    let folder = work.0.path();
+    let folder = match cfg!(windows) {
+        true => folder.to_owned(),
+        false => folder.canonicalize().unwrap(),
+    };
+    let whole = folder.join("my tasks.json").display().to_string();
     let both = [format!("gone\t{whole}"), format!("tt\t{whole}")];
     assert_eq!(work.asked(&[""]), (both.to_vec(), true));
     assert_eq!(work.asked(&["help", ""]).0, both);
@@ -594,7 +599,8 @@ fn bash_completes_the_commands_of_interfaces() {
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
-    let lines: [(&str, &[&str]); 37] = [
+    work.ob(&["shortcut", "add", "docs", "my orders.json"]);
+    let lines: [(&str, &[&str]); 40] = [
         // A shortcut, and the commands of its file.
         ("ob wor", &["word"]),
         ("ob word li", &["word", "list-tasks"]),
@@ -603,6 +609,10 @@ fn bash_completes_the_commands_of_interfaces() {
             &["word", "list-tasks", "--status", "open"],
         ),
         ("ob show wor", &["show", "word"]),
+        // A shortcut and a file, of which Tab writes what both begin with.
+        ("ob show do", &["show", "doc"]),
+        ("ob show -- do", &["show", "--", "doc"]),
+        ("ob shortcut remove do", &["shortcut", "remove", "docs"]),
         ("ob validate -q wor", &["validate", "-q", "word"]),
         ("ob source pull wor", &["source", "pull", "word"]),
         ("ob shortcut rem", &["shortcut", "remove"]),
@@ -725,10 +735,13 @@ fn zsh_completes_the_commands_of_interfaces() {
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
-    let lines: [(&str, &[&str], &[&str]); 27] = [
+    work.ob(&["shortcut", "add", "docs", "my orders.json"]);
+    let lines: [(&str, &[&str], &[&str]); 29] = [
         ("ob wor", &["ob word "], &[]),
         ("ob word li", &["list-tasks "], &[]),
         ("ob show wor", &["show word "], &[]),
+        ("ob show do", &["docs", "document.obi"], &[]),
+        ("ob shortcut remove do", &["remove docs "], &[]),
         ("ob source pull wor", &["pull word "], &[]),
         ("ob shortcut remove wo", &["remove word "], &[]),
         ("ob list fol", &["folder\\ one/"], &["folder.json"]),
@@ -807,6 +820,7 @@ fn powershell_completes_the_commands_of_interfaces() {
     work.register("evil", &hostile(), &[&["--at", "evil"]]);
     fs::write(work.path("orders.json"), tasks().to_string()).unwrap();
     work.ob(&["shortcut", "add", "word", "orders.json"]);
+    work.ob(&["shortcut", "add", "docs", "orders.json"]);
     let check = r#"
 $ErrorActionPreference = 'Stop'
 . ./ob.ps1
@@ -814,7 +828,15 @@ foreach ($case in @(
     @('ob fi', 'find'),
     @('ob wor', 'word'),
     @('ob word li', 'list-tasks'),
-    @('ob shortcut remove wo', 'word'),
+    @('ob show wor', 'word'),
+    @('ob show do', 'docs document.obi'),
+    @('ob show -- do', 'docs document.obi'),
+    @('ob source pull do', 'docs document.obi'),
+    @('ob show docu', 'document.obi'),
+    @('ob shortcut add x do', 'document.obi'),
+    @('ob shortcut remove do', 'docs'),
+    @('ob show my', 'my orders.json'),
+    @('ob get x do', 'document.obi'),
     @('ob shortcut rem', 'remove'),
     @('ob val', 'validate'),
     @('ob my ', 'tasks'),
@@ -827,7 +849,9 @@ foreach ($case in @(
     @('ob ./document.obi sa', 'safe saga:x'),
     @("ob './my orders.json' li", 'list-tasks')
 )) {
-    $found = (TabExpansion2 $case[0] $case[0].Length).CompletionMatches.CompletionText | Sort-Object
+    # PowerShell writes ./ or .\ before the name of a file, and quotes one with a space.
+    $found = (TabExpansion2 $case[0] $case[0].Length).CompletionMatches.CompletionText |
+        ForEach-Object { $_ -replace '^(''?)\.[\\/](.*(?:json|obi))\1$', '$2' } | Sort-Object
     if ("$found" -cne $case[1]) { throw "$($case[0]) gives $found" }
 }
 # A file, which PowerShell itself completes where no command begins so.
@@ -877,6 +901,49 @@ if (!(Test-Path asked)) { throw 'the wrapper is not found' }
     good(run.unwrap());
 }
 
+/// fish and PowerShell offer files beside the words of ob only where a script says so.
+/// These rules are read here, also where neither shell is installed.
+#[test]
+fn scripts_offer_files_beside_shortcuts() {
+    let work = Work::new();
+    let fish = work.ob(&["completion", "fish"]);
+    let powershell = work.ob(&["completion", "powershell"]);
+    let tree = (powershell.lines()).find_map(|line| line.split_once("-InputObject '"));
+    let tree = tree.unwrap().1.strip_suffix('\'').unwrap();
+    let tree: Value = serde_json::from_str(&tree.replace("''", "'")).unwrap();
+    for (command, files) in [
+        ("show", true),
+        ("validate", true),
+        ("compat", true),
+        ("merge", true),
+        ("bundle", true),
+        ("fmt", true),
+        ("invoke", true),
+        ("source add", true),
+        ("source pull", true),
+        ("context set", true),
+        ("context list", true),
+        ("context remove", true),
+        ("delegate add", true),
+        ("runtime register", true),
+        ("shortcut add", true),
+        ("shortcut remove", false),
+        ("source", false),
+        ("delegate remove", false),
+        ("kind", false),
+        // The file to write.
+        ("get", true),
+        ("list", false),
+    ] {
+        let words = command.replace(' ', "; and __fish_seen_subcommand_from ");
+        let rule = format!("complete -c ob -n \"__fish_ob_using_subcommand {words}\" -F");
+        assert_eq!(fish.lines().any(|line| line == rule), files, "{command}");
+        assert_eq!(tree[format!("ob {command}")]["files"], files, "{command}");
+    }
+    let folders = "\"__fish_ob_using_subcommand list\" -f -a \"(__fish_complete_directories)\"";
+    assert!(fish.contains(folders));
+}
+
 #[test]
 fn fish_completes_the_commands_of_interfaces() {
     if !installed("fish") {
@@ -890,13 +957,21 @@ fn fish_completes_the_commands_of_interfaces() {
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
+    work.ob(&["shortcut", "add", "docs", "my orders.json"]);
     for (line, expected) in [
         ("ob fi", &["find"][..]),
         ("ob wor", &["word"]),
         ("ob word li", &["list-tasks"]),
         ("ob show wor", &["word"]),
         ("ob show docu", &["document.obi"]),
-        ("ob shortcut remove wo", &["word"]),
+        ("ob show do", &["docs", "document.obi"]),
+        ("ob show -- do", &["docs", "document.obi"]),
+        ("ob source pull do", &["docs", "document.obi"]),
+        ("ob shortcut add x do", &["document.obi"]),
+        ("ob shortcut remove do", &["docs"]),
+        ("ob show --format do", &[]),
+        ("ob source do", &[]),
+        ("ob get x do", &["document.obi"]),
         ("ob list fol", &["folder one/"]),
         ("ob my ", &["tasks"]),
         ("ob my tasks li", &["list-tasks"]),

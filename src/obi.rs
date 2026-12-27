@@ -9,12 +9,14 @@ use crate::{
     network,
     output::Warnings,
     run::Run,
+    service::document_key,
     text,
 };
 use openbindings::{DocumentValidation, VersionRefusal};
 use std::{
+    collections::BTreeMap,
     io::{self, Read},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// A document read and judged.
@@ -460,13 +462,48 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The addresses that this process was given as a shortcut, with what a command to
+/// copy has in their place.
+static WORDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Notes that a person gave the address as the shortcut `word`. The address can hold
+/// a secret that they did not type now, so ob names the word in its place. Where a
+/// file has that name, a command would read the file, so there it is a placeholder.
+pub(crate) fn given_as(address: &str, word: &str) {
+    let named = if is_here(word) { "<url>" } else { word };
+    let mut words = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Context is stored under the address in one spelling, so that is noted too.
+    for address in [Some(address.to_owned()), document_key(address).ok()] {
+        words.extend(address.map(|address| (address, named.to_owned())));
+    }
+}
+/// What names an address in a command to copy, where it was given as a shortcut.
+pub(crate) fn word(argument: &str) -> Option<String> {
+    let words = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
+    words.get(argument).cloned()
+}
+/// Whether a command that reads the word reads something of that name here. A link
+/// that leads nowhere counts, and so does what ob may not look at: else ob would read
+/// or change another file than the one that seems to be meant.
+pub(crate) fn is_here(word: &str) -> bool {
+    let path = Run::here().path(word).into_owned();
+    is_device(word)
+        || match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => !path.is_dir(),
+            Ok(meta) => !meta.is_dir(),
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+}
+
 /// An argument for a command that a person can type: a URL whose query or
 /// fragment messages hide is only a placeholder, as in [text::hint_url].
-pub(crate) fn typed(argument: &str) -> &str {
-    if is_url(argument) && text::public_url(argument) != argument {
-        "<url>"
+pub(crate) fn typed(argument: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(word) = word(argument) {
+        word.into()
+    } else if is_url(argument) && text::public_url(argument) != argument {
+        "<url>".into()
     } else {
-        argument
+        argument.into()
     }
 }
 
@@ -644,7 +681,10 @@ pub(crate) fn missing(path: &str) -> Problem {
 /// looked for both ([crate::install::shortcuts::settled]).
 fn looked_for(argument: &str, mut problem: Problem) -> Problem {
     let missing = |unread: &ReadFailure| unread.reason == Unread::NotFound;
-    if interfaces::is_word(argument) && problem.unread.as_deref().is_some_and(missing) {
+    if interfaces::is_word(argument)
+        && !is_here(argument)
+        && problem.unread.as_deref().is_some_and(missing)
+    {
         let both = ": there is no file of that name here, and no shortcut";
         problem.message.push_str(both);
     }

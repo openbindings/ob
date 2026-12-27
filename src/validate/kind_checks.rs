@@ -753,7 +753,7 @@ pub(crate) fn unchecked_binding(
     let pull = if obi::read_only(argument) {
         format!(
             "ob show {} -F json | ob source pull -",
-            text::shell(argument)
+            text::document_argument(argument)
         )
     } else {
         format!("ob source pull {}", text::hint_document(argument))

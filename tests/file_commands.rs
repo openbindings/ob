@@ -1106,6 +1106,141 @@ fn a_word_is_its_address_in_every_command() {
     );
 }
 
+/// Whoever types a word sees no secret of the address in what ob says: a command to
+/// copy has the word. The commands here reach every place that names the document.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_word_shows_no_secret_of_its_address() {
+    let work = Work::new();
+    let service = Service::new();
+    let mut whole = tasks(&service.origin);
+    whole["operations"]["flow"] = json!({});
+    whole["operations"]["unbound"] = json!({});
+    whole["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
+    whole["bindings"]["flow.graph"] = json!({"operation": "flow", "source": "graphs", "data": {
+        "nodes": {"one": "secret"}, "edges": [["$input", "one"], ["one", "$output"]]
+    }});
+    let (mut broken, mut outside, mut later) = (whole.clone(), whole.clone(), whole.clone());
+    broken["bindings"]["nope"] = json!({"operation": "nope", "source": "api"});
+    outside["operations"]["show"]["input"] = json!({"$ref": format!("{NOWHERE}/schema.json")});
+    later["openbindings"] = json!("0.9.0");
+    let description = whole["sources"]["api"]["data"]["document"].clone();
+
+    service.gives(&whole.to_string());
+    let address = format!("{}/tasks.obi.json?a=1&token=s3cret", service.origin);
+    work.ends(&["shortcut", "add", "far", &address], 0);
+    work.file(
+        "c.json",
+        r#"{"openbindings":"0.2.0","name":"C","operations":{"missing":{},"other":{}}}"#,
+    );
+    for (file, key) in [("key.json", "k-1"), ("wrong.json", "no")] {
+        let key = json!({"credentials": {(&service.origin): {"key": key}}});
+        work.file(file, key.to_string());
+    }
+    // Every line that could be copied, by what it says.
+    let look = |args: &[&str]| -> String {
+        let run = work.run(args);
+        let said = run.out + &run.err;
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        // Nor is there a way round it that has lost its place.
+        assert!(!said.contains("'<url>' "), "{args:?}: {said}");
+        said
+    };
+    let sets = "ob context set far api -";
+    for (args, says) in [
+        (&["far", "secret"][..], sets),
+        (&["--preflight", "far", "secret"], sets),
+        (&["invoke", "far", "secret", "--no-input"], sets),
+        (&["invoke", "far", "secret", "--preflight"], sets),
+        (&["far", "flow"], sets),
+        (&["invoke", "far", "flow", "--preflight"], sets),
+        (
+            &["compat", "c.json", "far"],
+            "ob merge c.json far --operation ",
+        ),
+        (&["compat", "far", "c.json"], ""),
+        (&["compat", "far", "far"], ""),
+        (&["merge", "c.json", "far", "--operation", "nope"], ""),
+        (&["invoke", "far"], "ob invoke far "),
+        (&["invoke", "far", "nope"], ""),
+        (&["invoke", "far", "elsewhere"], ""),
+        (&["invoke", "far", "unbound"], ""),
+        (&["far", "broken"], ""),
+        (&["far"], ""),
+        (&["far", "show"], ""),
+        (&["far", "validate"], "ob validate far"),
+        (&["--native", "far", "nope", "--x"], ""),
+        (&["show", "far", "nope"], ""),
+        (&["validate", "far"], ""),
+        (&["validate", "far", "--kinds"], ""),
+        (&["context", "set", "far", "nope", "@key.json"], ""),
+        (&["source", "add", "c.json", "s", "--from", "far"], ""),
+        (&["runtime", "register", "reg", "far"], ""),
+        (&["runtime", "update", "reg", "far"], ""),
+        (&["delegate", "add", "far", "--job", "pull"], ""),
+        (&["get", "far", "-"], ""),
+        (&["list"], ""),
+    ] {
+        let said = look(args);
+        assert!(said.contains(says), "{args:?}: {said}");
+        // The options of ob go before a word that goes first.
+        let json = match args[0] {
+            "far" | "--preflight" | "--native" => [&["-F", "json"], args].concat(),
+            _ => [args, &["-F", "json"]].concat(),
+        };
+        let said = look(&json);
+        if says.starts_with("ob merge") {
+            assert!(said.contains(says) && said.contains("\"far\""), "{said}");
+        }
+    }
+    // What the hint says works as it is.
+    let set = work.ob(&["context", "set", "far", "api", "@wrong.json"]);
+    assert!({ set }.status().unwrap().success());
+    look(&["far", "secret"]);
+    for args in [
+        &["context", "list", "far"][..],
+        &["context", "list", "far", "-F", "json"],
+        &["context", "list", "far", "nope"],
+        &["context", "set", "far", "api", "@key.json"],
+    ] {
+        look(args);
+    }
+    assert_eq!(work.ends(&["far", "secret"], 0).out, "\"told\"\n");
+    assert!(look(&["context", "remove", "far", "api"]).contains("removed"));
+    for (document, says) in [
+        (&broken, "ob validate far"),
+        (&outside, "ob show far -F json | ob bundle - "),
+        (&later, ""),
+        (&description, ""),
+    ] {
+        service.gives(&document.to_string());
+        let mut all = String::new();
+        for args in [
+            &["far", "secret"][..],
+            &["show", "far"],
+            &["show", "far", "-F", "json"],
+            &["validate", "far"],
+            &["validate", "far", "-F", "json"],
+            &["compat", "c.json", "far"],
+            &["merge", "c.json", "far", "--dry-run"],
+            &["runtime", "register", "next", "far"],
+            &["context", "set", "far", "api", "@key.json"],
+        ] {
+            all += &look(args);
+        }
+        assert!(all.contains(says), "{all}");
+    }
+    // Where a file has the word, a command with the word would read the file.
+    service.gives(&whole.to_string());
+    work.ends(&["context", "remove", "far", "api"], 0);
+    work.file("far", "{}");
+    let said = work.run(&["far", "secret"]).err;
+    assert!(
+        said.contains("ob context set '<url>' api -") && !said.contains("s3cret"),
+        "{said}"
+    );
+}
+
 /// A sign-in that was stored for the path is found by the word, and the other way
 /// round.
 #[test]

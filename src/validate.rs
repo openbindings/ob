@@ -924,7 +924,7 @@ pub(crate) fn embedding_command(argument: &str, placeholder: &str, pronoun: &str
     if obi::read_only(argument) {
         format!(
             "ob show {} -F json | ob bundle - > <file> embeds {pronoun}",
-            text::shell(argument)
+            text::document_argument(argument)
         )
     } else {
         format!(

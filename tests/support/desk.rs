@@ -18,9 +18,15 @@ impl Desk {
     pub(crate) fn write(&self, name: &str, text: &str) {
         fs::write(self.path(name), text).unwrap();
     }
+    /// `cp` writes the program, so that no other test that starts a program
+    /// meanwhile holds it open for writing. Linux would not start it then.
     pub(crate) fn script(&self, name: &str, text: &str) {
+        let (file, made) = (self.path(name), self.path(&format!("{name}.made")));
         self.write(name, text);
-        fs::set_permissions(self.path(name), PermissionsExt::from_mode(0o755)).unwrap();
+        let copied = Command::new("/bin/cp").arg(&file).arg(&made).status();
+        assert!(copied.unwrap().success(), "{name}");
+        fs::set_permissions(&made, PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(made, file).unwrap();
     }
     pub(crate) fn read(&self, name: &str) -> String {
         fs::read_to_string(self.path(name)).unwrap_or_default()

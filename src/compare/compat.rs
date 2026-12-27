@@ -145,10 +145,10 @@ impl Entry {
             // A shared contract read from standard input cannot be read
             // again: the command names its placeholder (STYLE S6).
             let shared = arg(args, "shared-contract");
-            let from = if shared == "-" {
-                "<shared-contract>"
-            } else {
-                shared
+            let word = obi::word(shared);
+            let from = match shared {
+                "-" => "<shared-contract>",
+                shared => word.as_deref().unwrap_or(shared),
             };
             let argv = [
                 "ob",
