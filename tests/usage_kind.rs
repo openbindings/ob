@@ -1770,6 +1770,107 @@ fn validate_and_kind_know_the_kind() {
     assert_eq!(desk.starts(), 0);
 }
 
+/// Data that the kind's schema refuses, data that ob cannot use although the schema
+/// accepts it, and a kind that ob does not know are three different answers, of a
+/// check and of a call. Only the first says that the data is wrong.
+#[test]
+fn wrong_data_unsupported_data_and_an_unknown_kind_are_told_apart() {
+    const WRONG: &str = "does not satisfy its kind's schema";
+    const UNSUPPORTED: &str = "satisfies its kind's schema, but this ob cannot call it";
+    const UNKNOWN: &str = "unknown.kind@1";
+    let desk = Desk::new();
+    let try_out = |change: &dyn Fn(&mut Value)| {
+        let mut document = obi();
+        change(&mut document);
+        desk.write("it.obi.json", &document.to_string());
+        let check = desk.run(&["validate", "--kinds", "it.obi.json"]);
+        let call = ["invoke", "it.obi.json", "addNote", "--input", NOTE];
+        let named = [&call[..], &["--binding", "addNote.notes"]].concat();
+        let json = [&call[..], &["-F", "json"]].concat();
+        let [call, named, json] = [&call[..], &named, &json].map(|args| desk.run(args));
+        for end in [&call, &named, &json] {
+            assert_eq!((end.code, &*end.out), (Some(2), ""), "{end:?}");
+        }
+        (check, call, named, json)
+    };
+    let binding = |member: &'static str, value: Value| {
+        move |d: &mut Value| d["bindings"]["addNote.notes"]["data"][member] = value.clone()
+    };
+    // The text of the kind names the first two as left out, and its schema refuses them.
+    for (member, value, says, at) in [
+        (
+            "stdinFraming",
+            json!("jsonl"),
+            r#"the string is not one of "text", "json""#,
+            "/stdinFraming",
+        ),
+        ("output", json!({"a": "b"}), "", "/output"),
+        (
+            "stdinFraming",
+            json!("xml"),
+            r#"the string is not one of "text", "json""#,
+            "/stdinFraming",
+        ),
+        ("nothing", json!(1), "", "/nothing"),
+    ] {
+        let (check, call, named, json) = try_out(&binding(member, value));
+        let place = format!("(at /bindings/addNote.notes/data{at})");
+        assert_eq!(check.code, Some(1), "{check:?}");
+        assert!(check.out.contains(&place), "{check:?}");
+        let sentence = format!("binding addNote.notes's data {WRONG}: {says}");
+        for end in [&check, &call, &named, &json] {
+            assert!(!end.err.contains("satisfies"), "{end:?}");
+        }
+        for end in [&call, &named] {
+            assert!(end.err.contains(&sentence), "{end:?}");
+            assert!(end.err.contains(&format!("(at {at})")), "{end:?}");
+        }
+        assert!(json.err.contains(WRONG), "{json:?}");
+        let pointer = format!(r#""pointer":"/bindings/addNote.notes/data{at}""#);
+        assert!(json.err.contains(&pointer), "{json:?}");
+    }
+    let star = |d: &mut Value| {
+        d["bindings"]["addNote.notes"]["data"]["input"]["stdin"] = json!("*");
+    };
+    let include = |d: &mut Value| {
+        d["sources"]["cli"]["data"]["document"] = json!("bin \"notes\"\ninclude file=\"more.kdl\"");
+    };
+    let limit = |d: &mut Value| {
+        let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+        d["bindings"]["addNote.notes"]["data"]["output"] = json!(deep);
+    };
+    let unsupported: [&dyn Fn(&mut Value); 3] = [&star, &include, &limit];
+    for change in unsupported {
+        let (check, call, named, json) = try_out(change);
+        assert_eq!(check.code, Some(0), "{check:?}");
+        for end in [&check, &call] {
+            assert!(end.err.contains(UNSUPPORTED), "{end:?}");
+        }
+        assert!(named.err.contains("this ob cannot call"), "{named:?}");
+        for end in [&check, &call, &named, &json] {
+            assert!(!end.err.contains(WRONG), "{end:?}");
+        }
+    }
+    let unknown = |d: &mut Value| d["sources"]["cli"]["kind"] = json!(UNKNOWN);
+    let (check, call, named, json) = try_out(&unknown);
+    assert_eq!(check.code, Some(4), "{check:?}");
+    for end in [&check, &call, &named, &json] {
+        let said = format!("{}{}", end.out, end.err);
+        assert!(said.contains(UNKNOWN), "{end:?}");
+        assert!(!said.contains("schema"), "{end:?}");
+    }
+    assert_eq!(desk.starts(), 0);
+
+    // A list is the way to name a command whose own name holds a space.
+    let mut document = obi();
+    document["bindings"]["addNote.notes"]["data"]["command"] = json!(["add"]);
+    desk.write("it.obi.json", &document.to_string());
+    let check = desk.run(&["validate", "--kinds", "it.obi.json"]);
+    assert_eq!(check.code, Some(0), "{check:?}");
+    let call = desk.run(&["invoke", "it.obi.json", "addNote", "--input", NOTE]);
+    assert_eq!((call.code, desk.starts()), (Some(0), 1), "{call:?}");
+}
+
 /// `--from` takes a Usage file as it is. The colon in the comment is no YAML.
 #[test]
 fn a_usage_file_becomes_the_content_of_a_source() {

@@ -909,6 +909,17 @@ and is not kept.
 
 - A graph that failed is reported with the code `openbindings.operation-graph.failed`,
   the name in the rules of the kind. It was `local.operation-graph.r1.failed`.
+- `ob invoke` tells three things apart that it said alike. Data that the kind's
+  schema refuses is named as that, with the place, in the words of `ob validate
+  --kinds`. Of data that the schema accepts and this `ob` cannot use, `ob` says
+  so. A kind that `ob` does not know is named as unknown to it. Before, it said
+  "satisfies its kind's schema" without having asked the schema, also of data
+  that `ob validate --kinds` refused.
+- `ob validate --kinds` accepts a list of names as `command` of a Usage binding, as
+  the kind defines it and `ob invoke` runs it.
+- `ob source pull` finds an entry whose key holds a slash or a tilde when it names
+  the sources that pull with the same prefix, and no longer names such an entry a
+  second time beside the item that meets it.
 - An option that a command takes, given before the command's name, is no longer
   called unknown. `ob` says that options follow the command and shows where.
 - `ob invoke` says that a call was not sent only when it knows. A call that gave an

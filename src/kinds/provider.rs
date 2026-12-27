@@ -392,14 +392,14 @@ pub enum BindingCheck {
     /// The kind could not tell without reading what the check does not
     /// read, such as a document its source references rather than embeds.
     NotChecked(Unchecked),
-    /// The data satisfies the kind's schema, but this ob cannot call a
-    /// binding with it, for example when the server uses an unsupported
-    /// protocol. The kind allows the data, and another implementation
-    /// may call it, so it is a warning, which never changes the result.
+    /// This ob cannot call a binding with the data, for example when the
+    /// server uses an unsupported protocol. It is a warning about data that
+    /// the kind's schema accepts, which never changes the result. The rule
+    /// does not look at the schema: whoever asks it does that.
     Uncallable(Uncallable),
 }
 
-/// Binding data the kind's schema accepts that this ob cannot call, and why.
+/// Why this ob cannot call a binding. It says nothing about the kind's schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uncallable {
     /// A JSON Pointer into the binding's data, at what this ob cannot use.
@@ -411,8 +411,8 @@ pub struct Uncallable {
 }
 
 impl Uncallable {
-    /// The sentence about `subject`, such as `binding getNote.http's data`:
-    /// lowercase, no final period.
+    /// The sentence about `subject`, such as `binding getNote.http's data`,
+    /// once the kind's schema has accepted that data: lowercase, no final period.
     pub fn sentence(&self, subject: &str) -> String {
         if let Some(problem) = &self.problem {
             return format!(

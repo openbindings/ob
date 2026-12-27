@@ -712,8 +712,11 @@ fn binding_data() -> serde_json::Value {
         "type": "object",
         "properties": {
             "command": {
-                "type": "string",
-                "description": "The command, as its names from the program down with single spaces between them. Without it, the program itself."
+                "description": "The command. Without it, the program itself.",
+                "oneOf": [
+                    {"type": "string", "pattern": "^[^ ]+( [^ ]+)*$", "description": "Its names from the program down, with single spaces between them."},
+                    {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The same names in a list, where one of them holds a space."}
+                ]
             },
             "format": {
                 "type": "string",

@@ -725,9 +725,12 @@ fn shared_prefix_hints(
         let Some(existing) = loss.existing().and_then(|s| s.as_str()) else {
             continue;
         };
-        let Some((map, key)) = existing.split_once('/') else {
+        // The label of what the document holds is a JSON Pointer without its first
+        // slash, so its key is escaped.
+        let Some((map, escaped)) = existing.split_once('/') else {
             continue;
         };
+        let key = escaped.replace("~1", "/").replace("~0", "~");
         let mut operations = BTreeSet::new();
         match map {
             "schemas" => {
@@ -738,13 +741,13 @@ fn shared_prefix_hints(
                     reach
                         .as_ref()
                         .unwrap()
-                        .operations(&[&label(map, key)])
+                        .operations(&[&label(map, &key)])
                         .into_iter()
                         .map(|(k, _)| k),
                 );
             }
             "operations" => {
-                operations.insert(key.to_owned());
+                operations.insert(key.clone());
             }
             "bindings" => {}
             _ => continue,
@@ -2859,8 +2862,12 @@ fn alike(message: String, items: Vec<String>) -> Warning {
 fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> String {
     let item = loss.item().map(word);
     let mut what = item.clone().unwrap_or_default();
+    // An item has its key as it is, and the label of what it meets has it escaped.
+    let same = (item.as_deref())
+        .and_then(|item| item.split_once('/'))
+        .map(|(map, key)| format!("{map}/{}", segment(key)));
     if let Some(existing) = loss.existing().map(word)
-        && Some(&existing) != item.as_ref()
+        && Some(&existing) != same.as_ref()
     {
         if !what.is_empty() {
             what.push(' ');
