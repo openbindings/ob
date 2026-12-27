@@ -333,6 +333,44 @@ fn tab_knows_a_shortcut_and_what_it_stands_for() {
         assert_eq!(work.asked(&[&["--preflight", "tt"], after].concat()), file);
     }
     assert_eq!(work.words(&["help", "tt", "li"]), ["list-tasks"]);
+    // Beside the files that the shell offers, wherever an interface goes and nowhere
+    // else.
+    for before in [
+        &["show"][..],
+        &["validate", "a.json", "-q"],
+        &["compat", "a.json"],
+        &["merge", "a.json"],
+        &["fmt", "--"],
+        &["source", "pull"],
+        &["source", "add", "--from", "x"],
+        &["invoke", "--timeout", "5s"],
+        &["context", "set"],
+        &["runtime", "register", "name"],
+        &["delegate", "add"],
+    ] {
+        assert_eq!(
+            work.asked(&[before, &["t"]].concat()),
+            (both[1..].to_vec(), true),
+            "{before:?}"
+        );
+    }
+    for before in [
+        &["init"][..],
+        &["show", "a.json"],
+        &["source"],
+        &["source", "add", "a.json", "key", "--from"],
+        &["invoke", "a.json"],
+        &["kind"],
+        &["list"],
+        // It takes an address, and both stand for a file.
+        &["get"],
+    ] {
+        assert_eq!(
+            work.asked(&[before, &["t"]].concat()).0,
+            [""; 0],
+            "{before:?}"
+        );
+    }
     // An exposed command goes first, and is offered once.
     work.register("other", &tasks(), &[&["--at", "gone"]]);
     let offered = work.asked(&[""]).0;
@@ -556,7 +594,7 @@ fn bash_completes_the_commands_of_interfaces() {
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
-    let lines: [(&str, &[&str]); 34] = [
+    let lines: [(&str, &[&str]); 37] = [
         // A shortcut, and the commands of its file.
         ("ob wor", &["word"]),
         ("ob word li", &["word", "list-tasks"]),
@@ -564,6 +602,9 @@ fn bash_completes_the_commands_of_interfaces() {
             "ob word list-tasks --status o",
             &["word", "list-tasks", "--status", "open"],
         ),
+        ("ob show wor", &["show", "word"]),
+        ("ob validate -q wor", &["validate", "-q", "word"]),
+        ("ob source pull wor", &["source", "pull", "word"]),
         ("ob shortcut rem", &["shortcut", "remove"]),
         ("ob shortcut remove wo", &["shortcut", "remove", "word"]),
         (
@@ -684,9 +725,11 @@ fn zsh_completes_the_commands_of_interfaces() {
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
-    let lines: [(&str, &[&str], &[&str]); 25] = [
+    let lines: [(&str, &[&str], &[&str]); 27] = [
         ("ob wor", &["ob word "], &[]),
         ("ob word li", &["list-tasks "], &[]),
+        ("ob show wor", &["show word "], &[]),
+        ("ob source pull wor", &["pull word "], &[]),
         ("ob shortcut remove wo", &["remove word "], &[]),
         ("ob list fol", &["folder\\ one/"], &["folder.json"]),
         // A file, which zsh itself completes where no command begins so.
@@ -851,6 +894,8 @@ fn fish_completes_the_commands_of_interfaces() {
         ("ob fi", &["find"][..]),
         ("ob wor", &["word"]),
         ("ob word li", &["list-tasks"]),
+        ("ob show wor", &["word"]),
+        ("ob show docu", &["document.obi"]),
         ("ob shortcut remove wo", &["word"]),
         ("ob list fol", &["folder one/"]),
         ("ob my ", &["tasks"]),

@@ -32,7 +32,7 @@ cmd get display_order=1 args_override_self=#false help="Save a published documen
             choices text json
         }
     }
-    arg <address> help="An http or https URL: an origin or a document's address"
+    arg <address> help="An http or https URL: an origin or a document's address, or a shortcut to one"
     arg "[file]" help="The file to create, or - for standard output [default: a name from the address]" required=#false
     output text default=#true
     output json framing=json
@@ -546,7 +546,7 @@ cmd delegate display_order=12 args_override_self=#false help="Let other tools do
         complete id type=none
     }
 }
-cmd list display_order=12 args_override_self=#false help="List the interfaces in this folder, and your shortcuts" unknown_flags=error {
+cmd list display_order=13 args_override_self=#false help="List the interfaces in this folder, and your shortcuts" unknown_flags=error {
     flag "-F --format" help="Output format: text or json [default: text]" default=text {
         arg <format> {
             choices text json
@@ -561,7 +561,7 @@ cmd list display_order=12 args_override_self=#false help="List the interfaces in
     complete folder type=dir
     complete format type=none
 }
-cmd shortcut display_order=13 args_override_self=#false help="Give a file or an address a word of your own" unknown_flags=error {
+cmd shortcut display_order=14 args_override_self=#false help="Give a file or an address a word of your own" unknown_flags=error {
     cmd add display_order=0 args_override_self=#false help="Add a shortcut" unknown_flags=error {
         arg <word> help="The word to type after ob"
         arg <obi> help="The interface: a path, or an http or https URL"
@@ -579,7 +579,7 @@ cmd shortcut display_order=13 args_override_self=#false help="Give a file or an 
         complete word type=none
     }
 }
-cmd runtime display_order=14 args_override_self=#false help="Register interfaces by name (preview)" unknown_flags=error {
+cmd runtime display_order=15 args_override_self=#false help="Register interfaces by name (preview)" unknown_flags=error {
     cmd register display_order=0 args_override_self=#false help="Register an interface" unknown_flags=error {
         flag --at help="Also give it commands below this path, as ob runtime expose does" {
             arg <path>
@@ -727,7 +727,7 @@ cmd runtime display_order=14 args_override_self=#false help="Register interfaces
         complete format type=none
     }
 }
-cmd completion display_order=15 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
+cmd completion display_order=16 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
     arg <shell> help="bash, zsh, fish, or powershell" {
         choices bash zsh fish powershell
     }

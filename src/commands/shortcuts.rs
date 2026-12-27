@@ -37,7 +37,9 @@ name, and stays in the list when its file is missing.
 
 ob list reads files on this disk and nothing else. It contacts no address,
 calls nothing, and does not open pipes, devices, or files that a service such
-as iCloud keeps online.
+as iCloud keeps online. It cannot tell a network folder that this computer
+shows as a disk or a folder of its own from one that is. A file larger than
+72 MiB is not looked at either, and ob list says so.
 
 Arguments:
   <folder>    The folder to list, in place of this one
@@ -81,6 +83,9 @@ for ./tasks.obi.json, ob tasks list-tasks is the call ob tasks.obi.json
 list-tasks, from any folder: the same request, output, exit status and stored
 sign-in.
 
+The word also works wherever a command reads an interface, as in ob validate
+tasks. There a file with that name in this folder goes first.
+
 ob saves the word and the full path or address, and nothing of the document.
 It reads the document where it is, each time. So an edit counts at the next
 call, and removing a shortcut changes neither the file nor a sign-in.
@@ -122,6 +127,8 @@ for what, and how to free it.
 ob saves the full path of a file. It keeps a link in that path, so a shortcut
 follows a link that you point elsewhere, as the path itself does. If you move
 the file, remove the shortcut and add it again.
+
+A shortcut in place of <obi> gives the new word the same path or address.
 
 The file must exist and be an interface. ob also reads an address once and
 says what it found. If it cannot reach the address, it saves the shortcut all

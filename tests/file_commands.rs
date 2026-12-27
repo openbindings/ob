@@ -1053,3 +1053,77 @@ fn a_shortcut_to_an_address_that_gives_no_interface_says_so() {
         "{run:?}"
     );
 }
+
+/// The other commands with the word: the address is read afresh, and ob get saves it.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_word_is_its_address_in_every_command() {
+    let work = Work::new();
+    let service = Service::new();
+    let text = tasks(&service.origin).to_string();
+    service.gives(&text);
+    let address = format!("{}/tasks.obi.json", service.origin);
+    work.ends(&["shortcut", "add", "far", &address], 0);
+    work.file(
+        "contract.json",
+        r#"{"openbindings":"0.2.0","name":"C","operations":{"show":{}}}"#,
+    );
+    service.arrived();
+    for (args, code) in [
+        (&["show", "far"][..], 0),
+        (&["show", "far", "-F", "json"], 0),
+        (&["validate", "far"], 0),
+        (&["compat", "far", "contract.json"], 0),
+        (&["invoke", "far", "show"], 0),
+        (&["invoke", "far", "secret", "--context", "@key.json"], 0),
+        (&["get", "far", "-"], 0),
+        (&["merge", "contract.json", "far", "--dry-run"], 0),
+        (&["fmt", "far"], 2),
+        (&["runtime", "register", "reg", "far"], 0),
+    ] {
+        let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+        work.file("key.json", key.to_string());
+        let remove = || drop(work.run(&["runtime", "remove", "reg"]));
+        let by = |first: &str| -> (Run, Vec<String>) {
+            let words: Vec<_> = (args.iter())
+                .map(|word| if *word == "far" { first } else { word })
+                .collect();
+            let run = work.ends(&words, code);
+            remove();
+            (run, service.arrived())
+        };
+        let by_address = by(&address);
+        assert_eq!(by("far"), by_address, "{args:?}");
+        assert_eq!(by_address.1.is_empty(), args[0] == "fmt", "{args:?}");
+    }
+    work.ends(&["get", "far"], 0);
+    let saved = fs::read_to_string(work.path("tasks.obi.json")).unwrap();
+    assert_eq!(saved, text);
+    assert!(
+        work.ends(&["list"], 0)
+            .out
+            .contains("\n  tasks.obi.json   Tasks   5\n")
+    );
+}
+
+/// A sign-in that was stored for the path is found by the word, and the other way
+/// round.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_word_has_the_sign_in_of_its_file_in_ob_invoke() {
+    let work = Work::new();
+    let service = Service::new();
+    work.file("tasks.obi.json", tasks(&service.origin).to_string());
+    let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
+    work.file("key.json", key.to_string());
+    work.ends(&["shortcut", "add", "tasks", "tasks.obi.json"], 0);
+    work.ends(&["context", "set", "tasks", "api", "@key.json"], 0);
+    let list = work.ends(&["context", "list", "tasks.obi.json"], 0);
+    assert!(list.out.contains("api"), "{list:?}");
+    for file in ["tasks", "tasks.obi.json"] {
+        work.ends(&["invoke", file, "secret", "--no-input"], 0);
+        assert!(service.arrived()[0].contains("k-1"));
+    }
+    work.ends(&["context", "remove", "tasks.obi.json", "api"], 0);
+    work.ends(&["invoke", "tasks", "secret", "--no-input"], 3);
+}

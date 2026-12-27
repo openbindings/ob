@@ -106,6 +106,7 @@ impl State {
             Self::Unseen(NotAtHand::Missing) => ("file missing".to_owned(), ""),
             Self::Unseen(NotAtHand::Elsewhere) => ("not on this disk".to_owned(), ""),
             Self::Unseen(NotAtHand::Other) => ("not a file".to_owned(), ""),
+            Self::Unseen(NotAtHand::TooLarge) => (format!("not looked at: {}", too_large()), ""),
             Self::Unseen(NotAtHand::Unread(error)) => {
                 (format!("cannot be read: {}", obi::reason(error)), "")
             }
@@ -136,6 +137,9 @@ impl State {
             Self::Unseen(NotAtHand::Missing) => ("missing", vec![]),
             Self::Unseen(NotAtHand::Elsewhere) => ("not-on-this-disk", vec![]),
             Self::Unseen(NotAtHand::Other) => ("not-a-file", vec![]),
+            Self::Unseen(NotAtHand::TooLarge) => {
+                ("not-looked-at", vec![("reason", Json::string(too_large()))])
+            }
             Self::Unseen(NotAtHand::Unread(error)) => (
                 "not-readable",
                 vec![("reason", Json::string(obi::reason(error)))],
@@ -147,13 +151,24 @@ impl State {
     }
 }
 
+fn too_large() -> String {
+    format!("larger than {} MiB", document_limits::BYTES >> 20)
+}
+
 /// Whether a text says that it is an interface: a JSON object with a member
 /// `openbindings` whose value is a version (OBI-03). In a text that is no JSON, such
 /// as a file while somebody writes it, that member can stand anywhere.
 fn claims(bytes: &[u8]) -> bool {
     match serde_json::from_slice::<Top>(bytes) {
         Ok(Top(claims)) => claims,
-        Err(_) => serde_json::from_slice::<IgnoredAny>(bytes).is_err() && claims_somewhere(bytes),
+        // Another kind of value fails here too, and that alone says nothing. A text that
+        // only passes over what it reads does not see each fault in a member name.
+        Err(error) => {
+            (error.is_syntax()
+                || error.is_eof()
+                || serde_json::from_slice::<IgnoredAny>(bytes).is_err())
+                && claims_somewhere(bytes)
+        }
     }
 }
 fn is_version(text: &str) -> bool {
@@ -217,7 +232,8 @@ fn in_folder(
     folder: &Path,
     warnings: &mut Vec<Warning>,
 ) -> std::result::Result<Vec<(OsString, State)>, NotAtHand> {
-    let (mut found, mut elsewhere, mut unread) = (vec![], 0, vec![]);
+    let (mut found, mut elsewhere) = (vec![], 0);
+    let (mut large, mut unread) = (vec![], vec![]);
     for entry in obi::folder_at_hand(folder)? {
         let name = entry.map_err(NotAtHand::Unread)?.file_name();
         let shown = name.to_string_lossy();
@@ -230,6 +246,7 @@ fn in_folder(
                 found.extend(state.map(|state| (name.clone(), state)));
             }
             Err(NotAtHand::Elsewhere) => elsewhere += 1,
+            Err(NotAtHand::TooLarge) => large.push(text::name(&shown).into_owned()),
             Err(NotAtHand::Unread(error)) => {
                 unread.push(format!("{}: {}", text::name(&shown), obi::reason(&error)));
             }
@@ -247,18 +264,24 @@ fn in_folder(
             files(elsewhere)
         )));
     }
-    if !unread.is_empty() {
+    let mut named = |what: String, mut lines: Vec<String>| {
         const SHOWN: usize = 5;
-        unread.sort();
-        let mut warning = Warning::new(format!("could not read {}", files(unread.len())));
-        for line in unread.iter().take(SHOWN) {
+        if lines.is_empty() {
+            return;
+        }
+        lines.sort();
+        let mut warning = Warning::new(what);
+        for line in lines.iter().take(SHOWN) {
             warning.detail(line.as_str());
         }
-        if unread.len() > SHOWN {
-            warning.detail(format!("{} more", unread.len() - SHOWN));
+        if lines.len() > SHOWN {
+            warning.detail(format!("{} more", lines.len() - SHOWN));
         }
         warnings.push(warning);
-    }
+    };
+    let what = format!("did not look at {}, {}", files(large.len()), too_large());
+    named(what, large);
+    named(format!("could not read {}", files(unread.len())), unread);
     Ok(found)
 }
 
@@ -276,17 +299,19 @@ fn led_to(target: &str) -> State {
 pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
     let given = args.get_one::<String>("folder").map(String::as_str);
     let mut warnings = vec![];
-    let folder = folder(given)?;
-    let here = in_folder(&folder, &mut warnings);
-    let looked = here.is_ok();
-    let here = match (here, given) {
-        (Ok(here), _) => here,
-        (Err(why), Some(given)) => return Err(unseen(given, &why)),
+    let folder = folder(given);
+    let here = folder.and_then(|folder| {
+        let found = in_folder(&folder, &mut warnings);
+        let found = found.map_err(|why| unseen(given.unwrap_or("."), &why))?;
+        Ok((folder, found))
+    });
+    let here = match here {
+        Ok(here) => Some(here),
+        Err(problem) if given.is_some() => return Err(problem),
         // The shortcuts are still worth a look.
-        (Err(why), None) => {
-            let problem = unseen(".", &why);
+        Err(problem) => {
             warnings.push(Warning::new(problem.message));
-            vec![]
+            None
         }
     };
     // With a folder, that folder alone.
@@ -304,9 +329,9 @@ pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
         }
     };
     let output = if json {
-        Output::Report(report(&folder, here, from_anywhere))
+        Output::Report(report(here, from_anywhere))
     } else {
-        Output::Text(shown(given, looked, here, from_anywhere))
+        Output::Text(shown(given, here.map(|(_, found)| found), from_anywhere))
     };
     let mut answer = Answer::text(String::new()).warnings(warnings);
     answer.output = output;
@@ -333,7 +358,7 @@ fn unseen(folder: &str, why: &NotAtHand) -> Problem {
     };
     match why {
         NotAtHand::Missing => uncoded(format!("{folder} does not exist")),
-        NotAtHand::Other => uncoded(format!("{folder} is not a folder"))
+        NotAtHand::Other | NotAtHand::TooLarge => uncoded(format!("{folder} is not a folder"))
             .hint("ob show <obi> shows what one file describes".into()),
         NotAtHand::Elsewhere => uncoded(format!(
             "{folder} is not on this disk, and ob list looks nowhere else"
@@ -362,8 +387,7 @@ type Row = (String, String, State);
 
 fn shown(
     given: Option<&str>,
-    looked: bool,
-    here: Vec<(OsString, State)>,
+    here: Option<Vec<(OsString, State)>>,
     from_anywhere: Option<Vec<Row>>,
 ) -> String {
     let rows = |heading: &[&str], rows: Vec<Vec<String>>| {
@@ -379,9 +403,9 @@ fn shown(
         None => "In this folder\n".to_owned(),
         Some(folder) => format!("In {}\n", text::name(folder)),
     };
-    if !looked {
+    if here.is_none() {
         out.push_str("  (not looked at)\n");
-    } else if here.is_empty() {
+    } else if here.as_ref().is_some_and(Vec::is_empty) {
         out.push_str("  No interface in a .json file. ob init tasks.obi.json starts one.\n");
     } else {
         let row = |(name, state): (OsString, State)| {
@@ -391,7 +415,7 @@ fn shown(
         };
         out.push_str(&rows(
             &["FILE", "TITLE", "OPERATIONS"],
-            here.into_iter().map(row).collect(),
+            here.into_iter().flatten().map(row).collect(),
         ));
     }
     let Some(shortcuts) = from_anywhere else {
@@ -414,8 +438,7 @@ fn shown(
 }
 
 fn report(
-    folder: &Path,
-    here: Vec<(OsString, State)>,
+    here: Option<(PathBuf, Vec<(OsString, State)>)>,
     from_anywhere: Option<Vec<Row>>,
 ) -> crate::json::Members {
     let row = |(name, state): (OsString, State)| {
@@ -423,13 +446,15 @@ fn report(
         members.extend(state.members());
         Json::Object(members)
     };
-    let mut members = vec![
-        ("folder", Json::string(folder.to_string_lossy())),
-        (
+    let mut members = vec![];
+    // Without them, ob could not look into the folder.
+    if let Some((folder, found)) = here {
+        members.push(("folder", Json::string(folder.to_string_lossy())));
+        members.push((
             "interfaces",
-            Json::Array(here.into_iter().map(row).collect()),
-        ),
-    ];
+            Json::Array(found.into_iter().map(row).collect()),
+        ));
+    }
     if let Some(shortcuts) = from_anywhere {
         let row = |(word, target, state): Row| {
             let place = if obi::is_url(&target) {
@@ -470,7 +495,13 @@ mod tests {
             (r#"[{"openbindings":"0.2.0"}]"#, false),
             (r#"["0.2.0"]"#, false),
             (r#""openbindings""#, false),
-            // Broken JSON does not.
+            // Broken JSON does not. Neither does one whose member name is no Unicode.
+            (
+                r#"{"openbindings":"0.2.0","operations":{},"\ud800":1}"#,
+                true,
+            ),
+            (r#"{"\ud800":1,"openbindings":"0.2.0"}"#, true),
+            (r#"{"openbindings":"yes","\ud800":1}"#, false),
             (r#"{"openbindings":"0.2.0","#, true),
             (r#"{"a":1,,"openbindings" : "0.2.0"}"#, true),
             (r#"{"openbindings":"0.2.0"} x"#, true),
@@ -487,6 +518,9 @@ mod tests {
         let deep = format!("{{\"a\":{}", "[".repeat(200_000));
         assert!(!claims(deep.as_bytes()));
         assert!(claims(b"{\"openbindings\":\"0.2.0\",\"name\":\"\xff\"}"));
+        assert!(claims(
+            b"{\"openbindings\":\"0.2.0\",\"operations\":{},\"caf\xe9\":1}"
+        ));
     }
 
     #[test]

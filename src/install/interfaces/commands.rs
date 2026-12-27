@@ -16,7 +16,7 @@ use crate::{
     install::{
         Answer, arg,
         folder::{self, Unreadable},
-        read, table, uncoded,
+        read, shortcuts, table, uncoded,
     },
     json::Json,
     obi::Problem,
@@ -27,6 +27,7 @@ use clap::ArgMatches;
 use openbindings::ConformantDocument;
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -385,6 +386,10 @@ fn accepted(
         }
     }
     fits(&all, proposed)?;
+    let firsts: BTreeSet<_> = (proposed.iter())
+        .map(|exposure| exposure.address.words()[0].as_str())
+        .collect();
+    warnings.extend(firsts.into_iter().filter_map(shortcuts::passed));
     Ok(warnings)
 }
 fn fits(all: &[(String, Vec<Exposure<Path>>)], proposed: &[Exposure<Path>]) -> Change<()> {

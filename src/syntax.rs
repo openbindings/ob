@@ -676,6 +676,32 @@ fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> 
     found
 }
 
+/// Where in `words` an interface is named that the command reads, with the argument
+/// it is for. `ob init` only writes the one it names.
+pub(crate) fn interfaces_read<'a, S: AsRef<str>>(
+    root: &'a Command,
+    words: &[S],
+) -> Vec<(usize, &'a str)> {
+    let (path, leaf) = command_named(root, words);
+    if path == "ob init" {
+        return vec![];
+    }
+    let positionals: Vec<_> = leaf.get_positionals().collect();
+    let named = |(nth, at): (usize, usize)| {
+        // More words than arguments belong to the last one, if it can be repeated.
+        let arg = positionals.get(nth).or_else(|| {
+            let last = positionals.last();
+            last.filter(|arg| arg.get_num_args().is_some_and(|n| n.max_values() > 1))
+        })?;
+        let id = arg.get_id().as_str();
+        (id == ADDRESS || DOCUMENT_ARGUMENTS.contains(&id)).then_some((at, id))
+    };
+    let places = positional_words(leaf, words, path.split(' ').count() - 1);
+    places.into_iter().enumerate().filter_map(named).collect()
+}
+/// The argument of `ob get`, which takes an address and no file.
+pub(crate) const ADDRESS: &str = "address";
+
 /// A name typed where the document goes and the document typed after it,
 /// as in `ob invoke createTask tasks.obi.json`: the name names no file,
 /// and the word in the name's place is a file or a URL. ob says what the

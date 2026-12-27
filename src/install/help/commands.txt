@@ -40,8 +40,13 @@ A shortcut is a word of your own that stands for a file or an address:
 ob saves the word with the full path or the address, and nothing of the
 document. A call through it is the call with the path or the address, with the
 same sign-in. If the file is gone, ob names the missing path and calls nothing.
-A shortcut goes only first: commands such as ob validate take the file itself.
 ob list shows the interfaces in this folder and all your shortcuts.
+
+The word also works wherever a command reads an interface, as in ob validate
+tasks or ob compat tasks contract.obi.json. There a file with that name in this
+folder goes before the shortcut, and a word with a dot or a slash is always a
+file. Commands that change a document change the file the word stands for,
+and name it.
 
 Names
 An operation has the name that commands usually have, so listTasks is also

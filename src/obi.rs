@@ -328,7 +328,11 @@ pub(crate) fn at_hand(path: &std::path::Path) -> Result<Vec<u8>, NotAtHand> {
     if !meta.is_file() {
         return Err(NotAtHand::Other);
     }
-    open(path).and_then(admitted).map_err(NotAtHand::Unread)
+    let bytes = (open(path).and_then(admitted)).map_err(NotAtHand::Unread)?;
+    match bytes.len() > crate::document_limits::BYTES {
+        true => Err(NotAtHand::TooLarge),
+        false => Ok(bytes),
+    }
 }
 /// Why [at_hand] or [folder_at_hand] looked at nothing.
 #[derive(Debug)]
@@ -338,6 +342,8 @@ pub(crate) enum NotAtHand {
     Elsewhere,
     /// Something else than was asked for: a pipe, a device, or a folder for a file.
     Other,
+    /// Past the limit for a document, whose start alone says nothing.
+    TooLarge,
     Unread(io::Error),
 }
 /// The names in a folder, under the same rule: to list one that a service keeps
@@ -597,9 +603,13 @@ pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
 /// error reading it met: that error differs by system, as Windows refuses
 /// `ftp://x` as a malformed name where Unix finds no such file.
 pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
+    looked_for(argument, file_unreadable(argument, error))
+}
+/// The same for a file that is no document, which no shortcut stands for.
+pub(crate) fn file_unreadable(argument: &str, error: &io::Error) -> Problem {
     let unnamed = argument.is_empty() || other_scheme(argument).is_some();
     if argument != "-" && (unnamed || error.kind() == io::ErrorKind::NotFound) {
-        return missing(argument);
+        return no_file(argument);
     }
     let source = if argument == "-" {
         "standard input"
@@ -621,6 +631,19 @@ pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
 /// an empty argument says it is empty, and a URL of a scheme ob does not
 /// read says which ones it reads, rather than read as a missing file.
 pub(crate) fn missing(path: &str) -> Problem {
+    looked_for(path, no_file(path))
+}
+/// A word can be a file or a shortcut. When a command says that it is missing, ob has
+/// looked for both ([crate::install::shortcuts::settled]).
+fn looked_for(argument: &str, mut problem: Problem) -> Problem {
+    let missing = |unread: &ReadFailure| unread.reason == Unread::NotFound;
+    if interfaces::is_word(argument) && problem.unread.as_deref().is_some_and(missing) {
+        let both = ": there is no file of that name here, and no shortcut";
+        problem.message.push_str(both);
+    }
+    problem
+}
+fn no_file(path: &str) -> Problem {
     if path.is_empty() {
         let message = "the document argument is empty, so it names no document";
         return unread(Unread::NotFound, None, message.to_owned());

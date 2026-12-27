@@ -7,7 +7,7 @@
       "const": 1
     },
     "folder": {
-      "description": "The absolute path of the folder that ob looked into.",
+      "description": "The absolute path of the folder that ob looked into. Absent, with interfaces, where ob could not look into this folder; a warning says why.",
       "type": "string"
     },
     "interfaces": {
@@ -21,7 +21,7 @@
             "type": "string"
           },
           "state": {
-            "description": "What ob found. interface: it breaks no rule that can be decided without the network. invalid: it breaks a rule. not-checked: it is past a limit of this ob. other-version: it is of another OpenBindings version. Of a shortcut alone: not-an-interface, missing, not-on-this-disk, not-a-file for a folder, a pipe or a device, not-readable, and not-looked-at for an address.",
+            "description": "What ob found. interface: it breaks no rule that can be decided without the network. invalid: it breaks a rule. not-checked: it is past a limit of this ob. other-version: it is of another OpenBindings version. Of a shortcut alone: not-an-interface, missing, not-on-this-disk, not-a-file for a folder, a pipe or a device, not-readable, and not-looked-at for an address, or with a reason for a file that is too large.",
             "enum": [
               "interface",
               "invalid",
@@ -127,7 +127,7 @@
             "type": "string"
           },
           "state": {
-            "description": "What ob found. interface: it breaks no rule that can be decided without the network. invalid: it breaks a rule. not-checked: it is past a limit of this ob. other-version: it is of another OpenBindings version. Of a shortcut alone: not-an-interface, missing, not-on-this-disk, not-a-file for a folder, a pipe or a device, not-readable, and not-looked-at for an address.",
+            "description": "What ob found. interface: it breaks no rule that can be decided without the network. invalid: it breaks a rule. not-checked: it is past a limit of this ob. other-version: it is of another OpenBindings version. Of a shortcut alone: not-an-interface, missing, not-on-this-disk, not-a-file for a folder, a pipe or a device, not-readable, and not-looked-at for an address, or with a reason for a file that is too large.",
             "enum": [
               "interface",
               "invalid",
@@ -231,8 +231,6 @@
   },
   "required": [
     "formatVersion",
-    "folder",
-    "interfaces",
     "warnings"
   ]
 }

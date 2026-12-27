@@ -494,6 +494,13 @@ the file counts at the next call. `ob list` shows what you can use from here: th
 interfaces in this folder, and every shortcut. TITLE is the name that the document
 gives itself. To use an interface, type its file or its shortcut.
 
+The word also works in the other commands, if no file in the folder has that name:
+
+```console
+$ ob validate tasks
+/home/sam/ob-practice/tasks.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
+```
+
 The next part gives a registered interface the same word, so free it first:
 
 ```console

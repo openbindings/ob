@@ -636,3 +636,373 @@ fn the_pages_say_shortcut() {
     }
     assert!(!work.path("config").exists());
 }
+
+/// Every command that reads an interface, with what is said of it: by the word it is
+/// exactly the command with the path, from any folder.
+#[test]
+fn a_word_is_its_file_in_every_command() {
+    let work = Work::new();
+    work.file("contract.json", document("Contract", &["list"]));
+    fs::create_dir_all(work.path("away/orders")).unwrap();
+    let whole = work.shown("orders.obi.json");
+    let contract = work.shown("contract.json");
+    work.file("orders.obi.json", document("Orders", &["list", "cancel"]));
+    work.ends(&["shortcut", "add", "orders", "orders.obi.json"], 0);
+    work.ends(&["shortcut", "add", "contract", "contract.json"], 0);
+    // A folder of that name is no interface, so it does not go first.
+    let from_away = |args: &[&str]| {
+        let ob = work
+            .ob(args)
+            .current_dir(work.path("away"))
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (ob.status.code(), text(ob.stdout), text(ob.stderr))
+    };
+    let start = || work.file("orders.obi.json", document("Orders", &["list", "cancel"]));
+    let api = json!({"openapi": "3.1.0", "info": {"title": "A", "version": "1"},
+        "paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok"}}}}}});
+    work.file("away/api.json", api.to_string());
+    work.file("away/value.json", r#"{"security":[]}"#);
+    let (with_source, pulled) = (
+        "api.json",
+        [
+            "source", "add", &whole, "api", "--from", "api.json", "--pull",
+        ],
+    );
+    for (args, code) in [
+        (&["show", "orders"][..], 0),
+        (&["show", "orders", "operations/list", "-F", "json"], 0),
+        (&["validate", "orders", "contract"], 0),
+        (&["validate", "-F", "json", "--", "orders"], 0),
+        (&["compat", "orders", "contract"], 0),
+        (&["compat", "contract", "orders", "-F", "json"], 1),
+        (&["merge", "contract", "orders", "--operation", "cancel"], 0),
+        (&["bundle", "orders"], 0),
+        (&["fmt", "orders", "contract"], 0),
+        (
+            &["source", "add", "orders", "more", "--from", with_source],
+            0,
+        ),
+        (&["source", "pull", "orders", "api", "--dry-run"], 0),
+        (&["invoke", "orders", "list", "--no-input"], 2),
+        (&["invoke", "orders", "a", "--preflight"], 3),
+        (&["context", "set", "orders", "api", "@value.json"], 0),
+        (&["context", "list", "orders", "-F", "json"], 0),
+        (&["context", "remove", "orders", "api"], 0),
+        (&["delegate", "add", "orders", "--job", "pull"], 3),
+        (&["shortcut", "add", "third", "orders"], 0),
+        (&["runtime", "register", "shop", "orders"], 0),
+        (&["runtime", "update", "shop", "orders"], 0),
+    ] {
+        // Whatever the last run did to the files and the store is taken back.
+        let run = |by_path: bool| {
+            start();
+            work.file("contract.json", document("Contract", &["list"]));
+            assert_eq!(from_away(&pulled).0, Some(0));
+            if args.contains(&"third") {
+                work.ends(&["shortcut", "remove", "third"], 0);
+            }
+            if args.contains(&"register") {
+                let _ = work.ob(&["runtime", "remove", "shop"]).output().unwrap();
+            }
+            if args[0] == "context" {
+                let stored = from_away(&["context", "set", &whole, "api", "@value.json"]);
+                assert_eq!(stored.0, Some(0), "{stored:?}");
+            }
+            if args[..2] == ["context", "set"] {
+                let gone = from_away(&["context", "remove", &whole, "api"]);
+                assert_eq!(gone.0, Some(0), "{gone:?}");
+            }
+            let words: Vec<_> = (args.iter())
+                .map(|word| match *word {
+                    "orders" if by_path => &*whole,
+                    "contract" if by_path => &*contract,
+                    word => word,
+                })
+                .collect();
+            let ended = from_away(&words);
+            let left = ["orders.obi.json", "contract.json"]
+                .map(|file| fs::read_to_string(work.path(file)).unwrap());
+            (ended, left)
+        };
+        let by_path = run(true);
+        assert_eq!(by_path.0.0, Some(code), "{args:?}: {by_path:?}");
+        let mut by_word = run(false);
+        // The file that is changed is named, once, where the answer may not do it.
+        let names = ["merge", "bundle", "source"].contains(&args[0]);
+        if names {
+            let word = args
+                .iter()
+                .find(|word| ["orders", "contract"].contains(word));
+            let file = if word == Some(&"orders") {
+                &whole
+            } else {
+                &contract
+            };
+            let line = format!("{} stands for {file}\n", word.unwrap());
+            let rest = by_word.0.2.strip_prefix(&line).map(String::from);
+            by_word.0.2 = rest.unwrap_or_else(|| panic!("{args:?}: {by_word:?}"));
+        }
+        assert_eq!(by_word, by_path, "{args:?}");
+    }
+    assert!(!work.path("away/contract").exists());
+}
+
+#[test]
+fn a_file_of_that_name_and_a_path_are_no_shortcut() {
+    let work = Work::new();
+    work.file("a.json", document("Far", &["far"]));
+    work.ends(&["shortcut", "add", "tasks", "a.json"], 0);
+    let far = work.ends(&["show", "tasks"], 0).out;
+    assert!(far.contains("Far"), "{far}");
+    // Today's meaning stays.
+    work.file("tasks", document("Near", &["near"]));
+    assert!(work.ends(&["show", "tasks"], 0).out.contains("Near"));
+    work.ends(&["fmt", "tasks"], 0);
+    assert_eq!(
+        fs::read_to_string(work.path("a.json")).unwrap(),
+        document("Far", &["far"])
+    );
+    // The first word is no file, so it is the shortcut.
+    assert!(work.ends(&["tasks"], 0).out.contains("\"Far\""));
+    fs::remove_file(work.path("tasks")).unwrap();
+    for path in ["./tasks", "tasks.json"] {
+        let run = work.ends(&["show", path], 2);
+        assert!(
+            run.err
+                .starts_with(&format!("error: {path} does not exist (")),
+            "{run:?}"
+        );
+    }
+    // Neither: both were looked for, in text and JSON alike.
+    let both = "nope does not exist: there is no file of that name here, and no shortcut";
+    for args in [
+        &["show", "nope"][..],
+        &["validate", "nope"],
+        &["compat", "a.json", "nope"],
+        &["merge", "nope", "a.json"],
+        &["fmt", "nope"],
+        &["invoke", "nope", "a", "-F", "json"],
+        &["source", "pull", "nope"],
+        &["shortcut", "add", "x", "nope"],
+        &["runtime", "register", "x", "nope"],
+        &["delegate", "add", "nope", "--job", "pull"],
+    ] {
+        let run = work.ends(args, 2);
+        assert!(
+            (run.out.clone() + &run.err).contains(both),
+            "{args:?}: {run:?}"
+        );
+    }
+    // What names no interface is not looked for among the shortcuts.
+    work.ends(&["init", "tasks"], 0);
+    assert!(work.path("tasks").exists());
+    assert_eq!(
+        fs::read_to_string(work.path("a.json")).unwrap(),
+        document("Far", &["far"])
+    );
+    fs::remove_file(work.path("tasks")).unwrap();
+    let run = work.ends(&["source", "add", "a.json", "s", "--from", "tasks"], 2);
+    assert!(
+        run.err.contains("tasks") && !run.err.contains("shortcut"),
+        "{run:?}"
+    );
+    // Without the store, only a word that could be one is refused.
+    work.file("config/shortcuts/shortcuts.json", "{");
+    work.refuses(
+        &["show", "tasks"],
+        2,
+        &["there is no file tasks here. If it is a shortcut:"],
+    );
+    work.ends(&["show", "a.json"], 0);
+    work.ends(&["show", "--help"], 0);
+}
+
+/// What only reads an address fetches it, and what changes a document is refused as
+/// with the address itself.
+#[test]
+fn a_word_for_an_address_is_refused_like_it() {
+    let work = Work::new();
+    let address = "http://127.0.0.1:9/a.json";
+    work.file("a.json", document("A", &["a"]));
+    work.ends(&["shortcut", "add", "far", address], 0);
+    for (args, code) in [
+        (&["show", "ADDRESS"][..], 2),
+        (&["validate", "ADDRESS", "-F", "json"], 2),
+        (&["compat", "a.json", "ADDRESS"], 2),
+        (&["invoke", "ADDRESS", "a", "--no-input"], 2),
+        (&["get", "ADDRESS", "new.json"], 2),
+        (&["fmt", "ADDRESS"], 2),
+        (&["merge", "ADDRESS", "a.json"], 2),
+        (&["bundle", "ADDRESS"], 2),
+        (&["source", "add", "ADDRESS", "s", "--kind", "x"], 2),
+        (&["source", "pull", "ADDRESS"], 2),
+    ] {
+        let with = |given: &str| -> Vec<String> {
+            (args.iter())
+                .map(|word| word.replace("ADDRESS", given))
+                .collect()
+        };
+        let run = |words: Vec<String>| {
+            let words: Vec<_> = words.iter().map(String::as_str).collect();
+            let run = work.ends(&words, code);
+            (run.out, run.err)
+        };
+        assert_eq!(run(with("far")), run(with(address)), "{args:?}");
+    }
+    assert!(!work.path("new.json").exists());
+    // ob get takes no file, so the word needs no way round one.
+    work.ends(&["shortcut", "add", "near", "a.json"], 0);
+    work.refuses(
+        &["get", "near"],
+        2,
+        &["the address must be an http or https URL"],
+    );
+    work.refuses(&["get", "nope"], 2, &["nope is no address and no shortcut"]);
+    work.file("far", "a file");
+    let run = work.ends(&["get", "far", "new.json"], 2);
+    assert!(run.err.contains("127.0.0.1:9/a.json"), "{run:?}");
+}
+
+#[test]
+fn a_new_command_that_takes_a_shortcuts_word_says_so() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["one"]));
+    work.ends(&["shortcut", "add", "aa", "a.json"], 0);
+    let whole = work.shown("a.json");
+    let says = format!(
+        "warning: ob aa no longer leads to {whole}: that command goes before the shortcut aa"
+    );
+    let run = work.ends(&["runtime", "register", "one", "a.json"], 0);
+    assert!(!run.err.contains("warning"), "{run:?}");
+    let run = work.ends(&["runtime", "expose", "one", "--at", "aa bb"], 0);
+    assert!(run.err.contains(&says), "{run:?}");
+    let run = work.ends(
+        &["runtime", "register", "two", "a.json", "--at", "aa cc"],
+        0,
+    );
+    assert!(run.err.contains(&says), "{run:?}");
+    let run = work.ends(&["runtime", "expose", "one", "--at", "free"], 0);
+    assert!(!run.err.contains("warning"), "{run:?}");
+}
+
+#[test]
+fn another_query_is_told_without_being_shown() {
+    let work = Work::new();
+    let address = |secret: &str| format!("http://127.0.0.1:9/a?token={secret}");
+    work.ends(&["shortcut", "add", "far", &address("old")], 0);
+    let run = work.ends(&["shortcut", "add", "far", &address("new")], 3);
+    assert!(
+        run.err
+            .contains("far already stands for http://127.0.0.1:9/a with another query (ERR_"),
+        "{run:?}"
+    );
+    assert!(
+        !run.err.contains("old") && !run.err.contains("new"),
+        "{run:?}"
+    );
+}
+
+/// Text that no reader of JSON takes, in the name of a member.
+#[test]
+fn an_interface_that_is_no_unicode_is_listed_as_invalid() {
+    let work = Work::new();
+    work.file(
+        "latin.json",
+        b"{\"openbindings\":\"0.2.0\",\"operations\":{},\"caf\xe9\":1}",
+    );
+    work.file(
+        "surrogate.json",
+        r#"{"openbindings":"0.2.0","operations":{},"\ud800":1}"#,
+    );
+    let report = work.json(&[]);
+    for row in report["interfaces"].as_array().unwrap() {
+        assert_eq!(row["state"], "invalid", "{report}");
+        assert!(
+            row["reason"].as_str().unwrap().starts_with("OBI-01"),
+            "{report}"
+        );
+        work.ends(&["validate", row["file"].as_str().unwrap()], 1);
+    }
+    assert_eq!(report["interfaces"].as_array().unwrap().len(), 2);
+}
+
+/// Its beginning says nothing about the rest.
+#[test]
+fn a_file_past_the_limit_is_named_and_not_judged() {
+    let work = Work::new();
+    // Sparse, and with a nested member that a broken text would be listed for.
+    let start = br#"{"rows":[{"openbindings":"0.2.0"}]"#;
+    work.file("big.json", start);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(work.path("big.json"))
+        .unwrap();
+    file.set_len((72 << 20) + 1).unwrap();
+    let run = work.ends(&["list"], 0);
+    assert!(run.out.contains("No interface in a .json file"), "{run:?}");
+    assert!(
+        run.err
+            .contains("warning: did not look at 1 .json file here, larger than 72 MiB\n  big.json"),
+        "{run:?}"
+    );
+    work.file("small.json", document("Small", &[]));
+    work.ends(&["shortcut", "add", "big", "small.json"], 0);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(work.path("small.json"))
+        .unwrap();
+    file.set_len((72 << 20) + 1).unwrap();
+    assert!(
+        work.ends(&["list"], 0)
+            .out
+            .contains("(not looked at: larger than 72 MiB)")
+    );
+    let row = &work.json(&[])["shortcuts"][0];
+    assert_eq!(
+        (&row["state"], &row["reason"]),
+        (&json!("not-looked-at"), &json!("larger than 72 MiB"))
+    );
+}
+
+/// Windows and Linux differ in what they do with the folder of a process, so this is
+/// for the systems that let it go.
+#[cfg(unix)]
+#[test]
+fn a_deleted_folder_hides_no_shortcut() {
+    let work = Work::new();
+    work.file("a.json", document("A", &[]));
+    work.ends(&["shortcut", "add", "aa", "a.json"], 0);
+    fs::create_dir(work.path("gone")).unwrap();
+    let from_there = |more: &str| {
+        let script = format!("rmdir ../gone; exec \"$0\" list {more}; mkdir ../gone");
+        fs::create_dir_all(work.path("gone")).unwrap();
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", &script, env!("CARGO_BIN_EXE_ob")]);
+        shell
+            .env("OB_CONFIG_DIR", work.path("config"))
+            .current_dir(work.path("gone"));
+        let output = shell.output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        warnings::check(&output.stdout, &output.stderr);
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            err.starts_with("warning: ") && err.contains("this folder"),
+            "{err}"
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let shown = from_there("");
+    assert!(
+        shown.starts_with("In this folder\n  (not looked at)\n\nFrom anywhere\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("  aa "), "{shown}");
+    let report: Value = serde_json::from_str(&from_there("-F json")).unwrap();
+    assert_eq!(report["shortcuts"][0]["word"], "aa");
+    assert!(
+        report.get("interfaces").is_none() && report.get("folder").is_none(),
+        "{report}"
+    );
+}

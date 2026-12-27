@@ -383,6 +383,18 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
     let (options, named) = before.split_at(at);
     let (help, named) = after_help(options, named);
     let first = named.first();
+    if options.is_empty() && !help {
+        let words = [named, &[last.to_owned()]].concat();
+        let read = syntax::interfaces_read(root, &words).pop();
+        // `ob shortcut add` takes one too, but what it is for is a file or an address.
+        if let Some((_, argument)) = read.filter(|(at, _)| *at == named.len())
+            && first.is_some_and(|first| first != "shortcut")
+        {
+            let mut all = shortcuts::all().unwrap_or_default();
+            all.retain(|_, target| argument != syntax::ADDRESS || obi::is_url(target));
+            return (led_to(all, last), true);
+        }
+    }
     if let Some(file) = first.filter(|first| paths::is_file(first)) {
         // As a shell passes it on where it does not say what it stands for.
         let home = file.strip_prefix("~/").zip(std::env::home_dir());
@@ -684,16 +696,19 @@ fn timeout(root: &Command, options: &[String]) -> Option<Option<Duration>> {
     (nanos > 0).then(|| Some(Duration::from_nanos(nanos)))
 }
 
-/// Whether the first of ob's `words` after its options is a file or an address. This
-/// reads neither.
+/// Whether the first of ob's `words` after its options is a file, an address or a
+/// shortcut to one. This reads no document.
 pub(crate) fn leads_to_a_document(words: &[String]) -> bool {
+    let shortcuts = shortcuts::all().unwrap_or_default();
+    let leads =
+        |word: &String| paths::is_file(word) || shortcuts.contains_key(word) && !paths::fixed(word);
     // To know the options takes ob's commands, and few words need that.
-    words.iter().any(|word| paths::is_file(word)) && {
+    words.iter().any(leads) && {
         let root = commands::root();
         let own = root.find_subcommand("invoke").expect("invoke command");
         let (options, named) = words.split_at(own_options(own, words).min(words.len()));
         let (_, named) = after_help(options, named);
-        named.first().is_some_and(|first| paths::is_file(first))
+        named.first().is_some_and(leads)
     }
 }
 

@@ -17,6 +17,7 @@ use crate::{
     output::{Warning, Warnings},
     run::Run,
     storage::RecordVersion,
+    syntax::{self, Usage},
     text,
 };
 use clap::{ArgMatches, Command};
@@ -24,6 +25,7 @@ use openbindings::JsonLimits;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
@@ -128,10 +130,6 @@ fn leads_somewhere(target: &str, windows: bool) -> bool {
     obi::is_url(target) || absolute
 }
 
-/// Words that ob has below `ob runtime` today are words of ob too. These are
-/// others that it is about to have.
-const COMING: [&str; 1] = ["get"];
-
 /// Why no shortcut can be `word`, whatever else is saved.
 fn refusal(root: &Command, word: &str) -> Option<Problem> {
     if !names::shaped(word) {
@@ -145,10 +143,11 @@ fn refusal(root: &Command, word: &str) -> Option<Problem> {
             false => problem,
         });
     }
+    // What ob has below `ob runtime` is a word of ob too.
     let below = || root.find_subcommand("runtime")?.find_subcommand(word);
     let why = if root.find_subcommand(word).is_some() {
         format!("{word} is a command of ob, which a shortcut never hides")
-    } else if below().is_some() || paths::kept(word) || COMING.contains(&word) {
+    } else if below().is_some() || paths::kept(word) {
         format!("ob keeps the word {word} for itself")
     } else if commands::topic(word).is_some() {
         format!("ob help {word} is a help topic")
@@ -158,15 +157,86 @@ fn refusal(root: &Command, word: &str) -> Option<Problem> {
     Some(uncoded(why).hint("choose another word".into()))
 }
 
+/// The commands that change a document and do not always say which.
+const CHANGES: [&str; 4] = ["ob merge", "ob bundle", "ob source add", "ob source pull"];
+
+/// The words of ob with what each shortcut stands for in its place, wherever they
+/// name an interface that the command reads. This is the one place that settles it,
+/// so a command knows no shortcuts, and does the same as with the path or the
+/// address. A file here of that name goes first. A folder is no interface, so it
+/// does not. With them comes the line that names the file which a command changes, if
+/// its own answer may not. The error is for a word that could be a shortcut, where ob
+/// cannot read them.
+pub(crate) fn settled(
+    root: &Command,
+    mut args: Vec<OsString>,
+    run: &Run,
+) -> (Vec<OsString>, std::result::Result<Option<String>, Usage>) {
+    let words: Vec<_> = (args.iter().skip(1))
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let is_here = |word: &str| {
+        obi::is_device(word) || fs::metadata(run.path(word)).is_ok_and(|meta| !meta.is_dir())
+    };
+    let changes = CHANGES.contains(&&*syntax::command_named(root, &words).0);
+    let (mut all, mut changed) = (None, None);
+    for (at, argument) in syntax::interfaces_read(root, &words) {
+        let word = &words[at];
+        if !names::shaped(word) || argument != syntax::ADDRESS && is_here(word) {
+            continue;
+        }
+        match all.get_or_insert_with(self::all) {
+            Ok(all) => {
+                if let Some(target) = all.get(word) {
+                    // Only the first is changed. An address is refused.
+                    if changes && argument == "obi" && !obi::is_url(target) {
+                        changed = Some(format!("{word} stands for {}", shown(target)));
+                    }
+                    args[at + 1] = target.into();
+                }
+            }
+            Err(problem) => {
+                let usage = Usage {
+                    message: format!(
+                        "there is no file {word} here. If it is a shortcut: {}",
+                        problem.line()
+                    ),
+                    hint: Some(problem.hints.join(". ")),
+                };
+                return (args, Err(usage));
+            }
+        }
+    }
+    (args, Ok(changed))
+}
+
 /// A target as a line shows it. The query of an address can hold a secret.
 pub(super) fn shown(target: &str) -> String {
     obi::label(target).into_owned()
 }
-fn taken(word: &str, target: &str) -> Problem {
-    let message = format!("{word} already stands for {}", shown(target));
+fn taken(word: &str, target: &str, wanted: &str) -> Problem {
+    let there = shown(target);
+    // Else it would say that the word is taken by the very address that was typed.
+    let query = match there == shown(wanted) {
+        true => " with another query",
+        false => "",
+    };
+    let message = format!("{word} already stands for {there}{query}");
     Problem::new(Status::Refused, CODE, message).hint(format!(
         "ob shortcut remove {word} frees the word. Then give the same command again"
     ))
+}
+
+/// Says that a new command of a registered interface goes before a shortcut.
+pub(super) fn passed(first: &str) -> Option<Warning> {
+    // Where ob cannot read them, the shortcut's own use says so.
+    let target = all().ok()?.remove(first)?;
+    let message = format!(
+        "ob {first} no longer leads to {}: that command goes before the shortcut {first}",
+        shown(&target)
+    );
+    let hint = "ob list shows your shortcuts, and how to free the word".to_owned();
+    Some(Warning::new(message).hints(vec![hint]))
 }
 
 pub(super) fn add(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
@@ -182,7 +252,7 @@ pub(super) fn add(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     // Before anything is read or fetched, and again where no other ob can write.
     let folder = Folder::of(&SHORTCUTS)?;
     let stands = |all: &Shortcuts| match all.get(word) {
-        Some(other) if *other != target => Err(taken(word, other)),
+        Some(other) if *other != target => Err(taken(word, other, &target)),
         same => Ok(same.is_some()),
     };
     stands(&read_in(&folder)?)?;

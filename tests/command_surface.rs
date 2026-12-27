@@ -1208,7 +1208,7 @@ fn swapped_document_and_name_get_the_corrected_command() {
         assert_eq!(
             stderr,
             format!(
-                "error: {name} does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: the document comes first: {hint}\n"
+                "error: {name} does not exist: there is no file of that name here, and no shortcut (ERR_DOCUMENT_UNREADABLE)\nhint: the document comes first: {hint}\n"
             ),
             "{args:?}"
         );

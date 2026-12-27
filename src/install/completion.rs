@@ -15,6 +15,7 @@
 //! commands, a script asks ob while Tab is pressed ([answer]). The name of a file
 //! that goes first is the shell's to complete, where no command begins so.
 use super::interfaces::{operations, paths, run};
+use crate::syntax;
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -66,9 +67,29 @@ fn own(command: &Command) -> String {
     own.join(" ")
 }
 
+/// Those of them that take no interface either. After each other one a shortcut can
+/// stand. PowerShell offers file names only where nothing else is offered, so its
+/// script asks for none of them.
+fn alone(command: &Command) -> String {
+    let own: Vec<_> = (own(command).split(' '))
+        .filter(|name| {
+            let words = [name, "word", "word", "word"];
+            let below = command.find_subcommand(name).into_iter();
+            let mut below = below.flat_map(Command::get_subcommands);
+            syntax::interfaces_read(command, &words).is_empty()
+                && !below.any(|sub| {
+                    let words = [name, sub.get_name(), "word", "word"];
+                    !syntax::interfaces_read(command, &words).is_empty()
+                })
+        })
+        .map(str::to_owned)
+        .collect();
+    own.join(" ")
+}
+
 pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) -> io::Result<()> {
     command.build();
-    let own = own(command);
+    let (own, alone) = (own(command), alone(command));
     if shell == "powershell" {
         let mut tree = BTreeMap::new();
         collect(command, "ob".to_owned(), &mut tree);
@@ -92,9 +113,10 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
         Shell::Zsh => zsh(&script),
         _ => script,
     };
-    out.write_all(script.replace("__OB_OWN__", &own).as_bytes())?;
+    out.write_all(script.replace("__OB_ALONE__", &alone).as_bytes())?;
     if shell == Shell::Fish {
-        out.write_all(FISH_INTERFACES.replace("__OB_OWN__", &own).as_bytes())?;
+        let asks = FISH_INTERFACES.replace("__OB_ALONE__", &alone);
+        out.write_all(asks.replace("__OB_OWN__", &own).as_bytes())?;
         deep_fish(&model, &mut Vec::new(), out)?;
         for path in urls(&model) {
             writeln!(
@@ -376,7 +398,7 @@ _ob_or_interface() {
     # The person's own may split nothing at a space.
     local IFS=$' \t\n'
     local line="${COMP_LINE:0:COMP_POINT}" words=() n=-1 i cur found only
-    if [[ $COMP_CWORD -gt 1 && " __OB_OWN__ " == *" ${COMP_WORDS[1]} "* ]]; then
+    if [[ $COMP_CWORD -gt 1 && " __OB_ALONE__ " == *" ${COMP_WORDS[1]} "* ]]; then
         _ob "$@"
         return
     fi
@@ -661,7 +683,7 @@ _ob() {
 # the word and what it is. The status is 0 where only these can stand there.
 _ob_interfaces() {
     (( CURRENT > 1 )) || return 1
-    (( CURRENT > 2 )) && [[ " __OB_OWN__ " == *" $words[2] "* ]] && return 1
+    (( CURRENT > 2 )) && [[ " __OB_ALONE__ " == *" $words[2] "* ]] && return 1
     local found line word said
     local -a before all
     local -i only
@@ -686,7 +708,7 @@ _ob_interfaces() {
 const FISH_INTERFACES: &str = r#"
 function __fish_ob_may_be_interface
     set -l words (commandline -opc)
-    not contains -- "$words[2]" __OB_OWN__
+    not contains -- "$words[2]" __OB_ALONE__
 end
 function __fish_ob_interfaces
     set -l words (commandline -opc)

@@ -126,7 +126,8 @@ What is no OBI, or declares a version outside the 0.2 line, is not
 saved. A failed or interrupted fetch leaves no file and changes none.
 
 Arguments:
-  <address>    An http or https URL: an origin or a document's address
+  <address>    An http or https URL: an origin or a document's address,
+               or a shortcut to one
   <file>       The file to create, or - for standard output [default:
                a name from the address]
 

@@ -110,8 +110,9 @@ ob tasks list-tasks                                   # the same call as with th
 ob list                                               # the interfaces here, and your shortcuts
 ```
 
-`ob` saves the word and the full path, and nothing of the document. A shortcut
-never hides a command of `ob`.
+The word also works wherever a command reads an interface, as in `ob validate
+tasks`, if no file here has that name. `ob` saves the word and the full path, and
+nothing of the document. A shortcut never hides a command of `ob`.
 
 ## Give a document its own commands
 

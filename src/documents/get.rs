@@ -2,7 +2,7 @@
 //! command reads a URL, and saved as it was served.
 use super::*;
 use crate::{
-    install::interfaces::asked_about,
+    install::interfaces::{asked_about, is_word},
     installed_kinds,
     json::{self, Json},
     kinds::{Destination, Reach, Template, located},
@@ -14,10 +14,16 @@ use std::collections::BTreeMap;
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let address = arg(m, "address");
     if !obi::is_url(address) {
-        return Err(syntax(
-            CommandId::Get,
-            "the address must be an http or https URL, such as https://api.example.com",
-        ));
+        const NEEDED: &str =
+            "the address must be an http or https URL, such as https://api.example.com";
+        // A shortcut's word is its target by now.
+        return Err(match is_word(address) {
+            true => syntax(
+                CommandId::Get,
+                format!("{address} is no address and no shortcut: {NEEDED}, or a shortcut to one"),
+            ),
+            false => syntax(CommandId::Get, NEEDED),
+        });
     }
     let file = match m.get_one::<String>("file") {
         Some(file) => file.clone(),

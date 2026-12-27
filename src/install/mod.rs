@@ -11,7 +11,7 @@ mod manage;
 
 mod read;
 pub(crate) mod resolve;
-mod shortcuts;
+pub(crate) mod shortcuts;
 mod store;
 pub(crate) use store::state_dir;
 
