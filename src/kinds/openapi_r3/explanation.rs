@@ -2064,6 +2064,10 @@ fn call_remedy(
         "implementationLimit" => {
             format!("reduce the data or work to stay within ob's fixed OpenAPI limit {target}")
         }
+        // A missing feature name gives no useful hint. For these form fields the
+        // writer already explains its limit. Editing the description cannot
+        // make the service accept a different encoding.
+        "implementation" if matches!(remedy.target(), "" | "nested form content" | "whole-query field encoding") => return None,
         "implementation" => {
             format!("choose a binding or source description ob can use without {target}")
         }
