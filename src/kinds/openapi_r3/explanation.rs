@@ -491,16 +491,18 @@ fn undeclared_credential_schemes(
         return;
     };
     let schema = challenge.schema();
-    let Some(entry) = branches(schema.value().view())
+    let Some(origin) = branches(schema.value().view())
         .find_map(|b| b.at("/properties/credentials/required/0")?.as_str())
-        .and_then(|origin| credentials.get(&origin)?.members())
     else {
         return;
     };
-    let stored: BTreeSet<_> = entry.filter_map(|member| member.name.as_str()).collect();
+    let Some(entry) = credentials.get(&origin).and_then(|e| e.members()) else {
+        return;
+    };
+    let present: BTreeSet<_> = entry.filter_map(|member| member.name.as_str()).collect();
     // The challenge offers a subset of the declared alternatives. Only
     // look up the operation if the challenge alone cannot account for a name.
-    if stored.is_subset(&offered_names(&schema).into_iter().collect()) {
+    if present.is_subset(&offered_names(&schema).into_iter().collect()) {
         return;
     }
     let Some(operation) = hints
@@ -515,7 +517,7 @@ fn undeclared_credential_schemes(
     if security.is_some_and(|it| super::collect_scheme_names(&it, &mut declared).is_none()) {
         return;
     }
-    let undeclared: BTreeSet<_> = stored
+    let undeclared: BTreeSet<_> = present
         .into_iter()
         .filter(|name| !declared.contains(&**name))
         .collect();
@@ -542,12 +544,33 @@ fn undeclared_credential_schemes(
         .filter(|n| *n != 0)
         .map(|n| format!(" and {n} more"))
         .unwrap_or_default();
+    // Explicit context and later answers can also supply these names.
+    // Use only the names in context already loaded for this call.
+    let saved = hints
+        .stored_context()
+        .and_then(|ctx| {
+            ctx.value()
+                .value()
+                .get("credentials")?
+                .get(&origin)?
+                .members()
+        })
+        .is_some_and(|entry| {
+            let names = entry
+                .filter_map(|member| member.name.as_str())
+                .collect::<BTreeSet<_>>();
+            undeclared.is_subset(&names)
+        });
+    let label = if saved {
+        "stored credential scheme names"
+    } else {
+        "credential scheme names in context"
+    };
     explanation.context_note = Some(format!(
-        "stored credential scheme names for this origin that this operation does not declare: {shown}{more}"
+        "{label} for this origin that this operation does not declare: {shown}{more}"
     ));
-    // A program looks up what the description declares, so that is exact. The
-    // others come from the store, where a name can be a credential in the wrong
-    // place or an address with a password, so they are what a person reads.
+    // Declared names come from the description. A name in context can
+    // itself be sensitive, so keep the same protection as for display.
     let declared: BTreeSet<_> = declared.iter().map(|name| mask.words(name)).collect();
     let undeclared: Vec<_> = (undeclared.iter())
         .map(|name| super::said_scheme(name, mask))
