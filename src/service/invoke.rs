@@ -3242,6 +3242,9 @@ struct Held {
     /// What the call began with, before any answer.
     began: Option<Context>,
     values: Option<Context>,
+    /// Context supplied for this call alone, initially or when answering
+    /// a challenge. Never include a part reused from it in a later save.
+    temporary: Vec<Context>,
     /// The choice made for this operation: the one stored for it, then
     /// what a person answers in this call.
     choice: Option<Context>,
@@ -3656,9 +3659,10 @@ impl Call<'_> {
     /// carries it ([Held]).
     fn held(&self, context: Option<&Context>) -> Held {
         let keeps = self.provider.origin() == "built-in";
-        Held {
+        let mut held = Held {
             began: context.cloned(),
             values: context.filter(|_| keeps).cloned(),
+            temporary: Vec::new(),
             choice: self.stored_choice().cloned(),
             source_choice: self.source_choice(),
             keeps,
@@ -3668,7 +3672,11 @@ impl Call<'_> {
             renewed: None,
             withheld: Vec::new(),
             withdrawn: false,
+        };
+        if let Some(given) = context.filter(|_| keeps && self.opts.context.is_some()) {
+            held.temporary.push(given.clone());
         }
+        held
     }
     fn key(&self) -> Result<Option<store::Key>> {
         if self.opts.doc == "-"
@@ -4997,6 +5005,23 @@ impl Call<'_> {
                 }
                 None => None,
             };
+            // A later prompt can reuse part of an earlier answer. Check
+            // only the proposed save, after removing fixed choices. Never
+            // split a dependent answer to store just the new fields.
+            if let Some(reused) = reused
+                && held.temporary.iter().any(|earlier| {
+                    std::iter::once(&rest)
+                        .chain(&choice)
+                        .any(|part| context::reuses(earlier, reused, part, &answer.open))
+                })
+            {
+                self.warnings.warn(Warning::new(
+                    "ob could not separate this answer from context for this call alone, so the answer was not stored",
+                ));
+                held.temporary.push(answer.value.clone());
+                held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
+                return held.answered(ch, answer, login);
+            }
             // A token kept from an earlier sign-in keeps its renewal token too.
             if let Some(earlier) = &superseded {
                 let token = |of: &Context, at: &str| {
@@ -5030,6 +5055,7 @@ impl Call<'_> {
                         why.message
                     );
                     self.warnings.warn(Warning::new(warning).hints(why.hints));
+                    held.temporary.push(answer.value.clone());
                     held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
                     return held.answered(ch, answer, login);
                 }
@@ -5131,6 +5157,7 @@ impl Call<'_> {
                 }
             } else {
                 self.unstored(&store, &key, ch, &answer, choice.as_ref())?;
+                held.temporary.push(answer.value.clone());
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
             }
         }
@@ -5200,6 +5227,7 @@ pub(crate) async fn refresh_preflight(
     let mut held = Held {
         began: None,
         values: context.clone(),
+        temporary: Vec::new(),
         choice: own.cloned(),
         source_choice: record
             .and_then(|r| context::split(&r.context, provider.choices()).ok())

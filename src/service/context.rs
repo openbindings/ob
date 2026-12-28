@@ -368,6 +368,55 @@ pub(super) fn merged(
     let (base, acquired) = (base.value().value(), acquired.value().value());
     parse(joined(base.view(), acquired.view(), "", open).as_bytes())
 }
+/// Could a proposed save include a member of `temporary` still held
+/// when ob asked? Compare the same units as [merged]. Different members
+/// of an open object (e.g. different origins or schemes) are independent.
+/// A closed object, an array or an uncertain match stays one unit.
+pub(super) fn reuses(
+    temporary: &Context,
+    held: &Context,
+    proposed: &Context,
+    open: &[String],
+) -> bool {
+    fn overlaps(
+        temporary: JsonRef<'_>,
+        held: JsonRef<'_>,
+        proposed: JsonRef<'_>,
+        at: &str,
+        open: &[String],
+    ) -> bool {
+        let Some(members) = proposed.members() else {
+            return true;
+        };
+        // Even an empty object can mean something by its presence.
+        let mut empty = !at.is_empty();
+        for member in members {
+            empty = false;
+            let Some(name) = member.name.as_str() else {
+                return true;
+            };
+            let (Some(before), Some(now)) = (temporary.get(&name), held.get(&name)) else {
+                continue;
+            };
+            let place = format!("{at}/{}", super::challenge::token(&name));
+            if !open.contains(&place)
+                || before.members().is_none()
+                || now.members().is_none()
+                || overlaps(before, now, member.value, &place, open)
+            {
+                return true;
+            }
+        }
+        empty
+    }
+    overlaps(
+        temporary.value().value().view(),
+        held.value().value().view(),
+        proposed.value().value().view(),
+        "",
+        open,
+    )
+}
 /// `context` without the values at `places`, JSON Pointers into it, such as
 /// credentials a server rejected. Every other name and value keeps its
 /// exact spelling.
@@ -1309,6 +1358,22 @@ mod tests {
     fn json(context: &Context) -> serde_json::Value {
         serde_json::from_str(&context.value().value().text()).unwrap()
     }
+    #[test]
+    fn temporary_members_follow_open_objects_and_withholding() {
+        let earlier = context(r#"{"a/b":{"~name":"one"}}"#);
+        let open = ["/a~1b".to_owned()];
+        let same = context(r#"{"a\/b":{"~n\u0061me":"one","other":2}}"#);
+        assert!(reuses(&earlier, &earlier, &same, &open));
+        let other = context(r#"{"a/b":{"other":2}}"#);
+        assert!(reuses(&earlier, &earlier, &other, &[]));
+        assert!(!reuses(&earlier, &earlier, &other, &open));
+        let withheld = without(&earlier, &["/a~1b/~0name".to_owned()])
+            .ok()
+            .unwrap();
+        assert!(!reuses(&earlier, &withheld, &same, &open));
+        assert!(reuses(&withheld, &withheld, &withheld, &open));
+    }
+
     /// C2: what a challenge's schema leaves open, named by the walk that
     /// answered it, is added to member by member, so credentials accumulate
     /// by origin and by scheme; every other member an answer gives replaces
