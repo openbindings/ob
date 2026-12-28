@@ -1,7 +1,7 @@
 //! Where ob keeps registered interfaces: a file for each, named as the
 //! interface is. Its first line holds the facts of the registration, and
 //! the document's exact bytes follow, so one rename saves both and a list
-//! reads no document. Writers take the folder's lock. Readers take none: a
+//! reads no document. Writers take the folder's lock. Direct reads take none: a
 //! call that stores a sign-in reads the interface while it holds the
 //! context store's lock, and removing an interface takes the two locks the
 //! other way around. So a reader on Windows looks again for a record that it does
@@ -146,14 +146,15 @@ impl Store {
     pub fn lock(&self) -> Result<File> {
         self.0.lock(false)
     }
-    pub fn write() -> Result<Writing> {
+    pub fn for_change() -> Result<Self> {
         let folder = Folder::of(&INTERFACES)?;
         folder.make()?;
-        let lock = folder.lock(true)?;
-        Ok(Writing {
-            store: Self(folder, Duration::ZERO),
-            _lock: lock,
-        })
+        Ok(Self(folder, Duration::ZERO))
+    }
+    pub fn write() -> Result<Writing> {
+        let store = Self::for_change()?;
+        let lock = store.0.lock(true)?;
+        Ok(Writing { store, _lock: lock })
     }
     pub fn path(&self, name: &str) -> PathBuf {
         self.0.dir.join(format!("{name}.obi"))

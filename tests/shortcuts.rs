@@ -1172,6 +1172,7 @@ fn a_command_exposed_during_a_fetch_prevents_the_shortcut() {
             Err(e) => panic!("{e}"),
         }
     };
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();

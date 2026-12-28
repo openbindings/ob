@@ -491,10 +491,9 @@ pub(in crate::install) fn holder(word: &str) -> Option<(String, String)> {
 
 /// Check again after a fetch. Keep the interfaces stable through the shortcut
 /// write, in the same lock order as runtime expose.
-pub(in crate::install) fn reserve_shortcut(word: &str) -> super::Result<Option<std::fs::File>> {
-    let Some(store) = Store::read()? else {
-        return Ok(None);
-    };
+pub(in crate::install) fn reserve_shortcut(word: &str) -> super::Result<std::fs::File> {
+    // The very first registration must also wait its turn.
+    let store = Store::for_change()?;
     let lock = store.lock()?;
     let (all, unread) = read_interfaces(&store);
     if let Some(unread) = unread {
@@ -509,7 +508,7 @@ pub(in crate::install) fn reserve_shortcut(word: &str) -> super::Result<Option<s
                 .hint(format!("choose another word, or {free}")),
         );
     }
-    Ok(Some(lock))
+    Ok(lock)
 }
 
 fn held_by(all: &[Facts], word: &str) -> Option<(String, String)> {
