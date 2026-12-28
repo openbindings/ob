@@ -1797,3 +1797,790 @@ fn ob_context_set_operation_refuses_what_is_no_choice_of_that_operation() {
         "error: kind fixture.delegate of source s names no choice ob stores for an operation, so --operation stores nothing for it\nhint: omit --operation to set source context\n",
     );
 }
+
+/// The call found nothing. While the terminal waits for its first save,
+/// another command stores a server choice for a different operation.
+#[test]
+fn a_first_answer_keeps_an_unrelated_choice() {
+    use serde_json::json;
+    let d = Dir::new();
+    d.api(&[("pick", "region"), ("other", "servers:api_key")]);
+    assert!(d.stored("api", "s").is_none());
+    fs::write(
+        d.path("other.json"),
+        r#"{"server":{"url":"https://b.test"}}"#,
+    )
+    .unwrap();
+    let add = [
+        programs::python().to_str().unwrap().to_owned(),
+        "-c".into(),
+        r#"import json, os, subprocess, sys
+env = dict(os.environ, OB_SERVICE_FIXTURE_ARGS=json.dumps(["context","set","api","s","--operation","other","@other.json"]))
+subprocess.run([sys.argv[1],"--exact","service_cases::service_driver","--nocapture","--quiet"],
+               env=env, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+"#.into(),
+        std::env::current_exe().unwrap().to_str().unwrap().to_owned(),
+    ];
+    let steps = json!([["  region: ", "eu-west"], ["once used? [Y/n] ", {"run":add, "reply":"y"}]]);
+    let run = terminal_with(&d, 0.0, &["invoke", "api", "pick"], &steps);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.value(), json!("eu-west"));
+    assert_eq!(d.stored_json("api", "s"), json!({"region":"eu-west"}));
+    let listed = d.run(&["context", "list", "api", "s"], "");
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    assert!(
+        listed
+            .out
+            .contains(r#"for operation other: server {"url":"https://b.test"}"#),
+        "{}",
+        listed.out
+    );
+    assert!(!listed.out.contains("for operation pick"), "{}", listed.out);
+}
+
+/// Unlike a live call, --preflight stores each accepted answer immediately.
+fn two_preflight_answers(d: &Dir, first_save: &str, second_save: serde_json::Value) -> Run {
+    d.echo("region-then-zone", "fixture.echo", "");
+    assert!(d.stored("echo", "s").is_none());
+    let steps = serde_json::json!([
+        ["  region: ", "eu-west"],
+        ["[Y/n] ", first_save],
+        ["  zone: ", "a"],
+        ["[Y/n] ", second_save]
+    ]);
+    let run = terminal_with(d, 0.0, &["invoke", "echo", "echo", "--preflight"], &steps);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(
+        run.value(),
+        serde_json::json!({"binding":"b", "source":"s", "challenge":null})
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("preflights")).unwrap(),
+        "none\nregion\nregion zone\n"
+    );
+    run
+}
+
+#[test]
+fn preflight_can_add_to_its_own_first_save() {
+    let d = Dir::new();
+    let run = two_preflight_answers(&d, "y", serde_json::json!("y"));
+    assert_eq!(
+        d.stored_json("echo", "s"),
+        serde_json::json!({"region":"eu-west", "zone":"a"})
+    );
+    assert_eq!(
+        run.err.matches("stored context for echo s").count(),
+        2,
+        "{}",
+        run.err
+    );
+    assert!(!run.err.contains("was not stored"), "{}", run.err);
+}
+
+/// A value given for this call alone is still available to its next answer.
+#[test]
+fn preflight_can_reuse_an_answer_declined_for_storage() {
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    assert!(d.stored("echo", "s").is_none());
+    let run = terminal(
+        &d,
+        &["invoke", "echo", "echo", "--preflight"],
+        &[
+            ("  region: ", "eu-west"),
+            ("[Y/n] ", "n"),
+            ("  zone: ", "a\nn"),
+        ],
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(
+        run.value(),
+        serde_json::json!({"binding":"b","source":"s","challenge":null})
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("preflights")).unwrap(),
+        "none\nregion\nregion zone\n"
+    );
+    assert_eq!(run.err.matches("Store this").count(), 1);
+    assert!(
+        !run.err.contains("stored context for echo s"),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("was not stored"), "{}", run.err);
+    assert!(d.stored("echo", "s").is_none());
+    empty_context_list(&d);
+}
+
+/// The second answer includes the first region without asking for it again.
+/// Removing that record while the save question waits must leave it absent.
+#[test]
+fn preflight_cannot_restore_its_removed_first_save() {
+    removed_at_save_prompt("y");
+}
+
+#[test]
+fn preflight_stops_if_storage_is_declined_after_removal() {
+    removed_at_save_prompt("n");
+}
+
+fn remove_first_save() -> [String; 4] {
+    [
+        programs::python().to_str().unwrap().to_owned(),
+        "-c".into(),
+        r#"import json, os, pathlib, subprocess, sys
+def run(test, **variables):
+    return subprocess.run([sys.argv[1], "--exact", "service_cases::" + test, "--nocapture", "--quiet"],
+                          env=dict(os.environ, **variables), check=True,
+                          stdin=subprocess.DEVNULL, capture_output=True)
+pathlib.Path("before").write_bytes(pathlib.Path("preflights").read_bytes())
+first = run("stored_context_reader", OB_STORED_CONTEXT_ARGS=json.dumps(["echo", "s"]))
+pathlib.Path("first.json").write_bytes(first.stdout.partition(b"running 1 test")[2])
+removed = run("service_driver", OB_SERVICE_FIXTURE_ARGS=json.dumps(["context", "remove", "echo", "s"]))
+pathlib.Path("removed").write_bytes(removed.stderr)
+gone = subprocess.run([sys.argv[1], "--exact", "service_cases::stored_context_reader", "--nocapture", "--quiet"],
+                      env=dict(os.environ, OB_STORED_CONTEXT_ARGS=json.dumps(["echo","s"])),
+                      stdin=subprocess.DEVNULL, capture_output=True)
+assert gone.returncode == 2
+"#.into(),
+        std::env::current_exe().unwrap().to_str().unwrap().to_owned(),
+    ]
+}
+
+fn first_save_was_removed(d: &Dir) {
+    assert_eq!(
+        fs::read_to_string(d.path("before")).unwrap(),
+        "none\nregion\n"
+    );
+    let first = fs::read(d.path("first.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&first).unwrap(),
+        serde_json::json!({"region":"eu-west"})
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("removed")).unwrap().trim(),
+        "removed the context stored for echo s"
+    );
+}
+
+fn empty_context_list(d: &Dir) {
+    let listed = d.run(&["context", "list", "-F", "json"], "");
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    let report: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    assert_eq!(report["contexts"], serde_json::json!([]));
+}
+
+fn removed_at_save_prompt(reply: &str) {
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    assert!(d.stored("echo", "s").is_none());
+    let steps = serde_json::json!([
+        ["  region: ", "eu-west"],
+        ["[Y/n] ", "y"],
+        ["  zone: ", "a"],
+        ["[Y/n] ", {"run":remove_first_save(), "reply":reply}]
+    ]);
+    let run = terminal_with(&d, 0.0, &["invoke", "echo", "echo", "--preflight"], &steps);
+    first_save_was_removed(&d);
+    let seen = fs::read_to_string(d.path("preflights")).unwrap();
+    assert!(
+        d.stored("echo", "s").is_none(),
+        "recreated the record, observed {seen:?}"
+    );
+    empty_context_list(&d);
+    assert_eq!(seen, "none\nregion\n", "{}", run.err);
+    assert_eq!((run.code, run.out.as_str()), (3, ""));
+    assert_eq!(run.err.matches("stored context for echo s").count(), 1);
+    assert!(
+        run.err.contains("was removed while ob asked"),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("run the command again"), "{}", run.err);
+}
+
+/// The first answer was stored immediately. While ob asks for a zone,
+/// another command removes that record. The provider must not get it again.
+#[test]
+fn preflight_stops_if_the_first_save_is_removed_while_answering_a_value() {
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    assert!(d.stored("echo", "s").is_none());
+    removed_while_answering(&d, false, &[]);
+}
+
+/// A stale entry contributed nothing. The answer that replaced it was
+/// the first save for this source entry, and was then removed in turn.
+#[test]
+fn preflight_stops_after_removal_of_an_answer_that_replaced_a_stale_entry() {
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"region":"old"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    let path = d.path("echo");
+    let old = fs::read_to_string(&path).unwrap();
+    let changed = old.replace(
+        r#""kind":"fixture.echo""#,
+        r#""kind":"fixture.echo","data":2"#,
+    );
+    assert_ne!(old, changed);
+    fs::write(path, changed).unwrap();
+    let listed = d.run(&["context", "list", "-F", "json"], "");
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    let report: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
+    assert_eq!(report["contexts"][0]["stale"], true);
+    removed_while_answering(&d, true, &[]);
+}
+
+/// A region supplied for this invocation comes from the file, even if
+/// someone removes the unrelated stored context while ob asks for a zone.
+#[test]
+fn preflight_keeps_an_explicit_region_when_an_unrelated_record_is_removed() {
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"unrelated":"yes"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let file = d.path("given.json");
+    let given = r#"{"region":"eu-west"}"#;
+    fs::write(&file, given).unwrap();
+    let steps = serde_json::json!([
+        ["  zone: ", {"run":remove_first_save(), "reply":"a\nn"}]
+    ]);
+    let run = terminal_with(
+        &d,
+        0.0,
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--preflight",
+            "--context",
+            "@given.json",
+        ],
+        &steps,
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(
+        run.value(),
+        serde_json::json!({"binding":"b", "source":"s", "challenge":null})
+    );
+    assert!(!run.err.contains("Store this"));
+    assert_eq!(fs::read_to_string(d.path("before")).unwrap(), "region\n");
+    let first = fs::read(d.path("first.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&first).unwrap(),
+        serde_json::json!({"unrelated":"yes"})
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("removed")).unwrap().trim(),
+        "removed the context stored for echo s"
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("preflights")).unwrap(),
+        "region\nregion zone\n"
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), given);
+    empty_context_list(&d);
+}
+
+/// An empty explicit context supplies no region. The region came from a
+/// question and the person agreed to store it, then removed that save.
+#[test]
+fn preflight_stops_after_removal_of_a_region_saved_with_empty_explicit_context() {
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    let file = d.path("empty.json");
+    fs::write(&file, "{}").unwrap();
+    assert!(d.stored("echo", "s").is_none());
+    removed_while_answering(&d, false, &["--context", "@empty.json"]);
+    assert_eq!(fs::read_to_string(file).unwrap(), "{}");
+}
+
+fn removed_while_answering(d: &Dir, stale: bool, extra: &[&str]) {
+    // Queue a decline for an unexpected second save prompt so a regression
+    // reaches the provider assertion instead of hanging at the terminal.
+    let steps = serde_json::json!([
+        ["  region: ", "eu-west"],
+        ["[Y/n] ", "y"],
+        ["  zone: ", {"run":remove_first_save(), "reply":"a\nn"}]
+    ]);
+    let mut args = vec!["invoke", "echo", "echo", "--preflight"];
+    args.extend_from_slice(extra);
+    let run = terminal_with(d, 0.0, &args, &steps);
+    first_save_was_removed(d);
+    assert_eq!(
+        run.err
+            .contains("replaced the context stored when s had a different kind or data"),
+        stale,
+        "{}",
+        run.err
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("preflights")).unwrap(),
+        "none\nregion\n",
+        "preflight reused the removed region after the value question: {}",
+        run.err
+    );
+    assert_eq!((run.code, run.out.as_str()), (3, ""), "{}", run.err);
+    assert!(
+        run.err.contains(
+            "what was stored for source s was removed while ob asked, so ob ended the call"
+        ),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("run the command again"), "{}", run.err);
+    assert_eq!(
+        run.err.matches("Store this for s").count(),
+        1,
+        "{}",
+        run.err
+    );
+    assert_eq!(
+        run.err.matches("stored context for echo s").count(),
+        1,
+        "{}",
+        run.err
+    );
+    assert!(!run.err.contains("was not stored"), "{}", run.err);
+    assert!(d.stored("echo", "s").is_none());
+    empty_context_list(d);
+}
+
+/// A save after the second question must leave the first answer temporary.
+/// Queue a yes with the zone in case a regression asks to store both.
+#[test]
+fn temporary_region_is_not_saved_with_a_later_answer() {
+    for explicit in [false, true] {
+        for prior in [false, true] {
+            let d = Dir::new();
+            d.echo("region-then-zone", "fixture.echo", "");
+            if prior {
+                d.run(
+                    &["context", "set", "echo", "s", "-"],
+                    r#"{"note":"unrelated"}"#,
+                )
+                .exact(0, "", "stored context for echo s\n");
+            }
+            let mut args = vec!["invoke", "echo", "echo", "--preflight"];
+            let given = r#"{"reg\u0069on":"file-marker"}"#;
+            let steps = if explicit {
+                fs::write(d.path("given.json"), given).unwrap();
+                args.extend(["--context", "@given.json"]);
+                serde_json::json!([["  zone: ", "a\ny"]])
+            } else {
+                serde_json::json!([
+                    ["  region: ", "eu-west"],
+                    ["[Y/n] ", "n"],
+                    ["  zone: ", "a\ny"]
+                ])
+            };
+            let run = terminal_with(&d, 0.0, &args, &steps);
+            assert_eq!(run.code, 0);
+            assert_eq!(
+                run.value(),
+                serde_json::json!({"binding":"b","source":"s","challenge":null})
+            );
+            let expected = if explicit {
+                "region\nregion zone\n"
+            } else {
+                "none\nregion\nregion zone\n"
+            };
+            assert_eq!(fs::read_to_string(d.path("preflights")).unwrap(), expected);
+            if prior {
+                assert_eq!(
+                    d.stored_json("echo", "s"),
+                    serde_json::json!({"note":"unrelated"})
+                );
+            } else {
+                assert!(d.stored("echo", "s").is_none());
+            }
+            if explicit {
+                assert_eq!(fs::read_to_string(d.path("given.json")).unwrap(), given);
+            }
+            assert!(!run.err.contains("file-marker") && !run.err.contains("unrelated"));
+            assert_eq!(
+                run.err.matches("Store this").count(),
+                usize::from(!explicit)
+            );
+            assert!(run.err.contains("context for this call alone"));
+            let next = d.run(&["invoke", "echo", "echo", "--preflight", "--no-input"], "");
+            assert_eq!(next.code, 3);
+            assert_eq!(
+                fs::read_to_string(d.path("preflights")).unwrap(),
+                format!("{expected}none\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn temporary_region_does_not_prevent_storing_an_independent_zone() {
+    for explicit in [false, true] {
+        let d = Dir::new();
+        d.echo("independent-zone", "fixture.echo", "");
+        d.run(
+            &["context", "set", "echo", "s", "-"],
+            r#"{"note":"unrelated"}"#,
+        )
+        .exact(0, "", "stored context for echo s\n");
+        let mut args = vec!["invoke", "echo", "echo", "--preflight"];
+        let steps = if explicit {
+            fs::write(d.path("given.json"), r#"{"region":"file-marker"}"#).unwrap();
+            args.extend(["--context", "@given.json"]);
+            serde_json::json!([["  zone: ", "a"], ["[Y/n] ", "y"]])
+        } else {
+            serde_json::json!([
+                ["  region: ", "eu-west"],
+                ["[Y/n] ", "n"],
+                ["  zone: ", "a"],
+                ["[Y/n] ", "y"]
+            ])
+        };
+        let run = terminal_with(&d, 0.0, &args, &steps);
+        assert_eq!(run.code, 0);
+        assert_eq!(
+            d.stored_json("echo", "s"),
+            serde_json::json!({"note":"unrelated","zone":"a"})
+        );
+        assert!(!run.err.contains("file-marker") && !run.err.contains("unrelated"));
+        assert_eq!(run.err.matches("stored context for echo s").count(), 1);
+        let next = d.run(&["invoke", "echo", "echo", "--preflight", "--no-input"], "");
+        assert_eq!(next.code, 0);
+        let expected = if explicit {
+            "region\nregion zone\nzone\n"
+        } else {
+            "none\nregion\nregion zone\nzone\n"
+        };
+        assert_eq!(fs::read_to_string(d.path("preflights")).unwrap(), expected);
+    }
+}
+
+/// Change only an unrelated member in a second command while the
+/// terminal waits for a value. Read the replacement before answering.
+fn replace_note_while_asking() -> [String; 4] {
+    [
+        programs::python().to_str().unwrap().to_owned(),
+        "-c".into(),
+        r#"import json, os, pathlib, subprocess, sys
+def run(test, **env):
+    return subprocess.run([sys.argv[1], "--exact", "service_cases::" + test, "--nocapture", "--quiet"],
+                          env=dict(os.environ, **env), stdin=subprocess.DEVNULL,
+                          capture_output=True, check=True)
+pathlib.Path("before").write_bytes(pathlib.Path("preflights").read_bytes())
+run("service_driver", OB_SERVICE_FIXTURE_ARGS=json.dumps(["context","set","echo","s","@next.json"]))
+now = run("stored_context_reader", OB_STORED_CONTEXT_ARGS=json.dumps(["echo","s"]))
+pathlib.Path("during.json").write_bytes(now.stdout.partition(b"running 1 test")[2])
+"#.into(),
+        std::env::current_exe().unwrap().to_str().unwrap().to_owned(),
+    ]
+}
+
+#[test]
+fn a_temporary_answer_survives_a_note_change_without_becoming_storable() {
+    use serde_json::json;
+    for explicit in [false, true] {
+        for independent in [false, true] {
+            let d = Dir::new();
+            let mode = if independent {
+                "independent-zone"
+            } else {
+                "region-then-zone"
+            };
+            d.echo(mode, "fixture.echo", "");
+            d.run(
+                &["context", "set", "echo", "s", "-"],
+                r#"{"note":"old-note"}"#,
+            )
+            .exact(0, "", "stored context for echo s\n");
+            fs::write(d.path("next.json"), r#"{"note":"new-note"}"#).unwrap();
+            let given = r#"{"region":"file-marker"}"#;
+            let mut args = vec!["invoke", "echo", "echo", "--preflight"];
+            let mut steps = Vec::new();
+            if explicit {
+                fs::write(d.path("given.json"), given).unwrap();
+                args.extend(["--context", "@given.json"]);
+            } else {
+                steps.push(json!(["  region: ", "eu-west"]));
+                steps.push(json!(["[Y/n] ", "n"]));
+            }
+            // A spare yes lets a mistaken compound offer finish. The
+            // stored object and the next process must expose that mistake.
+            let reply = if independent { "a" } else { "a\ny" };
+            steps.push(json!(["  zone: ", {"run":replace_note_while_asking(), "reply":reply}]));
+            if independent {
+                steps.push(json!(["[Y/n] ", "y"]));
+            }
+            let run = terminal_with(&d, 0.0, &args, &json!(steps));
+            let before = if explicit {
+                "region\n"
+            } else {
+                "none\nregion\n"
+            };
+            assert_eq!(fs::read_to_string(d.path("before")).unwrap(), before);
+            let during = fs::read(d.path("during.json")).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&during).unwrap(),
+                json!({"note":"new-note"})
+            );
+            assert_eq!(run.code, 0, "{}", run.err);
+            assert_eq!(
+                run.value(),
+                json!({"binding":"b","source":"s","challenge":null})
+            );
+            let expected = if independent {
+                json!({"note":"new-note","zone":"a"})
+            } else {
+                json!({"note":"new-note"})
+            };
+            assert_eq!(d.stored_json("echo", "s"), expected);
+            assert_eq!(
+                run.err.matches("Store this").count(),
+                usize::from(!explicit) + usize::from(independent)
+            );
+            assert_eq!(
+                run.err.matches("stored context for echo s").count(),
+                usize::from(independent)
+            );
+            assert_eq!(
+                run.err.contains("context for this call alone"),
+                !independent
+            );
+            if explicit {
+                assert_eq!(fs::read_to_string(d.path("given.json")).unwrap(), given);
+            }
+            for marker in ["old-note", "new-note", "file-marker"] {
+                assert!(!run.err.contains(marker));
+            }
+            let next = d.run(&["invoke", "echo", "echo", "--preflight", "--no-input"], "");
+            let (code, fields) = if independent {
+                (0, "zone")
+            } else {
+                (3, "none")
+            };
+            assert_eq!(next.code, code, "{}", next.err);
+            assert_eq!(
+                fs::read_to_string(d.path("preflights")).unwrap(),
+                format!("{before}region zone\n{fields}\n")
+            );
+            assert_eq!(d.stored_json("echo", "s"), expected);
+        }
+    }
+}
+
+/// With no explicit context the preflight loaded the old record. Its
+/// removal must still stop the call before the temporary-answer shortcut.
+#[test]
+fn removing_a_loaded_record_stops_preflight_after_a_declined_answer() {
+    use serde_json::json;
+    let d = Dir::new();
+    d.echo("region-then-zone", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"note":"old-note"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let steps = json!([
+        ["  region: ", "eu-west"], ["[Y/n] ", "n"],
+        ["  zone: ", {"run":remove_first_save(), "reply":"a\ny"}]
+    ]);
+    let run = terminal_with(&d, 0.0, &["invoke", "echo", "echo", "--preflight"], &steps);
+    assert_eq!(
+        fs::read_to_string(d.path("before")).unwrap(),
+        "none\nregion\n"
+    );
+    let first = fs::read(d.path("first.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&first).unwrap(),
+        json!({"note":"old-note"})
+    );
+    assert_eq!((run.code, run.out.as_str()), (3, ""), "{}", run.err);
+    assert!(
+        run.err.contains("was removed while ob asked"),
+        "{}",
+        run.err
+    );
+    assert_eq!(run.err.matches("Store this").count(), 1);
+    assert!(!run.err.contains("stored context for echo s"));
+    assert_eq!(
+        fs::read_to_string(d.path("preflights")).unwrap(),
+        "none\nregion\n"
+    );
+    assert!(d.stored("echo", "s").is_none());
+    empty_context_list(&d);
+}
+
+/// The normal invocation would delay its save until the answer was used.
+/// The temporary pin must stay in the file and the old record stay unchanged.
+#[test]
+fn temporary_file_member_is_not_scheduled_for_a_delayed_save() {
+    let d = Dir::new();
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"previous","note":"unrelated"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let given = r#"{"pin":"file-marker"}"#;
+    fs::write(d.path("given.json"), given).unwrap();
+    let run = terminal(
+        &d,
+        &["invoke", "echo", "echo", "--context", "@given.json"],
+        &[("count: ", "2\ny")],
+    );
+    assert_eq!((run.code, run.out.as_str()), (0, "2\n"));
+    assert_eq!(
+        d.stored_json("echo", "s"),
+        serde_json::json!({"pin":"previous","note":"unrelated"})
+    );
+    assert!(!run.err.contains("Store this"));
+    assert!(run.err.contains("context for this call alone"));
+    assert!(!run.err.contains("file-marker") && !run.err.contains("previous"));
+    assert_eq!(fs::read_to_string(d.path("given.json")).unwrap(), given);
+}
+
+/// Open objects add each credential separately. An explicit file with
+/// another origin or another scheme must not swallow a new save.
+#[test]
+fn temporary_credential_allows_saving_an_independent_bearer() {
+    for origin in ["https://b.test", "https://api.test"] {
+        let d = Dir::new();
+        d.api(&[("token", "secured:bearer")]);
+        let given =
+            serde_json::json!({"credentials":{(origin):{"api_key":"good-file"}}}).to_string();
+        fs::write(d.path("given.json"), &given).unwrap();
+        let run = terminal(
+            &d,
+            &["invoke", "api", "token", "--context", "@given.json"],
+            &[("bearer (not echoed):", "good-t"), ("[Y/n] ", "y")],
+        );
+        assert_eq!(run.code, 0);
+        assert_eq!(
+            run.value(),
+            sent(
+                "https://api.test",
+                &["bearer"],
+                &["credentials", "security"],
+                serde_json::json!({"https://api.test":["bearer"]}),
+            )
+        );
+        assert!(!run.err.contains("good-file") && !run.err.contains("good-t"));
+        assert_eq!(fs::read_to_string(d.path("given.json")).unwrap(), given);
+        assert_eq!(
+            d.stored_json("api", "s"),
+            serde_json::json!({"credentials":{"https://api.test":{"bearer":"good-t"}}})
+        );
+        let fresh = d.run(&["invoke", "api", "token", "--no-input"], "");
+        assert_eq!(fresh.code, 0);
+        assert_eq!(requests(&d), ["https://api.test bearer 200"; 2]);
+    }
+}
+
+/// The same open containers do not make two credentials independent
+/// when one answer requires both and reuses the first from the file.
+#[test]
+fn temporary_credential_is_not_saved_with_a_second_required_scheme() {
+    let d = Dir::new();
+    d.api(&[("pair", "secured:api_key+label")]);
+    let given = r#"{"credentials":{"https://api.test":{"api_key":"good-file"}}}"#;
+    fs::write(d.path("given.json"), given).unwrap();
+    let run = terminal(
+        &d,
+        &["invoke", "api", "pair", "--context", "@given.json"],
+        &[("label (not echoed):", "good-label")],
+    );
+    assert_eq!(run.code, 0);
+    assert_eq!(requests(&d), ["https://api.test api_key+label 200"]);
+    assert!(!run.err.contains("Store this"));
+    assert!(run.err.contains("context for this call alone"));
+    assert!(!run.err.contains("good-file") && !run.err.contains("good-label"));
+    assert!(d.stored("api", "s").is_none());
+    assert_eq!(fs::read_to_string(d.path("given.json")).unwrap(), given);
+    let fresh = d.run(&["invoke", "api", "pair", "--no-input"], "");
+    assert_eq!(fresh.code, 3);
+    assert_eq!(requests(&d), ["https://api.test api_key+label 200"]);
+}
+
+/// This call loaded a region before the first preflight. Its first save
+/// prompt is for the zone. It has not stored any answer of its own yet.
+fn loaded_region_at_first_save(d: &Dir, reply: serde_json::Value) -> Run {
+    d.echo("region-then-zone", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"region":"eu-west"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let steps = serde_json::json!([["  zone: ", "a"], ["[Y/n] ", reply]]);
+    terminal_with(d, 0.0, &["invoke", "echo", "echo", "--preflight"], &steps)
+}
+
+fn remove_loaded_region_at_first_save(reply: &str) {
+    let d = Dir::new();
+    let run = loaded_region_at_first_save(
+        &d,
+        serde_json::json!({"run":remove_first_save(), "reply":reply}),
+    );
+    assert_eq!(fs::read_to_string(d.path("before")).unwrap(), "region\n");
+    let prior = fs::read(d.path("first.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&prior).unwrap(),
+        serde_json::json!({"region":"eu-west"})
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("removed")).unwrap().trim(),
+        "removed the context stored for echo s"
+    );
+    let seen = fs::read_to_string(d.path("preflights")).unwrap();
+    assert!(d.stored("echo", "s").is_none(), "record restored: {seen:?}");
+    empty_context_list(&d);
+    assert_eq!(seen, "region\n", "{}", run.err);
+    assert_eq!((run.code, run.out.as_str()), (3, ""), "{}", run.err);
+    assert!(
+        run.err.contains("was removed while ob asked"),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("run the command again"), "{}", run.err);
+    assert!(
+        !run.err.contains("stored context for echo s"),
+        "{}",
+        run.err
+    );
+}
+
+#[test]
+fn preflight_loaded_record_removed_at_first_save_yes() {
+    remove_loaded_region_at_first_save("y");
+}
+
+#[test]
+fn preflight_loaded_record_removed_at_first_save_no() {
+    remove_loaded_region_at_first_save("n");
+}
+
+#[test]
+fn preflight_loaded_record_kept_at_first_save() {
+    for reply in ["y", "n"] {
+        let d = Dir::new();
+        let run = loaded_region_at_first_save(&d, serde_json::json!(reply));
+        assert_eq!(run.code, 0, "{}", run.err);
+        assert_eq!(
+            run.value(),
+            serde_json::json!({"binding":"b", "source":"s", "challenge":null})
+        );
+        assert_eq!(
+            fs::read_to_string(d.path("preflights")).unwrap(),
+            "region\nregion zone\n"
+        );
+        let expected = if reply == "y" {
+            serde_json::json!({"region":"eu-west", "zone":"a"})
+        } else {
+            serde_json::json!({"region":"eu-west"})
+        };
+        assert_eq!(d.stored_json("echo", "s"), expected, "{}", run.err);
+    }
+}

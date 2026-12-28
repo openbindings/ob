@@ -1993,7 +1993,7 @@ async fn select<'a, 'ctx: 'a>(
         lookup_key: None,
         other_entry: Default::default(),
         stored: Default::default(),
-        stored_answer: Cell::new(false),
+        stored_answer: Default::default(),
         unsaved: RefCell::default(),
         choices: Default::default(),
         renewal_places: RefCell::default(),
@@ -3206,8 +3206,9 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
-    /// The call stored an answer for this entry.
-    stored_answer: Cell<bool>,
+    /// A preflight can create the first record itself. Remember the
+    /// entry only after a successful save, never from a supplied value.
+    stored_answer: std::cell::OnceCell<store::Key>,
     /// Why ob could not store one while the service still sends, and whether ob
     /// has said so. Storing is no part of the operation, so the call goes on,
     /// and ends as where storing fails after it.
@@ -3241,6 +3242,9 @@ struct Held {
     /// What the call began with, before any answer.
     began: Option<Context>,
     values: Option<Context>,
+    /// Context supplied for this call alone, initially or when answering
+    /// a challenge. Never include a part reused from it in a later save.
+    temporary: Vec<Context>,
     /// The choice made for this operation: the one stored for it, then
     /// what a person answers in this call.
     choice: Option<Context>,
@@ -3301,7 +3305,12 @@ impl SaveContext {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
         if let Some(stored) = self.store.merge(
             &self.key,
-            call.stored.get().is_some(),
+            call.stored.get().is_some()
+                || call.opts.preflight
+                    && call
+                        .stored_answer
+                        .get()
+                        .is_some_and(|key| key.same_entry(&self.key)),
             &self.rest,
             &self.open,
             choice,
@@ -3323,8 +3332,13 @@ impl SaveContext {
                 .renewal_left
                 .into_iter()
                 .for_each(|it| call.warnings.warn(it));
-            call.stored_answer.set(true);
+            let _ = call.stored_answer.set(self.key);
         } else {
+            // The record may have disappeared between the question
+            // and the locked merge. A source update alone is different.
+            if call.opts.preflight {
+                call.still_stored_after_question()?;
+            }
             let doc = copyable(call.opts.doc);
             let source = text::shell(&self.key.source);
             let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
@@ -3645,9 +3659,10 @@ impl Call<'_> {
     /// carries it ([Held]).
     fn held(&self, context: Option<&Context>) -> Held {
         let keeps = self.provider.origin() == "built-in";
-        Held {
+        let mut held = Held {
             began: context.cloned(),
             values: context.filter(|_| keeps).cloned(),
+            temporary: Vec::new(),
             choice: self.stored_choice().cloned(),
             source_choice: self.source_choice(),
             keeps,
@@ -3657,7 +3672,11 @@ impl Call<'_> {
             renewed: None,
             withheld: Vec::new(),
             withdrawn: false,
+        };
+        if let Some(given) = context.filter(|_| keeps && self.opts.context.is_some()) {
+            held.temporary.push(given.clone());
         }
+        held
     }
     fn key(&self) -> Result<Option<store::Key>> {
         if self.opts.doc == "-"
@@ -4737,6 +4756,24 @@ impl Call<'_> {
         }
     }
 
+    /// An earlier preflight answer can be part of the next one even
+    /// when the original lookup found nothing or explicit input skipped it.
+    fn still_stored_after_question(&self) -> Result<()> {
+        self.deadline.still_stored("ob ended the call")?;
+        if self.opts.preflight
+            && self.stored.get().is_none()
+            && let Some(key) = self.stored_answer.get()
+            && store::saved_answer_removed(key)
+        {
+            return Err(store::was_removed(
+                &key.source,
+                "ob asked",
+                "ob ended the call",
+            ));
+        }
+        Ok(())
+    }
+
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -4946,7 +4983,7 @@ impl Call<'_> {
             answer => answer?,
         };
         drop(_asking);
-        self.deadline.still_stored("ob ended the call")?;
+        self.still_stored_after_question()?;
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -4968,6 +5005,23 @@ impl Call<'_> {
                 }
                 None => None,
             };
+            // A later prompt can reuse part of an earlier answer. Check
+            // only the proposed save, after removing fixed choices. Never
+            // split a dependent answer to store just the new fields.
+            if let Some(reused) = reused
+                && held.temporary.iter().any(|earlier| {
+                    std::iter::once(&rest)
+                        .chain(&choice)
+                        .any(|part| context::reuses(earlier, reused, part, &answer.open))
+                })
+            {
+                self.warnings.warn(Warning::new(
+                    "ob could not separate this answer from context for this call alone, so the answer was not stored",
+                ));
+                held.temporary.push(answer.value.clone());
+                held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
+                return held.answered(ch, answer, login);
+            }
             // A token kept from an earlier sign-in keeps its renewal token too.
             if let Some(earlier) = &superseded {
                 let token = |of: &Context, at: &str| {
@@ -5001,6 +5055,7 @@ impl Call<'_> {
                         why.message
                     );
                     self.warnings.warn(Warning::new(warning).hints(why.hints));
+                    held.temporary.push(answer.value.clone());
                     held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
                     return held.answered(ch, answer, login);
                 }
@@ -5054,6 +5109,12 @@ impl Call<'_> {
                     }
                 }
             };
+            // A removal while deciding whether to store an answer matters
+            // even at the first save prompt. The call may already be using
+            // context loaded before it asked any questions.
+            if self.opts.preflight {
+                self.still_stored_after_question()?;
+            }
             if keep != prompt::Keep::Nothing {
                 // Credentials are the source's. A choice goes where the
                 // person said: into the source's context, as ob context set
@@ -5096,6 +5157,7 @@ impl Call<'_> {
                 }
             } else {
                 self.unstored(&store, &key, ch, &answer, choice.as_ref())?;
+                held.temporary.push(answer.value.clone());
                 held.pending = superseded.filter(|earlier| earlier.within(&answer.value));
             }
         }
@@ -5165,6 +5227,7 @@ pub(crate) async fn refresh_preflight(
     let mut held = Held {
         began: None,
         values: context.clone(),
+        temporary: Vec::new(),
         choice: own.cloned(),
         source_choice: record
             .and_then(|r| context::split(&r.context, provider.choices()).ok())
@@ -5271,7 +5334,7 @@ impl Advice<'_> {
         if !self.call.provider.credentials_stay_bound() {
             return false;
         }
-        if self.call.stored.get().is_some() || self.call.stored_answer.get() {
+        if self.call.stored.get().is_some() || self.call.stored_answer.get().is_some() {
             return true;
         }
         // With explicit context, the call did not look at the store. Check it

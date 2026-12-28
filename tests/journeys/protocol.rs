@@ -397,6 +397,19 @@ fn undeclared_credential_scheme_names_are_scoped_to_the_operation_and_origin() {
         Some(&context.to_string()),
         0,
     );
+    j.file(
+        "explicit.json",
+        json!({"credentials":{(ORIGIN):{"fileOnly":SECRET}}}).to_string(),
+    );
+    for args in [
+        vec!["--context", "@explicit.json"],
+        vec!["--context", "@explicit.json", "--preflight"],
+    ] {
+        let explicit = call(&j, "read", &args, 3);
+        explicit.says(&[r#"credential scheme names in context for this origin that this operation does not declare: "fileOnly""#]);
+        assert!(!explicit.err.contains("stored credential scheme names"));
+        assert!(!explicit.err.contains("parkedKey"));
+    }
     for args in [vec![], vec!["--preflight"]] {
         let text = call(&j, "read", &args, 3);
         let detail = r#"  stored credential scheme names for this origin that this operation does not declare: "old\u202eKey", "otherKey", "parkedKey""#;
