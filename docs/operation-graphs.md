@@ -85,7 +85,8 @@ The source has the kind and no `data`. The binding's `data` has these members:
 A step gets exactly the value that the step before it gave. If the two do not
 fit, put the change in a binding's `input` or `output`, not in the graph. A graph
 holds no conditions and cannot name a binding: each step uses the one binding of
-its operation that `ob` can call.
+its operation whose kind `ob` can call. If there are several, the graph is refused.
+`ob` does not take another one because the first lacks a sign-in or has a mistake.
 
 Every step must be reachable from `$input`. Nothing has to come after a step, and
 no edge has to lead to `$output`. A step whose answer nobody uses is called all the
@@ -162,8 +163,9 @@ them too.
   begins earlier.
 - **Nothing is repeated** after a failure, a lost answer or a deadline. Only a
   request that a service rejected for its sign-in can be sent again, with a
-  renewed one. That happens at most once in a call, and not after the graph has
-  stopped. It still counts as one call, and `ob` says it with the step.
+  different one. That happens at most once in a call, and not after the graph that
+  the step belongs to has stopped. It still counts as one call, and `ob` says it with
+  the step.
 - **Everything is looked at first.** A missing sign-in, a missing program or a
   graph that leads back to itself ends the call before its first step. A missing
   sign-in is named last, once nothing else is in the way.
@@ -193,12 +195,22 @@ them too.
 
 The first failure ends the graph. Steps that are at work may take up to 30 more
 seconds to end, because a payment that is on its way is better finished than cut
-off. Input that breaks off, for example with a line that is no JSON, ends the graph
-in the same way. If the graph that you called has [`each`](#several-values), its run
-at work then goes on to its end, however long it takes, and no other one begins. A
-graph with `each` inside another one has the 30 seconds.
+off. A step that can still get values, because one before it is at work, is stopped
+at once.
 
-Ctrl-C and `--timeout` stop everything at once. A graph ends with `ERR_CANCELLED`
+A step that is itself a graph is treated like any other. If it has all its input, it
+goes on, and that includes its own next steps: `ob` lets it finish what it was asked
+for, as a service would that you had called. After the 30 seconds it is stopped with
+everything in it. So a payment inside it can still begin after another branch has
+failed. If it must not, draw an edge that makes it wait for that branch. If the graph
+inside can still get values, it is stopped at once and as a whole, also in the middle
+of a payment.
+
+Input that breaks off, for example with a line that is no JSON, ends the graph in the
+same way. If the graph that you called has [`each`](#several-values), its run at work
+then goes on to its end, however long it takes, and no other one begins.
+
+Ctrl-C and `--timeout` stop everything at once, at every level. A graph ends with `ERR_CANCELLED`
 then, also if it had only waited so far. If a step had waited for a sign-in, the end
 says so, and whether that step had sent anything.
 
@@ -225,7 +237,7 @@ members, of which `cause` is always there:
 
 | Member | What it holds |
 | --- | --- |
-| `cause` | Why the graph ended. `graph`: the document or the graph is not valid. `supplier`: a step has no binding that `ob` can use. `loop`: a graph is inside itself. `several`: several values for a step that takes one. `call`: a step did not end well. `notTaken`: a step left a value unread. `input`: the input broke off. `cancelled`: somebody cancelled, or the graph around this one ended. `host`: `ob` did not let a step begin, for example because the registered interface was removed meanwhile, or one of its limits was reached |
+| `cause` | Why the graph ended. `graph`: the document or the graph is not valid. `supplier`: a step has no binding that `ob` can use. `loop`: a graph is inside itself. `several`: several values for a step that takes one. `call`: a step did not end well. `notTaken`: a step left a value unread. `input`: the input broke off. `cancelled`: the call was cancelled. `host`: `ob` did not let a step begin, for example because the registered interface was removed meanwhile, or one of its limits was reached |
 | `node` | The step, if one is concerned |
 | `outcome` | With `call`: `refused`, `contextRequired` or `failed` |
 | `identifier` | The error code of the step, if it had one |
@@ -234,7 +246,7 @@ members, of which `cause` is always there:
 | `askedAgain` | The steps that asked their service a second time, after it had rejected a sign-in. One in a graph inside this one is written like `order/pay`, unless that graph has its own report here |
 | `calls` | For each step that was called, how often it `completed`, had `noEffect` or `mayHaveActed`. A step that is not named was not called |
 | `finishedRuns` | With `each`: how many runs ended well |
-| `within` | The graphs inside this one that were still at work, each with its `node` and `report` |
+| `within` | The graphs inside this one that were stopped with it, or that failed after it had stopped, each with its `node` and `report` |
 | `message` | A text for people. Its words can change |
 
 A report that would be longer than 60 KiB is shortened, and the `message` then ends
@@ -312,10 +324,12 @@ graph can decide otherwise:
 - A limit ends the whole run, and not only what waits in it.
 - A step whose service rejected its sign-in is asked once more if `ob` has another.
 - `--context` is refused for a graph. Each step uses what is stored for its source.
-- A node cannot say which binding it uses. If `ob` can call several bindings of an
-  operation, the graph is refused, also if the document prefers one of them.
+- A node cannot say which binding it uses. If `ob` can call the kinds of several
+  bindings of an operation, the graph is refused, also if the document prefers one of
+  them or if only one of them would work.
 - The look at a graph may take 2 minutes, the whole run 24 hours, and steps at work
-  get 30 seconds to end after another one failed.
+  get 30 seconds to end after another one failed. A graph that is such a step has the
+  same 30 seconds for all that it still does.
 - At most 64 values or 1 MiB wait in front of a step. Then whoever gives them waits.
   A larger value waits there alone. All values that wait can have 256 MiB.
 - A failed step that only read something counts as one that may have acted, unless

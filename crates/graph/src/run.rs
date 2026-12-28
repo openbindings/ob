@@ -237,15 +237,13 @@ impl Ledger {
     fn is_open(&self, node: usize) -> bool {
         self.open(node).is_some()
     }
-    /// Tells every open call, here and within, that its run has stopped.
+    /// Tells every open call of this graph that its run has stopped. A graph within is
+    /// one such call, and its own run has not stopped (OG-019).
     fn stops(&self) {
         for (_, open) in &*self.counts.borrow() {
             if let Some(tells) = open {
                 tells.stopped.store(true, SeqCst);
             }
-        }
-        for within in self.within.borrow().values() {
-            within.ledger.stops();
         }
     }
     /// What the caller hears of a run of `nest` that was dropped.
@@ -369,7 +367,9 @@ type Ended = Result<(), (Ending, Box<Report>)>;
 /// The first thing that goes wrong stops
 /// the run: nothing begins, and nothing is repeated. An open call whose input has
 /// closed may already act, so it is left to end if it does so in time, and then
-/// the report knows its end. Every other open call is dropped.
+/// the report knows its end. Every other open call is dropped. The call of a graph is
+/// no exception: one that is left to end goes on with its own steps, and one that is
+/// dropped ends with all of its calls.
 ///
 /// Dropping this cancels the run and every call. `ledger` then has the
 /// [report](Ledger::cancelled) of that.
@@ -400,7 +400,6 @@ pub async fn run<C: Calls>(
         ledger,
         to_caller: true,
         outer: None,
-        around: None,
     };
     whole.run(input, out).await
 }
@@ -426,8 +425,6 @@ struct Whole<'a, C> {
     to_caller: bool,
     /// The node of the outermost graph that this one is in.
     outer: Option<&'a str>,
-    /// Tells whether the run stopped that this one is a part of.
-    around: Option<watch::Receiver<bool>>,
 }
 impl<C: Calls> Whole<'_, C> {
     async fn run(
@@ -455,19 +452,11 @@ impl<C: Calls> Whole<'_, C> {
         loop {
             let value = tokio::select! { biased;
                 value = input() => value.map_err(|stop| Fault(None, stop))?,
-                () = self.around_stops() => return Err(Fault::around()),
                 () = self.time_is_up() => return Err(self.too_long()),
             };
             let Some(value) = value else {
                 return Ok(());
             };
-            if self
-                .around
-                .as_ref()
-                .is_some_and(|stopped| *stopped.borrow())
-            {
-                return Err(Fault::around());
-            }
             let runs = self.ledger.runs.get().unwrap_or(0);
             self.ledger.runs.set(Some(runs));
             let mut value = Some(value);
@@ -492,21 +481,6 @@ impl<C: Calls> Whole<'_, C> {
         if !self.repeats {
             self.places.add(places);
         }
-    }
-
-    /// Ends when the run around this one has stopped.
-    async fn around_stops(&self) {
-        let Some(mut around) = self.around.clone() else {
-            return std::future::pending().await;
-        };
-        // An error says that it is over.
-        let _ = around.wait_for(|stopped| *stopped).await;
-    }
-}
-impl Fault {
-    fn around() -> Self {
-        let why = "the run that it is a part of has stopped";
-        Self(None, Stop::said(Cause::Cancelled, why))
     }
 }
 
@@ -645,7 +619,6 @@ impl<'a, C: Calls> Once<'a, C> {
         let (mut nodes, mut cuts): (FuturesUnordered<_>, Vec<_>) = nodes.unzip();
         // From here only what goes on holds the edges open.
         drop((ways, answers));
-        let mut around = pin!(self.whole.around_stops().fuse());
         let mut time = pin!(self.whole.time_is_up().fuse());
         let (mut caller, mut caller_gets) = (pin!(caller.fuse()), pin!(caller_gets));
         let (mut came, mut given) = (false, false);
@@ -653,15 +626,6 @@ impl<'a, C: Calls> Once<'a, C> {
         while !(nodes.is_empty() && came && given) {
             let waits = fault.is_some();
             let found = tokio::select! { biased;
-                () = &mut around => {
-                    let left = |(at, cut): (usize, &Option<_>)| cut.is_some() && !self.is_at_work(at);
-                    let nothing_left = !cuts.iter().enumerate().any(left);
-                    if nothing_left {
-                        // It ends as it would have. A graph within hears of it too.
-                        self.stops();
-                    }
-                    (!nothing_left).then(Fault::around)
-                }
                 ended = &mut caller_gets, if !given => {
                     given = true;
                     ended.is_break().then(|| {
@@ -672,14 +636,7 @@ impl<'a, C: Calls> Once<'a, C> {
                 }
                 Some(ended) = nodes.next() => ended.ok().and_then(|(at, ended)| {
                     cuts[at] = None;
-                    let within_stopped = |Fault(_, stop): &Fault| {
-                        let report = stop.report.as_ref();
-                        report.is_some_and(|report| report.stop.cause == Cause::Cancelled)
-                    };
-                    ended.err().map(|fault| match within_stopped(&fault) {
-                        true => Fault::around(),
-                        false => fault,
-                    })
+                    ended.err()
                 }),
                 ended = &mut caller, if !came => {
                     came = true;
@@ -697,7 +654,8 @@ impl<'a, C: Calls> Once<'a, C> {
                 && fault.is_none()
             {
                 // Before anything is dropped: that must not look like an end.
-                self.stops();
+                self.stopped.send_replace(true);
+                self.ledger.stops();
                 self.not_going_on(&cuts).for_each(AbortHandle::abort);
                 caller.set(Fuse::terminated());
                 came = true;
@@ -708,11 +666,6 @@ impl<'a, C: Calls> Once<'a, C> {
         fault.map_or(Ok(()), Err)
     }
 
-    /// Nothing begins any more, and no supplier is asked again.
-    fn stops(&self) {
-        self.stopped.send_replace(true);
-        self.ledger.stops();
-    }
     /// Whether the node is called, and has all that it can get or takes no more.
     fn is_at_work(&self, at: usize) -> bool {
         let has_all = self.open[at].get() == 0;
@@ -720,18 +673,13 @@ impl<'a, C: Calls> Once<'a, C> {
         open.is_some_and(|tells| has_all || tells.takes_no_more.load(SeqCst))
     }
     /// The nodes that a stop ends: those that have not begun, and those that wait for
-    /// further values. What is not here is a call that may act already, or a graph,
-    /// which stops by itself.
+    /// further values. What is not here is a call that may act already.
     fn not_going_on<'n>(
         &self,
         nodes: &'n [Option<AbortHandle>],
     ) -> impl Iterator<Item = &'n AbortHandle> {
-        let goes_on = |at: usize| {
-            let is_graph = matches!(self.nest.suppliers[at], Supplier::Graph(_));
-            self.is_at_work(at) || is_graph && self.ledger.is_open(at)
-        };
         let nodes = nodes.iter().enumerate();
-        nodes.filter_map(move |(at, cut)| cut.as_ref().filter(|_| !goes_on(at)))
+        nodes.filter_map(|(at, cut)| cut.as_ref().filter(|_| !self.is_at_work(at)))
     }
 
     async fn node(
@@ -896,7 +844,6 @@ impl<'a, C: Calls> Once<'a, C> {
             ledger: &ledger,
             to_caller: self.whole.to_caller && self.nest.graph.nodes[at].feeds.is_empty(),
             outer: (self.whole.outer).or(Some(&self.nest.graph.nodes[at].name)),
-            around: Some(self.stopped.subscribe()),
         };
         let (sender, mut values) = mpsc::channel(1);
         let run = whole.within(input, sender);

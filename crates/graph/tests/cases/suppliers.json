@@ -329,6 +329,7 @@
    "id": "choice-for-an-inner-node",
    "about": "The host chooses one binding for the operation, and another for one node. The node wins. The inner node has the same name as an outer one.",
    "rules": ["OG-017"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",

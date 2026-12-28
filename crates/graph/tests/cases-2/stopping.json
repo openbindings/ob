@@ -161,8 +161,7 @@
       "cancelled": ["watch", "pay"],
       "report": {
        "cause": "cancelled",
-       "calls": {"watch": {"mayHaveActed": 1}, "order": {"mayHaveActed": 1}},
-       "within": [{"node": "order", "report": {"cause": "cancelled", "calls": {"pay": {"mayHaveActed": 1}}}}]
+       "calls": {"watch": {"mayHaveActed": 1}, "order": {"mayHaveActed": 1}}
       }
      }
     }

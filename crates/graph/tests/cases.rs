@@ -67,6 +67,12 @@ fn elsewhere_2(case: &Value, run: &Value) -> Option<&'static str> {
     if case["id"] == "a-graph-in-another-document" {
         return Some("every graph here is in one document, and ob lets nobody choose a supplier");
     }
+    if case["id"] == "a-binding-that-cannot-be-read-chooses-nothing" {
+        return Some("ob reads the document");
+    }
+    if run.get("context").is_some() {
+        return Some("no context is taken from a caller");
+    }
     // Its limit is for the whole run, which OG-032 allows. So it plays a run that has
     // to end at the limit, and cannot show that something else goes on beyond it.
     if run["host"].get("waitLimit").is_some() && run["expect"]["end"] == "success" {
@@ -79,7 +85,7 @@ fn elsewhere_2(case: &Value, run: &Value) -> Option<&'static str> {
 /// the one that is left.
 const RUNS: [usize; 2] = [121, 29];
 /// Of the second set, whatever its cases rest on.
-const RUNS_2: usize = 80;
+const RUNS_2: usize = 101;
 const FILES: [(&str, &str); 10] = [
     ("approval", include_str!("cases/approval.json")),
     ("each", include_str!("cases/each.json")),
@@ -92,7 +98,7 @@ const FILES: [(&str, &str); 10] = [
     ("unread", include_str!("cases/unread.json")),
     ("values", include_str!("cases/values.json")),
 ];
-const FILES_2: [(&str, &str); 7] = [
+const FILES_2: [(&str, &str); 8] = [
     ("before", include_str!("cases-2/before.json")),
     ("places", include_str!("cases-2/places.json")),
     ("readers", include_str!("cases-2/readers.json")),
@@ -100,6 +106,7 @@ const FILES_2: [(&str, &str); 7] = [
     ("stopping", include_str!("cases-2/stopping.json")),
     ("unused", include_str!("cases-2/unused.json")),
     ("waiting", include_str!("cases-2/waiting.json")),
+    ("within", include_str!("cases-2/within.json")),
 ];
 fn parse(text: &str) -> Value {
     let text = text.replace("openbindings.operation-graph.failed", FAILED);
@@ -607,28 +614,19 @@ fn fits(expected: &Value, got: &[Value]) -> bool {
         list(expected) == got
     }
 }
-/// Takes out of a report, and of those in it, what is not compared.
+/// Takes out of a report, and of those in it, what is not compared. The notation of the
+/// cases has no `within`. The tests of the rules look at that.
 fn comparable(report: &mut Value, varies: &[&str], also: &[&str]) {
     let Some(members) = report.as_object_mut().filter(|it| it.contains_key("cause")) else {
         return;
     };
-    for name in also.iter().chain(&["message"]) {
+    for name in also.iter().chain(&["message", "within"]) {
         members.remove(*name);
     }
     if let Some(calls) = members.get_mut("calls").and_then(Value::as_object_mut) {
         calls.retain(|node, _| !varies.contains(&&**node));
     }
-    if let Some(within) = members.get_mut("within").and_then(Value::as_array_mut) {
-        within.retain(|it| !varies.contains(&it["node"].as_str().unwrap()));
-        within.sort_by_key(|it| it["node"].to_string());
-        for it in within {
-            comparable(&mut it["report"], &[], &[]);
-        }
-    }
-    members.retain(|name, value| {
-        let empty = *value == json!({}) || *value == json!([]);
-        !(empty && matches!(&**name, "calls" | "within"))
-    });
+    members.retain(|name, value| name != "calls" || *value != json!({}));
     if let Some(data) = members.get_mut("data") {
         comparable(data, &[], &[]);
     }
@@ -702,6 +700,16 @@ fn differs(expect: &Value, saw: &Saw, lab: &Lab<'_>) -> Option<String> {
             false => &[],
         };
         let (mut expected, mut got) = (expected.clone(), loose(&report.json()));
+        // The kind does not ask for this member. Where a case leaves it out, it can only
+        // name nodes that were indeed asked twice.
+        if expected.get("askedAgain").is_none()
+            && names(&got["askedAgain"]).all(|path| {
+                let node = path.rsplit('/').next().unwrap();
+                lab.invocations.borrow().get(node).is_some_and(|&n| n == 2)
+            })
+        {
+            got.as_object_mut().unwrap().remove("askedAgain");
+        }
         for report in [&mut expected, &mut got] {
             comparable(report, &varies, also);
         }

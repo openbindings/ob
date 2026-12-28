@@ -149,6 +149,7 @@
    "id": "one-call-after-another",
    "about": "This host makes one call after another. A check before a payment works. A feed whose values are shown as they come would need two open calls, so that graph is refused beforehand.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -200,6 +201,7 @@
    "id": "one-place-and-two-graphs-in-a-row",
    "about": "The call of a graph within does not count as an open call. The calls in the two graphs come one after another.",
    "rules": ["OG-019", "OG-032"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -276,6 +278,7 @@
     },
     {
      "name": "one place",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": ["r1"],
@@ -283,6 +286,7 @@
     },
     {
      "name": "one place, and the caller gives nothing",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": [],
@@ -290,6 +294,7 @@
     },
     {
      "name": "two places",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "input": ["r1"],
      "expect": {
@@ -303,6 +308,7 @@
     },
     {
      "name": "one place, and the whole input is there",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "input": ["r1"],
      "expect": {
@@ -350,6 +356,7 @@
     },
     {
      "name": "one place",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 1},
      "input": ["r1"],
@@ -357,6 +364,7 @@
     },
     {
      "name": "two places",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "input": ["r1"],
      "expect": {"end": "success", "outputs": ["booked"], "calls": {"pay": [["r1"]], "book": [["paid"]]}, "effects": {"pay": 1, "book": 1}, "openAtMost": 1},
@@ -368,6 +376,7 @@
    "id": "one-place-and-each",
    "about": "`payEach` pays while the feed is still open. With one place, the payments would have to wait for the end of the feed, and a live feed has none. With two places, both can be at work.",
    "rules": ["OG-027", "OG-032"],
+   "tests": "pattern",
    "open": [1],
    "documents": {
     "main": {

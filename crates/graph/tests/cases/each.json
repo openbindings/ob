@@ -373,8 +373,8 @@
   },
   {
    "id": "cancel-after-two-payments",
-   "about": "The caller cancels after two of three payments. The report within says that two were made: `calls` tells what was paid. `finishedRuns` does not. It can be 1 here, because the second run may not have ended yet when its receipt arrives.",
-   "rules": ["OG-036", "OG-039"],
+   "about": "The caller cancels after two of three payments. The third can have been made or not. `payEach` was cancelled and may have acted. How many payments were made is known inside `payEach`. The outer run need not know it.",
+   "rules": ["OG-035", "OG-039"],
    "open": [1],
    "documents": {
     "main": {
@@ -418,37 +418,7 @@
        "effects": {"pay": 2},
        "maybeCalls": ["pay"],
        "varies": ["feed"],
-       "report": {
-        "cause": "cancelled",
-        "calls": {"payEach": {"mayHaveActed": 1}},
-        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 2, "calls": {"pay": {"completed": 2}}}}]
-       }
-      },
-      {
-       "end": "cancelled",
-       "outputs": ["paid r1", "paid r2"],
-       "calls": {"feed": [["today"]]},
-       "effects": {"pay": 2},
-       "maybeCalls": ["pay"],
-       "varies": ["feed"],
-       "report": {
-        "cause": "cancelled",
-        "calls": {"payEach": {"mayHaveActed": 1}},
-        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 1, "calls": {"pay": {"completed": 2}}}}]
-       }
-      },
-      {
-       "end": "cancelled",
-       "outputs": ["paid r1", "paid r2"],
-       "calls": {"feed": [["today"]]},
-       "effects": {"pay": 2},
-       "maybeCalls": ["pay"],
-       "varies": ["feed"],
-       "report": {
-        "cause": "cancelled",
-        "calls": {"payEach": {"mayHaveActed": 1}},
-        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 2, "calls": {"pay": {"completed": 2, "mayHaveActed": 1}}}}]
-       }
+       "report": {"cause": "cancelled", "calls": {"payEach": {"mayHaveActed": 1}}}
       },
       {
        "end": "cancelled",
@@ -457,11 +427,7 @@
        "effects": {"pay": 3},
        "maybeCalls": ["pay"],
        "varies": ["feed"],
-       "report": {
-        "cause": "cancelled",
-        "calls": {"payEach": {"mayHaveActed": 1}},
-        "within": [{"node": "payEach", "report": {"cause": "cancelled", "finishedRuns": 2, "calls": {"pay": {"completed": 2, "mayHaveActed": 1}}}}]
-       }
+       "report": {"cause": "cancelled", "calls": {"payEach": {"mayHaveActed": 1}}}
       }
      ]
     }

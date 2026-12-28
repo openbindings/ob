@@ -1,6 +1,6 @@
 # More cases for operation graphs
 
-25 December 2026, last changed on 26 December, for the [fifth draft of the rules](../openbindings.operation-graph.md). 65 cases with 89 runs. They come after the [first ones](../cases/README.md). Where a case and the text differ, the text governs. Every supplier is scripted: nothing reaches a network, and no program is needed.
+25 December 2026, last changed on 27 December, for the [sixth draft of the rules](../openbindings.operation-graph.md). 78 cases with 114 runs. They come after the [first ones](../cases/README.md). Where a case and the text differ, the text governs. Every supplier is scripted: nothing reaches a network, and no program is needed.
 
 | File | About |
 | --- | --- |
@@ -10,15 +10,17 @@
 | [stopping.json](stopping.json) | What is cancelled, what is left to end, and what does not begin any more |
 | [unused.json](unused.json) | Answers that nobody uses, a graph that gives its caller nothing, a binding that leaves something out |
 | [waiting.json](waiting.json) | Values that are held back because a fact is missing, what a limit of time may end, a second invocation after a refused sign-in, a graph in another document, a graph within that is at work when the outer one stops |
-| [before.json](before.json) | What is found before the first call, facts about a binding, large numbers |
+| [within.json](within.json) | A graph as the supplier of a node: it is a call like any other, and what happens in it is its own affair. A graph that is within itself |
+| [before.json](before.json) | What is found before the first call, facts about a binding, large numbers, what counts as chosen, a supplier that is replaced between two runs of `each` |
 
-[CHANGES.md](CHANGES.md) says what is new and why. What follows is the whole format. New members are marked. `open: [1]` says that the expected result depends on the undecided question (section 14 of the text).
+[CHANGES.md](CHANGES.md) says what is new and why. What follows is the whole format. New members are marked. `open: [1]` says that the expected result depends on the first open question (section 14 of the text).
 
 ## What a case holds
 
 | Member | Meaning |
 | --- | --- |
 | `id`, `about`, `rules` | The main rules it is about |
+| `tests` | **New.** On the case or on one run. `"pattern"`: the expected result shows [the execution pattern](../execution-pattern.md) or the settings of a host, and not the kind. [What a case tests](../README.md#what-a-case-tests) says how to judge such a run. Absent: the kind |
 | `documents` | One or more OpenBindings documents, by name. A graph's source has the kind `openbindings.operation-graph@1`. Put the private kind string of your runner in its place |
 | `suppliers` | The scripts. A binding of any other kind (`example.local@1`, `example.remote@1`) has the name of a script as its `data` |
 | `runs` | One or more runs. They do not depend on one another |
@@ -38,9 +40,9 @@
 | `saysNoMore` | `true`: as soon as the first value is handed to it, and before any step of its own, it says that it takes no more input |
 | `leavesOut` | **New.** Members that the binding's own data does not hand on. `answers` sees each value without them. `calls` in a result names what the runner handed over, so with them |
 | `pauseMs` | **New.** Milliseconds before each value that it gives, and before its end |
-| `showsBeginning` | **New.** `true`: as soon as its input has closed, the runner can see that the script has begun its answer, before any value (OG-032). A runner that has no way to see such a thing leaves the run out. Absent: it cannot be seen |
+| `showsBeginning` | **New.** `true`: as soon as its input has closed, the runner can see that the script has begun its answer, before any value ([the pattern](../execution-pattern.md#4-slow-readers-and-waiting)). A runner that has no way to see such a thing leaves the run out. Absent: it cannot be seen |
 | `refusesSignIn` | **New.** The service behind this script refuses the sign-in of so many invocations, one after the other, and carries nothing out for them. Whoever plays the case has another sign-in ready for each. A runner whose host never asks a supplier twice still plays these cases |
-| `permitsAnother` | **New.** `true`: the kind says that what was refused was not carried out, and permits a further invocation. The refused invocation ends in *context required*. Absent: a condition of the kind for that is not met, and the invocation fails |
+| `permitsAnother` | **New.** `true`: the kind says that what was refused was not carried out, and permits a further invocation, and it names no number. So there is one at most (OG-033). The refused invocation ends in *context required*. Absent: a condition of the kind for that is not met, and the invocation fails |
 | `lingers` | **New.** Milliseconds for which the call stays open after it was cancelled. Then it ends, and says nothing about effects |
 
 An answer:
@@ -66,7 +68,7 @@ A script says nothing about effects when it is cancelled.
 | `input` | The caller's values, in order. Then the input closes. With `"inputEnd": "breaksOff"` it breaks off instead |
 | `choices` | What the host chose. `operations` name a binding of the document asked for, for all its nodes, also in graphs within. So do `nodes`, where a node of a graph within is written with the names that lead to it: `rest/draft`. `dependencies` name a document and a binding. A dependency of a document other than the one asked for is written `<document>/<key>` |
 | `context` | The context that the caller gives for the run (OG-042). A runner that takes no context from callers leaves these runs out |
-| `host` | What the host is like. `canActOn`: the only kinds besides graphs that the runner can act on. `levels`: how many graphs can be inside one another. `willNotCall`: scripts that the host will not call, for example because a consent was not given. `knownMissing`: context that is missing for a script, with its description. The last two are known before the first call. `facts`: what the host supplies about a script that does not say it (`takes`, `gives`). `waitAfterStop`: milliseconds after which calls that are still open are cut off. `requestsInside`: how many requests can be inside one another. `consentRefusedOnTheWay`: scripts for which the host asks for a consent just before the call, and the answer is no. `timeLimit`: milliseconds after which the host stops the run. **New:** `"own"`. The case sets no limit, and the host must have one by itself. Whoever plays the case asks the host how long it is, may ask for a short one, and waits a little longer than that. If the host cannot name one, the case has failed. A limit for what waits is enough (OG-032). `waitLimit`: **new.** Milliseconds for which something in a run can wait (OG-032). It is not a limit for the run. `holds`: how many values the host can hold in one place. A runner without such a setting ignores it. `callsAtOnce`: how many calls of scripts can be open together. **New:** also numbers above 1. A runner that is never like that leaves these runs out. `stored`: **new.** For each document, the context that the host has stored for its scripts. It gives a call that a graph makes the one of the document that holds this graph. `wholeInput`: **new.** `true`: the whole input of the caller is there before the run begins, and the host knows it. Absent: the host cannot know that, and the caller counts as open until the input has closed |
+| `host` | What the host is like. `canActOn`: the only kinds besides graphs that the runner can act on. `levels`: how many graphs can be inside one another. `willNotCall`: scripts that the host will not call, for example because a consent was not given. `knownMissing`: context that is missing for a script, with its description. The last two are known before the first call. `facts`: what the host supplies about a script that does not say it (`takes`, `gives`). `waitAfterStop`: milliseconds after which calls that are still open are cut off. `requestsInside`: how many requests can be inside one another. `consentRefusedOnTheWay`: scripts for which the host asks for a consent just before the call, and the answer is no. `timeLimit`: milliseconds after which the host stops the run. **New:** `"own"`. The case sets no limit, and the host must have one by itself. Whoever plays the case asks the host how long it is, may ask for a short one, and waits a little longer than that. If the host cannot name one, the case has failed. A limit for what waits is enough. `waitLimit`: **new.** Milliseconds for which something in a run can wait (OG-032). It is not a limit for the run. `holds`: how many values the host can hold in one place. A runner without such a setting ignores it. `callsAtOnce`: how many calls of scripts can be open together. **New:** also numbers above 1. A runner that is never like that leaves these runs out. `stored`: **new.** For each document, the context that the host has stored for its scripts. It gives a call that a graph makes the one of the document that holds this graph. `wholeInput`: **new.** `true`: the whole input of the caller is there before the run begins, and the host knows it. Absent: the host cannot know that, and the caller counts as open until the input has closed |
 | `cancelAfterOutputs` | The caller cancels after so many values and takes no more |
 | `goneAfterOutputs` | After so many values the caller goes away without a word, and the host does not keep the run. Whoever plays the case cuts the connection and does not tell the runner that this is a cancelling. No rule sets a time in which the host must notice it (OG-039). Wait for the cancelling as long as the host says that it needs, and at least ten seconds. Without a connection that can be cut, leave the run out. If nobody can be told the ending any more, compare only `calls`, `effects` and `cancelled` |
 | `during` | While this script works, the host's document gets other data for one binding. Change it where the runner reads its documents, not in a copy that the runner was given at the start |
@@ -87,11 +89,11 @@ A script says nothing about effects when it is cancelled.
 | `nodeMayBeNamed` | The report can also have a `node` |
 | `maybeCalls` | These scripts can have been called or not. Do not compare their calls |
 | `callsAtMost`, `effectsAtMost` | The largest numbers allowed. `calls` and `effects` are then absent |
-| `named` | **New.** The nodes that the runner named to the host before the first call, because it is not known what their bindings take or give (OG-051). A node in a graph within is written with the names that lead to it: `order/check`. In any order. Absent: not compared |
+| `named` | **New.** The nodes that the runner named to the host before the first call, because it is not known what their bindings take or give ([the pattern](../execution-pattern.md#2-before-the-first-call)). A runner that does not name them has not failed. A node in a graph within is written with the names that lead to it: `order/check`. In any order. Absent: not compared |
 | `invocations` | **New.** For each script with `refusesSignIn`, how many invocations reached it. Two that count as one call (OG-033) are one entry in `calls` |
 | `openAtMost` | **New.** At no moment were more calls of scripts open than this. A call is open from its beginning until it has ended, also while it lingers. A graph within is not counted |
 | `cancelled` | The calls of these scripts were cancelled. A script that is still at work after the run has ended is a mistake |
-| `varies` | Leave these nodes out when you compare the report's `calls` and `within`. If nothing is left in one of them, that is the same as its being absent |
+| `varies` | Leave these nodes out when you compare the report's `calls`. If nothing is left in it, that is the same as its being absent |
 | `needs` | For `contextRequired`: the names of the nodes, from the outside in, and the description |
 | `gotContext` | For each script, the context that each of its calls got, `null` for none |
 
@@ -99,23 +101,22 @@ Compare JSON values, not text. One case holds a number that does not fit into a 
 
 ### How these cases write a report
 
-This is a notation, and no rule for runners. A report is an object with these members:
+This is a notation, and no rule for runners. The kind says what a caller can learn (OG-036): what stopped the run, at which node, what a call ended with, and what became of the calls. How that is written is open. A report is an object with these members:
 
 | Member | Present | Value |
 | --- | --- | --- |
-| `cause` | Always | A word from OG-037 |
+| `cause` | Always | A word for what stopped the run, from [the pattern](../execution-pattern.md#8-what-a-report-says). Translate the words of your runner into it |
 | `node` | For `supplier`, `loop`, `several`, `call`. For `notTaken` and `host`, if a node is concerned | The name of a node of this graph |
 | `outcome` | For `call` | `"refused"` or `"contextRequired"` as in OG-035. `"failed"`: every other end |
 | `identifier` | For `call`, if the call ended with one | That string, unchanged |
 | `data` | For `call` with the outcome `refused` or `failed`, if the call ended with data or with a reason | That JSON value, unchanged. If it has both, the data |
 | `reason` | If the call has both | The reason, unchanged |
 | `needs` | For `call` with the outcome `contextRequired` | An object. `nodes` is a list: the node's name and, if its call was itself a graph, the names within, from the outside in. `description` is what the call said, unchanged |
-| `askedAgain` | If a supplier was asked a second time (OG-033) | An array of the nodes concerned |
+| `askedAgain` | If a supplier was asked a second time (OG-033), and the runner tells it | An array of the nodes concerned. The kind does not ask for it, so its absence is no failure |
 | `finishedRuns` | If the graph has `each` and a run had begun | How many runs ended in success |
-| `within` | If a graph within was open when this run stopped or was cancelled, and gave a report | An array of `{"node": ..., "report": ...}`, one for each such call, in any order. The report in `data` is not repeated |
 | `calls` | If a call began | An object. Its member names are the nodes that were called. Each value is an object with the words of OG-035 and how often each applies, without those that are 0. With `each`, it counts all runs |
 
-If the call was itself a graph, its own report is in `data`. If that graph ended in *context required*, it has no report, and `needs` names the inner node. What was wrong in a graph within, found before the first call, is written as if the inner graph had been called and had refused. `calls` is then absent, since none was made.
+If the call was itself a graph, its own report is in `data`. It has the form of whoever carried out that graph, and is translated in the same way. If that graph ended in *context required*, it has no report, and `needs` names the inner node. What was wrong in a graph within, found before the first call, is written as if the inner graph had been called and had refused. `calls` is then absent, since none was made.
 
 ## Where a runner can differ and still be right
 
@@ -127,5 +128,6 @@ If the call was itself a graph, its own report is in `data`. If that graph ended
 
 - They were written by the author of the text, and played by a simulation of the same author: random orders, no clock, no connection. There a lingering call, a limit of time and a caller who goes away exist only in a simple form. It has not played the three in [unused.json](unused.json), which came later.
 - Those in [waiting.json](waiting.json) were played by a second small simulation, in random orders and with time counted in steps. Each fault that was put into it on purpose was noticed by at least one case.
-- That a runner documents a limit for a run that delivers has no case. Neither has a live answer that falls silent for ever: no rule ends such a run (OG-032).
-- What a host does if it loses places while a run is at work (OG-032, last point) has no case. A host that counts its own places never gets there.
+- That a runner documents a limit for a run that delivers has no case. Neither has a live answer that falls silent for ever: no rule ends such a run.
+- What a host does if it loses places while a run is at work has no case. A host that counts its own places never gets there.
+- 15 of the 21 runs in [within.json](within.json) were played by a third simulation, in random orders. The other six were only read: `cancel-ends-every-step-within`, `a-sign-in-known-to-be-missing-within`, `another-sign-in-within-after-an-outer-stop`, `supplier-replaced-within-before-it-begins` and `a-wrong-name-in-the-context-within`.

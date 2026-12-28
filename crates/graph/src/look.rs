@@ -182,7 +182,7 @@ impl<S: Suppliers> Walk<'_, S> {
         })
     }
 
-    /// Whether a graph at this node can have so many levels (OG-021).
+    /// Whether a graph at this node can have so many levels (OG-045).
     fn fits(&self, levels: usize, inner: Option<&Nest>, node: &str) -> Result<(), Box<Report>> {
         let limit = self.limits.levels;
         if self.path.len() + levels <= limit {

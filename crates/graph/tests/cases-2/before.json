@@ -350,6 +350,148 @@
      }
     }
    ]
+  },
+  {
+   "id": "a-missing-sign-in-chooses-nothing",
+   "about": "There are two ways to pay, and nobody chose. The host knows that the sign-in for the first is missing. That does not make the second the chosen one: both kinds are supported, so there is no supplier. If the host chose the second, it pays.",
+   "rules": ["OG-016", "OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "bankA": {"operation": "pay", "source": "remote", "data": "bankA"},
+      "bankB": {"operation": "pay", "source": "remote", "data": "bankB"}
+     }
+    }
+   },
+   "suppliers": {
+    "bankA": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid by A"]}], "effect": true},
+    "bankB": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid by B"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "nobody chose",
+     "run": {"document": "main", "binding": "main"},
+     "host": {
+      "knownMissing": {
+       "bankA": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     },
+     "input": ["r1"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "pay"}}
+    },
+    {
+     "name": "the second is chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"pay": "bankB"}},
+     "host": {
+      "knownMissing": {
+       "bankA": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     },
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": ["paid by B"], "calls": {"bankB": [["r1"]]}, "effects": {"bankB": 1}}
+    }
+   ]
+  },
+  {
+   "id": "a-binding-that-cannot-be-read-chooses-nothing",
+   "about": "The reference of one binding leads nowhere. Nobody knows which operation it belongs to. So the one other way to pay does not count as chosen, and nothing is paid.",
+   "rules": ["OG-009", "OG-016", "OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "bankA": {"$ref": "#/x-gone"},
+      "bankB": {"operation": "pay", "source": "remote", "data": "bankB"}
+     }
+    }
+   },
+   "suppliers": {
+    "bankB": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid by B"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": [
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "pay"}},
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "graph"}}
+     ]
+    }
+   ]
+  },
+  {
+   "id": "supplier-replaced-between-two-payments",
+   "about": "The first payment is at work when the host gets another way to pay. The suppliers were settled when the whole began. So the second payment goes the old way too, or the whole stops. It never goes the new way.",
+   "rules": ["OG-018", "OG-027"],
+   "open": [1],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}
+      },
+      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}],
+     "effect": true
+    },
+    "payElsewhere": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid elsewhere"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "during": {"script": "pay", "replaceBindingData": {"document": "main", "binding": "pay", "data": "payElsewhere"}},
+     "input": ["r1", "r2"],
+     "expect": [
+      {"end": "success", "outputs": ["paid r1", "paid r2"], "calls": {"pay": [["r1"], ["r2"]]}, "effects": {"pay": 2}},
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"pay": [["r1"]]},
+       "effects": {"pay": 1},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
+      }
+     ]
+    }
+   ]
   }
  ]
 }
