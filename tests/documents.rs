@@ -1643,6 +1643,60 @@ fn loopback_document_reads_bypass_the_proxy_even_after_a_redirect() {
 }
 
 #[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn document_redirects_through_a_proxy_need_the_same_host_and_port() {
+    let d = Dir::new();
+    let origin = "http://docs.invalid";
+    let file = "http://docs.invalid/start";
+    let moved = |to: &str| http("302 Found", &format!("Location: {to}\r\n"), "");
+    let ok = || http("200 OK", "", MIN);
+    for (given, first, to) in [
+        (file, file, "http://other.invalid/obi.json"),
+        (
+            origin,
+            "http://docs.invalid/.well-known/openbindings",
+            "http://docs.invalid:8080/obi.json",
+        ),
+    ] {
+        // The proxy should get its second request only when the person names
+        // that destination directly. A redirect alone cannot choose it.
+        let (proxy, requests) = answering(vec![moved(to), ok()]);
+        let get = |url: &str| with_proxies(&d, &["get", url, "-"], &[("HTTP_PROXY", &proxy)]);
+        let denied = get(given);
+        denied.code(2);
+        assert!(
+            denied.err().contains("a proxy resolves"),
+            "{}",
+            denied.err()
+        );
+        assert!(denied.out().is_empty());
+        let named = get(to);
+        named.code(0);
+        assert_eq!(named.out(), MIN);
+        assert_eq!(
+            requests.join().unwrap(),
+            [
+                format!("GET {first} HTTP/1.1"),
+                format!("GET {to} HTTP/1.1")
+            ]
+        );
+    }
+
+    let next = "http://docs.invalid/next";
+    let (proxy, requests) = answering(vec![moved(next), ok()]);
+    let same = with_proxies(&d, &["get", file, "-"], &[("HTTP_PROXY", &proxy)]);
+    same.code(0);
+    assert_eq!(same.out(), MIN);
+    assert_eq!(
+        requests.join().unwrap(),
+        [
+            format!("GET {file} HTTP/1.1"),
+            format!("GET {next} HTTP/1.1")
+        ]
+    );
+}
+
+#[test]
 fn malformed_fields_outside_the_overview_are_located_on_the_entry() {
     let d = Dir::new();
     let doc = r#"{"openbindings":"0.2.0","operations":{"bad":{"tags":false},"good":{}}}"#;
