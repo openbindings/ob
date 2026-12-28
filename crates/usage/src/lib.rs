@@ -160,6 +160,11 @@ impl<'a> Binding<'a> {
         self.command.chain == other.command.chain
     }
 
+    /// Whether the filename passed to the program can select a command.
+    pub fn multicall(&self) -> bool {
+        self.command.cli.multicall
+    }
+
     /// How standard output is read.
     pub fn framing(&self) -> Framing {
         self.reading.framing
@@ -192,7 +197,7 @@ impl<'a> Binding<'a> {
         let cli = self.command.cli;
         if let Some(file) = context.program.as_ref().filter(|_| cli.multicall) {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
-            if name != cli.bin && name.strip_suffix(".exe") != Some(&cli.bin) {
+            if !dispatcher_name(&cli.bin, &name) {
                 let message = format!(
                     "{} takes a command from the name it is run under, and program in context is called {name}: give one called {}",
                     cli.bin, cli.bin
@@ -211,6 +216,17 @@ impl<'a> Binding<'a> {
             environment: context.environment,
         })
     }
+}
+
+/// The dispatcher spellings ob supports. Usage removes a single trailing
+/// .exe from bin and argv[0]. Adding another suffix to an already suffixed
+/// bin would leave a different name and select an applet.
+pub fn dispatcher_name(bin: &str, name: &str) -> bool {
+    let suffixed = bin
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|end| end.eq_ignore_ascii_case(b".exe"));
+    name == bin || (!suffixed && name.strip_suffix(".exe") == Some(bin))
 }
 
 /// The refusal of a second input value (US77-027).

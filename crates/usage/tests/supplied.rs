@@ -64,6 +64,18 @@ fn a_multicall_program_runs_only_under_its_own_name() {
     for name in ["box", "bin/box", "box.exe"] {
         assert_eq!(call(multicall, name), Ok(()), "{name}");
     }
+    // Usage strips one suffix on each side. With two suffixes
+    // on the program but only one on bin, it sees an applet.
+    for bin in ["box.exe", "box.ExE", "box.exe.exe"] {
+        let file = format!("name \"box\"\nbin \"{bin}\"\nmulticall #true\ncmd \"ls\"");
+        assert_eq!(call(&file, bin), Ok(()));
+        let other = format!("{bin}.exe");
+        let message = format!(
+            "{bin} takes a command from the name it is run under, and program in context is called {other}: give one called {bin}"
+        );
+        assert_eq!(call(&file, &other), Err(message));
+        assert_eq!(call(&file.replace("#true", "#false"), &other), Ok(()));
+    }
     for name in ["ls", "box-2"] {
         let message = format!(
             "box takes a command from the name it is run under, and program in context is called {name}: give one called box"

@@ -2651,3 +2651,32 @@ fn an_answer_is_for_the_version_that_asked() {
     assert_eq!(desk.read("input"), r#"{"title":"new"}"#);
     assert_eq!(desk.starts(), 1);
 }
+
+/// Supplying a file cannot help a call that is already too deep.
+#[test]
+fn a_missing_multicall_program_is_asked_for_only_when_it_could_start() {
+    let desk = Desk::new();
+    let mut doc = obi();
+    doc["sources"]["cli"]["data"]["document"] = json!(format!("multicall #true\n{USAGE}"));
+    desk.write("notes.obi.json", &doc.to_string());
+    fs::rename(desk.tool("notes"), desk.tool("notes-2")).unwrap();
+    let call = ["invoke", "notes.obi.json", "addNote", "--input", NOTE];
+    for (depth, wanted, other) in [
+        ("7", "CONTEXT_REQUIRED", "ERR_REFUSED"),
+        ("8", "ERR_REFUSED", "CONTEXT_REQUIRED"),
+    ] {
+        let mut ob = desk.ob(&call);
+        ob.env("PATH", desk.path(""));
+        let end = End::of(ob.env("OB_PROGRAM_DEPTH", depth).output().unwrap());
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert!(end.out.is_empty());
+        assert!(
+            end.err.contains(wanted) && !end.err.contains(other),
+            "{end:?}"
+        );
+        if depth == "8" {
+            assert!(end.err.contains("already inside 8 others"), "{end:?}");
+        }
+        assert_eq!(desk.starts(), 0);
+    }
+}

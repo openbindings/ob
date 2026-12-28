@@ -186,6 +186,28 @@ mod tests {
         assert_eq!(find_for(false, "Cargo.toml", &path), Err(NotFound::Missing));
     }
 
+    #[test]
+    fn windows_lookup_keeps_the_first_file_in_the_first_folder() {
+        let (_root, dirs) = folders(&[
+            &["a.com", "a.exe", "b.exe", "tool.v1.com", "named.ExE"],
+            &["b.com", "c.exe"],
+        ]);
+        let path = env::join_paths(&dirs).unwrap();
+        let find = |name| find_for(true, name, &path);
+        for (name, expected) in [
+            ("a", "a.com"),
+            ("a.com", "a.com"),
+            ("a.exe", "a.exe"),
+            ("b", "b.exe"),
+            ("tool.v1", "tool.v1.com"),
+            ("named.ExE", "named.ExE"),
+        ] {
+            assert_eq!(find(name), Ok(dirs[0].join(expected)));
+        }
+        assert_eq!(find("c"), Ok(dirs[1].join("c.exe")));
+        assert_eq!(find("missing"), Err(NotFound::Missing));
+    }
+
     /// The choice alone: the files are empty and none is run.
     #[test]
     fn on_windows_a_shell_script_that_comes_first_is_refused() {
