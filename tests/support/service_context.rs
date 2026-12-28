@@ -2130,3 +2130,83 @@ fn removed_while_answering(d: &Dir, stale: bool, extra: &[&str]) {
     assert!(d.stored("echo", "s").is_none());
     empty_context_list(d);
 }
+
+/// This call loaded a region before the first preflight. Its first save
+/// prompt is for the zone. It has not stored any answer of its own yet.
+fn loaded_region_at_first_save(d: &Dir, reply: serde_json::Value) -> Run {
+    d.echo("region-then-zone", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"region":"eu-west"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let steps = serde_json::json!([["  zone: ", "a"], ["[Y/n] ", reply]]);
+    terminal_with(d, 0.0, &["invoke", "echo", "echo", "--preflight"], &steps)
+}
+
+fn remove_loaded_region_at_first_save(reply: &str) {
+    let d = Dir::new();
+    let run = loaded_region_at_first_save(
+        &d,
+        serde_json::json!({"run":remove_first_save(), "reply":reply}),
+    );
+    assert_eq!(fs::read_to_string(d.path("before")).unwrap(), "region\n");
+    let prior = fs::read(d.path("first.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&prior).unwrap(),
+        serde_json::json!({"region":"eu-west"})
+    );
+    assert_eq!(
+        fs::read_to_string(d.path("removed")).unwrap().trim(),
+        "removed the context stored for echo s"
+    );
+    let seen = fs::read_to_string(d.path("preflights")).unwrap();
+    assert!(d.stored("echo", "s").is_none(), "record restored: {seen:?}");
+    empty_context_list(&d);
+    assert_eq!(seen, "region\n", "{}", run.err);
+    assert_eq!((run.code, run.out.as_str()), (3, ""), "{}", run.err);
+    assert!(
+        run.err.contains("was removed while ob asked"),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("run the command again"), "{}", run.err);
+    assert!(
+        !run.err.contains("stored context for echo s"),
+        "{}",
+        run.err
+    );
+}
+
+#[test]
+fn preflight_loaded_record_removed_at_first_save_yes() {
+    remove_loaded_region_at_first_save("y");
+}
+
+#[test]
+fn preflight_loaded_record_removed_at_first_save_no() {
+    remove_loaded_region_at_first_save("n");
+}
+
+#[test]
+fn preflight_loaded_record_kept_at_first_save() {
+    for reply in ["y", "n"] {
+        let d = Dir::new();
+        let run = loaded_region_at_first_save(&d, serde_json::json!(reply));
+        assert_eq!(run.code, 0, "{}", run.err);
+        assert_eq!(
+            run.value(),
+            serde_json::json!({"binding":"b", "source":"s", "challenge":null})
+        );
+        assert_eq!(
+            fs::read_to_string(d.path("preflights")).unwrap(),
+            "region\nregion zone\n"
+        );
+        let expected = if reply == "y" {
+            serde_json::json!({"region":"eu-west", "zone":"a"})
+        } else {
+            serde_json::json!({"region":"eu-west"})
+        };
+        assert_eq!(d.stored_json("echo", "s"), expected, "{}", run.err);
+    }
+}
