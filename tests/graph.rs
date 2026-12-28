@@ -1197,7 +1197,8 @@ fn an_answer_that_a_binding_leaves_out_is_told() {
     assert_eq!(end.err.matches(note).count(), 1, "{end:?}");
     assert_eq!(desk.log().len(), 4);
 
-    // The document says that nothing comes out, or something did, or nothing was there.
+    // No note for a deliberate omission, an actual output, or whitespace-only text.
+    // The latter is still a string, as the identity control below shows.
     let nothing = with("()", Some(json!(false)), false);
     let undeclared = with("()", None, false);
     let gives = with("$ & \"\"", None, false);
@@ -1212,6 +1213,41 @@ fn an_answer_that_a_binding_leaves_out_is_told() {
     // An expression for a result that the operation does declare.
     let end = with("()", Some(json!({})), false).order(&[]);
     assert!(end.err.contains(note), "{end:?}");
+}
+
+/// Blank lines and the initial mark carry no JSON value. A parsed null and a
+/// final record without LF both reach the expression even if it filters them out.
+#[test]
+fn only_decoded_records_reach_the_output_expression() {
+    let mut obi = obi(&[]);
+    obi["bindings"]["feed.cli"]["data"]["output"] = json!("missing");
+    obi["bindings"]["pay.cli"]["data"]["output"] = json!("$");
+    let desk = Shop::of(&obi);
+    for (text, filtered) in [
+        ("\n", false),
+        ("\u{feff}\n", false),
+        ("\u{feff} \t\r\n  ", false),
+        ("null\n", true),
+        ("\u{feff}{}", true),
+    ] {
+        desk.write("feed.out", text);
+        let end = desk.run(&["invoke", "shop.obi.json", "feed", "--input", "\"o1\""]);
+        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+        assert_eq!(
+            end.err.contains("gave no output value"),
+            filtered,
+            "{text:?}: {end:?}"
+        );
+    }
+    desk.write("pay.out", "\n");
+    let end = desk.run(&["invoke", "shop.obi.json", "pay", "--input", "\"o2\""]);
+    assert_eq!((end.code, &*end.out), (Some(0), "\"\\n\"\n"), "{end:?}");
+    assert_eq!(
+        desk.log(),
+        [
+            "feed o1", "feed o1", "feed o1", "feed o1", "feed o1", "pay o2"
+        ]
+    );
 }
 
 /// A graph that pays at a service, whose description declares content, and then tells.
