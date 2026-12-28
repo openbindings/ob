@@ -26,10 +26,10 @@ For a service's origin it asks where the service publishes its document:
   ob https://api.example.com                         list the commands
   ob https://api.example.com list-tasks              call one
 
-All else is as with a file. --help fetches the document too, and calls nothing.
-Without a connection ob says that it cannot read the address. ob asks before it
-starts a program that such a document names ('ob help programs'). A stored
-sign-in belongs to the address, as with ob invoke.
+--help reads the document too and calls nothing. Without a connection ob
+says that it cannot read the address. From an address ob starts no program,
+even with --yes. See 'ob help programs' for how to save and inspect a file.
+A stored sign-in belongs to the address, as with ob invoke.
 
 A shortcut
 A shortcut is a word of your own that stands for a file or an address:
