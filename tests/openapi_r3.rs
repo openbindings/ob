@@ -6617,3 +6617,144 @@ fn prune_keeps_bindings_while_a_place_under_paths_was_not_read() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_nested_form_refusal_identifies_the_writer_without_suggesting_a_description_edit() {
+    let server = Server::start(|_| (204, None));
+    let work = Work::new();
+    let api = json!({
+        "openapi": "3.1.2", "info":{"title":"Forms","version":"1"},
+        "servers":[{"url":server.origin}],
+        "paths":{"/accept":{"post":{
+            "requestBody":{"content":{"multipart/form-data":{
+                "schema":{"type":"object","properties":{"form":{"type":"object"}}},
+                "encoding":{"form":{"contentType":"multipart/form-data"}}
+            }}},
+            "responses":{"204":{"description":"Accepted"}}
+        }}}
+    });
+    let doc = json!({
+        "openbindings":"0.2.0","operations":{"send":{}},
+        "sources":{"forms":{"kind":KIND_31,"data":{"document":api}}},
+        "bindings":{"send.forms":{"operation":"send","source":"forms",
+            "data":{"method":"post","path":"/accept","input":"{'body': parcel}"}}}
+    });
+    work.file("form.json", doc.to_string());
+    let output = work.run(
+        &[
+            "invoke",
+            "form.json",
+            "send",
+            "--input",
+            r#"{"parcel":{"form":{"note":"example"}}}"#,
+            "-Fjson",
+        ],
+        3,
+    );
+    server.empty();
+    assert!(output.stdout.is_empty());
+    let said = notes(&output);
+    let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false, "{said}");
+    assert_eq!(
+        report["diagnostic"]["remedy"],
+        json!({"kind":"implementation","target":"nested form content"}),
+        "{said}"
+    );
+    assert!(
+        said.contains("Use an implementation that supports nested form content."),
+        "{said}"
+    );
+    assert!(
+        !said.contains("choose a binding or source description"),
+        "{said}"
+    );
+    assert!(!said.contains("/body/form"), "{said}");
+
+    // The supplied, unused example value also occurs in the fixed feature
+    // label. Its display mask must not change which advice the CLI chooses.
+    let example = json!({"credentials":{(server.origin.as_str()):{"unused":"nested"}}});
+    work.file("example.json", example.to_string());
+    let masked = work.run(
+        &[
+            "invoke",
+            "form.json",
+            "send",
+            "--input",
+            r#"{"parcel":{"form":{"note":"example"}}}"#,
+            "--context",
+            "@example.json",
+            "-Fjson",
+        ],
+        3,
+    );
+    server.empty();
+    assert!(masked.stdout.is_empty());
+    let text = notes(&masked);
+    let detail: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(detail["mayHaveTakenEffect"], false, "{text}");
+    assert_eq!(
+        detail["diagnostic"]["remedy"]["kind"], "implementation",
+        "{text}"
+    );
+    assert_eq!(
+        detail["diagnostic"]["remedy"]["target"], "<masked> form content",
+        "{text}"
+    );
+    assert!(
+        !text.contains("choose a binding or source description"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_nested_url_query_refusal_does_not_invent_multipart_content() {
+    let server = Server::start(|_| (204, None));
+    let work = Work::new();
+    let form = "application/x-www-form-urlencoded";
+    let api = json!({
+        "openapi": "3.2.1", "info":{"title":"Forms","version":"1"},
+        "servers":[{"url":server.origin}],
+        "paths":{"/accept":{"get":{
+            "parameters":[{"in":"querystring", "name":"filter","content":{(form):{
+                "schema":{"type":"object","properties":{"outer":{"type":"object","properties":{"inner":{"type":"object"}}}}},
+                "encoding":{"outer":{"contentType":form,"encoding":{"inner":{"contentType":form}}}}
+            }}}],
+            "responses":{"204":{"description":"Accepted"}}
+        }}}
+    });
+    let doc = json!({
+        "openbindings":"0.2.0","operations":{"send":{}},
+        "sources":{"forms":{"kind":openbindings_openapi::KIND_32,"data":{"document":api}}},
+        "bindings":{"send.forms":{"operation":"send","source":"forms",
+            "data":{"method":"get","path":"/accept"}}}
+    });
+    work.file("form.json", doc.to_string());
+    let output = work.run(
+        &[
+            "invoke",
+            "form.json",
+            "send",
+            "--input",
+            r#"{"querystring":{"filter":{"outer":{"inner":{"note":"example"}}}}}"#,
+            "-Fjson",
+        ],
+        3,
+    );
+    server.empty();
+    assert!(output.stdout.is_empty());
+    let said = notes(&output);
+    let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(report["mayHaveTakenEffect"], false, "{said}");
+    assert!(said.contains("outer"), "{said}");
+    for claim in [
+        "multipart",
+        "boundary",
+        "Use an implementation",
+        "choose a binding or source description",
+    ] {
+        assert!(!said.contains(claim), "{said}");
+    }
+}
