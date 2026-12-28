@@ -278,6 +278,34 @@ impl BindingInvoker for Fixture {
         }
         let mode = behavior(&r);
         let outcome = match mode.as_str() {
+            // Two separate preflight answers. The second needs the region
+            // held from the first as well as a newly entered zone.
+            "region-then-zone" => {
+                let context = context_of(&r);
+                // One line per preflight, recording presence alone.
+                let fields = match (context.get("region"), context.get("zone")) {
+                    (None, None) => "none\n",
+                    (Some(_), None) => "region\n",
+                    (None, Some(_)) => "zone\n",
+                    (Some(_), Some(_)) => "region zone\n",
+                };
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open("preflights")
+                    .unwrap();
+                std::io::Write::write_all(&mut log, fields.as_bytes()).unwrap();
+                if context.get("region").is_none() {
+                    Ok(Some(region()))
+                } else if context.get("zone").is_none() {
+                    Ok(Some(ContextChallenge::try_from(output(
+                        r#"{"message":"Choose a zone in that region.","schema":{"type":"object","properties":{"region":{"type":"string"},"zone":{"type":"string"}},"required":["region","zone"]}}"#,
+                    ))
+                    .unwrap()))
+                } else {
+                    Ok(None)
+                }
+            }
             "expire-preflight" => {
                 crate::service::expire_invocation();
                 Ok(None)

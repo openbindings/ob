@@ -756,6 +756,16 @@ fn as_it_began(taken: &Taken, source: &str) -> Result<Option<Lookup>> {
 /// Whether a person removed what a call of `operation` found stored since. What
 /// an update dropped still counts for the call.
 pub(super) fn removed(key: &Key, operation: &str, found: &Found) -> bool {
+    removed_since(key, Some((operation, found)))
+}
+
+/// A first save made during preflight has no original operation choice
+/// to compare. Check only for removal of the whole record.
+pub(super) fn saved_answer_removed(key: &Key) -> bool {
+    removed_since(key, None)
+}
+
+fn removed_since(key: &Key, original: Option<(&str, &Found)>) -> bool {
     let removed = || -> Result<bool> {
         let store = Store::configured()?;
         let _lock = store.lock(false)?;
@@ -768,6 +778,9 @@ pub(super) fn removed(key: &Key, operation: &str, found: &Found) -> bool {
             return Ok(by_a_person);
         }
         // Only a choice for the operation can be gone from a record.
+        let Some((operation, found)) = original else {
+            return Ok(false);
+        };
         if !found.choices.contains_key(operation) {
             return Ok(false);
         }
