@@ -6,7 +6,7 @@ use super::{Problem, Result, state_dir};
 use crate::{
     exit::Status,
     service::store::{exposure, unfollowed},
-    storage::Part,
+    storage::{Part, patient},
 };
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -142,16 +142,18 @@ impl Folder {
         })
     }
     /// Check the file at `path` before opening it, and once open, so one put
-    /// in its place between is refused too; `open` gives it.
+    /// in its place between is refused too; `open` gives it. Another program on
+    /// Windows, such as a virus scanner, can have it to itself for a moment, and ob
+    /// waits for that as for a document.
     fn opened(
         &self,
         path: &Path,
-        open: impl FnOnce(&Path) -> io::Result<File>,
+        open: impl Fn(&Path) -> io::Result<File>,
     ) -> Result<io::Result<File>> {
         if let Ok(meta) = fs::symlink_metadata(path) {
             self.check_private(path, &meta, Part::Named(path), false)?;
         }
-        let file = open(path);
+        let file = patient(|| open(path));
         if let Ok(file) = &file {
             let meta = file.metadata().map_err(self.failed(path, READ))?;
             self.check_private(path, &meta, Part::Open(file), false)?;
