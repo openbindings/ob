@@ -412,10 +412,9 @@ impl<P: Programs> Usage<P> {
         let mut lines = lines.expect("the call has looked at the framing");
         let named = run.clone();
         let mut stopped = None;
-        let (mut wrote, mut gave) = (false, false);
+        let mut gave = false;
         let limits = Limits::default();
         let outcome = self.programs.stream(run, &limits, async |mut piece| {
-            wrote = wrote || has_content(piece);
             while !piece.is_empty() {
                 let sent = match lines.next(&mut piece) {
                     Ok(Some(value)) => {
@@ -441,12 +440,12 @@ impl<P: Programs> Usage<P> {
         let last = match stopped {
             Some(Stopped::Gone(error)) => return Err(error.into()),
             Some(Stopped::Unread(failure)) => Err(failure),
-            None => lines.end(&outcome),
+            None => lines.finish(&outcome),
         };
         match last {
-            Ok(Some(value)) => io.send(value).await.map_err(Told::from),
-            Ok(None) => {
-                if wrote && !gave {
+            Ok((Some(value), _)) => io.send(value).await.map_err(Told::from),
+            Ok((None, decoded)) => {
+                if decoded && !gave {
                     io.report_diagnostic(Arc::new(Wrote(named.tool.name)));
                 }
                 Ok(())
@@ -456,7 +455,8 @@ impl<P: Programs> Usage<P> {
     }
 }
 
-/// Whether what a tool wrote is more than white space.
+/// Suppress the notice for whitespace-only whole text. The binding still
+/// receives the text unchanged, including an empty string or a newline.
 fn has_content(bytes: &[u8]) -> bool {
     bytes.iter().any(|byte| !byte.is_ascii_whitespace())
 }
