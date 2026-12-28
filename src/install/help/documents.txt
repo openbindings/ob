@@ -32,19 +32,17 @@ source entry (ob context --help); a document read from standard input has no
 path, so no stored context applies to it, and ob invoke, ob source add and ob
 source pull take --context instead.
 
-ob fetches https and http and follows redirects, never from https to http.
-From outside, ob follows no redirect to this computer or a private network.
-If a proxy would look up the destination, a redirect from outside must keep
-the same host and port. To read another address, give it directly to ob get.
-ob gives up on a retrieval that has not finished within 30 seconds (exit 2).
-See 'ob help programs' for what an interface at an address may call. A
-document that another host or port served after a redirect gets a warning naming
-the URL that answered; an upgrade from http to https on the same host does not.
-ob connects directly to localhost, 127.0.0.0/8 and ::1. For other hosts, ob uses
-the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY,
-or in lowercase). ob refuses a value that names no http or https proxy before it
-sends anything (exit 2), rather than connecting directly, and names a proxy that
-refuses the connection. Delegates choose their own routes.
+ob fetches HTTP and HTTPS. Retrieval times out after 30 seconds (exit 2).
+Redirects cannot downgrade HTTPS or lead from outside to a private or local
+address. If a proxy resolves the destination, redirects from outside must
+keep the host and port. You can name another address directly with ob get.
+ob warns if the final host or port differs, except for an HTTP to HTTPS
+upgrade on the same host. See 'ob help programs' for invocation limits.
+ob connects directly to localhost, 127.0.0.0/8 and ::1. Elsewhere ob uses
+HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY (also in lowercase).
+An invalid HTTP or HTTPS proxy setting stops ob before it sends anything
+(exit 2). ob names a proxy that refuses a connection. Delegates choose
+their own routes.
 
 ob verifies TLS certificates using the platform's trust store. On Linux,
 setting SSL_CERT_FILE or SSL_CERT_DIR loads roots only from the specified
