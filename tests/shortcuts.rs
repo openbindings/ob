@@ -72,7 +72,7 @@ impl Work {
         assert_eq!(fs::read(self.saved()).ok(), saved, "{args:?}");
     }
     fn saved(&self) -> PathBuf {
-        self.path("config/shortcuts/shortcuts.json")
+        self.path("config").join("shortcuts").join("shortcuts.json")
     }
     /// Where each word leads, as it is saved.
     fn all(&self) -> Value {
@@ -366,7 +366,7 @@ fn a_file_of_shortcuts_that_ob_cannot_open_is_named() {
     mode(0o000);
     #[cfg(windows)]
     let held = alone(&work.saved());
-    let file = work.shown("config/shortcuts/shortcuts.json");
+    let file = work.saved().to_str().unwrap().to_owned();
     let why = match cfg!(windows) {
         true => "another program has it open",
         false => "permission denied",
