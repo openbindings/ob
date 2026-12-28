@@ -395,7 +395,7 @@ cmd invoke display_order=9 args_override_self=#false help="Call an operation" un
     flag --context help="Context for this call, a JSON object, in place of the stored context" {
         arg <@FILE|->
     }
-    flag --yes help="Approve running what the source or binding names, without asking" default="false"
+    flag --yes help="Approve running what the source or binding names, without asking. From an address nothing runs, also with this" default="false"
     flag --no-input help="Ask nothing, even at a terminal" default="false"
     flag "-F --format" help="Failure or note report: text (default) or json" default=text {
         arg <format> {

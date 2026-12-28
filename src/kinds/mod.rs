@@ -48,8 +48,8 @@ mod reach;
 mod usage_r1;
 
 pub use reach::{
-    Address, CallData, Destination, Given, Held, Reach, Recalled, Sent, Server, Template, Variable,
-    located, unread_choice,
+    Address, CallData, Destination, Given, Held, LeadsTo, Reach, Recalled, Sent, Server, Template,
+    Variable, located, unread_choice,
 };
 
 pub use diagnosed::{

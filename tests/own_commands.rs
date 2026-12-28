@@ -10,6 +10,9 @@ use std::{
 
 #[path = "support/job_contract.rs"]
 mod job_contract;
+#[path = "support/programs.rs"]
+#[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
+mod programs;
 
 const FILE: &str = include_str!("../docs/examples/ob.usage.kdl");
 
@@ -177,7 +180,7 @@ impl Desk {
             false => {
                 let programs = folder.path().join("bin");
                 fs::create_dir(&programs).unwrap();
-                fs::copy(ob, programs.join(ob.file_name().unwrap())).unwrap();
+                programs::copy(ob, &programs.join(ob.file_name().unwrap()));
                 programs
             }
         };

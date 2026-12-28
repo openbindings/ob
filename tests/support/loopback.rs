@@ -675,16 +675,21 @@ fn a_call_that_is_refused_runs_nothing_either_way() {
 fn ob_asks_about_a_run_inside_itself_as_about_a_process() {
     let desk = Desk::new();
     let url = serve(obi().to_string());
+    // From the address itself nothing runs, inside this ob either.
     let good = document(GOOD);
+    let refused = desk.same(&url, &["check", "--input", &good, "--yes"], 0);
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    desk.does(&["runtime", "register", "bought", &url]);
+    let bought = "interface:bought";
     let check = ["check", "--input", &good];
-    let refused = desk.same(&url, &check, 0);
+    let refused = desk.same(bought, &check, 0);
     assert_eq!(refused.code, Some(3), "{refused:?}");
     let shows = format!(
-        "{url} runs a program on this computer:\n  {} runtime validate-document",
+        "{bought} from {url} runs a program on this computer:\n  {} runtime validate-document",
         desk.file("own/ob").display()
     );
     assert!(refused.err.contains(&shows), "{refused:?}");
-    let allowed = desk.same(&url, &[&check[..], &["--yes"]].concat(), 1);
+    let allowed = desk.same(bought, &[&check[..], &["--yes"]].concat(), 1);
     assert_eq!(allowed.code, Some(0), "{allowed:?}");
     assert!(allowed.err.contains(&shows), "{allowed:?}");
 }
@@ -734,11 +739,13 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
         by(desk.call(By::Itself, document, &check), "memory", &[]);
     }
     let allowed = [&check[..], &["--yes"]].concat();
-    by(desk.call(By::Itself, &url, &allowed), "memory", &[]);
+    desk.does(&["runtime", "register", "bought", &url]);
+    let bought = desk.call(By::Itself, "interface:bought", &allowed);
+    by(bought, "memory", &[]);
 
     // A copy under another name and under ob's own, and links to ob's file: named
     // by the caller, and then found on the path.
-    fs::copy(desk.file("own/ob"), desk.file("copy")).unwrap();
+    programs::copy(&desk.file("own/ob"), &desk.file("copy"));
     link(&desk.file("own/ob"), &desk.file("link"));
     let program = |file: &str| desk.context(&json!({"program": desk.file(file)}));
     // The copy is the same script, which records its first name.
@@ -759,7 +766,7 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
         let file = desk.file(&format!("{folder}/ob"));
         match folder {
             "linked" => link(&desk.file("own/ob"), &file),
-            _ => drop(fs::copy(desk.file("own/ob"), file).unwrap()),
+            _ => programs::copy(&desk.file("own/ob"), &file),
         }
         desk.path = desk.at(folder).into();
         by(desk.call(By::Itself, RUNTIME, &check), how, starts);
@@ -819,7 +826,7 @@ fn a_new_file_in_the_place_of_ob_is_another_program() {
             "rewrite" if cfg!(windows) => {
                 fs::copy(newer, own).unwrap_err();
             }
-            "rewrite" => drop(fs::copy(newer, own).unwrap()),
+            "rewrite" => programs::copy(&newer, &own),
             _ if cfg!(windows) => {}
             _ => fs::remove_file(own).unwrap(),
         }
