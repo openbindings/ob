@@ -368,9 +368,10 @@ and is not kept.
 - The OpenAPI kinds name the status when a successful call yields no value
   and its empty response is unexpected for that status.
 
-- `ob invoke` says when a call gave no output value although the answer had content,
-  for example when a filter leaves everything out or a stream carries only
-  keepalives. It names the binding and, in a graph, the step. The notice leaves
+- For a binding with an `output` expression, `ob invoke` can report that the
+  answer had content but the call gave no output value. A filter can leave
+  everything out or a stream can carry only keepalives. The notice names
+  the binding and, in a graph, the step. It leaves
   a successful call's exit status at 0. Nothing is said where the
   operation has `"output": false`, or no `output` and the expression is `()`. A graph
   also passes on what its steps say of an empty response.

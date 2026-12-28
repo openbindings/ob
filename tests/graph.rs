@@ -981,12 +981,13 @@ fn answers(status: &'static str, body: String) -> String {
 }
 /// The same, with the number of requests that came.
 fn counted(status: &'static str, body: String) -> (String, Arc<AtomicUsize>) {
-    counted_media(status, body, "application/json")
+    counted_media(status, body, "application/json", None)
 }
 fn counted_media(
     status: &'static str,
     body: String,
     media: &'static str,
+    request_line: Option<&'static str>,
 ) -> (String, Arc<AtomicUsize>) {
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
@@ -1005,6 +1006,12 @@ fn counted_media(
             }
             // A connection that closes with a body unread is reset.
             let head = String::from_utf8_lossy(&request).to_lowercase();
+            if let Some(expected) = request_line {
+                assert_eq!(
+                    request.split(|&b| b == b'\r').next(),
+                    Some(expected.as_bytes())
+                );
+            }
             let length = head
                 .split_once("content-length: ")
                 .map_or("0", |(_, it)| it);
@@ -1284,7 +1291,8 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
         ("text/event-stream", ": ping\n\n", "data: seven\n\n"),
     ] {
         let invoke = |body: &str, expression: &str, json: bool| {
-            let (url, requests) = counted_media("200 OK", body.into(), media);
+            let (url, requests) =
+                counted_media("200 OK", body.into(), media, Some("POST /pay HTTP/1.1"));
             let mut doc = paid_at(&url, expression);
             doc["sources"]["bank"]["data"]["document"]["paths"]["/pay"]["post"]["responses"]["200"]
                 ["content"] = json!({(media): {"schema": {}}});
@@ -1320,13 +1328,14 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
             );
             let machine = invoke(body, expression, true);
             assert_eq!(machine.code, Some(0), "{media}: {machine:?}");
+            assert_eq!(!machine.out.is_empty(), produces, "{machine:?}");
             if !produces {
                 let report = machine.json();
                 let note = report["diagnostic"]["note"].as_str().unwrap();
                 assert_eq!(report["diagnostic"]["status"], 200);
                 assert!(end.err.contains(note), "{media}: {end:?}");
             } else {
-                assert!(!machine.out.contains("gave no output value"), "{machine:?}");
+                assert!(!machine.err.contains("gave no output value"), "{machine:?}");
             }
         }
         if media == "application/x-ndjson" {
