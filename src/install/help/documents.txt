@@ -36,11 +36,11 @@ ob fetches HTTP and HTTPS. Retrieval times out after 30 seconds (exit 2).
 Redirects cannot downgrade HTTPS or lead from outside to a private or local
 address. If a proxy resolves the destination, redirects from outside must
 keep the host and port. You can name another address directly with ob get.
-ob warns if the final host or port differs, except for an HTTP to HTTPS
-upgrade on the same host. See 'ob help programs' for invocation limits.
+ob names the final URL if the host or port changes, except for a same-host
+upgrade from HTTP port 80 to HTTPS port 443. See 'ob help programs'.
 ob connects directly to localhost, 127.0.0.0/8 and ::1. Elsewhere ob uses
 HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY (also in lowercase).
-An invalid HTTP or HTTPS proxy setting stops ob before it sends anything
+A proxy URL outside HTTP or HTTPS stops ob before it sends anything
 (exit 2). ob names a proxy that refuses a connection. Delegates choose
 their own routes.
 
