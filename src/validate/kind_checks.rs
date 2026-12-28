@@ -1,6 +1,6 @@
 use super::*;
 use crate::kind_data::KindSchema;
-use crate::kinds::{BindingCheck, Registry, SourceFinding, Unchecked};
+use crate::kinds::{BindingCheck, Registry, SourceFinding, Uncallable, Unchecked};
 use crate::run::Run;
 use crate::sources::SourceCommands;
 use ob_validate::kind_data::{self, Described, Entry, Failing, Judgement};
@@ -460,14 +460,22 @@ impl Checks {
                             .map(|(node, message)| LocatedFinding::new(node, message)),
                     );
                     // A descriptor can reject the data before the kind's check runs.
-                    // Prefer the kind's explanation at the same invalid member.
+                    // Prefer the kind's explanation at the same invalid member. Of the
+                    // data as a whole, the schema says more exactly what is wrong.
                     if source_data.is_some()
                         && let Some(provider) = provider
-                        && let BindingCheck::Problem(problem) = provider.check_binding(doc, key)
-                        && problem.remedy().is_some()
-                        && let Some(node) = data.at(problem.at())
+                        && let BindingCheck::Problem(problem)
+                        | BindingCheck::Uncallable(Uncallable {
+                            problem: Some(problem),
+                            ..
+                        }) = provider.check_binding(doc, key)
+                        && let Some(at) = problem.in_data()
+                        && let Some(node) = data.at(at)
+                        && let location = node.location()
+                        && (problem.remedy().is_some()
+                            || !at.is_empty()
+                                && issues.iter().any(|issue| issue.node.location() == location))
                     {
-                        let location = node.location();
                         issues.retain(|issue| issue.node.location() != location);
                         issues.insert(
                             0,
@@ -891,7 +899,7 @@ fn report_problems(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinds::{BindingProblem, Provider, Uncallable};
+    use crate::kinds::{BindingProblem, Provider};
     use openbindings_kind_description::{KindDescription, KindDescriptor, KindSummary};
     use std::{
         cell::{Cell, RefCell},
@@ -1052,7 +1060,7 @@ mod tests {
                     seen.borrow_mut().push(key.to_owned());
                     BindingCheck::Problem(BindingProblem {
                         code: "test.rule".into(),
-                        at: "",
+                        at: None,
                         message: "breaks the kind's rule".into(),
                         hint: None,
                         explanation: None,

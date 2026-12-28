@@ -3976,6 +3976,80 @@ fn a_report_says_which_schemas_a_conflict_over_an_operation_differs_in() {
     assert_eq!(r.json()["sources"][0]["differs"], json!([]));
 }
 
+/// A key is any nonempty string, and so is a prefix. The label of what the document
+/// holds writes a tilde in a key as ~0 and a slash as ~1. An item has its key as it is.
+#[test]
+fn keys_with_slashes_and_tildes_are_the_same_keys_in_every_label() {
+    let s = Session::new();
+    let conflict = |item: &str, existing: &str| {
+        json!({"status":"conflict","item":item,"existing":existing,
+            "offered":{"input":{"type":"string"}},"reasonCode":"c","message":"another shape"})
+    };
+    let both = "sources s and t both pull with the prefix billing/; use --prefix to give one of them another prefix";
+    let run = |key: &str, omitted: Value, owned: &str| {
+        s.put_result(
+            json!({"added":[],"exhaustive":true,
+                "existing":[{"binding":"b","status":"current"}],"omitted":[omitted]}),
+            json!({}),
+        );
+        let mut d = s.doc();
+        for operation in [key, "other"] {
+            d["operations"][operation] = json!({"input":{"type":"integer"}});
+        }
+        d["operations"]["uses"] = json!({"input":{"$ref":"#/schemas/T~1x~0y"}});
+        d["schemas"] = json!({"T/x~y":{"type":"integer"}});
+        for source in ["s", "t"] {
+            d["sources"][source]["kind"] = json!("test@1");
+            d["sources"][source]["x-ob-pull"] = json!({"prefix":"billing/"});
+        }
+        d["bindings"]["t"] = json!({"source":"t","operation":owned});
+        s.put("doc", &d.to_string());
+        s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0).stderr
+    };
+    // The item is the entry that it meets, so the entry is not named twice.
+    let key = "billing/a~b";
+    let met = "operations/billing~1a~0b";
+    let said = run(key, conflict("operations/billing/a~b", met), key);
+    assert!(
+        said.contains("operations/billing/a~b (input schema differs): "),
+        "{said}"
+    );
+    assert!(!said.contains(met), "{said}");
+    assert!(said.contains(both), "{said}");
+    // Only a binding of the other source to that operation is a reason for the hint.
+    let said = run(key, conflict("operations/billing/a~b", met), "other");
+    assert!(!said.contains(both), "{said}");
+    // An operation whose key ends in /input is another thing than an input.
+    let slot = conflict("operations/other/input", "operations/other/input");
+    let said = run("other/input", slot, "other/input");
+    assert!(
+        said.contains("operations/other/input with operations/other/input"),
+        "{said}"
+    );
+    // The label of an input goes on after the key, and it is a part of that operation.
+    let slot = conflict("operations/new", "operations/other/input");
+    assert!(run(key, slot.clone(), "other").contains(both));
+    assert!(!run("other/input", slot, "other/input").contains(both));
+    // The operations that refer to a schema are found by its key.
+    let schema = conflict("operations/new", "schemas/T~1x~0y");
+    let said = run(key, schema, "uses");
+    assert!(said.contains(both), "{said}");
+
+    for prefix in ["billing/", "-billing", "~", " "] {
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+            json!({}),
+        );
+        let option = format!("--prefix={prefix}");
+        s.cmd(&["pull", "doc", "s", &option]).code(0);
+        assert_eq!(s.doc()["sources"]["s"]["x-ob-pull"]["prefix"], prefix);
+        s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    }
+    let before = s.text("doc");
+    s.cmd(&["pull", "doc", "s", "--prefix="]).code(2);
+    assert_eq!(s.text("doc"), before);
+}
+
 // Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
 
 #[test]
