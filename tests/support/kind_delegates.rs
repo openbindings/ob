@@ -352,3 +352,33 @@ fn descriptions_wrap_by_one_rule_that_reproduces_j27() {
         "the bridge reads the configuration from the file the source data names,\nso it starts\n"
     );
 }
+
+#[test]
+fn a_descriptor_can_list_fields_alongside_its_alternatives() {
+    let render = |schema: serde_json::Value| {
+        let data = JsonValue::parse(schema.to_string()).unwrap();
+        let mut out = Vec::new();
+        show_schema(&mut out, "Source data", Some(data)).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let branches = json!([{"title":"Local","required":["file"],"properties":{"file":{"type":"string"}}},
+        {"title":"Remote","required":["url"],"properties":{"url":{"type":"string"}}}]);
+    assert_eq!(
+        render(json!({"oneOf":branches})),
+        "\nSource data (one of)\n  Local    file: string\n  Remote   url: string\n"
+    );
+    let fields = json!({"region":{"type":"string","description":"Area\nJOB"}});
+    let ordinary = render(json!({"properties":fields}));
+    assert_eq!(ordinary.lines().count(), 3, "{ordinary}");
+    assert!(
+        ordinary.contains(r"  region: string   Area\u000aJOB"),
+        "{ordinary}"
+    );
+    let both = render(json!({"properties":fields,"oneOf":branches}));
+    assert!(both.starts_with(&ordinary), "{both}");
+    assert!(
+        both.ends_with("  Local    file: string\n  Remote   url: string\n"),
+        "{both}"
+    );
+    assert_eq!(both.matches("region:").count(), 1);
+}

@@ -528,7 +528,24 @@ fn show_schema(out: &mut impl Write, label: &str, schema: Option<JsonValue>) -> 
     let Some(s) = schema else {
         return writeln!(out, "\n{label}   none");
     };
-    if let Some(branches) = s.get("oneOf").and_then(|v| v.elements()) {
+    // Properties beside oneOf apply whichever alternative matches.
+    let common = fields(s.view());
+    let shared = !common.is_empty();
+    let alternatives = s.get("oneOf").and_then(|v| v.elements());
+    if alternatives.is_none() || shared {
+        writeln!(out, "\n{label}")?;
+        if common.is_empty() {
+            writeln!(out, "  {}", visible(&s.text()))?;
+        }
+        for (name, description) in common {
+            if description.is_empty() {
+                writeln!(out, "  {name}")?;
+            } else {
+                writeln!(out, "  {name}   {description}")?;
+            }
+        }
+    }
+    if let Some(branches) = alternatives {
         let rows = branches
             .map(|b| {
                 (
@@ -555,22 +572,13 @@ fn show_schema(out: &mut impl Write, label: &str, schema: Option<JsonValue>) -> 
             })
             .collect::<Vec<_>>();
         let width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
-        writeln!(out, "\n{label} (one of)")?;
+        if shared {
+            writeln!(out, "\n  Also match exactly one of")?;
+        } else {
+            writeln!(out, "\n{label} (one of)")?;
+        }
         for (title, shape) in rows {
             writeln!(out, "  {title:<width$}   {shape}")?;
-        }
-    } else {
-        writeln!(out, "\n{label}")?;
-        let fields = fields(s.view());
-        if fields.is_empty() {
-            writeln!(out, "  {}", visible(&s.text()))?;
-        }
-        for (name, description) in fields {
-            if description.is_empty() {
-                writeln!(out, "  {name}")?;
-            } else {
-                writeln!(out, "  {name}   {description}")?;
-            }
         }
     }
     Ok(())

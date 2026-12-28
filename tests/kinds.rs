@@ -561,3 +561,47 @@ fn versioned_reports_validate_real_values() {
         &value(&unmarked)
     ));
 }
+
+#[test]
+fn kind_describe_keeps_the_fields_beside_the_method_alternatives() {
+    let text = out(&["kind", KIND_32]);
+    let (_, data) = text.split_once("\nBinding data").expect("binding schema");
+    let report: Value = serde_json::from_str(&out(&["kind", KIND_32, "-F", "json"])).unwrap();
+    let schema = &report["bindingData"];
+    let fields = schema["properties"].as_object().unwrap();
+    for name in [
+        "path",
+        "method",
+        "additionalMethod",
+        "input",
+        "output",
+        "failure",
+    ] {
+        assert!(fields.contains_key(name), "missing {name}");
+    }
+    for (name, field) in fields {
+        let prefix = format!("  {name}: ");
+        let mut rows = data.lines().filter(|s| s.starts_with(&prefix));
+        let row = rows
+            .next()
+            .unwrap_or_else(|| panic!("missing shared field {name} in {data}"));
+        assert!(rows.next().is_none(), "repeated {name}");
+        if let Some(description) = field["description"].as_str() {
+            assert!(row.contains(description), "{row}");
+        }
+    }
+    assert!(data.contains("one of"), "{data}");
+    let alternatives = data
+        .lines()
+        .filter_map(|s| s.trim_start().strip_prefix("Alternative "))
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        alternatives,
+        [
+            json!({"required":["method"]}),
+            json!({"required":["additionalMethod"]})
+        ]
+    );
+    assert_eq!(json!(alternatives), schema["oneOf"]);
+}

@@ -35,11 +35,14 @@ a delegate gives passes for one of ob's; the operations the provider
 supports it for, and for each what it does, in one sentence, ending
 (executes nothing on this machine) or (executes what its data names):
 its check (ob source add asks before a check that executes), its pull
-(ob source pull asks before a pull that executes) and a call under it
-(ob invoke asks before a call that executes if it fetched the OBI); then
-its source-data schema and its binding-data schema, which ob source add
-prompts from and ob validate --kinds checks against. An agent fills them
-as it fills any JSON Schema. A built-in preview kind is marked
+(ob source pull asks before a pull that executes) and a call under it.
+The provider describes what it can run. When you invoke an interface
+from an address ob starts no program, even with --yes.
+See 'ob help programs' for files and registered copies.
+
+The text summarizes source and binding data. Use -F json for the full
+schemas. ob source add uses the source-data schema for prompts.
+ob validate --kinds checks both. A built-in preview kind is marked
 (built in, preview).
 
 Last, for each job, pull and invoke, the provider ob would use and why,

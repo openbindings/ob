@@ -953,11 +953,27 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(documents.contains("refuse a file that declares no OpenBindings version"));
     assert!(documents.contains("<doc> after the change"));
     assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
-    assert!(
-        topic("kind-support")
-            .unwrap()
-            .contains("(executes nothing on this machine)")
-    );
+    let kind = topic("kind-support").unwrap();
+    assert!(kind.contains("(executes nothing on this machine)"));
+    let summary = kind.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(summary.contains("Use -F json for the full schemas."));
+    assert!(summary.contains("ob source add uses the source-data schema for prompts."));
+    assert!(summary.contains("ob validate --kinds checks both."));
+    let commands = topic("commands").unwrap();
+    let (_, rest) = commands.split_once("\nAn address\n").unwrap();
+    let (address, _) = rest.split_once("\nA shortcut\n").unwrap();
+    for page in [kind.as_ref(), address] {
+        let words = page
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        assert!(
+            words.contains("from an address ob starts no program, even with --yes"),
+            "{page}"
+        );
+        assert!(words.contains("ob help programs"), "{page}");
+    }
     let pull = page_text(&["source", "pull"]);
     assert!(
         topic("pulling-sources")
