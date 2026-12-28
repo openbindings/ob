@@ -278,9 +278,10 @@ impl BindingInvoker for Fixture {
         }
         let mode = behavior(&r);
         let outcome = match mode.as_str() {
-            // Two separate preflight answers. The second needs the region
-            // held from the first as well as a newly entered zone.
-            "region-then-zone" => {
+            // Two preflight answers. The second either needs the region
+            // held from the first or takes the newly entered zone alone.
+            "region-then-zone" | "independent-zone" => {
+                let independent = mode == "independent-zone";
                 let context = context_of(&r);
                 // One line per preflight, recording presence alone.
                 let fields = match (context.get("region"), context.get("zone")) {
@@ -295,8 +296,14 @@ impl BindingInvoker for Fixture {
                     .open("preflights")
                     .unwrap();
                 std::io::Write::write_all(&mut log, fields.as_bytes()).unwrap();
-                if context.get("region").is_none() {
+                if independent && context.get("zone").is_some() {
+                    Ok(None)
+                } else if context.get("region").is_none() {
                     Ok(Some(region()))
+                } else if independent {
+                    Ok(Some(ContextChallenge::try_from(output(
+                        r#"{"message":"Choose a zone.","schema":{"type":"object","properties":{"zone":{"type":"string"}},"required":["zone"]}}"#,
+                    )).unwrap()))
                 } else if context.get("zone").is_none() {
                     Ok(Some(ContextChallenge::try_from(output(
                         r#"{"message":"Choose a zone in that region.","schema":{"type":"object","properties":{"region":{"type":"string"},"zone":{"type":"string"}},"required":["region","zone"]}}"#,
