@@ -4,8 +4,10 @@
 //! reads no document. Writers take the folder's lock. Readers take none: a
 //! call that stores a sign-in reads the interface while it holds the
 //! context store's lock, and removing an interface takes the two locks the
-//! other way around. So a reader on Windows makes sure of a record that it does
-//! not find ([REPLACED]).
+//! other way around. So a reader on Windows looks again for a record that it does
+//! not find ([REPLACED]). Only one that holds the lock beside other readers can be
+//! sure that there is none ([Store::lock]): no system promises that a listing of a
+//! folder has a file which is replaced meanwhile.
 use super::{
     exposure::Exposure,
     former::Former,
@@ -138,6 +140,11 @@ impl Store {
         }
         folder.check()?;
         Ok(Some(Self(folder, REPLACED)))
+    }
+    /// Keeps every writer out until it is dropped. Not for who holds the context
+    /// store's lock.
+    pub fn lock(&self) -> Result<File> {
+        self.0.lock(false)
     }
     pub fn write() -> Result<Writing> {
         let folder = Folder::of(&INTERFACES)?;
@@ -509,7 +516,15 @@ mod tests {
         (store.0.replace(&path, |file| file.write_all(b"text\n"))).unwrap();
         // As fast as it can, so not by `replace`, which waits for the disk.
         let next = path.with_extension("next");
-        let replace = || std::fs::copy(&path, &next).and_then(|_| std::fs::rename(&next, &path));
+        let writer = store.0.lock(true).unwrap();
+        writer.unlock().unwrap();
+        let replace = || {
+            std::fs::copy(&path, &next)?;
+            writer.lock()?;
+            let result = std::fs::rename(&next, &path);
+            writer.unlock()?;
+            result
+        };
         let (done, began) = (AtomicBool::new(false), Instant::now());
         let mut replaced = 0;
         let (mut looks, mut unopened, mut unlisted) = (0, 0, 0);
@@ -532,6 +547,10 @@ mod tests {
                     Err(_) => refused += 1,
                     Ok(_) => {}
                 }
+                let Ok(_lock) = store.lock() else {
+                    refused += 1;
+                    break;
+                };
                 let names = store.names(|_| ());
                 left_out += usize::from(!names.is_ok_and(|names| names == ["acme"]));
             }
@@ -543,7 +562,8 @@ mod tests {
             "a record replaced {replaced} times, {looks} looks of each kind: one open found none {unopened} times, one listing {unlisted}; ob's open {missing}, ob's listing {left_out}; refused otherwise {refused}"
         );
         assert_eq!((missing, refused), (0, 0));
-        assert!(!cfg!(windows) || left_out == 0, "{left_out}");
+        assert_eq!(left_out, 0);
+        assert!(looks > 0 && replaced > 0);
     }
 
     /// Who mistypes a name does not wait long for the answer.

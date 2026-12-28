@@ -5183,8 +5183,14 @@ fn a_running_program_ends_on_the_version_it_began_with() {
     assert_eq!(ran(), expected);
 }
 
+/// The lock that every ob holds while it changes a record.
+fn writers_lock(work: &Work) -> fs::File {
+    let lock = work.path("config/interfaces/.lock");
+    fs::File::options().write(true).open(lock).unwrap()
+}
+
 /// Puts each of two records in place in turn, as fast as it can, while `calls`
-/// are made.
+/// are made. Like any ob, it has the lock then.
 fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let files = [0, 1].map(|at| {
@@ -5197,15 +5203,18 @@ fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()
     thread::scope(|scope| {
         scope.spawn(|| {
             let next = work.record(name).with_extension("next");
+            let lock = writers_lock(work);
             while !done.load(Ordering::Relaxed) {
                 for file in &files {
                     fs::copy(file, &next).unwrap();
+                    lock.lock().unwrap();
                     // On Windows whoever looks at the file can be in the way.
                     let start = Instant::now();
                     while let Err(error) = fs::rename(&next, work.record(name)) {
                         let limit = Duration::from_secs(if cfg!(windows) { 5 } else { 0 });
                         assert!(start.elapsed() < limit, "{error}");
                     }
+                    lock.unlock().unwrap();
                 }
             }
         });
@@ -5219,6 +5228,66 @@ fn while_changing(work: &Work, name: &str, records: [&[u8]; 2], calls: impl Fn()
         let _end = End(&done);
         calls();
     });
+}
+
+/// While another ob replaces a record, a look can find none, on Windows for a
+/// moment. The command is not gone then: it neither becomes an unknown word nor
+/// leaves its word to the shortcut that it goes before.
+#[test]
+fn a_record_that_is_away_for_a_moment_leaves_its_words_to_nothing_else() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.run(&["shortcut", "add", "tell", "tasks.obi"], 0);
+    work.run(&["runtime", "register", "tasks", "tasks.obi"], 0);
+    for path in ["tell", "ask"] {
+        work.run(&["runtime", "expose", "tasks", "open", "--at", path], 0);
+    }
+    for path in ["tell", "ask"] {
+        let call = ["--preflight", "-F", "json", path];
+        let there = work.run(&call, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&there.out).unwrap()["binding"],
+            "open.http"
+        );
+        assert_eq!(during_gap(&work, "tasks", &call, 0), there);
+    }
+}
+
+/// If two records conflict, missing one cannot authorize the other.
+#[test]
+fn a_conflict_stays_a_conflict_during_replacement() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    for name in ["one", "two"] {
+        work.run(&["runtime", "register", name, "tasks.obi", "--at", name], 0);
+    }
+    rewrite(&work, "two", |facts| {
+        facts["exposures"][0]["address"] = json!(["one"]);
+    });
+    let args = ["one", "--help"];
+    let refused = work.run(&args, 2);
+    assert!(refused.err.contains("so ob runs neither"), "{refused:?}");
+    assert_eq!(during_gap(&work, "two", &args, 2), refused);
+}
+
+fn during_gap(work: &Work, name: &str, call: &[&str], code: i32) -> Run {
+    let lock = writers_lock(work);
+    let away = work.record(name).with_extension("away");
+    lock.lock().unwrap();
+    fs::rename(work.record(name), &away).unwrap();
+    let mut ob = work
+        .ob(call)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    let early = ob.try_wait().unwrap();
+    fs::rename(&away, work.record(name)).unwrap();
+    lock.unlock().unwrap();
+    let output = ob.wait_with_output().unwrap();
+    assert!(early.is_none(), "returned during replacement: {output:?}");
+    Run::of(call, output, code)
 }
 
 /// An update may be accepted at any moment of a call. The path, the options
