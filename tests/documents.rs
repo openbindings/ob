@@ -1614,24 +1614,32 @@ fn loopback_document_reads_bypass_the_proxy_even_after_a_redirect() {
     )
     .expect(0, MIN, "");
 
-    let remote = "http://documents.invalid/start";
-    let (proxy, forwarded) =
-        answering(vec![http("302 Found", &format!("Location: {url}\r\n"), "")]);
+    let moved = || http("302 Found", &format!("Location: {url}\r\n"), "");
+    let (first, asked) = answering(vec![moved()]);
+    let first = format!("{first}/start");
     with_proxies(
         &d,
-        &["show", remote, "-F", "json"],
-        &[("HTTP_PROXY", &proxy)],
+        &["show", &first, "-F", "json"],
+        &[("HTTP_PROXY", unreachable), ("ALL_PROXY", unreachable)],
     )
     .expect(
         0,
         MIN,
-        &format!("warning: {remote} was served by {url}, after a redirect\n"),
+        &format!("warning: {first} was served by {url}, after a redirect\n"),
     );
+    assert_eq!(asked.join().unwrap(), ["GET /start HTTP/1.1"]);
+    assert_eq!(served.join().unwrap(), ["GET /d.json HTTP/1.1"; 2]);
+
+    // Nobody outside leads ob to this computer.
+    let remote = "http://documents.invalid/start";
+    let (proxy, forwarded) = answering(vec![moved()]);
+    let run = with_proxies(&d, &["show", remote], &[("HTTP_PROXY", &proxy)]);
+    run.code(2);
+    assert!(run.err().contains("ob follows no redirect from outside"));
     assert_eq!(
         forwarded.join().unwrap(),
         [format!("GET {remote} HTTP/1.1")]
     );
-    assert_eq!(served.join().unwrap(), ["GET /d.json HTTP/1.1"; 2]);
 }
 
 #[test]

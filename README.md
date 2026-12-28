@@ -8,7 +8,7 @@ The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` 
 
 A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/621179bf08352beb7f6f96578211402870a7bb68/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/621179bf08352beb7f6f96578211402870a7bb68/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/621179bf08352beb7f6f96578211402870a7bb68/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/885047e83f11d7e3e478894adf36874869fc7d73/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/885047e83f11d7e3e478894adf36874869fc7d73/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/885047e83f11d7e3e478894adf36874869fc7d73/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
 `ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full. `ob get <address> [<file>]` saves a published document exactly as it was served, and says which servers and programs its calls lead to.
 
@@ -99,7 +99,9 @@ ob tasks.obi.json create-task --payload.title "Fix the gate"
 
 A word with a dot or a slash is a file, so a file never hides a command. An
 address works too, such as `ob https://api.example.com list-tasks`: `ob` reads the
-document there each time and keeps no copy. `ob help commands` has the rules.
+document there each time and keeps no copy. From an address it starts no program and
+calls nothing on this computer or in a private network. `ob get` saves a file, which
+has no such limit. `ob help commands` and `ob help programs` have the rules.
 
 A shortcut is a word of your own for a file or an address, and works from any
 folder:

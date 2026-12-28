@@ -651,6 +651,7 @@ pub(super) fn after_add(
         validation,
         within: None,
         origin: None,
+        by: None,
     };
     let doc = plan.doc.clone();
     let Pulling {
@@ -1608,6 +1609,7 @@ fn refused_result(
         validation: after,
         within: None,
         origin: None,
+        by: None,
     };
     // In text a hint follows the finding it explains (STYLE S11). The
     // JSON error report carries these separately, even in quiet mode.

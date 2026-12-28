@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     install::interfaces::Origin,
-    kinds::{self, InvocationBindingCheck, Provider, Registry, Rejected},
+    kinds::{self, InvocationBindingCheck, LeadsTo, Provider, Registry, Rejected},
+    network::address::{Barred, HandedOut},
     output::{Warning, display},
     programs::Runs,
     validate,
@@ -182,7 +183,7 @@ async fn conformant(
     deadline: &Deadline,
     warnings: &Warnings,
 ) -> Result<(ConformantDocument, Option<Origin>)> {
-    let loaded = load_within(name, deadline.remaining(), warnings)
+    let mut loaded = load_within(name, deadline.remaining(), warnings)
         .await
         .map_err(|mut e| {
             // An origin that publishes no OBI is a definite answer (R1, exit
@@ -193,6 +194,7 @@ async fn conformant(
             }
             e
         })?;
+    deadline.handed_out.replace(loaded.by.take());
     if let Some(proof) = loaded.validation.conformant() {
         return Ok((proof, loaded.origin));
     }
@@ -462,6 +464,7 @@ async fn call(
     let read = if let Some(step) = step {
         // Everything of a graph is of the one document that its call has read.
         still_registered(&run, opts)?;
+        deadline.handed_out.replace(step.handed_out().cloned());
         Ok((step.document().clone(), None))
     } else if let Some(args) = opts.draft {
         let (args, document) = (args.clone(), opts.exact.to_string());
@@ -482,8 +485,13 @@ async fn call(
         }
         other => other?,
     };
-    // A graph has asked for its steps before the first one.
-    if step.is_none() {
+    if obi::is_url(opts.doc) && deadline.handed_out.borrow().is_none() {
+        let url = fetch::parse_url(opts.doc)?;
+        deadline.handed_out.replace(HandedOut::by(&url, None));
+    }
+    // A graph has asked for its steps before the first one, and from an address no
+    // program starts.
+    if step.is_none() && deadline.handed_out.borrow().is_none() {
         let asked = interfaces::asked_about(opts.doc, origin.as_ref());
         opts.asked_about.replace(asked);
     }
@@ -934,8 +942,7 @@ struct Approval {
     /// it. The person has not seen it. One from a file or a pipe is theirs to
     /// run, as a shell script is, so ob asks nothing.
     about: Option<String>,
-    /// Whether the next command reads the OBI from its address again.
-    from_url: bool,
+    /// Whether --yes was given.
     yes: bool,
     may_ask: bool,
 }
@@ -943,7 +950,6 @@ impl Approval {
     fn new(opts: &Options<'_>) -> Self {
         Self {
             about: opts.asked_about.borrow().clone(),
-            from_url: obi::is_url(opts.doc),
             yes: opts.yes,
             may_ask: opts.may_ask(),
         }
@@ -965,9 +971,71 @@ impl Approval {
     }
 }
 
+/// What handed out the document of the call that this is part of, if ob read it from
+/// an address.
+pub(crate) fn handed_out() -> Option<HandedOut> {
+    let by = INVOKE_DEADLINE.try_with(|deadline| deadline.handed_out.borrow().clone());
+    by.ok().flatten()
+}
+/// How to get a file of one's own, for which ob makes such a call. The file has no
+/// context: without what the call used of it, it could go to another server.
+pub(crate) fn saved_file_hint() -> String {
+    let told = INVOKE_DEADLINE.try_with(|deadline| {
+        let uses = deadline.uses.borrow();
+        let source = uses.as_ref().map(|(key, ..)| key.source.clone());
+        let gives_context = deadline.gives_context.get();
+        (deadline.document.borrow().clone(), gives_context, source)
+    });
+    let (document, gives_context, source) = told.unwrap_or_default();
+    let context = match source {
+        _ if gives_context => ". Give the call of the file the same --context: without it, the call can go elsewhere".into(),
+        Some(source) => format!(
+            ". What is stored in context for the address does not go with it, and without that the call can go elsewhere. Store it for the file first, with ob context set <file> {} -",
+            text::shell(&source)
+        ),
+        // It is another step's, or none.
+        None if Run::here().step().is_some() => ". What is stored in context for the address does not go with it, and without that a step can go elsewhere. ob context set stores it for the file".into(),
+        None => String::new(),
+    };
+    format!(
+        "ob get {} saves the interface as a file of yours, and for a file ob makes such calls{context}",
+        text::shell(&obi::typed(&document))
+    )
+}
+/// The refusal of what ob does not do for an interface read from an address. `undone`
+/// is about that alone: another part of the call may have acted before.
+pub(super) fn barred(what: &str, undone: &str) -> Error {
+    Error::not_begun(format!(
+        "{what}. Somebody else can change an interface at an address between two calls, so from an address ob starts no program and calls nothing on this computer or in a private network. {undone}"
+    ))
+    .hint(saved_file_hint())
+}
+/// Ends the call with that, in place of what the kind says of it.
+pub(crate) fn bar_call(origin: &str, why: Barred) {
+    let error = barred(&leads_to(origin, why, false), NOT_SENT);
+    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.denied.set(Some(error)));
+}
+fn leads_to(origin: &str, why: Barred, chosen: bool) -> String {
+    let origin = text::visible(origin);
+    match chosen {
+        true => format!("its context sends the call to {origin}, an address {why}"),
+        false => format!("the call goes to {origin}, an address {why}"),
+    }
+}
+const NOT_SENT: &str = "This request was not sent";
+const NOT_STARTED: &str = "The program was not started";
+
 /// Whether the program of a call may start: asked when everything about it is
 /// settled, so what the person sees is what runs. An error says why not.
 pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Result<(), String> {
+    if handed_out().is_some() {
+        let name = text::visible(start.name);
+        let what = format!("the call runs {name}, a program on this computer");
+        let error = barred(&what, NOT_STARTED);
+        let why = error.message.clone();
+        let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.denied.set(Some(error)));
+        return Err(why);
+    }
     let shows = |about: &str, asks: bool| crate::programs::shown(about, start, asks);
     allow(&text::visible(start.name), "the program was not run", shows).await?;
     match Run::here().step() {
@@ -1010,12 +1078,7 @@ async fn allow(
     let refused = || format!("{name} was not allowed to run");
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
     let approval = deadline.approval.take().ok_or_else(refused)?;
-    let hint = match approval.from_url {
-        true => {
-            "--yes allows it, and --preflight shows what would run; each reads the URL again, and ob runtime register keeps the OBI as it is"
-        }
-        false => "--yes allows it, and --preflight shows what would run",
-    };
+    let hint = "--yes allows it, and --preflight shows what would run";
     let error = match approval.given(shows).await {
         Ok(true) => match deadline.still_stored(undone) {
             Ok(()) => return Ok(()),
@@ -1206,10 +1269,16 @@ pub(crate) async fn in_a_call<T>(work: impl Future<Output = T>) -> T {
     let deadline = Rc::new(Deadline::new(None));
     deadline.approval.set(Some(Approval {
         about: None,
-        from_url: false,
         yes: false,
         may_ask: false,
     }));
+    INVOKE_DEADLINE.scope(deadline, work).await
+}
+/// The same for an OBI that this handed out.
+#[cfg(test)]
+pub(crate) async fn in_a_call_from<T>(by: HandedOut, work: impl Future<Output = T>) -> T {
+    let deadline = Rc::new(Deadline::new(None));
+    deadline.handed_out.replace(Some(by));
     INVOKE_DEADLINE.scope(deadline, work).await
 }
 
@@ -1293,6 +1362,8 @@ struct Deadline {
     itself: RefCell<Option<std::path::PathBuf>>,
     /// How the call's words name the document.
     document: RefCell<String>,
+    /// The call's words give a context.
+    gives_context: Cell<bool>,
     /// What the operations of a graph's steps would run on this computer.
     programs: RefCell<BTreeMap<String, Runs>>,
     unsaid: RefCell<Option<String>>,
@@ -1321,7 +1392,9 @@ struct Deadline {
     emitted: Cell<bool>,
     /// Set for each attempt whose kind lets ob ask just before the start.
     approval: Cell<Option<Approval>>,
-    /// Why ob did not let the attempt's program start.
+    /// What handed out the document, if ob read it from an address.
+    handed_out: RefCell<Option<HandedOut>>,
+    /// Why ob did not let the attempt's program start, or its call go out.
     denied: Cell<Option<Error>>,
     /// Requests the operation dispatched or whose transport is still running.
     dispatches: kinds::Dispatches,
@@ -1531,6 +1604,7 @@ impl Deadline {
             runs: Cell::default(),
             itself: RefCell::default(),
             document: RefCell::default(),
+            gives_context: Cell::default(),
             programs: RefCell::default(),
             unsaid: RefCell::default(),
             guard: RefCell::default(),
@@ -1547,6 +1621,7 @@ impl Deadline {
             selected: Cell::default(),
             emitted: Cell::new(false),
             approval: Cell::default(),
+            handed_out: RefCell::default(),
             denied: Cell::default(),
             dispatches: Default::default(),
         }
@@ -1904,6 +1979,7 @@ async fn select<'a, 'ctx: 'a>(
     deadline.kind.replace(Some(provider.kind().to_owned()));
     deadline.runs.set(provider.runs_programs());
     deadline.document.replace(arg(opts.words, "obi").to_owned());
+    deadline.gives_context.set(opts.context.is_some());
     let itself = crate::programs::itself(&opts.exact, &binding.source());
     deadline.itself.replace(itself);
     Ok(Call {
@@ -1959,6 +2035,7 @@ async fn execute(
     }
     let mut agreed = false;
     loop {
+        call.may_go(context.as_ref(), control).await?;
         call.has_effect(context.as_ref(), &held)?;
         let run = Run::here();
         agreed = agreed || call.agreed(context.as_ref()).await?;
@@ -2508,7 +2585,9 @@ enum Form {
     Refused {
         at: String,
         why: String,
-        /// The words are the kind's own, about the same member.
+        /// Of the words above: the kind's own code, or the schema's keyword.
+        code: String,
+        /// The words are the kind's own.
         explained: bool,
     },
     /// There is no data, or no verdict on it.
@@ -2516,14 +2595,22 @@ enum Form {
 }
 
 impl Form {
-    fn of(provider: &Provider, binding: &Binding, problem: Option<&kinds::BindingProblem>) -> Self {
-        Self::told(provider, binding, problem).unwrap_or(Self::Untold)
+    /// `problem` is what the kind's rule found, and `invalid` that it calls the data
+    /// wrong, and not only something that this ob cannot use.
+    fn of(
+        provider: &Provider,
+        binding: &Binding,
+        problem: Option<&kinds::BindingProblem>,
+        invalid: bool,
+    ) -> Self {
+        Self::told(provider, binding, problem, invalid).unwrap_or(Self::Untold)
     }
 
     fn told(
         provider: &Provider,
         binding: &Binding,
         problem: Option<&kinds::BindingProblem>,
+        invalid: bool,
     ) -> Option<Self> {
         let data = binding.data()?;
         let request = DescribeKindRequest::new(provider.kind()).ok()?;
@@ -2538,23 +2625,33 @@ impl Form {
         match schema.explain(&data) {
             ValueOutcome::Satisfies => Some(Self::Accepted),
             ValueOutcome::Fails { problems, .. } => {
-                // The kind explains the same member better than its schema does.
+                // The kind explains the same part of the data better than its schema.
+                // It can also be more exact: the schema stops at a member with several
+                // forms. What the kind calls valid is no reason for the schema.
+                let within = |inner: &str, outer: &str| {
+                    let rest = inner.strip_prefix(outer);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                };
                 let explained = problem.filter(|problem| {
-                    let here =
-                        |p: &openbindings::ValueProblem| p.instance.as_str() == Some(problem.at());
-                    problem.remedy().is_some() && problems.iter().any(here)
+                    problem.in_data().is_some_and(|at| {
+                        let mut places = problems.iter().filter_map(refused_place);
+                        places.any(|place| within(&place, at) || invalid && within(at, &place))
+                    })
                 });
-                Some(match explained {
-                    Some(problem) => Self::Refused {
+                if let Some(problem) = explained {
+                    return Some(Self::Refused {
                         at: problem.at().to_owned(),
                         why: kinds::openapi_invocation_problem_message(problem).into_owned(),
+                        code: problem.code.clone(),
                         explained: true,
-                    },
-                    None => Self::Refused {
-                        at: problems.first()?.instance.to_string(),
-                        why: crate::kind_data::detail(problems.first()?),
-                        explained: false,
-                    },
+                    });
+                }
+                let first = problems.first()?;
+                Some(Self::Refused {
+                    at: first.instance.to_string(),
+                    why: crate::kind_data::detail(first),
+                    code: crate::values::keyword(first).to_owned(),
+                    explained: false,
                 })
             }
             _ => None,
@@ -2570,6 +2667,17 @@ impl Form {
         let said = format!("{subject} does not satisfy its kind's schema: {why}");
         Some((at, said))
     }
+}
+
+/// Where a schema refuses a value. A missing member has the place that it would have.
+fn refused_place(problem: &openbindings::ValueProblem) -> Option<String> {
+    let at = problem.instance.as_str()?;
+    Some(match &problem.details {
+        Some(openbindings::ValueProblemDetails::Required { member }) => {
+            format!("{at}/{}", challenge::token(member))
+        }
+        _ => at.to_owned(),
+    })
 }
 
 impl Unavailable {
@@ -2602,14 +2710,14 @@ impl Unavailable {
                 key,
                 source,
                 location: location(),
+                form: Form::of(provider, binding, why.problem.as_ref(), false),
                 why,
-                form: Form::of(provider, binding, None),
             }),
             kinds::BindingCheck::Problem(problem) => Some(Self::Problem {
                 key,
                 source,
                 location: location(),
-                form: Form::of(provider, binding, Some(&problem)),
+                form: Form::of(provider, binding, Some(&problem), true),
                 problem,
             }),
             _ => None,
@@ -2665,9 +2773,9 @@ impl Unavailable {
         let subject = format!("binding {}'s data", text::visible(self.key()));
         if let Some((at, said)) = self.form().refusal(&subject) {
             let said = text::visible(&said);
-            return match &*text::visible(at) {
-                "" => said.into_owned(),
-                at => format!("{said} (at {at})"),
+            return match unsaid(&text::visible(at), &said) {
+                Some(at) => format!("{said} (at {at})"),
+                None => said.into_owned(),
             };
         }
         match self {
@@ -2753,18 +2861,16 @@ impl Unavailable {
                 ),
             },
         };
-        let (at, message, problem) = match self.form().refusal("the binding's data") {
-            Some((at, said)) => {
-                let explained = matches!(
-                    self.form(),
-                    Form::Refused {
-                        explained: true,
-                        ..
-                    }
-                );
-                (at, said, problem.filter(|_| explained))
-            }
-            None => (at, message, problem),
+        // Its place, code, words and remedy are all the kind's or all the schema's.
+        let form = self.form();
+        let (at, code, message, problem) = match (form, form.refusal("the binding's data")) {
+            (
+                Form::Refused {
+                    code, explained, ..
+                },
+                Some((at, said)),
+            ) => (at, &**code, said, problem.filter(|_| *explained)),
+            _ => (at, code, message, problem),
         };
         let pointer = |to: String| Json::Line(vec![("pointer", Json::string(to))]);
         let location = match problem.and_then(kinds::BindingProblem::remedy) {
@@ -2813,11 +2919,14 @@ fn problem_location(problem: &kinds::BindingProblem, message: &str) -> Option<St
         Some(remedy) => text::visible(&remedy.target),
         None => text::visible(problem.at()),
     };
-    (!at.is_empty()
-        && !message.split_whitespace().any(|part| {
-            part == at || part.trim_matches(['"', '\'', '`', '(', ')', ',', '.']) == at
-        }))
-    .then(|| at.into_owned())
+    unsaid(&at, message).map(str::to_owned)
+}
+
+/// The place `at`, unless it is the whole or the message names it.
+fn unsaid<'a>(at: &'a str, message: &str) -> Option<&'a str> {
+    let names =
+        |part: &str| part == at || part.trim_matches(['"', '\'', '`', '(', ')', ',', '.']) == at;
+    (!at.is_empty() && !message.split_whitespace().any(names)).then_some(at)
 }
 
 fn invoke_provider<'a>(registry: &'a Registry, binding: &Binding) -> Option<&'a Provider> {
@@ -3845,6 +3954,7 @@ impl Call<'_> {
         inputs: &mut [input::Input],
     ) -> Result<Option<u8>> {
         loop {
+            self.may_go(context.as_ref(), control).await?;
             self.has_effect(context.as_ref(), held)?;
             held.carry(context.as_ref());
             let request = self.request(context.clone());
@@ -3880,25 +3990,25 @@ impl Call<'_> {
                 }
                 Err(e) => {
                     let carrier = self.provider.carrier(&e);
-                    let explanation =
-                        if carrier.is_none() && e.code() == "ERR_REFUSED" && e.data().is_none() {
-                            let mut request = BindingRequest::new(
-                                self.binding.document().clone(),
-                                self.binding.key(),
-                            );
-                            request.context = context.clone();
-                            Some(self.provider.explain(
-                                kinds::CallEnd::Preflight(&request, control),
-                                Some(&Advice {
-                                    call: self,
-                                    context: context.as_ref(),
-                                    initial_context: None,
-                                    keep_context: false,
-                                }),
-                            ))
-                        } else {
-                            None
-                        };
+                    let unsaid = e.data().is_none() || self.provider.makes_calls();
+                    let explanation = if carrier.is_none() && e.code() == "ERR_REFUSED" && unsaid {
+                        let mut request = BindingRequest::new(
+                            self.binding.document().clone(),
+                            self.binding.key(),
+                        );
+                        request.context = context.clone();
+                        Some(self.provider.explain(
+                            kinds::CallEnd::Preflight(&request, control),
+                            Some(&Advice {
+                                call: self,
+                                context: context.as_ref(),
+                                initial_context: None,
+                                keep_context: false,
+                            }),
+                        ))
+                    } else {
+                        None
+                    };
                     return Err(terminal(
                         &e,
                         self.opts.preflight,
@@ -4111,6 +4221,48 @@ impl Call<'_> {
         Ok(())
     }
 
+    /// Stops before anything is asked or sent where an interface read from an address
+    /// leads to a program, or to a server that is barred for it, as far as the document
+    /// shows that. The transport judges each request again.
+    async fn may_go(&self, context: Option<&Context>, control: &CancellationToken) -> Result<()> {
+        let Some(from) = handed_out() else {
+            return Ok(());
+        };
+        let binding = quoted(self.binding.key());
+        if self.provider.runs_programs() {
+            let what = format!("{binding} runs a program on this computer");
+            return Err(barred(&what, NOT_STARTED));
+        }
+        // Each step of a graph is judged as a call of its own, before the first one.
+        if self.provider.makes_calls() {
+            return Ok(());
+        }
+        if self.runs_something(control).await?.is_some() {
+            let what = format!("{binding} runs something on this computer");
+            return Err(barred(&what, "It was not started"));
+        }
+        if self.provider.origin() != "built-in" {
+            let kind = text::visible(self.provider.kind()).into_owned();
+            let what = format!(
+                "{binding} is of kind {kind}, which a delegate carries out, and ob cannot see what that starts or calls"
+            );
+            return Err(barred(&what, "The delegate was not called"));
+        }
+        let context = context.map(|it| it.value().value());
+        let led = self.provider.leads_to(&self.binding, context);
+        let judge = |to: &LeadsTo| {
+            let url = to.url.as_ref()?;
+            let route = crate::network::proxy::route(url.as_str()).ok()?;
+            let origin = url.origin().ascii_serialization();
+            Some(leads_to(&origin, from.bars_on(url, &route)?, to.chosen))
+        };
+        // With a server left that may be called, or that ob cannot tell, the call decides.
+        let judged: Option<Vec<_>> = led.iter().map(judge).collect();
+        match judged.as_deref() {
+            Some([what, ..]) => Err(barred(what, NOT_SENT)),
+            _ => Ok(()),
+        }
+    }
     /// Stops where the context holds a choice that changes nothing of the call:
     /// it would else go to a server that nobody chose.
     fn has_effect(&self, context: Option<&Context>, held: &Held) -> Result<()> {

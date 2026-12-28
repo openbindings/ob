@@ -1,4 +1,4 @@
-use super::{SourceNote, declared::Declared};
+use super::{LeadsTo, SourceNote, declared::Declared};
 
 use openbindings::{Binding, ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
@@ -131,6 +131,7 @@ type StoredEntries = fn(&ContextChallenge, &JsonValue) -> Vec<String>;
 type ContextWarnings = fn(Option<JsonRef<'_>>, &JsonValue) -> Vec<SourceNote>;
 type UnusedChoice = fn(&Binding, &JsonValue) -> Option<String>;
 type LeftOut = fn(&JsonValue, &JsonValue) -> Option<String>;
+type LeadTo = fn(&Binding, Option<&JsonValue>) -> Vec<LeadsTo>;
 type ProtectInput = fn(&Binding, Option<&JsonValue>);
 /// Why a delegate's operation cannot be called, None where it can.
 type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
@@ -336,8 +337,9 @@ pub fn explanation(error: &io::Error) -> Option<&Explanation> {
 pub struct BindingProblem {
     /// The qualified kind code for the failed rule.
     pub code: String,
-    /// A JSON Pointer into the binding's data.
-    pub at: &'static str,
+    /// A JSON Pointer into the binding's data, or none if the problem is not there
+    /// or the kind does not say where.
+    pub at: Option<Cow<'static, str>>,
     /// The check's summary for the host.
     pub message: String,
     pub hint: Option<String>,
@@ -346,9 +348,18 @@ pub struct BindingProblem {
 
 impl BindingProblem {
     pub fn at(&self) -> &str {
-        self.explanation
-            .as_ref()
-            .map_or(self.at, |detail| &detail.at)
+        match &self.explanation {
+            Some(detail) => &detail.at,
+            None => self.at.as_deref().unwrap_or_default(),
+        }
+    }
+
+    /// Where in the binding's data the problem is, if it is there.
+    pub fn in_data(&self) -> Option<&str> {
+        match &self.explanation {
+            Some(detail) => (detail.remedy.kind == "bindingData").then_some(&*detail.at),
+            None => self.at.as_deref(),
+        }
     }
 
     pub fn message(&self) -> &str {
@@ -499,6 +510,7 @@ pub struct Provider {
     context_warnings: Option<ContextWarnings>,
     unused_choice: Option<UnusedChoice>,
     left_out: Option<LeftOut>,
+    leads_to: Option<LeadTo>,
     call_name: Option<(CallName, &'static [&'static str])>,
     context_summary_group: Option<(&'static str, usize, &'static str)>,
     protect_input: Option<ProtectInput>,
@@ -650,6 +662,7 @@ impl Provider {
             stored_entries: None,
             context_warnings: None,
             unused_choice: None,
+            leads_to: None,
             left_out: None,
             call_name: None,
             context_summary_group: None,
@@ -1424,6 +1437,17 @@ impl Provider {
     /// settles the same: ob makes no such answer for a person.
     pub fn left_out(&self, context: &JsonValue, answer: &JsonValue) -> Option<String> {
         self.left_out?(context, answer)
+    }
+
+    pub(super) fn with_leads_to(mut self, leads_to: LeadTo) -> Self {
+        self.leads_to = Some(leads_to);
+        self
+    }
+    /// Where the binding's call can go with this context, as far as the kind can tell
+    /// without the network: any of these, and none where it cannot tell.
+    pub fn leads_to(&self, binding: &Binding, context: Option<&JsonValue>) -> Vec<LeadsTo> {
+        self.leads_to
+            .map_or_else(Vec::new, |it| it(binding, context))
     }
 
     pub fn input_credentials(&self) -> Option<ProtectInput> {

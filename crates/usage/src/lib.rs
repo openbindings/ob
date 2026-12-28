@@ -35,6 +35,8 @@ pub struct Refusal {
     pub class: Class,
     /// Why, as a whole sentence without its period.
     pub message: String,
+    /// A JSON Pointer to it in the binding's data, if it is wrong by itself there.
+    pub at: Option<String>,
 }
 
 /// Where a refusal comes from.
@@ -57,8 +59,11 @@ pub enum Class {
 
 impl Refusal {
     fn new(class: Class, message: impl Into<String>) -> Self {
-        let message = message.into();
-        Self { class, message }
+        Self {
+            class,
+            message: message.into(),
+            at: None,
+        }
     }
     /// For a file that an [`Allowance`] has too few steps for.
     pub fn not_read() -> Self {

@@ -1021,12 +1021,14 @@ fn counted(status: &'static str, body: String) -> (String, Arc<AtomicUsize>) {
     (url, requests)
 }
 
-/// Somebody else's graph needs one yes, before its first step.
+/// Somebody else's graph needs one yes, before its first step, where it is registered.
+/// From the address itself no program starts (`tests/addresses.rs`).
 #[test]
-fn a_graph_from_an_address_asks_once_for_all_of_its_programs() {
+fn a_graph_registered_from_an_address_asks_once_for_all_of_its_programs() {
     let desk = Shop::new(&graph(ORDER));
     let url = serve(desk.read("shop.obi.json"));
-    let call = ["invoke", &url, "order", "--input", "\"o1\""];
+    desk.done(&["runtime", "register", "shop", &url]);
+    let call = ["invoke", "interface:shop", "order", "--input", "\"o1\""];
     let end = desk.run(&call);
     assert_eq!(end.code, Some(3), "{end:?}");
     let refused = "error: a program of the graph was not allowed to run; no program was run (";
@@ -1071,7 +1073,7 @@ fn a_graph_from_an_address_asks_once_for_all_of_its_programs() {
 /// Everything that is the same whatever the steps give is shown before the first
 /// one, or a stranger's script would look like any other shell.
 #[test]
-fn a_script_in_a_graph_from_an_address_is_shown() {
+fn a_script_in_a_graph_registered_from_an_address_is_shown() {
     let mut document = obi(&[("order", graph(&[("$input", "check"), ("check", "pay")]))]);
     document["sources"]["sh"] = json!({"kind": "local.usage-7.7.r1", "data": {
         "document": "bin \"sh\"\nflag \"-c <script>\"\narg \"[name]\"\narg \"[word]\"\n"
@@ -1083,7 +1085,8 @@ fn a_script_in_a_graph_from_an_address_is_shown() {
     }}});
     let desk = Shop::of(&document);
     let url = serve(desk.read("shop.obi.json"));
-    let call = ["invoke", &url, "order", "--input", "\"o1\""];
+    desk.done(&["runtime", "register", "shop", &url]);
+    let call = ["invoke", "interface:shop", "order", "--input", "\"o1\""];
     let end = desk.run(&call);
     assert_eq!(end.code, Some(3), "{end:?}");
     // The first one in PATH, which is not in the same folder on every system.

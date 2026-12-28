@@ -13,6 +13,7 @@ use crate::{
         self, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
         Explanation, InvocationBindingCheck, Provider, Registry,
     },
+    network::address::HandedOut,
     output::Warning,
     programs::Runs,
     run::Run,
@@ -91,6 +92,7 @@ pub(crate) struct Step {
     around: Run,
     /// The one copy that everything in the graph is of.
     document: ConformantDocument,
+    handed_out: Option<HandedOut>,
     /// None where ob does not ask about the document.
     allowed: Option<Arc<Allowed>>,
     sent: Arc<BTreeSet<Called>>,
@@ -117,6 +119,7 @@ impl Step {
             name,
             around: Run::here(),
             document: session.document.clone(),
+            handed_out: invoke::handed_out(),
             allowed: session.allowed.clone(),
             sent: session.sent.clone(),
             seen: Mutex::default(),
@@ -132,6 +135,10 @@ impl Step {
     }
     pub(super) fn document(&self) -> &ConformantDocument {
         &self.document
+    }
+    /// What handed that out, if ob read it from an address.
+    pub(super) fn handed_out(&self) -> Option<&HandedOut> {
+        self.handed_out.as_ref()
     }
     pub(super) fn may_start(&self, file: &Path) -> bool {
         (self.allowed.as_ref()).is_none_or(|allowed| allowed.files.contains(file))
@@ -429,7 +436,7 @@ fn problem(
 ) -> BindingCheck {
     BindingCheck::Problem(BindingProblem {
         code: format!("{KIND}.notValid"),
-        at: "",
+        at: Some("".into()),
         message,
         hint,
         explanation,

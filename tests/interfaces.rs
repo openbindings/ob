@@ -6096,7 +6096,7 @@ fn a_saved_obi_passes_on_any_text_and_a_failure_after_a_value() {
     // with the key among its words and the input in a pipe.
     fs::create_dir(work.path("bin")).unwrap();
     let ob = Path::new(env!("CARGO_BIN_EXE_ob"));
-    fs::copy(ob, program(&work, "bin", "ob")).unwrap();
+    programs::copy(ob, &program(&work, "bin", "ob"));
     let call = ["invoke", "told.obi", key, "--no-input", "--input", &given];
     let ways = [
         (ob.parent().unwrap(), "memory"),

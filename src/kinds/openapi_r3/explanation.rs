@@ -1561,7 +1561,10 @@ fn stopped_redirect(
     let failure = last.and_then(Hop::failure_reason);
     let (code, reason, cause) = match exchange.stop_reason {
         Some(consent) => (
-            "RedirectResendNotConfirmed",
+            match consent {
+                RedirectConsent::Barred(_) => "RedirectNotAllowed",
+                _ => "RedirectResendNotConfirmed",
+            },
             consent.reason(),
             consent.message().to_owned(),
         ),
@@ -1614,6 +1617,13 @@ fn stopped_redirect(
             "check that the redirect destination can be reached, or correct the server address in the source or context server.baseUrl"
         }
     };
+    let hints = match &exchange.stop_hint {
+        Some(instead) => vec![
+            "check the result of the earlier request before you invoke again".into(),
+            instead.clone(),
+        ],
+        None => vec![hint.into()],
+    };
     let remedy = diagnostic.remedy();
     fields.insert(
         "remedy".into(),
@@ -1626,7 +1636,7 @@ fn stopped_redirect(
     Explanation {
         words: Some(words),
         details: exchange.earlier_lines().collect(),
-        hints: vec![hint.into()],
+        hints,
         diagnostic: Some(fields),
         ..Default::default()
     }

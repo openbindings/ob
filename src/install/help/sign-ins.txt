@@ -51,6 +51,9 @@ sign-in before. ob does not ask about an OBI from a file. The file is yours.
 
 ob makes no call if the stored sign-in was replaced or removed while it asked.
 
+From an address, ob also signs in and renews a sign-in at no place on this
+computer or in a private network ('ob help programs').
+
 What the note does not hold
 It names no secret. It is a private file of its own in the folder that holds the
 stored context, and ob context remove takes it away too. If it is missing or

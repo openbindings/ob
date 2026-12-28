@@ -59,8 +59,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod address;
 pub(crate) mod coding;
 pub(crate) mod proxy;
+use address::{HandedOut, Outside};
 use proxy::Route;
 
 /// How long one retrieval may take, from connecting to the last byte of the
@@ -145,6 +147,8 @@ pub(crate) struct Served {
     pub(crate) redirected: Option<String>,
     /// The warning that another host or port served the document.
     moved: Option<String>,
+    /// What answered, for the calls that the document leads to.
+    pub(crate) by: Option<HandedOut>,
 }
 impl Served {
     /// The warnings a read gives, once per read in every command that reads
@@ -477,18 +481,31 @@ pub(crate) fn is_origin(url: &str) -> bool {
     matches!(resource, "" | "/")
 }
 
-/// One connection pool per route. Redirects are routed by the caller at
+/// One connection pool per route and way to resolve names. Redirects are routed by the caller at
 /// each hop. The HTTP client never chooses a proxy or follows a redirect.
 #[derive(Default)]
 pub(crate) struct Client {
-    clients: RefCell<HashMap<Route, reqwest::Client>>,
+    clients: RefCell<HashMap<(Route, Option<Outside>), reqwest::Client>>,
 }
 
 impl Client {
-    pub(crate) fn for_url(&self, url: &str) -> Result<(reqwest::Client, Route), String> {
+    /// For a request that an interface read from an address leads to, `from` is what
+    /// handed that out, and the client connects to no address that is barred then.
+    /// The caller has judged the URL itself.
+    pub(crate) fn for_url(
+        &self,
+        url: &str,
+        from: Option<&HandedOut>,
+    ) -> Result<(reqwest::Client, Route), String> {
         let route = proxy::route(url)?;
+        // The connection to a proxy is no call of the interface.
+        let names = from.filter(|_| route == Route::Direct).and_then(|from| {
+            let url = reqwest::Url::parse(url).ok()?;
+            Some(from.resolver(&url))
+        });
         let mut clients = self.clients.borrow_mut();
-        if let Some(client) = clients.get(&route) {
+        let key = (route.clone(), names.clone());
+        if let Some(client) = clients.get(&key) {
             return Ok((client.clone(), route));
         }
         let mut builder = reqwest::Client::builder()
@@ -514,6 +531,9 @@ impl Client {
         if let Route::Proxy(endpoint) = &route {
             builder = builder.proxy(endpoint.proxy()?);
         }
+        if let Some(names) = names {
+            builder = builder.dns_resolver(Arc::new(names));
+        }
         let client = builder.build().map_err(|e| {
             format!(
                 "cannot start the HTTP client for {}: {}",
@@ -521,7 +541,7 @@ impl Client {
                 transport(e).message
             )
         })?;
-        clients.insert(route.clone(), client.clone());
+        clients.insert(key, client.clone());
         Ok((client, route))
     }
 }
@@ -548,10 +568,13 @@ pub(crate) async fn document(
     if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
         return read_document(url, limit, |url, _| fixture::request(url)).await;
     }
-    read_document(url, limit, |url, accept| {
-        request(client, url, accept, false)
+    let hops = RefCell::default();
+    let served = read_document(url, limit, |url, accept| {
+        request(client, url, accept, false, Some(&hops))
     })
-    .await
+    .await?;
+    let by = hops.into_inner();
+    Ok(Served { by, ..served })
 }
 
 /// Fetch one resource as given, within `limit`.
@@ -576,12 +599,14 @@ async fn retrieve(
     if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
         return timed(uri, purpose, limit, |url, _| fixture::request(url)).await;
     }
+    let hops = RefCell::default();
     timed(uri, purpose, limit, |url, accept| {
         request(
             client,
             url,
             accept,
             matches!(purpose, Purpose::Description(_)),
+            (purpose == Purpose::Document).then_some(&hops),
         )
     })
     .await
@@ -687,6 +712,7 @@ where
         endpoint: None,
         // No rule names a media type for a document at a URL of its own.
         unnamed_media_type: None,
+        by: None,
     })
 }
 
@@ -1312,6 +1338,7 @@ where
             .metadata
             .as_ref()
             .and_then(|m| unnamed_media_type(&m.headers)),
+        by: None,
     })
 }
 
@@ -1360,15 +1387,30 @@ impl HopError {
     }
 }
 
-/// One hop on the route ob selects for this URL.
+/// One hop on the route ob selects for this URL. `last` is what answered the hop
+/// before it, where the read is of a document. A person gave the address of the first
+/// one, and nobody outside may lead ob from there to this computer or into a private
+/// network.
 async fn request(
     client: &Client,
     url: String,
     accept: Option<&'static str>,
     description: bool,
+    last: Option<&RefCell<Option<HandedOut>>>,
 ) -> Result<HttpResponse<Body>, HopError> {
+    let from = last.and_then(|last| last.borrow().clone());
+    let from = from.filter(|from| !from.is_inside());
+    let parsed = reqwest::Url::parse(&url).ok();
+    if let Some(barred) = from
+        .as_ref()
+        .zip(parsed.as_ref())
+        .and_then(|(from, url)| from.bars(url))
+    {
+        let cause = format!("ob follows no redirect from outside to an address {barred}");
+        return Err(RequestError::new(ErrorKind::RedirectPolicy, cause).into());
+    }
     let (client, route) = client
-        .for_url(&url)
+        .for_url(&url, from.as_ref())
         .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
     let mut request = client.get(&url).header(
         reqwest::header::ACCEPT_ENCODING,
@@ -1393,6 +1435,11 @@ async fn request(
         transport(error).into()
     })?;
     crate::service::document_read_status(Some(response.status().as_u16()));
+    if let Some((last, url)) = last.zip(parsed.as_ref()) {
+        // Through a proxy, the connection is to the proxy.
+        let peer = response.remote_addr().filter(|_| route == Route::Direct);
+        last.replace(HandedOut::by(url, peer.map(|peer| peer.ip())));
+    }
     if description
         && response.status() == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
         && let Route::Proxy(proxy) = &route
@@ -1474,6 +1521,11 @@ pub(crate) fn transport(error: reqwest::Error) -> RequestError {
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         innermost = Some(cause);
+        if cause.is::<address::LeadsInside>() {
+            // The client around it says that the name could not be resolved.
+            plain = Some(address::NAME_LEADS_INSIDE);
+            break;
+        }
         plain = plain.or_else(|| plain_reason(cause));
         source = cause.source();
     }

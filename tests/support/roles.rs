@@ -59,7 +59,7 @@ pub(super) fn providers() -> Vec<Provider> {
                 {
                     BindingCheck::Problem(BindingProblem {
                         hint: None,
-                        at: "",
+                        at: None,
                         code: "test.binding-unusable".into(),
                         message: "the binding is unusable".into(),
                         explanation: None,

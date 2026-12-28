@@ -122,11 +122,23 @@ and is not kept.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
+- From an address `ob` starts no program and calls nothing on this computer or in a
+  private network, since somebody else can change the interface there between two
+  calls. Only the host and port that handed out the JSON are excepted. The rule is
+  about the address that `ob` connects to, and holds for each step of a graph, after
+  a redirect, and for the places where the interface says to sign in. Where a proxy
+  would look up the name, `ob` cannot see the address and refuses. The refusal
+  (status 3) names the `ob get` command that saves a file, for which `ob` makes such
+  calls. A program or an address in a URL is refused before the call, and before the
+  first step of a graph. A name that leads inside is refused when `ob` connects.
+  `ob show` and `ob validate` warn of such calls. No option turns this off. It
+  replaces the question before a program of an OBI from a URL ran. When `ob` reads a
+  document, it also follows no redirect from outside to such an address, as far as
+  it looks up the name itself and no proxy does. `ob help programs` has the rule.
 - `ob invoke` can run a command-line tool on this computer, through the preview
   kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
-  file or standard input runs its program without a question. For an OBI that ob
-  fetched from a URL, ob shows the program, its words and its input and asks,
-  and `--yes` allows it. `--preflight` shows what would run. A tool that
+  file or standard input runs its program without a question. From an address `ob`
+  starts none. `--preflight` shows what would run. A tool that
   writes JSON Lines gives one output per line while it runs. Where the tool is
   this very `ob`, some of its commands run inside it, with the same result and
   no second process (`ob help programs`). [Calling a command-line program with
@@ -909,12 +921,17 @@ and is not kept.
 
 - A graph that failed is reported with the code `openbindings.operation-graph.failed`,
   the name in the rules of the kind. It was `local.operation-graph.r1.failed`.
-- `ob invoke` tells three things apart that it said alike. Data that the kind's
-  schema refuses is named as that, with the place, in the words of `ob validate
-  --kinds`. Of data that the schema accepts and this `ob` cannot use, `ob` says
-  so. A kind that `ob` does not know is named as unknown to it. Before, it said
-  "satisfies its kind's schema" without having asked the schema, also of data
-  that `ob validate --kinds` refused.
+- For the kinds that `ob` has itself, `ob invoke` tells three things apart that it
+  said alike. Data that the kind's schema refuses is named as that, with the place.
+  Of data that the schema accepts and this `ob` cannot use, `ob` says so. A kind that
+  `ob` does not know is named as unknown to it. Before, it said "satisfies its kind's
+  schema" without having asked the schema, also of data that `ob validate --kinds`
+  refused. A binding of a delegate's kind goes to the delegate, as before.
+- `ob validate --kinds` says what is wrong with the data of a Usage binding in the
+  words of the kind, such as "failure must be a list of exit statuses above 0 or a
+  JSONata expression", and names the member. Before, it could say "a form with no
+  required member or a form with no required member". Where a kind has no words of its
+  own, the forms are named by their type and description.
 - `ob validate --kinds` accepts a list of names as `command` of a Usage binding, as
   the kind defines it and `ob invoke` runs it.
 - `ob source pull` finds an entry whose key holds a slash or a tilde when it names
@@ -940,11 +957,9 @@ and is not kept.
   still adds no credential itself once a call has left that origin.
 - A browser sign-in keeps its renewal token when the call asks another question
   before it uses the answer. `ob` stored the access token without it.
-- The help of `ob invoke --preflight`, and the hint after a program was not
-  allowed to run, say that each command reads a URL again. `ob runtime register`
-  keeps the OBI as it is.
-- Before `ob` runs the program of an OBI from a URL, it also says when the
-  program gets all of `ob`'s environment variables.
+- The help of `ob invoke --preflight` says that each command reads a URL again.
+- Before `ob` runs the program of an interface registered from a URL, it also says
+  when the program gets all of `ob`'s environment variables.
 - `ob` stops reading the Usage files of a document after 12 billion steps in
   all, and says so. That takes seconds, and the largest published files
   together need less than half. A file that it did not read can still be called

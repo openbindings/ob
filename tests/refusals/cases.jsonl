@@ -737,3 +737,5 @@
 {"name": "runtime-describe-idle", "args": ["runtime", "describe", "acme"], "setup": [["runtime", "register", "acme", "doc.obi"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "invoke-sequence-object", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"payload\":{\"cone\":6}}"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "invoke-sequence-object/api.json"}}
 {"name": "invoke-encoded-query-unused", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"q\":\"a\"}"], "files": {"doc.obi": "invoke-encoded-query-unused/doc.obi"}}
+{"name": "address-calls-inside", "args": ["invoke", "http://127.0.0.1:19940/calls-inside.obi", "read", "--no-input", "--yes"], "files": {}}
+{"name": "address-starts-program", "args": ["invoke", "http://127.0.0.1:19940/calls-inside.obi", "run", "--no-input", "--yes"], "files": {}}

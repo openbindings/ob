@@ -726,8 +726,9 @@ fn shared_prefix_hints(
             continue;
         };
         // The label of what the document holds is a JSON Pointer without its first
-        // slash, so its key is escaped.
-        let Some((map, escaped)) = existing.split_once('/') else {
+        // slash, so its key is escaped. An operation's can go on to /input or /output.
+        let mut parts = existing.split('/');
+        let (Some(map), Some(escaped)) = (parts.next(), parts.next()) else {
             continue;
         };
         let key = escaped.replace("~1", "/").replace("~0", "~");
