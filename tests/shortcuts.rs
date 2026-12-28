@@ -341,11 +341,81 @@ fn a_store_that_ob_cannot_read_is_named_and_kept() {
     work.ends(&["list", "."], 0);
     work.ends(&["validate", "a.json"], 0);
     work.ends(&["./a.json"], 0);
-    let run = work.ends(&["lint"], 2);
-    assert!(
-        run.err.contains("ob validate <obi> checks a document"),
-        "{run:?}"
-    );
+    // A word that ob has advice for can be a shortcut too.
+    let says = [
+        "cannot read your shortcuts",
+        "ob validate <obi> checks a document",
+    ];
+    work.refuses(&["lint"], 2, &says);
+}
+
+/// What ob may not read, or what another program on Windows keeps to itself, is
+/// not the same as no shortcuts: ob names the file and the cause, and does nothing.
+#[test]
+fn a_file_of_shortcuts_that_ob_cannot_open_is_named() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["one"]));
+    work.ends(&["shortcut", "add", "a", "a.json"], 0);
+    let saved = fs::read(work.saved()).unwrap();
+    #[cfg(unix)]
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(work.saved(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    #[cfg(unix)]
+    mode(0o000);
+    #[cfg(windows)]
+    let held = alone(&work.saved());
+    let file = work.shown("config/shortcuts/shortcuts.json");
+    let why = match cfg!(windows) {
+        true => "another program has it open",
+        false => "permission denied",
+    };
+    for args in [
+        &["a"][..],
+        &["a", "one"],
+        &["lint"],
+        // An interface that comes with ob starts with this one.
+        &["docs"],
+        &["show", "a"],
+        &["validate", "a"],
+        &["merge", "a", "a.json"],
+        &["list"],
+        &["shortcut", "add", "b", "a.json"],
+        &["shortcut", "remove", "a"],
+    ] {
+        work.refuses(args, 2, &[&file, why]);
+    }
+    #[cfg(unix)]
+    mode(0o600);
+    #[cfg(windows)]
+    drop(held);
+    assert_eq!(fs::read(work.saved()).unwrap(), saved);
+    work.ends(&["show", "a"], 0);
+}
+/// Opens a file as a program does that shares it with nobody.
+#[cfg(windows)]
+fn alone(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    (fs::File::options().read(true).share_mode(0).open(path)).unwrap()
+}
+/// A virus scanner, say, is soon done with a file, so ob waits for it.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_busy_for_a_moment_is_read() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["one"]));
+    work.ends(&["shortcut", "add", "a", "a.json"], 0);
+    let there = work.ends(&["show", "a"], 0);
+    for _ in 0..5 {
+        let held = alone(&work.saved());
+        let ob = work.ob(&["show", "a"]).stdout(Stdio::piped()).spawn();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+        let run = ob.unwrap().wait_with_output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(String::from_utf8(run.stdout).unwrap(), there.out);
+    }
 }
 
 #[test]
@@ -1064,4 +1134,60 @@ fn a_deleted_folder_hides_no_shortcut() {
         report.get("interfaces").is_none() && report.get("folder").is_none(),
         "{report}"
     );
+}
+
+/// A competing exposure can appear while ob is reading the target. No lock
+/// should be held over that read, and the new command keeps its word.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_command_exposed_during_a_fetch_prevents_the_shortcut() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    let work = Work::new();
+    work.file("b.obi", document("B", &["two"]));
+    work.ends(&["runtime", "register", "reg", "b.obi"], 0);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/a.json", listener.local_addr().unwrap());
+    let mut child = work
+        .ob(&["shortcut", "add", "shop", &url])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let began = Instant::now();
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    child.try_wait().unwrap().is_none()
+                        && began.elapsed() < Duration::from_secs(15)
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut lines = BufReader::new(&stream).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "GET /a.json HTTP/1.1");
+    while !lines.next().unwrap().unwrap().is_empty() {}
+    work.ends(&["runtime", "expose", "reg", "--at", "shop"], 0);
+    let body = document("A", &["one"]);
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+    drop(stream);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("ob shop leads to"),
+        "{output:?}"
+    );
+    assert!(!work.saved().exists());
 }

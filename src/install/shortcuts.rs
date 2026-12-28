@@ -256,6 +256,7 @@ pub(super) fn add(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     };
     stands(&read_in(&folder)?)?;
     let found = look(given, warnings)?;
+    let _interfaces = run::reserve_shortcut(word)?;
     let was_there = change(&folder, |all| {
         let was_there = stands(all)?;
         all.insert(word.to_owned(), target.clone());
