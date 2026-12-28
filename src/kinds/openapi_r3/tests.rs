@@ -398,10 +398,14 @@ fn the_native_request_names_the_members_its_edition_has() {
 
 /// One call of `read`, whose description is `api` with a path `/read`.
 struct Asked {
+    loaded: Option<openbindings_context::Context>,
     binding: openbindings::Binding,
     context: JsonValue,
 }
 impl crate::kinds::CallHints for Asked {
+    fn stored_context(&self) -> Option<&openbindings_context::Context> {
+        self.loaded.as_ref()
+    }
     fn binding(&self) -> Option<&openbindings::Binding> {
         Some(&self.binding)
     }
@@ -454,7 +458,64 @@ impl Asked {
             .await
             .unwrap();
         let binding = doc.bindings().into_iter().flatten().next().unwrap();
-        (Self { binding, context }, asked)
+        (
+            Self {
+                binding,
+                context,
+                loaded: None,
+            },
+            asked,
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_count_of_stored_names_includes_every_name_at_that_origin() {
+    let api = json!({"openapi":"3.1.0","info":{"title":"API","version":"1"},
+        "servers":[{"url":"https://api.test"}],"security":[{"key":[]}],
+        "components":{"securitySchemes":{"key":{"type":"apiKey","in":"header","name":"X-Key"}}},
+        "paths":{"/read":{"get":{"responses":{"204":{"description":"done"}}}}}});
+    let active = "test-value-active";
+    let prior = "test-value-prior";
+    let context =
+        json!({"credentials":{"https://api.test":{"A":active,"B":active,"C":active,"D":active}}});
+    let (mut call, asked) = Asked::of(&api, context).await;
+    let asked = asked.unwrap();
+    for all in [false, true] {
+        let mut loaded = json!({"credentials":{
+            "https://api.test":{"A":prior,"B":prior,"C":prior},
+            "https://elsewhere.test":{"D":prior}
+        }});
+        if all {
+            loaded["credentials"]["https://api.test"]["D"] = json!(prior);
+        }
+        call.loaded = Some(
+            openbindings_context::Context::try_from(JsonValue::from_serializable(&loaded).unwrap())
+                .unwrap(),
+        );
+        let why = Exchange::observe(false, async {
+            provider().explain(crate::kinds::CallEnd::Challenge(&asked), Some(&call))
+        })
+        .await;
+        let label = if all {
+            "stored credential scheme names"
+        } else {
+            "credential scheme names in context"
+        };
+        let wanted = format!(
+            r#"{label} for this origin that this operation does not declare: "A", "B", "C" and 1 more"#
+        );
+        assert_eq!(
+            why.context_note.as_deref(),
+            Some(wanted.as_str()),
+            "all names present at this origin = {all}"
+        );
+        assert_eq!(
+            why.diagnostic.as_ref().unwrap()["credentialSchemes"]["undeclared"],
+            json!(["A", "B", "C", "D"])
+        );
+        let visible = format!("{why:?}");
+        assert!(!visible.contains(active) && !visible.contains(prior));
     }
 }
 
