@@ -17,7 +17,7 @@ use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     future::Future,
     rc::Rc,
     time::{Duration, Instant},
@@ -528,6 +528,13 @@ async fn call(
                     continue;
                 }
             };
+        let using = || {
+            let key = text::visible(call.binding.key());
+            format!("using binding {key}{}", call.passed_over)
+        };
+        if let Some(step) = step.filter(|_| opts.preflight && !call.passed_over.is_empty()) {
+            step.chooses(using());
+        }
         if let Some(step) = step.filter(|_| opts.preflight && call.provider.makes_calls()) {
             // Whoever looks through the graph around it looks through this one too.
             step.saw(graph::Seen::graph(&call.binding));
@@ -565,12 +572,7 @@ async fn call(
         if (!opts.preflight || !call.passed_over.is_empty())
             && announced.as_deref() != Some(call.binding.key())
         {
-            writeln!(
-                crate::output::stderr(),
-                "using binding {}{}",
-                text::visible(call.binding.key()),
-                call.passed_over
-            )?;
+            writeln!(crate::output::stderr(), "{}", using())?;
             announced = Some(call.binding.key().to_owned());
         }
         // Of a kind that says what its bindings use, a call takes one value.
@@ -1149,8 +1151,23 @@ pub(super) fn steps_outlive(steps: Vec<String>) {
     Run::here().gives_up();
     let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.outlived.replace(steps));
 }
+/// Whether this is the first look of the call that finds `line` for `operation`. A call
+/// at a terminal can look through its graph twice.
+pub(super) fn is_new(operation: &str, line: &str) -> bool {
+    let line = (operation.to_owned(), line.to_owned());
+    INVOKE_DEADLINE.with(|deadline| deadline.chosen.borrow_mut().insert(line))
+}
+/// Keeps what the steps of a graph warn of. A step that is called once for each of many
+/// values says the same thing once.
 pub(super) fn step_warns(warnings: Vec<Warning>) {
-    INVOKE_DEADLINE.with(|deadline| deadline.relayed.borrow_mut().extend(warnings));
+    INVOKE_DEADLINE.with(|deadline| {
+        let mut relayed = deadline.relayed.borrow_mut();
+        for warning in warnings {
+            if !relayed.contains(&warning) {
+                relayed.push(warning);
+            }
+        }
+    });
 }
 fn relay(deadline: &Deadline, warnings: &Warnings) {
     for warning in deadline.relayed.take() {
@@ -1361,6 +1378,8 @@ struct Deadline {
     input_changed: tokio::sync::Notify,
     /// The steps of a graph of which something may still run.
     outlived: RefCell<Vec<String>>,
+    /// What was said of the bindings that a graph's operations use.
+    chosen: RefCell<BTreeSet<(String, String)>>,
     /// The warnings of a graph's steps.
     relayed: RefCell<Vec<Warning>>,
     /// What the call uses of the store.
@@ -1594,6 +1613,7 @@ impl Deadline {
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
             outlived: RefCell::default(),
+            chosen: RefCell::default(),
             relayed: RefCell::default(),
             uses: RefCell::default(),
             delivery: RefCell::default(),
@@ -2112,6 +2132,8 @@ async fn execute(
             None => {
                 if let Some(step) = run.step() {
                     step.ended_well(observed.undelivered_inputs().unwrap_or(0));
+                    // Nobody reads what a step writes to standard error.
+                    step.notes(&explanation);
                 }
                 relay(call.deadline, call.warnings);
                 for hint in &explanation.hints {

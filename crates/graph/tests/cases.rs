@@ -1,8 +1,8 @@
 //! The cases that were written with the candidate text, by its author. Each
 //! says what its suppliers do and what a caller must see.
 use ob_graph::{
-    Calls, Cause, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names, Node,
-    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
+    Calls, Cause, Ending, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names, Node, Outcome,
+    Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
 };
 use openbindings::JsonValue;
 use serde_json::{Map, Value, json};
@@ -102,7 +102,6 @@ const FILES_2: [(&str, &str); 7] = [
     ("waiting", include_str!("cases-2/waiting.json")),
 ];
 fn parse(text: &str) -> Value {
-    let text = text.replace("openbindings.operation-graph.failed", FAILED);
     serde_json::from_str(&text.replace("openbindings.operation-graph@1", KIND)).unwrap()
 }
 fn exact(value: &Value) -> JsonValue {

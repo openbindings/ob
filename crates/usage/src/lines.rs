@@ -17,6 +17,7 @@ pub struct Lines<'a> {
     line: Vec<u8>,
     /// How many lines have ended.
     ended: u64,
+    decoded: bool,
 }
 
 impl Binding<'_> {
@@ -29,6 +30,7 @@ impl Binding<'_> {
             limits,
             line: Vec::new(),
             ended: 0,
+            decoded: false,
         })
     }
 }
@@ -53,7 +55,13 @@ impl Lines<'_> {
     /// How the call ends, once the tool has: with one more value if the last line
     /// has no line end, or with a failure. The exit status decides first. A tool
     /// that failed may have written only a part of that line.
-    pub fn end(mut self, outcome: &Outcome) -> Result<Option<JsonValue>, Failure> {
+    pub fn end(self, outcome: &Outcome) -> Result<Option<JsonValue>, Failure> {
+        self.finish(outcome).map(|(last, _)| last)
+    }
+
+    /// As in [Self::end], also reporting whether any record reached the
+    /// binding, including a final one without a newline. Blank lines do not.
+    pub fn finish(mut self, outcome: &Outcome) -> Result<(Option<JsonValue>, bool), Failure> {
         let status = self.binding.status(outcome)?;
         let answers = match &self.binding.data.failure {
             Answers::These(statuses) => statuses.contains(&status.into()),
@@ -64,7 +72,7 @@ impl Lines<'_> {
         }
         let output = format!("the output of {}", self.binding.command());
         match &outcome.output {
-            Ok(_) => self.value(),
+            Ok(_) => Ok((self.value()?, self.decoded)),
             Err(NotWhole::Open) => Err(unread(output, "did not end".into())),
             Err(NotWhole::TooLong) => Err(unread(output, "is too long".into())),
         }
@@ -94,6 +102,7 @@ impl Lines<'_> {
         let text = str::from_utf8(line);
         let text = text.map_err(|_| unread(self.named(), "is not UTF-8 text".into()))?;
         let value = json(text, self.limits).map_err(|why| unread(self.named(), why))?;
+        self.decoded = true;
         match &self.binding.data.output {
             None => Ok(Some(value)),
             Some(text) => {
@@ -107,5 +116,38 @@ impl Lines<'_> {
     fn named(&self) -> String {
         let said = self.binding.command();
         format!("line {} of the output of {said}", self.ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ob_tool::{Status, Tail};
+
+    #[test]
+    fn split_mark_and_blank_lines_are_not_records() {
+        let cli = crate::read(b"bin \"t\"\n").unwrap();
+        let data = JsonValue::parse(r#"{"stdoutFraming":"jsonl","output":"missing"}"#).unwrap();
+        let binding = Binding::new(&cli, Some(data.view())).unwrap();
+        let outcome = Outcome {
+            status: Status::Exit(0),
+            output: Ok(vec![]),
+            messages: Tail::default(),
+        };
+        for (text, decoded) in [
+            ("\u{feff} \r\n", false),
+            ("\u{feff}\nnull", true),
+            ("{}\n  ", true),
+        ] {
+            let mut lines = binding.lines(JsonLimits::default()).unwrap();
+            for byte in text.as_bytes().chunks(1) {
+                let mut piece = byte;
+                assert!(lines.next(&mut piece).unwrap().is_none());
+                assert!(piece.is_empty());
+            }
+            let (last, read) = lines.finish(&outcome).unwrap();
+            assert!(last.is_none());
+            assert_eq!(read, decoded);
+        }
     }
 }

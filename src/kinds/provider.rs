@@ -276,6 +276,35 @@ pub struct Explanation {
     pub diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
+impl Explanation {
+    /// A successful call can have an effect and still give no output value.
+    /// Each kind supplies what it observed and only the explanation it can
+    /// support. Skip the notice where the document asks for no output.
+    pub(super) fn left_out(
+        &mut self,
+        binding: &Binding,
+        had: &str,
+        detail: &str,
+    ) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+        let expression = binding.value().at("/data/output")?.as_str()?;
+        let empty = matches!(expression.trim(), "()");
+        let operation = binding.operation();
+        match operation.value().get("output") {
+            Some(output) if output.as_bool() == Some(false) => return None,
+            None if empty => return None,
+            _ => {}
+        }
+        let note = format!(
+            "binding {} gave no output value, although {had}. {detail}",
+            binding.key()
+        );
+        self.notes.push(note.clone());
+        let fields = self.success_note.get_or_insert_with(Default::default);
+        fields.insert("note".into(), note.into());
+        Some(fields)
+    }
+}
+
 /// A failed call's error and what the built-in kind that carried it told
 /// ob of it, kept together inside an `io::Error`, as a delegate's call
 /// carried by that kind reports them. [invocation_error] still finds the

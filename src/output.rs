@@ -268,7 +268,7 @@ pub(crate) fn capped(
 
 /// A warning (STYLE S5): its sentence, the detail lines that belong to it
 /// and the hints that explain it, none with its prefix or indent.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Warning {
     message: String,
     details: Vec<String>,

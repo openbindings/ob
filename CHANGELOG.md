@@ -368,6 +368,16 @@ and is not kept.
 - The OpenAPI kinds name the status when a successful call yields no value
   and its empty response is unexpected for that status.
 
+- For a binding with an `output` expression, `ob invoke` can report that the
+  answer had content but the call gave no output value. A filter can leave
+  everything out or a stream can carry only keepalives. The notice names
+  the binding and, in a graph, the step. It leaves
+  a successful call's exit status at 0. Nothing is said where the
+  operation has `"output": false`, or no `output` and the expression is `()`. A graph
+  also passes on what its steps say of an empty response.
+- A graph says which binding a step uses when `ob` passed over another one, and why,
+  before the first step and with `--preflight`, as a call of that operation does.
+
 - Invoke's JSON error report carries the challenge, whether supplied context
   was rejected, candidate bindings and a
   suggested name when available. The OpenAPI diagnostic identifies the request
@@ -912,6 +922,8 @@ and is not kept.
 
 ### Fixed
 
+- A graph that failed is reported with the code `openbindings.operation-graph.failed`,
+  the name in the rules of the kind. It was `local.operation-graph.r1.failed`.
 - For the kinds that `ob` has itself, `ob invoke` tells three things apart that it
   said alike. Data that the kind's schema refuses is named as that, with the place.
   Of data that the schema accepts and this `ob` cannot use, `ob` says so. A kind that

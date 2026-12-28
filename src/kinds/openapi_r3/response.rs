@@ -10,6 +10,8 @@ use openbindings_openapi::{
 pub(in crate::kinds) struct ResponseFacts {
     pub(super) insufficient_scope: Option<Vec<String>>,
     pub(super) empty_note: Option<EmptyNote>,
+    /// The status of a response that came with content.
+    pub(super) content: Option<u16>,
     pub(super) media_type: Option<String>,
     pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
@@ -104,6 +106,10 @@ impl Exchange {
             redirect_location: redirect_location(request, outcome),
             media_type,
             empty_note: empty_note(request, outcome),
+            content: outcome.status().filter(|_| {
+                outcome.raw().is_some_and(|body| !body.is_empty())
+                    || outcome.streamed_bytes().is_some_and(|bytes| bytes > 0)
+            }),
             insufficient_scope: (outcome.status() == Some(403)
                 && bearer_challenge_has_error(authenticate(outcome), b"insufficient_scope"))
             .then(|| declared_scopes(request)),

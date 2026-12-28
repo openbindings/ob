@@ -114,11 +114,24 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         }))
         .with_held(held)
         .with_recall(Rc::new(move |was, is| recall.recalled(was, is)))
-        .with_explanation(Rc::new(move |end, _| match end {
+        .with_explanation(Rc::new(move |end, hints| match end {
             CallEnd::Invocation { control, .. } => {
-                let diagnostic = control.diagnostic();
-                let said = diagnostic.as_ref().and_then(|d| d.downcast_ref::<Said>());
-                said.map(explanation).unwrap_or_default()
+                let Some(diagnostic) = control.diagnostic() else {
+                    return Explanation::default();
+                };
+                let mut explained = Explanation::default();
+                if let Some(said) = diagnostic.downcast_ref::<Said>() {
+                    explained = explanation(said);
+                } else if let Some(wrote) = diagnostic.downcast_ref::<Wrote>()
+                    && let Some(binding) = hints.and_then(super::CallHints::binding)
+                {
+                    explained.left_out(
+                        binding,
+                        &wrote.to_string(),
+                        "Its output expression gave none, which can be intended",
+                    );
+                }
+                explained
             }
             CallEnd::Preflight(request, _) => match look.look(request) {
                 Err((_, said)) => explanation(&said),
@@ -371,7 +384,16 @@ impl<P: Programs> Usage<P> {
         });
         match answer.map_err(refused)? {
             Ok(Some(value)) => io.send(value).await.map_err(Told::from),
-            Ok(None) => Ok(()),
+            Ok(None) => {
+                if outcome
+                    .output
+                    .as_ref()
+                    .is_ok_and(|bytes| has_content(bytes))
+                {
+                    io.report_diagnostic(Arc::new(Wrote(named.tool.name)));
+                }
+                Ok(())
+            }
             Err(failure) => Err(failed(failure, &named.tool.name, &outcome.messages).into()),
         }
     }
@@ -394,11 +416,15 @@ impl<P: Programs> Usage<P> {
         let mut lines = lines.expect("the call has looked at the framing");
         let named = run.clone();
         let mut stopped = None;
+        let mut gave = false;
         let limits = Limits::default();
         let outcome = self.programs.stream(run, &limits, async |mut piece| {
             while !piece.is_empty() {
                 let sent = match lines.next(&mut piece) {
-                    Ok(Some(value)) => io.send(value).await.map_err(Stopped::Gone),
+                    Ok(Some(value)) => {
+                        gave = true;
+                        io.send(value).await.map_err(Stopped::Gone)
+                    }
                     // Nothing waits here, and a deadline or a signal must still
                     // get its turn before the next of thousands of lines.
                     Ok(None) => {
@@ -418,14 +444,25 @@ impl<P: Programs> Usage<P> {
         let last = match stopped {
             Some(Stopped::Gone(error)) => return Err(error.into()),
             Some(Stopped::Unread(failure)) => Err(failure),
-            None => lines.end(&outcome),
+            None => lines.finish(&outcome),
         };
         match last {
-            Ok(Some(value)) => io.send(value).await.map_err(Told::from),
-            Ok(None) => Ok(()),
+            Ok((Some(value), _)) => io.send(value).await.map_err(Told::from),
+            Ok((None, decoded)) => {
+                if decoded && !gave {
+                    io.report_diagnostic(Arc::new(Wrote(named.tool.name)));
+                }
+                Ok(())
+            }
             Err(failure) => Err(failed(failure, &named.tool.name, &outcome.messages).into()),
         }
     }
+}
+
+/// Suppress the notice for whitespace-only whole text. The binding still
+/// receives the text unchanged, including an empty string or a newline.
+fn has_content(bytes: &[u8]) -> bool {
+    bytes.iter().any(|byte| !byte.is_ascii_whitespace())
 }
 
 fn names(environment: Option<Vec<(String, String)>>) -> Option<Vec<String>> {
@@ -472,6 +509,16 @@ impl std::fmt::Display for Said {
     }
 }
 impl std::error::Error for Said {}
+
+/// Of a call that ended well without a value: this tool did write something.
+#[derive(Clone, Debug)]
+struct Wrote(String);
+impl std::fmt::Display for Wrote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} wrote to its standard output", self.0)
+    }
+}
+impl std::error::Error for Wrote {}
 
 fn said(message: String) -> Said {
     Said {

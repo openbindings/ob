@@ -105,6 +105,10 @@ pub(crate) struct Step {
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
     taken: AtomicUsize,
+    /// The binding that a look took, if others were passed over, and why each was.
+    chosen: OnceLock<String>,
+    /// What the kind had to say of a call that ended well, and how to go on.
+    notes: Mutex<(Vec<String>, Vec<String>)>,
     /// Whether the call gave up on something that it tried to stop. It says so as
     /// it ends, and says nothing if it goes on after its own stop.
     gave_up: OnceLock<bool>,
@@ -124,6 +128,8 @@ impl Step {
             acted: Arc::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
+            chosen: OnceLock::new(),
+            notes: Mutex::default(),
             gave_up: OnceLock::new(),
         }
     }
@@ -193,6 +199,13 @@ impl Step {
                 format!("{name} was still waiting: {asks}{asking}{sent}")
             }
         })
+    }
+    pub(super) fn chooses(&self, line: String) {
+        let _ = self.chosen.set(line);
+    }
+    pub(super) fn notes(&self, of: &Explanation) {
+        *self.notes.lock().unwrap_or_else(PoisonError::into_inner) =
+            (of.notes.clone(), of.hints.clone());
     }
     pub(super) fn ended_well(&self, untaken: usize) {
         let accepted = self.accepted.load(Ordering::Relaxed);
@@ -1107,8 +1120,17 @@ impl Session {
             let why = format!("ob cannot hand on what it gave: {why}");
             return Err(Stop::said(Cause::Host, why));
         }
-        let name = format!("step {}", quoted(&node.name));
-        invoke::step_warns(ended.warnings.into_iter().map(|it| it.of(&name)).collect());
+        let mut warnings = ended.warnings;
+        let (notes, hints) =
+            std::mem::take(&mut *step.notes.lock().unwrap_or_else(PoisonError::into_inner));
+        warnings.extend(notes.into_iter().enumerate().map(|(at, note)| {
+            // The hints are of all the notes together.
+            let hints = hints.iter().filter(|_| at == 0);
+            let hints = hints.map(|hint| text::visible(hint).into_owned());
+            Warning::new(text::visible(&note).into_owned()).hints(hints.collect())
+        }));
+        let name = &step.name;
+        invoke::step_warns(warnings.into_iter().map(|it| it.of(name)).collect());
         match ended.failed {
             None if given > step.taken.load(Ordering::Relaxed) => Err(Stop::said(
                 Cause::NotTaken,
@@ -1174,6 +1196,12 @@ impl Suppliers for Session {
         let nothing = async |_: &[u8]| Continue(());
         let ended = self.invoke(operation, words, io::empty(), &step, nothing);
         let ended = ended.await.map_err(|why| Stop::said(Cause::Host, why))?;
+        // As a call of its own says it, before anything begins.
+        if let Some(line) = step.chosen.get()
+            && invoke::is_new(operation, line)
+        {
+            step.notice(line);
+        }
         // Why a call would not do, if ob knows that already.
         let trouble = match ended.failed {
             None => None,

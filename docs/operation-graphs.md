@@ -85,7 +85,8 @@ The source has the kind and no `data`. The binding's `data` has these members:
 A step gets exactly the value that the step before it gave. If the two do not
 fit, put the change in a binding's `input` or `output`, not in the graph. A graph
 holds no conditions and cannot name a binding: each step uses the one binding of
-its operation that `ob` can call.
+its operation that `ob` can call. If it passes over another one, it says so before the
+first step, and in `--preflight`.
 
 Every step must be reachable from `$input`. Nothing has to come after a step, and
 no edge has to lead to `$output`. A step whose answer nobody uses is called all the
@@ -105,6 +106,11 @@ expression:
 ```json
 "output": "digest != current ? $"
 ```
+
+`ob` can warn when a step's answer had content but the step gave no value.
+A filter can leave everything out by design. A wrong name can do the same,
+and a stream can carry just keepalives. The warning changes nothing about
+which steps run.
 
 Guard a step that changes something with an operation that gives a value only for
 a clear yes.
