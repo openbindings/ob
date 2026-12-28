@@ -69,8 +69,10 @@ See the kind's help for how sign-in uses remembered client IDs.
 
 A sign-in stored for an OBI at a URL goes out for the calls it was given for.
 For a changed or new one ob asks, and --yes is no answer ('ob help sign-ins').
-From an address ob starts no program and calls nothing in your network. For an
-interface registered from one, it asks. --yes says yes ('ob help programs').
+When you call an interface at an address, ob starts no program. On this
+computer or a private network it can call only the host and port that served
+the interface. For a program in an interface registered from an address, ob
+asks before starting it. --yes answers that question ('ob help programs').
 A kind may ask for approvals --yes does not give. Its help says which.
 
 --timeout covers the whole call, including document reads and delegates. The
