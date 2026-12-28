@@ -981,6 +981,13 @@ fn answers(status: &'static str, body: String) -> String {
 }
 /// The same, with the number of requests that came.
 fn counted(status: &'static str, body: String) -> (String, Arc<AtomicUsize>) {
+    counted_media(status, body, "application/json")
+}
+fn counted_media(
+    status: &'static str,
+    body: String,
+    media: &'static str,
+) -> (String, Arc<AtomicUsize>) {
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1007,9 +1014,9 @@ fn counted(status: &'static str, body: String) -> (String, Arc<AtomicUsize>) {
             count.fetch_add(1, Ordering::SeqCst);
             // What has no content has no type.
             let of = if body.is_empty() {
-                ""
+                String::new()
             } else {
-                "content-type: application/json\r\n"
+                format!("content-type: {media}\r\n")
             };
             let _ = write!(
                 stream,
@@ -1266,6 +1273,45 @@ fn paid_at(url: &str, output: &str) -> Value {
     let bank = json!({"operation": "pay", "source": "bank", "data": data});
     bindings.insert("pay.bank".into(), bank);
     obi
+}
+
+/// A blank line and an event-stream comment are bytes, but neither
+/// supplies a record to the binding's expression.
+#[test]
+fn response_bytes_do_not_prove_a_record_reached_the_expression() {
+    for (media, empty, record) in [
+        ("application/x-ndjson", "\n", "{\"id\":7}\n"),
+        ("text/event-stream", ": ping\n\n", "data: seven\n\n"),
+    ] {
+        for (body, expression, produces) in [
+            (empty, "$", false),
+            (record, "missing", false),
+            (record, "$", true),
+        ] {
+            let (url, requests) = counted_media("200 OK", body.into(), media);
+            let mut doc = paid_at(&url, expression);
+            doc["sources"]["bank"]["data"]["document"]["paths"]["/pay"]["post"]["responses"]["200"]
+                ["content"] = json!({(media): {"schema": {}}});
+            let data = &mut doc["bindings"]["pay.bank"]["data"];
+            data["responseMedia"] = json!(media);
+            data["responseRecords"] = json!(true);
+            let desk = Shop::of(&doc);
+            let end = desk.run(&["invoke", "shop.obi.json", "pay"]);
+            assert_eq!(requests.load(Ordering::SeqCst), 1, "{end:?}");
+            assert_eq!(end.code, Some(0), "{media}: {end:?}");
+            assert_eq!(!end.out.is_empty(), produces, "{media}: {end:?}");
+            assert_eq!(
+                end.err.contains("gave no output value"),
+                !produces,
+                "{end:?}"
+            );
+            assert!(
+                !end.err.contains("expression gave none"),
+                "{media}: {end:?}"
+            );
+            assert!(desk.log().is_empty());
+        }
+    }
 }
 
 /// The same for what a service answers, and for lines of which none gives a value.
