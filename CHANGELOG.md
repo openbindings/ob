@@ -369,8 +369,9 @@ and is not kept.
   and its empty response is unexpected for that status.
 
 - `ob invoke` says when a call gave no output value although the answer had content,
-  because the binding's `output` expression gave none. It names the binding, and for a
-  step of a graph the step, and the exit status stays 0. Nothing is said where the
+  for example when a filter leaves everything out or a stream carries only
+  keepalives. It names the binding and, in a graph, the step. The notice leaves
+  a successful call's exit status at 0. Nothing is said where the
   operation has `"output": false`, or no `output` and the expression is `()`. A graph
   also passes on what its steps say of an empty response.
 - A graph says which binding a step uses when `ob` passed over another one, and why,

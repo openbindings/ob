@@ -107,9 +107,10 @@ expression:
 "output": "digest != current ? $"
 ```
 
-`ob` mentions it when an `output` expression gives nothing although the step's
-answer had content, since a wrong name in it has the same effect. That is a warning
-and changes nothing, so a condition can go on as it is.
+`ob` can warn when a step's answer had content but the step gave no value.
+A filter can leave everything out by design. A wrong name can do the same,
+and a stream can carry just keepalives. The warning changes nothing about
+which steps run.
 
 Guard a step that changes something with an operation that gives a value only for
 a clear yes.

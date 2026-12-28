@@ -1283,11 +1283,7 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
         ("application/x-ndjson", "\n", "{\"id\":7}\n"),
         ("text/event-stream", ": ping\n\n", "data: seven\n\n"),
     ] {
-        for (body, expression, produces) in [
-            (empty, "$", false),
-            (record, "missing", false),
-            (record, "$", true),
-        ] {
+        let invoke = |body: &str, expression: &str, json: bool| {
             let (url, requests) = counted_media("200 OK", body.into(), media);
             let mut doc = paid_at(&url, expression);
             doc["sources"]["bank"]["data"]["document"]["paths"]["/pay"]["post"]["responses"]["200"]
@@ -1296,8 +1292,21 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
             data["responseMedia"] = json!(media);
             data["responseRecords"] = json!(true);
             let desk = Shop::of(&doc);
-            let end = desk.run(&["invoke", "shop.obi.json", "pay"]);
+            let mut args = vec!["invoke", "shop.obi.json", "pay"];
+            if json {
+                args.extend(["-F", "json"]);
+            }
+            let end = desk.run(&args);
             assert_eq!(requests.load(Ordering::SeqCst), 1, "{end:?}");
+            assert!(desk.log().is_empty());
+            end
+        };
+        for (body, expression, produces) in [
+            (empty, "$", false),
+            (record, "missing", false),
+            (record, "$", true),
+        ] {
+            let end = invoke(body, expression, false);
             assert_eq!(end.code, Some(0), "{media}: {end:?}");
             assert_eq!(!end.out.is_empty(), produces, "{media}: {end:?}");
             assert_eq!(
@@ -1309,7 +1318,24 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
                 !end.err.contains("expression gave none"),
                 "{media}: {end:?}"
             );
-            assert!(desk.log().is_empty());
+            let machine = invoke(body, expression, true);
+            assert_eq!(machine.code, Some(0), "{media}: {machine:?}");
+            if !produces {
+                let report = machine.json();
+                let note = report["diagnostic"]["note"].as_str().unwrap();
+                assert_eq!(report["diagnostic"]["status"], 200);
+                assert!(end.err.contains(note), "{media}: {end:?}");
+            } else {
+                assert!(!machine.out.contains("gave no output value"), "{machine:?}");
+            }
+        }
+        if media == "application/x-ndjson" {
+            for json in [false, true] {
+                let bad = invoke("broken\n", "$", json);
+                assert_eq!(bad.code, Some(1), "{bad:?}");
+                assert!(!bad.err.contains("gave no output value"), "{bad:?}");
+                assert!(!bad.out.contains("gave no output value"), "{bad:?}");
+            }
         }
     }
 }
@@ -1321,7 +1347,7 @@ fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
     let mut obi = paid_at(&url, "recipt");
     obi["bindings"]["feed.cli"]["data"]["output"] = json!("$[kind = \"none\"]");
     let desk = Shop::of(&obi);
-    let note = "binding pay.bank gave no output value, although status 200 came with content. Its output expression gave none, which can be intended";
+    let note = "binding pay.bank gave no output value, although status 200 came with content. A stream can contain no records, or the output expression may have filtered the response.";
     let end = desk.order(&[]);
     assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
     let said = format!("warning: step \"pay\": {note}\n");

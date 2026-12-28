@@ -277,16 +277,14 @@ pub struct Explanation {
 }
 
 impl Explanation {
-    /// Notes that a call gave no output value although it `had` content, which is a
-    /// clause in the past tense. Only the binding's `output` expression leaves all of it
-    /// out. That can be a filter at work or a wrong name, and the call has had its effect,
-    /// so it is told and fails nothing. It is not told where the document already says that
-    /// nothing comes out: with `"output": false` in the operation, or with an empty
-    /// expression for an operation that declares no output.
+    /// A successful call can have an effect and still give no output value.
+    /// Each kind supplies what it observed and only the explanation it can
+    /// support. Skip the notice where the document asks for no output.
     pub(super) fn left_out(
         &mut self,
         binding: &Binding,
         had: &str,
+        detail: &str,
     ) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
         let expression = binding.value().at("/data/output")?.as_str()?;
         let empty = matches!(expression.trim(), "()");
@@ -297,7 +295,7 @@ impl Explanation {
             _ => {}
         }
         let note = format!(
-            "binding {} gave no output value, although {had}. Its output expression gave none, which can be intended",
+            "binding {} gave no output value, although {had}. {detail}",
             binding.key()
         );
         self.notes.push(note.clone());

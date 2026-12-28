@@ -125,7 +125,11 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
                 } else if let Some(wrote) = diagnostic.downcast_ref::<Wrote>()
                     && let Some(binding) = hints.and_then(super::CallHints::binding)
                 {
-                    explained.left_out(binding, &wrote.to_string());
+                    explained.left_out(
+                        binding,
+                        &wrote.to_string(),
+                        "Its output expression gave none, which can be intended",
+                    );
                 }
                 explained
             }

@@ -141,7 +141,9 @@ pub(super) fn explain<T: Transport>(
                 && let Some(binding) = hints.and_then(CallHints::binding)
             {
                 let had = format!("status {status} came with content");
-                if let Some(fields) = explanation.left_out(binding, &had) {
+                // A keepalive contributes bytes without supplying an item.
+                let detail = "A stream can contain no records, or the output expression may have filtered the response.";
+                if let Some(fields) = explanation.left_out(binding, &had, detail) {
                     fields.insert("status".into(), status.into());
                 }
             }
