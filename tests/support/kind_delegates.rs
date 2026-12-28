@@ -370,7 +370,10 @@ fn a_descriptor_can_list_fields_alongside_its_alternatives() {
     let fields = json!({"region":{"type":"string","description":"Area\nJOB"}});
     let ordinary = render(json!({"properties":fields}));
     assert_eq!(ordinary.lines().count(), 3, "{ordinary}");
-    assert!(ordinary.contains("  region: string   Area"));
+    assert!(
+        ordinary.contains(r"  region: string   Area\u000aJOB"),
+        "{ordinary}"
+    );
     let both = render(json!({"properties":fields,"oneOf":branches}));
     assert!(both.starts_with(&ordinary), "{both}");
     assert!(

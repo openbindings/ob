@@ -40,9 +40,9 @@ The provider describes what it can run. When you invoke an interface
 from an address ob starts no program, even with --yes.
 See 'ob help programs' for files and registered copies.
 
-Next come the source-data and binding-data schemas, which ob source add
-prompts from and ob validate --kinds checks against. An agent fills them
-as it fills any JSON Schema. A built-in preview kind is marked
+The text summarizes source and binding data. Use -F json for the full
+schemas. ob source add uses the source-data schema for prompts.
+ob validate --kinds checks both. A built-in preview kind is marked
 (built in, preview).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
