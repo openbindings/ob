@@ -1993,7 +1993,7 @@ async fn select<'a, 'ctx: 'a>(
         lookup_key: None,
         other_entry: Default::default(),
         stored: Default::default(),
-        stored_answer: Cell::new(false),
+        stored_answer: Default::default(),
         unsaved: RefCell::default(),
         choices: Default::default(),
         renewal_places: RefCell::default(),
@@ -3206,8 +3206,9 @@ struct Call<'a> {
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
-    /// The call stored an answer for this entry.
-    stored_answer: Cell<bool>,
+    /// A preflight can create the first record itself. Remember the
+    /// entry only after a successful save, never from a supplied value.
+    stored_answer: std::cell::OnceCell<store::Key>,
     /// Why ob could not store one while the service still sends, and whether ob
     /// has said so. Storing is no part of the operation, so the call goes on,
     /// and ends as where storing fails after it.
@@ -3301,7 +3302,12 @@ impl SaveContext {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
         if let Some(stored) = self.store.merge(
             &self.key,
-            call.stored.get().is_some(),
+            call.stored.get().is_some()
+                || call.opts.preflight
+                    && call
+                        .stored_answer
+                        .get()
+                        .is_some_and(|key| key.same_entry(&self.key)),
             &self.rest,
             &self.open,
             choice,
@@ -3323,8 +3329,13 @@ impl SaveContext {
                 .renewal_left
                 .into_iter()
                 .for_each(|it| call.warnings.warn(it));
-            call.stored_answer.set(true);
+            let _ = call.stored_answer.set(self.key);
         } else {
+            // The record may have disappeared between the question
+            // and the locked merge. A source update alone is different.
+            if call.opts.preflight && call.stored_answer.get().is_some() {
+                call.still_stored_after_question()?;
+            }
             let doc = copyable(call.opts.doc);
             let source = text::shell(&self.key.source);
             let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
@@ -4737,6 +4748,24 @@ impl Call<'_> {
         }
     }
 
+    /// An earlier preflight answer can be part of the next one even
+    /// when the original lookup found nothing or explicit input skipped it.
+    fn still_stored_after_question(&self) -> Result<()> {
+        self.deadline.still_stored("ob ended the call")?;
+        if self.opts.preflight
+            && self.stored.get().is_none()
+            && let Some(key) = self.stored_answer.get()
+            && store::saved_answer_removed(key)
+        {
+            return Err(store::was_removed(
+                &key.source,
+                "ob asked",
+                "ob ended the call",
+            ));
+        }
+        Ok(())
+    }
+
     /// Acquire what the challenge asks for: from what the call holds,
     /// `held`, when that answers it whole ([Call::unasked]), with or without
     /// a terminal; otherwise at a terminal, where ob asks only for what what
@@ -4946,7 +4975,7 @@ impl Call<'_> {
             answer => answer?,
         };
         drop(_asking);
-        self.deadline.still_stored("ob ended the call")?;
+        self.still_stored_after_question()?;
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -5054,6 +5083,11 @@ impl Call<'_> {
                     }
                 }
             };
+            // A removal while deciding whether to store the next answer
+            // matters even if that answer will serve this call alone.
+            if self.opts.preflight && self.stored_answer.get().is_some() {
+                self.still_stored_after_question()?;
+            }
             if keep != prompt::Keep::Nothing {
                 // Credentials are the source's. A choice goes where the
                 // person said: into the source's context, as ob context set
@@ -5271,7 +5305,7 @@ impl Advice<'_> {
         if !self.call.provider.credentials_stay_bound() {
             return false;
         }
-        if self.call.stored.get().is_some() || self.call.stored_answer.get() {
+        if self.call.stored.get().is_some() || self.call.stored_answer.get().is_some() {
             return true;
         }
         // With explicit context, the call did not look at the store. Check it
