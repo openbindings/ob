@@ -133,8 +133,9 @@ and is not kept.
   first step of a graph. A name that leads inside is refused when `ob` connects.
   `ob show` and `ob validate` warn of such calls. No option turns this off. It
   replaces the question before a program of an OBI from a URL ran. When `ob` reads a
-  document, it also follows no redirect from outside to such an address, as far as
-  it looks up the name itself and no proxy does. `ob help programs` has the rule.
+  document, it also follows no redirect from outside to such an address. If a
+  proxy would look up the destination, a redirect from outside must keep the
+  same host and port. You can give the destination directly to `ob get`.
 - `ob invoke` can run a command-line tool on this computer, through the preview
   kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
   file or standard input runs its program without a question. From an address `ob`

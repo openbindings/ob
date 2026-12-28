@@ -1401,17 +1401,19 @@ async fn request(
     let from = last.and_then(|last| last.borrow().clone());
     let from = from.filter(|from| !from.is_inside());
     let parsed = reqwest::Url::parse(&url).ok();
+    let (client, route) = client
+        .for_url(&url, from.as_ref())
+        .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
+    // A redirect chooses the next destination. Only a direct connection
+    // uses our resolver, so judge the route before sending the request.
     if let Some(barred) = from
         .as_ref()
         .zip(parsed.as_ref())
-        .and_then(|(from, url)| from.bars(url))
+        .and_then(|(from, url)| from.bars_on(url, &route))
     {
         let cause = format!("ob follows no redirect from outside to an address {barred}");
         return Err(RequestError::new(ErrorKind::RedirectPolicy, cause).into());
     }
-    let (client, route) = client
-        .for_url(&url, from.as_ref())
-        .map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
     let mut request = client.get(&url).header(
         reqwest::header::ACCEPT_ENCODING,
         if description {

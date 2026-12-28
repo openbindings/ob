@@ -32,10 +32,12 @@ source entry (ob context --help); a document read from standard input has no
 path, so no stored context applies to it, and ob invoke, ob source add and ob
 source pull take --context instead.
 
-URLs: ob fetches https and http, follows redirects (never from https to http,
-nor from outside to this computer or a private network: give that address
-itself), and gives up on a retrieval that has not finished within 30 seconds
-(exit 2). What an interface at an address may call: 'ob help programs'. A
+ob fetches https and http and follows redirects, never from https to http.
+From outside, ob follows no redirect to this computer or a private network.
+If a proxy would look up the destination, a redirect from outside must keep
+the same host and port. To read another address, give it directly to ob get.
+ob gives up on a retrieval that has not finished within 30 seconds (exit 2).
+See 'ob help programs' for what an interface at an address may call. A
 document that another host or port served after a redirect gets a warning naming
 the URL that answered; an upgrade from http to https on the same host does not.
 ob connects directly to localhost, 127.0.0.0/8 and ::1. For other hosts, ob uses
