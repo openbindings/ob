@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "openbindings-jsonata"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=4d6c19ffb4921f4a49febbc5c80c1af48e92c89f#4d6c19ffb4921f4a49febbc5c80c1af48e92c89f"
+source = "git+https://github.com/openbindings/openapi?rev=69e1161a95e11975da8c8863f4670f36a6cd324f#69e1161a95e11975da8c8863f4670f36a6cd324f"
 dependencies = [
  "openbindings",
  "wasmi",
@@ -1442,7 +1442,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=4d6c19ffb4921f4a49febbc5c80c1af48e92c89f#4d6c19ffb4921f4a49febbc5c80c1af48e92c89f"
+source = "git+https://github.com/openbindings/openapi?rev=69e1161a95e11975da8c8863f4670f36a6cd324f#69e1161a95e11975da8c8863f4670f36a6cd324f"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
