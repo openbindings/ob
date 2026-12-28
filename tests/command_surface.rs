@@ -986,11 +986,11 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ),
         (
             "documents",
-            "ob connects directly to localhost, 127.0.0.0/8 and ::1. \
-             For other hosts, ob uses the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
-             ALL_PROXY, NO_PROXY, or in lowercase). ob refuses a value that names no http or \
-             https proxy before it sends anything (exit 2), rather than connecting directly, and \
-             names a proxy that refuses the connection. Delegates choose their own routes.",
+            "ob connects directly to localhost, 127.0.0.0/8 and ::1. Elsewhere ob uses \
+             HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY (also in lowercase). \
+             A proxy URL outside HTTP or HTTPS stops ob before it sends anything \
+             (exit 2). ob names a proxy that refuses a connection. Delegates choose \
+             their own routes.",
         ),
         (
             "openapi",
@@ -1019,9 +1019,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ),
         (
             "documents",
-            "A document that another host or port served after a redirect gets a warning \
-             naming the URL that answered; an upgrade from http to https on the same host does \
-             not.",
+            "ob names the final URL if the host or port changes, except for a same-host \
+             upgrade from HTTP port 80 to HTTPS port 443.",
         ),
         (
             "output",
