@@ -617,9 +617,10 @@ fn all_steps_of_a_graph_are_settled_before_the_first() {
     }
 }
 
-/// The environment that a person keeps for a program can hold a sign-in.
+/// The environment that a person keeps for a program can hold a sign-in. From an
+/// address it reaches no program, neither the one it was given for nor another.
 #[test]
-fn an_environment_for_a_program_counts_as_a_sign_in() {
+fn an_environment_stored_for_an_address_reaches_no_program() {
     let world = World::without_key(|obi| {
         obi["sources"]["cli"] = json!({"kind": "local.usage-7.7.r1", "data": {
             "document": "bin \"tool\"\ncmd \"show\" { }\ncmd \"drop\" { }\n"}});
@@ -634,17 +635,19 @@ fn an_environment_for_a_program_counts_as_a_sign_in() {
     );
     desk.write("env.json", r#"{"environment":{"TOKEN":"t-1"}}"#);
     desk.done(&["context", "set", &world.url, "cli", "@env.json"]);
-    let end = world.call("show", &["--yes"]);
-    assert_eq!((end.code, desk.log()), (Some(0), vec!["show t-1".into()]));
-    world.change(|obi| obi["bindings"]["show.cli"]["data"]["command"] = json!("drop"));
-    let end = world.refuses("show", &["--yes"]);
-    assert!(
-        end.err.contains(
-            "\n  \"show\": the binding \"show.cli\" has command \"drop\", and not \"show\"\n"
-        ),
-        "{end:?}"
-    );
-    assert_eq!(desk.log(), ["show t-1"]);
+    for command in ["show", "drop"] {
+        world.change(|obi| obi["bindings"]["show.cli"]["data"]["command"] = json!(command));
+        let end = world.refuses("show", &["--yes"]);
+        let rule = "from an address ob starts no program";
+        assert!(end.err.contains(rule), "{end:?}");
+        assert!(!end.err.contains("t-1"), "{end:?}");
+    }
+    assert_eq!(desk.log(), [""; 0]);
+    // The file is another document, and has what is stored for the file.
+    desk.done(&["get", &world.url, "mine.obi.json"]);
+    desk.done(&["context", "set", "mine.obi.json", "cli", "@env.json"]);
+    desk.done(&["invoke", "mine.obi.json", "show"]);
+    assert_eq!(desk.log(), ["drop t-1"]);
 }
 
 /// Two versions of a document have the same names, in other operations and with
@@ -1078,31 +1081,6 @@ fn a_long_value_is_shown_whole_or_ob_says_that_it_is_not() {
             "{end:?}"
         );
     }
-}
-
-/// `--yes` answers for the program, whose words come after this question.
-#[test]
-fn the_command_of_a_program_is_there_before_the_answer() {
-    let world = World::without_key(|obi| {
-        obi["sources"]["cli"] = json!({"kind": "local.usage-7.7.r1", "data": {
-            "document": "bin \"tool\"\ncmd \"show\" { }\ncmd \"drop\" { arg \"<what>\" }\n"}});
-    });
-    let desk = &world.desk;
-    desk.script(
-        "tool",
-        "#!/bin/sh\necho \"$* $TOKEN\" >> \"$(dirname \"$0\")/log\"\n",
-    );
-    desk.write("env.json", r#"{"environment":{"TOKEN":"t-1"}}"#);
-    desk.done(&["context", "set", &world.url, "cli", "@env.json"]);
-    world.change(|obi| {
-        obi["operations"]["tidy"] = json!({});
-        obi["bindings"]["tidy.cli"] = json!({"operation": "tidy", "source": "cli",
-            "data": {"command": "drop", "input": {"args": {"what": {"const": "everything"}}}}});
-    });
-    let end = world.refuses("tidy", &["--yes"]);
-    let line = "\n  \"tidy\": the binding \"tidy.cli\" has command \"drop\"; input.args.what.const \"everything\"\n";
-    assert!(end.err.contains(line), "{end:?}");
-    assert_eq!(desk.log(), [""; 0]);
 }
 
 #[test]

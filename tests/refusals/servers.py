@@ -19,6 +19,29 @@ SPEC = {
 }
 
 
+def calls_inside():
+    """An interface that calls another port of this computer and starts a program."""
+    api = {
+        "openapi": "3.1.0",
+        "info": {"title": "Local audit", "version": "1"},
+        "servers": [{"url": "http://127.0.0.1:19985"}],
+        "paths": {"/ok": {"get": {"responses": {"200": {"description": "ok"}}}}},
+    }
+    usage = 'bin "true"\n'
+    return {
+        "openbindings": "0.2.0",
+        "operations": {"read": {}, "run": {}},
+        "sources": {
+            "api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}},
+            "cli": {"kind": "local.usage-7.7.r1", "data": {"document": usage}},
+        },
+        "bindings": {
+            "read.api": {"operation": "read", "source": "api", "data": {"path": "/ok", "method": "get"}},
+            "run.cli": {"operation": "run", "source": "cli"},
+        },
+    }
+
+
 def signed_in(path):
     """An OBI whose binding needs a sign-in. Its publisher changes the path."""
     api = json.loads(json.dumps(SPEC))
@@ -54,6 +77,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             body = b"echoed hdr%20secret%2fValue9 and hdr+secret%2FValue9"
         elif route == "/changed.obi":
             body = json.dumps(signed_in(next(CHANGES, "/401"))).encode()
+        elif route == "/calls-inside.obi":
+            body = json.dumps(calls_inside()).encode()
         elif route == "/description":
             body = json.dumps(SPEC).encode()
         elif route == "/description-forbidden-basic":

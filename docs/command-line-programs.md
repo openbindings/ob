@@ -293,9 +293,10 @@ list](https://github.com/openbindings/spec/blob/f0f6a59adbb9a02d9fa7a83327078039
 
 ## What to know before you share one
 
-- `ob` runs the program of an OBI in your own file without a question. For an
-  OBI it fetched from a URL, it shows the program, the words and the input
-  first, and asks. This stays so after you register that OBI.
+- `ob` runs the program of an OBI in your own file without a question. From an
+  address it starts none: whoever uses your OBI saves it first with `ob get`. For
+  an OBI registered from an address, `ob` shows the program, the words and the
+  input first, and asks.
 - The program can do whatever you can do.
 - An OBI does not bring the program with it. Whoever uses it needs a program of
   that name in their `PATH`, or gives its file as context:

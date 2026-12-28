@@ -15,12 +15,12 @@ mod invoke;
 pub(crate) use graph::{Step, TakeOne, meetings, register as register_graphs, unknowns};
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
-#[cfg(test)]
-pub(crate) use invoke::in_a_call;
 pub(crate) use invoke::{
-    ContextNeed, allow_program, answered_by_deadline, confirm_call, delivered, has_deadline,
-    invocation_checkpoint, itself, refresh_preflight,
+    ContextNeed, allow_program, answered_by_deadline, bar_call, confirm_call, delivered,
+    handed_out, has_deadline, invocation_checkpoint, itself, refresh_preflight, saved_file_hint,
 };
+#[cfg(test)]
+pub(crate) use invoke::{in_a_call, in_a_call_from};
 mod oauth;
 use oauth::Renewal;
 pub(crate) mod prompt;

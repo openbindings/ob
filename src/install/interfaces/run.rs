@@ -69,13 +69,13 @@ impl Unread {
         Self { why, left_alone }
     }
 }
-fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) -> Words {
+fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces) -> Words {
     let given: Vec<String> = (args.iter().skip(1))
         .map(|word| word.to_string_lossy().into_owned())
         .collect();
     let short = given == ["-h"];
     if short || given.is_empty() || given == ["--help"] || given == ["help"] {
-        let (all, unread) = interfaces();
+        let (all, unread) = interfaces(Look::Quick);
         return match root_page(root, short, &all, unread.map(|unread| unread.why)) {
             Some(page) => Words::Page(page),
             None => Words::Ob(args),
@@ -106,7 +106,9 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
         };
         return asked_for(args, invoke, asked);
     }
-    let (all, unread) = interfaces();
+    // Dispatch needs the complete set, including a second, conflicting path.
+    // Release the shared lock before asking for input or starting any call.
+    let (all, unread) = interfaces(Look::Sure);
     let asked = match find(&all, named) {
         Found::Nothing => {
             // No command of ob is ever a shortcut's.
@@ -140,6 +142,21 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                 return Words::Refused { usage, invoke };
             }
             let advised = |(words, _): &(&str, _)| words.split(' ').next() == Some(first);
+            if let Err(problem) = shortcut
+                && unread.is_none()
+                && commands::topic(first).is_none()
+            {
+                let message = format!(
+                    "ob has no {first} command. If it is a shortcut: {}",
+                    problem.line()
+                );
+                // What ob advises for the word itself stays.
+                let advice = crate::REMOVED.iter().find(|row| advised(row));
+                let advice = advice.map(|(_, advice)| (*advice).to_owned());
+                let hints: Vec<_> = advice.into_iter().chain(problem.hints).collect();
+                let usage = refused(message, hints.join(". "));
+                return Words::Refused { usage, invoke };
+            }
             // Its record may be gone, or may never have been there.
             if !known(first)
                 && let Some((bundled, path)) = bundled::leading(named)
@@ -157,18 +174,6 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn() -> Interfaces) ->
                 }
                 let hint = format!("ob runtime restore {} registers that one", bundled.name);
                 let usage = refused(message, hint);
-                return Words::Refused { usage, invoke };
-            }
-            if let Err(problem) = shortcut
-                && unread.is_none()
-                && !crate::REMOVED.iter().any(advised)
-                && commands::topic(first).is_none()
-            {
-                let message = format!(
-                    "ob has no {first} command. If it is a shortcut: {}",
-                    problem.line()
-                );
-                let usage = refused(message, problem.hints.join(". "));
                 return Words::Refused { usage, invoke };
             }
             return match unread {
@@ -411,7 +416,7 @@ pub(crate) fn complete(root: &Command, before: &[String], last: &str) -> (Vec<Ca
     if first.is_some_and(|first| paths::fixed(first) || !names::shaped(first)) {
         return (vec![], true);
     }
-    let (all, _) = interfaces();
+    let (all, _) = interfaces(Look::Quick);
     let shortcuts = || shortcuts::all().unwrap_or_default();
     match find(&all, named) {
         Found::Nothing if let Some(first) = first => {
@@ -480,8 +485,34 @@ fn led_to(shortcuts: shortcuts::Shortcuts, start: &str) -> Vec<Candidate> {
 /// The exposed command that starts with this word, in a sentence, and how to
 /// remove it. It goes before a shortcut.
 pub(in crate::install) fn holder(word: &str) -> Option<(String, String)> {
-    let (all, _) = interfaces();
-    let (facts, exposed) = every(&all).find(|(_, exposed)| exposed.address.words()[0] == word)?;
+    let (all, _) = interfaces(Look::Quick);
+    held_by(&all, word)
+}
+
+/// Check again after a fetch. Keep the interfaces stable through the shortcut
+/// write, in the same lock order as runtime expose.
+pub(in crate::install) fn reserve_shortcut(word: &str) -> super::Result<std::fs::File> {
+    // The very first registration must also wait its turn.
+    let store = Store::for_change()?;
+    let lock = store.lock()?;
+    let (all, unread) = read_interfaces(&store);
+    if let Some(unread) = unread {
+        return Err(super::trouble(format!(
+            "cannot tell whether ob {word} is a registered command: {}",
+            unread.why
+        )));
+    }
+    if let Some((leads, free)) = held_by(&all, word) {
+        return Err(
+            crate::install::uncoded(format!("{leads}, and that goes before a shortcut"))
+                .hint(format!("choose another word, or {free}")),
+        );
+    }
+    Ok(lock)
+}
+
+fn held_by(all: &[Facts], word: &str) -> Option<(String, String)> {
+    let (facts, exposed) = every(all).find(|(_, exposed)| exposed.address.words()[0] == word)?;
     let name = &facts.registration.name;
     let leads = leads(exposed.operation.as_deref(), name);
     let path = text::shell(&exposed.address.to_string()).into_owned();
@@ -517,12 +548,33 @@ fn within(
     }
 }
 
-fn interfaces() -> Interfaces {
+/// How ob looks for the registered interfaces.
+#[derive(Clone, Copy)]
+enum Look {
+    /// It waits for nobody, so while another ob replaces a record, a listing of the
+    /// folder may not have it.
+    Quick,
+    /// No other ob changes a record meanwhile.
+    Sure,
+}
+fn interfaces(look: Look) -> Interfaces {
+    let failed = |problem: obi::Problem| (vec![], Some(Unread::of(problem.message)));
     let store = match Store::read() {
         Ok(Some(store)) => store,
         Ok(None) => return (vec![], None),
-        Err(problem) => return (vec![], Some(Unread::of(problem.message))),
+        Err(problem) => return failed(problem),
     };
+    let _lock = match look {
+        Look::Quick => None,
+        Look::Sure => match store.lock() {
+            Ok(lock) => Some(lock),
+            Err(problem) => return failed(problem),
+        },
+    };
+    read_interfaces(&store)
+}
+
+fn read_interfaces(store: &Store) -> Interfaces {
     let (mut all, mut unread) = (vec![], None);
     match store.all(|_| ()) {
         Err(problem) => unread = Some(Unread::of(problem.message)),
@@ -700,11 +752,14 @@ fn timeout(root: &Command, options: &[String]) -> Option<Option<Duration>> {
 }
 
 /// Whether the first of ob's `words` after its options is a file, an address or a
-/// shortcut to one. This reads no document.
+/// shortcut to one, or may be one where ob cannot read them. This reads no document.
 pub(crate) fn leads_to_a_document(words: &[String]) -> bool {
-    let shortcuts = shortcuts::all().unwrap_or_default();
-    let leads =
-        |word: &String| paths::is_file(word) || shortcuts.contains_key(word) && !paths::fixed(word);
+    let shortcuts = shortcuts::all();
+    let shortcut = |word: &String| match &shortcuts {
+        Ok(all) => all.contains_key(word),
+        Err(_) => names::shaped(word),
+    };
+    let leads = |word: &String| paths::is_file(word) || shortcut(word) && !paths::fixed(word);
     // To know the options takes ob's commands, and few words need that.
     words.iter().any(leads) && {
         let root = commands::root();
@@ -993,7 +1048,7 @@ pub(super) fn call_name(
 mod tests {
     use super::*;
 
-    fn interfaces() -> Interfaces {
+    fn interfaces(_: Look) -> Interfaces {
         let facts = |name: &str, paths: &[&str]| -> Facts {
             let exposures: Vec<_> = (paths.iter())
                 .map(|path| serde_json::json!({"address": path.split(' ').collect::<Vec<_>>()}))
@@ -1020,7 +1075,7 @@ mod tests {
     /// call is of that operation, with its input, and a gone one calls nothing.
     #[test]
     fn a_saved_key_that_is_an_alias_keeps_the_input() {
-        let (all, _) = interfaces();
+        let (all, _) = interfaces(Look::Quick);
         let root = commands::root();
         let called = |key: &str, words: &[&str]| {
             let document = conformant(
@@ -1092,7 +1147,7 @@ mod tests {
             .subcommand(Command::new("trace"))
             .subcommand(Command::new("again"));
         let of = |paths: &[&str]| {
-            let (mut all, _) = interfaces();
+            let (mut all, _) = interfaces(Look::Quick);
             all.truncate(1);
             let path = |path: &&str| Exposed {
                 address: Path::read(path).unwrap(),
@@ -1125,7 +1180,7 @@ mod tests {
     /// thing, and the list of commands says that it is not whole.
     #[test]
     fn a_command_ob_gains_is_not_taken_for_one_it_cannot_read() {
-        let unread = || (vec![], Some(Unread::of("mine.obi is damaged".to_owned())));
+        let unread = |_| (vec![], Some(Unread::of("mine.obi is damaged".to_owned())));
         let later = commands::root()
             .subcommand(Command::new("trace"))
             .subcommand(Command::new("login"));

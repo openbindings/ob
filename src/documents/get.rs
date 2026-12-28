@@ -5,7 +5,7 @@ use crate::{
     install::interfaces::{asked_about, is_word},
     installed_kinds,
     json::{self, Json},
-    kinds::{Destination, Reach, Template, located},
+    kinds::{Address, Destination, Reach, Template, located},
     network, output,
     programs::brought,
 };
@@ -115,7 +115,7 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
     let (mut programs, mut others) = (vec![], vec![]);
     for (source, reach) in sources {
         let source = text::excerpt(source);
-        let mut asks = false;
+        let mut needs = false;
         for to in reach.to.iter().flatten() {
             match to {
                 Destination::Program { name, file } => programs.push(format!(
@@ -123,7 +123,11 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
                     text::excerpt(name),
                     located(file.as_deref())
                 )),
-                Destination::Address(to) if to.url.is_none() => asks = true,
+                Destination::Address(to) if to.url.is_none() => needs = true,
+                Destination::Address(to) if !can_call(to) => others.push(format!(
+                    "ob cannot call {}, for the source {source}",
+                    to.shown
+                )),
                 Destination::Address(to) => {
                     others.push(format!("calls {}, for the source {source}", to.shown));
                 }
@@ -131,9 +135,9 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
                 Destination::SignIn(_) | Destination::UnreadSignIn(_) => {}
             }
         }
-        if asks {
+        if needs {
             others.push(format!(
-                "ob will ask for a base URL, since the source {source} gives no whole server address"
+                "a call needs a base URL in its context, since the source {source} gives no whole server address"
             ));
         }
         match &reach.to {
@@ -151,12 +155,20 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
     programs
 }
 
+/// Whether ob makes calls of that scheme. What a caller fills in can change it.
+fn can_call(to: &Address) -> bool {
+    let scheme = to.url.as_deref().and_then(|url| url.split_once(':'));
+    to.template.is_some() || scheme.is_none_or(|(scheme, _)| matches!(scheme, "http" | "https"))
+}
+
 fn reported(sources: &BTreeMap<String, Reach>) -> Json {
     let one = |(source, reach): (&String, &Reach)| {
         let (mut servers, mut programs) = (vec![], vec![]);
-        let mut complete = reach.is_whole();
+        let (mut complete, mut barred) = (reach.is_whole(), false);
         for to in reach.to.iter().flatten() {
             match to {
+                // Another server of the source can still be called.
+                Destination::Address(to) if !can_call(to) => barred = true,
                 Destination::Address(to) => match &to.url {
                     Some(url) => servers.push(server(url, to.template.as_ref())),
                     None => complete = false,
@@ -170,6 +182,7 @@ fn reported(sources: &BTreeMap<String, Reach>) -> Json {
                 Destination::SignIn(_) | Destination::UnreadSignIn(_) => {}
             }
         }
+        complete &= !barred || !servers.is_empty();
         Json::Object(vec![
             ("source", Json::string(source)),
             ("servers", Json::Array(servers)),

@@ -1614,24 +1614,86 @@ fn loopback_document_reads_bypass_the_proxy_even_after_a_redirect() {
     )
     .expect(0, MIN, "");
 
-    let remote = "http://documents.invalid/start";
-    let (proxy, forwarded) =
-        answering(vec![http("302 Found", &format!("Location: {url}\r\n"), "")]);
+    let moved = || http("302 Found", &format!("Location: {url}\r\n"), "");
+    let (first, asked) = answering(vec![moved()]);
+    let first = format!("{first}/start");
     with_proxies(
         &d,
-        &["show", remote, "-F", "json"],
-        &[("HTTP_PROXY", &proxy)],
+        &["show", &first, "-F", "json"],
+        &[("HTTP_PROXY", unreachable), ("ALL_PROXY", unreachable)],
     )
     .expect(
         0,
         MIN,
-        &format!("warning: {remote} was served by {url}, after a redirect\n"),
+        &format!("warning: {first} was served by {url}, after a redirect\n"),
     );
+    assert_eq!(asked.join().unwrap(), ["GET /start HTTP/1.1"]);
+    assert_eq!(served.join().unwrap(), ["GET /d.json HTTP/1.1"; 2]);
+
+    // Nobody outside leads ob to this computer.
+    let remote = "http://documents.invalid/start";
+    let (proxy, forwarded) = answering(vec![moved()]);
+    let run = with_proxies(&d, &["show", remote], &[("HTTP_PROXY", &proxy)]);
+    run.code(2);
+    assert!(run.err().contains("ob follows no redirect from outside"));
     assert_eq!(
         forwarded.join().unwrap(),
         [format!("GET {remote} HTTP/1.1")]
     );
-    assert_eq!(served.join().unwrap(), ["GET /d.json HTTP/1.1"; 2]);
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn document_redirects_through_a_proxy_need_the_same_host_and_port() {
+    let d = Dir::new();
+    let origin = "http://docs.invalid";
+    let file = "http://docs.invalid/start";
+    let moved = |to: &str| http("302 Found", &format!("Location: {to}\r\n"), "");
+    let ok = || http("200 OK", "", MIN);
+    for (given, first, to) in [
+        (file, file, "http://other.invalid/obi.json"),
+        (
+            origin,
+            "http://docs.invalid/.well-known/openbindings",
+            "http://docs.invalid:8080/obi.json",
+        ),
+    ] {
+        // The proxy should get its second request only when the person names
+        // that destination directly. A redirect alone cannot choose it.
+        let (proxy, requests) = answering(vec![moved(to), ok()]);
+        let get = |url: &str| with_proxies(&d, &["get", url, "-"], &[("HTTP_PROXY", &proxy)]);
+        let denied = get(given);
+        denied.code(2);
+        assert!(
+            denied.err().contains("a proxy resolves"),
+            "{}",
+            denied.err()
+        );
+        assert!(denied.out().is_empty());
+        let named = get(to);
+        named.code(0);
+        assert_eq!(named.out(), MIN);
+        assert_eq!(
+            requests.join().unwrap(),
+            [
+                format!("GET {first} HTTP/1.1"),
+                format!("GET {to} HTTP/1.1")
+            ]
+        );
+    }
+
+    let next = "http://docs.invalid/next";
+    let (proxy, requests) = answering(vec![moved(next), ok()]);
+    let same = with_proxies(&d, &["get", file, "-"], &[("HTTP_PROXY", &proxy)]);
+    same.code(0);
+    assert_eq!(same.out(), MIN);
+    assert_eq!(
+        requests.join().unwrap(),
+        [
+            format!("GET {file} HTTP/1.1"),
+            format!("GET {next} HTTP/1.1")
+        ]
+    );
 }
 
 #[test]
