@@ -3333,7 +3333,7 @@ impl SaveContext {
         } else {
             // The record may have disappeared between the question
             // and the locked merge. A source update alone is different.
-            if call.opts.preflight && call.stored_answer.get().is_some() {
+            if call.opts.preflight {
                 call.still_stored_after_question()?;
             }
             let doc = copyable(call.opts.doc);
@@ -5083,9 +5083,10 @@ impl Call<'_> {
                     }
                 }
             };
-            // A removal while deciding whether to store the next answer
-            // matters even if that answer will serve this call alone.
-            if self.opts.preflight && self.stored_answer.get().is_some() {
+            // A removal while deciding whether to store an answer matters
+            // even at the first save prompt. The call may already be using
+            // context loaded before it asked any questions.
+            if self.opts.preflight {
                 self.still_stored_after_question()?;
             }
             if keep != prompt::Keep::Nothing {
