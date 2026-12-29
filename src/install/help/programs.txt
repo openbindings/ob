@@ -18,18 +18,14 @@ address ob starts none (see "An interface at an address").
 
 A file is yours, wherever its content came from: ob does not ask about an OBI
 that you saved with ob get or curl, nor about what ob merge or ob source add
-brought into your own.
-
-ob get warns about Usage bindings. When ob merge reads the other OBI from
-an address, it warns about new Usage bindings and changes to their operation
-name, binding data or source data. Changing only the source key does not
-trigger this warning. ob source add can also warn when a copied source
-changes what a binding runs. The warning lists the tool names ob can read
-from the Usage files.
-
-If you merge from a file or standard input or copy a source from a file,
-you get no such warning. Use --preflight to check the program, arguments
-and working folder before calling the saved file.
+brought into your own. ob get warns about Usage bindings. When ob merge reads
+the other OBI from an address, it warns about new Usage bindings and changes to
+their operation name, binding data or source data. Changing only the source key
+does not trigger this warning. ob source add can also warn when a copied source
+changes what a binding runs. The warning lists the tool names ob can read from
+the Usage files. If you merge from a file or standard input or copy a source
+from a file, you get no such warning. Use --preflight to check the program,
+arguments and working folder before calling the saved file.
 
 For an interface that you registered from an address, ob shows the program, its
 words, its folder, which variables it gets and the start of its input first, and
@@ -95,7 +91,6 @@ since the shell that runs those can change the words.
 On Windows, never give cmd a word from the input. It reads its words again by
 rules of its own, and ob cannot quote for them. A value such as
 x" & del notes.txt & " would run del.
-
 On every system, a shell runs a word that it takes as code, as in sh -c and
 powershell -Command. Never give it one from the input there.
 
@@ -111,9 +106,7 @@ interface:runtime that only read. The question, the sign-in that is used and the
 result are the same.
 
 One thing differs. A command that runs out of memory or stack ends the whole ob,
-and not the command alone. That is ob's own choice, since one ob makes one call.
-It is no rule for other hosts.
-
+and not the command alone. Other hosts can choose otherwise.
 --preflight says which it would be: run has delivery, either memory or process,
 and deliveryReason, which says why it is a process. The -F json report of a
 failed call has both in its diagnostic.
@@ -147,10 +140,9 @@ later, and ob stops it. Give it an output of its own. On Windows it holds the
 first one even then, unless the program starts it without handles to inherit.
 
 A command that ob does inside itself is asked to stop as well. ob waits for it
-for three seconds at most, and not at all if the command only reads.
-The program of an ob inside another, or of a command that ob does inside itself,
-has half the time to end, and half of that one deeper. So the inner ob can still
-kill its program before it is killed itself.
+for three seconds at most, and not at all if the command only reads. A program
+of an ob inside another, or of such a command, has half the time to end, and
+half of that one deeper, so the inner ob can kill it before it is killed itself.
 
 If the tool fails, ob gives its exit status and the last lines that it wrote on
 standard error. A binding can name the exit statuses that still give an output.

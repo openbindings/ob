@@ -1077,7 +1077,17 @@ fn a_word_is_its_address_in_every_command() {
         (&["invoke", "far", "show"], 0),
         (&["invoke", "far", "secret", "--context", "@key.json"], 0),
         (&["get", "far", "-"], 0),
-        (&["merge", "contract.json", "far", "--dry-run"], 0),
+        (
+            &[
+                "merge",
+                "contract.json",
+                "far",
+                "--dry-run",
+                "--attach",
+                "show.http",
+            ],
+            0,
+        ),
         (&["fmt", "far"], 2),
         (&["runtime", "register", "reg", "far"], 0),
     ] {
