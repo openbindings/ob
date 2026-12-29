@@ -258,15 +258,8 @@ impl Binding<'_> {
         let is_given = |flag: &Flag| given.iter().any(|given| std::ptr::eq(given.flag, flag));
         // Such a flag stands alone, so nothing else is needed (US77-049).
         let alone = (given.iter()).any(|given| given.flag.exclusive || given.flag.action);
-        // The flags of a command start with its own.
-        let inherited = |flag: &&Flag| {
-            let above = command.chain[..last].iter().flat_map(|c| &c.flags);
-            flag.global
-                && above
-                    .filter(|above| above.global)
-                    .any(|above| above == *flag)
-        };
-        for flag in me.flags.iter().filter(|flag| !inherited(flag)) {
+        // US77-049 applies to declarations here, even when a parent uses the same flagset.
+        for flag in me.flags.iter().take(me.declared_flags) {
             let supplied = command.other_source(flag, None).is_some();
             if flag.required && !alone && !supplied && !is_given(flag) {
                 let at = format!("flags.{}", flag.name);

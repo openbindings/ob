@@ -33,6 +33,9 @@ pub struct Command {
     /// here, replaces a `global` one of the same name. Two flags here can still share a name,
     /// and can share a spelling.
     pub flags: Vec<Flag>,
+    /// How many flags at the start are declared here, including flags from a flagset.
+    /// A declaration here can be identical to one above it.
+    pub declared_flags: usize,
     /// Its arguments in the file's order.
     pub args: Vec<Arg>,
     /// The outputs it can write, inherited ones included and hidden ones left out. Each has
