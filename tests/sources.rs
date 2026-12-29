@@ -1276,3 +1276,124 @@ fn draft_refresh_preserves_an_escaped_schema_key_and_its_neighbors() {
     assert!(after["schemas"].get("Item").is_none());
     s.ob(&[&pull[..], &["--check"]].concat()).code(0);
 }
+
+/// The pattern rejects the binding's chosen field before any input or
+/// network work. A second declared representation can use the same source.
+/// Selection, validation and a replacement preview all retain the location.
+#[test]
+fn a_swagger_header_pattern_locates_a_constraint_without_requiring_replacement() {
+    const DOC: &str = "call.obi.json";
+    const SWAGGER: &str = "local.openapi-2.0.r3";
+    const UTF: &str = "text/plain; charset=utf-8";
+    const POINTER: &str = "/paths/~1op/post/parameters/1/pattern";
+    const HINT: &str = "check which declared media types satisfy the Content-Type pattern";
+    let session = Session::new();
+    let source = |header: Value| {
+        json!({"document":{
+            "swagger":"2.0","info":{"title":"Notes","version":"1"},
+            "schemes":["http"],"host":"127.0.0.1:1",
+            "paths":{"/op":{"post":{
+                "operationId":"write","consumes":[UTF,"application/json"],
+                "parameters":[
+                    {"in":"body","name":"p","required":true,"schema":{"type":"string"}},
+                    header
+                ],
+                "responses":{"204":{"description":"ok"}}
+            }}}
+        }})
+    };
+    let binding = |media: &str| {
+        json!({"operation":"write","source":"api","data":{
+            "path":"/op","method":"post","media":media
+        }})
+    };
+    let constrained = source(json!({
+        "name":"Content-Type","in":"header","type":"string","pattern":"^application/json$"
+    }));
+    let mut doc = json!({
+        "openbindings":"0.2.0","operations":{"write":{}},
+        "sources":{"api":{"kind":SWAGGER,"data":constrained}},
+        "bindings":{"first":binding(UTF),"second":binding(UTF)}
+    });
+    let check = |reply: Reply| {
+        let text = format!("{}{}", reply.stdout, reply.stderr);
+        assert!(text.contains(POINTER) && text.contains(HINT), "{text}");
+        for claim in [
+            "correct the source description",
+            "then replace the source",
+            "correct the OpenAPI description",
+        ] {
+            assert!(!text.contains(claim), "{text}");
+        }
+    };
+    session.put_json(DOC, &doc);
+    check(session.ob(&["validate", DOC, "--kinds"]).code(0));
+    let selected = session.ob(&["invoke", DOC, "write", "--preflight"]).code(2);
+    assert!(
+        selected.stderr.contains("ERR_BINDING_NOT_FOUND"),
+        "{}",
+        selected.stderr
+    );
+    check(selected);
+    let output = session
+        .ob(&["invoke", DOC, "write", "--preflight", "-Fjson"])
+        .code(2);
+    let report: Value = serde_json::from_str(output.stderr.lines().last().unwrap()).unwrap();
+    let problems = report["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{report}");
+    for item in problems {
+        assert_eq!(item["location"], json!({"source":"api","pointer":POINTER}));
+        assert_eq!(
+            item["remedy"],
+            json!({"kind":"description","target":POINTER})
+        );
+        assert!(item["step"].as_str().unwrap().contains(HINT), "{item}");
+    }
+
+    doc["bindings"]["first"] = binding("application/json");
+    session.put_json(DOC, &doc);
+    session
+        .ob(&["invoke", DOC, "write", "--binding", "first", "--preflight"])
+        .code(0);
+
+    // No declared representation meets this enum. Keep the existing source
+    // advice even though an enum value repeats the adapter's fixed words.
+    doc["sources"]["api"]["data"] = source(json!({
+        "name":"Content-Type","in":"header","type":"string",
+        "enum":["application/xml","does not match the pattern for header parameter "]
+    }));
+    session.put_json(DOC, &doc);
+    let legacy = session.ob(&["validate", DOC, "--kinds"]).code(0);
+    assert!(
+        legacy.stderr.contains("correct the source description"),
+        "{}",
+        legacy.stderr
+    );
+    let words = format!("{}{}", legacy.stdout, legacy.stderr);
+    assert!(
+        words.contains("does not match the pattern for header parameter "),
+        "{words}"
+    );
+    assert!(!words.contains(HINT));
+    let before = session.text(DOC);
+    check(
+        session
+            .ob_in(
+                &[
+                    "source",
+                    "add",
+                    DOC,
+                    "api",
+                    "--kind",
+                    SWAGGER,
+                    "--data",
+                    "-",
+                    "--replace",
+                    "--dry-run",
+                ],
+                &constrained.to_string(),
+            )
+            .code(0),
+    );
+    assert_eq!(session.text(DOC), before);
+}
