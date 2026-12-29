@@ -159,13 +159,20 @@ fn trello_input_and_saved_login_send_the_same_call() {
     call(&j, &operation, &["--input", &input], 0);
     service.expect(
         Wire::new("GET", &target, JSON),
-        Reply::new(401, format!("Rejected {KEY} and {TOKEN}")),
+        Reply::new(401, format!("Rejected {KEY} and {TOKEN}"))
+            .field("WWW-Authenticate", format!(r#"Bearer realm="{TOKEN}""#)),
     );
     let rejected = call(&j, &operation, &["--input", &input, "-Fjson"], 1);
     rejected.says(&[
         "openbindings.openapi.status",
         "Rejected <masked> and <masked>",
     ]);
+    let report: serde_json::Value =
+        serde_json::from_str(rejected.err.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        report["diagnostic"]["wwwAuthenticate"],
+        json!([r#"Bearer realm="<masked>""#])
+    );
     assert!(!rejected.err.contains("CONTEXT_REQUIRED"));
 
     // The old copy has the key and the token as two logins to choose from, and requires

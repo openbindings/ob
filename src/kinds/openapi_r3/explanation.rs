@@ -58,6 +58,9 @@ pub(super) fn explain<T: Transport>(
             if let Some(diagnostic) = diagnostic.filter(|d| d.redirect_not_sent() || unsent_hop) {
                 return stopped_redirect(diagnostic, &exchange, &mask);
             }
+            let credential_request = error.is_some_and(|e| e.context_required().is_some())
+                && matches!(exchange.hops.as_slice(), [hop] if hop.status == Some(401));
+            let diagnostic = diagnostic.filter(|_| !credential_request);
             let coding_diagnosed = diagnostic.and_then(OpenApiDiagnostic::response_reason)
                 == Some(openbindings_openapi::ResponseReason::InvalidContentCoding);
             let mut facts = Exchange::response_facts();
@@ -156,12 +159,11 @@ pub(super) fn explain<T: Transport>(
                 explanation.diagnostic = Some(exchange_fields(&exchange));
             }
             if let Some(challenge) = error.and_then(|e| e.context_required()) {
-                let reason = if let [hop] = exchange.hops.as_slice()
-                    && hop.status == Some(401)
-                {
+                let reason = if credential_request {
+                    let hop = &exchange.hops[0];
                     let anonymous = hop.credentials.is_empty();
                     let origin = anonymous.then(|| exchange.shown_origin(&hop.origin, &mask));
-                    explain_unauthorized(&mut explanation, &mut exchange);
+                    explain_unauthorized(&mut explanation, &exchange);
                     if let Some(origin) = origin {
                         (explanation.missing_login, explanation.open_choice) =
                             logins(&challenge, hints, true, &mask);
@@ -202,29 +204,30 @@ pub(super) fn explain<T: Transport>(
                 }
                 explanation.details.extend_from_slice(&explanation.notes);
             }
-            explain_scope(
-                &mut explanation,
-                &exchange,
-                error.is_none(),
-                diagnostic,
-                &mask,
-            );
-            explain_negotiation(
-                &mut explanation,
-                &exchange,
-                facts,
-                error.is_none(),
-                coding_diagnosed,
-            );
+            if !credential_request {
+                explain_scope(
+                    &mut explanation,
+                    &exchange,
+                    error.is_none(),
+                    diagnostic,
+                    &mask,
+                );
+                explain_negotiation(
+                    &mut explanation,
+                    &exchange,
+                    facts,
+                    error.is_none(),
+                    coding_diagnosed,
+                );
+            }
             if error.is_some() {
                 if exchange.hops.len() > 1 {
                     explain_redirected_anonymous(api, &mut explanation, &exchange, hints, &mask);
                     explain_redirected_401(&mut explanation, &exchange, hints, &mask);
                 }
                 explanation.details.extend(exchange.earlier_lines());
-                explain_authentication(&mut explanation, &exchange);
-                if explanation.request_rejected {
-                    explanation.details.extend(exchange.content());
+                if !credential_request {
+                    explain_authentication(&mut explanation, &exchange);
                 }
             }
             explanation
@@ -1194,36 +1197,11 @@ fn transport_hint(
     explanation.hints.extend(hint);
 }
 
-fn explain_unauthorized(explanation: &mut Explanation, exchange: &mut Exchange) {
+fn explain_unauthorized(explanation: &mut Explanation, exchange: &Exchange) {
     explanation.request_rejected = true;
-    let facts = Exchange::response_facts();
-    let fields = explanation
-        .diagnostic
-        .get_or_insert_with(|| exchange_fields(exchange));
-    if let Some(unauthorized) = facts.unauthorized {
-        exchange.diagnosed = Some(unauthorized.response);
-        if unauthorized.invalid_token {
-            fields.insert("bearerError".into(), "invalid_token".into());
-        }
-        if let Some(d) = &exchange.diagnosed {
-            if let Some(value) = &d.retry_after {
-                fields.insert("retryAfter".into(), value.text.clone().into());
-            }
-            if let Some(content) = &d.content {
-                if let Some(media) = facts.media_type {
-                    fields.insert("mediaType".into(), media.into());
-                }
-                let length = match content {
-                    Content::Text(shown) => {
-                        fields.insert("content".into(), shown.text.clone().into());
-                        shown.bytes
-                    }
-                    Content::Octets(bytes) => *bytes,
-                };
-                fields.insert("contentLength".into(), length.into());
-            }
-        }
-    }
+    // A credential request must not display text chosen by the service.
+    // Keep the request route and status, even when the response was masked.
+    explanation.diagnostic = Some(exchange_fields(exchange));
     if explanation.rejected.is_none() {
         explanation.details.splice(0..0, exchange.said());
     }

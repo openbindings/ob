@@ -776,6 +776,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     }
     let expired = || {
         Reply::new(401, format!("expired {SECRET}"))
+            .field("Retry-After", "service-marker")
             .field(
                 "WWW-Authenticate",
                 format!(r#"Bearer realm="{SECRET}", error="invalid_token", error_description="The access token expired""#),
@@ -794,15 +795,30 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     assert_eq!(d["origin"], host.url);
     assert_eq!(d["status"], 401);
     assert_eq!(d["schemes"], json!(["key"]));
-    assert_eq!(d["content"], "expired <masked>");
-    assert_eq!(d["mediaType"], "text/plain");
-    assert_eq!(
-        d["wwwAuthenticate"],
-        json!([
-            r#"Bearer realm="<masked>", error="invalid_token", error_description="The access token expired""#
-        ])
-    );
-    assert_eq!(d["bearerError"], "invalid_token");
+    let no_service_text = |d: &serde_json::Value, err: &str| {
+        for field in [
+            "content",
+            "mediaType",
+            "contentLength",
+            "retryAfter",
+            "wwwAuthenticate",
+            "bearerError",
+        ] {
+            assert!(d.get(field).is_none(), "{field}: {d}");
+        }
+        for snippet in [
+            "expired ",
+            "WWW-Authenticate",
+            "sign in",
+            "invalid_token",
+            "The access token expired",
+            "realm=",
+            "service-marker",
+        ] {
+            assert!(!err.contains(snippet), "{snippet}: {err}");
+        }
+    };
+    no_service_text(d, &rejected.err);
     assert_eq!(d["reason"], "openbindings.openapi.rejected");
     assert_eq!(error["contextRejected"], true);
     assert!(error["challenge"]["schema"].is_object());
@@ -819,12 +835,8 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     challenge.says(&[
         "anonymous.kiln needs more context for kiln: The request was not authorized",
         "status 401",
-        "WWW-Authenticate",
-        "sign in",
     ]);
-    assert!(
-        challenge.err.find("WWW-Authenticate:").unwrap() < challenge.err.find("content:").unwrap()
-    );
+    no_service_text(&serde_json::Value::Null, &challenge.err);
     host.expect(anonymous(), challenged());
     let response = call(&j, "anonymous", &["-Fjson"], 3);
     let report: serde_json::Value =
@@ -836,11 +848,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         report["diagnostic"]["reason"],
         "openbindings.openapi.anonymous-unauthorized"
     );
-    assert_eq!(
-        report["diagnostic"]["wwwAuthenticate"],
-        json!([r#"Bearer realm="kiln""#])
-    );
-    assert_eq!(report["diagnostic"]["content"], r#"{"detail":"sign in"}"#);
+    no_service_text(&report["diagnostic"], &response.err);
     assert!(report.get("contextRejected").is_none());
 
     j.input(
@@ -877,7 +885,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
             3,
         )
         .says(&["terminal input ended", "--context @FILE", "ob context set"]);
-        cancelled.says(&["answering 401", "WWW-Authenticate", "expired <masked>"]);
+        cancelled.says(&["answering 401"]);
         let report: serde_json::Value =
             serde_json::from_str(cancelled.err.lines().last().unwrap()).unwrap();
         assert_eq!(
@@ -886,7 +894,7 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
         );
         assert_eq!(report["mayHaveTakenEffect"], false);
         assert_eq!(report["diagnostic"]["status"], 401);
-        assert_eq!(report["diagnostic"]["content"], "expired <masked>");
+        no_service_text(&report["diagnostic"], &cancelled.err);
     }
 
     host.expect(wire(), Reply::disconnect());
