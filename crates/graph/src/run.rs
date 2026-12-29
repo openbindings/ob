@@ -16,13 +16,13 @@ use std::{
     pin::{Pin, pin},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::Instant,
 };
 
@@ -53,7 +53,9 @@ pub struct Tells {
     takes_no_more: AtomicBool,
     did_nothing: AtomicBool,
     asked_again: AtomicBool,
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
+    /// Orders the invoker thread's synchronous handoff against a run stop.
+    handoff: Mutex<()>,
 }
 impl Tells {
     /// Whether the supplier may be asked once more, with another sign-in, after it
@@ -71,6 +73,39 @@ impl Tells {
         }
         may
     }
+    /// Begin the host's handoff to the actual invocation. A permitted
+    /// second attempt cannot inherit the first attempt's completed input.
+    pub fn begin_handoff(&self) -> bool {
+        let _guard = self.handoff.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.stopped.load(SeqCst) {
+            return false;
+        }
+        self.takes_no_more.store(false, SeqCst);
+        true
+    }
+    /// Commit a synchronous close to the invocation channel. No waiting for
+    /// space, external work or calls back into this object in `close`.
+    pub fn hand_off_end(&self, close: impl FnOnce()) -> bool {
+        let _guard = self.handoff.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.may_close_input() {
+            return false;
+        }
+        close();
+        self.takes_no_more();
+        true
+    }
+    /// The run has stopped, independently of any one attempt closing input.
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(SeqCst)
+    }
+    fn settle_handoff(&self) {
+        let _guard = self.handoff.lock().unwrap_or_else(PoisonError::into_inner);
+    }
+    /// Check immediately before forwarding the clean end of input. A stop can
+    /// intervene while the host is still delivering the last value.
+    pub fn may_close_input(&self) -> bool {
+        !self.takes_no_more.load(SeqCst) && !self.stopped.load(SeqCst)
+    }
     /// The call takes no more input. So a stop leaves it to end (OG-033).
     pub fn takes_no_more(&self) {
         self.takes_no_more.store(true, SeqCst);
@@ -82,19 +117,78 @@ impl Tells {
     }
 }
 
+/// Dispatch and the final check for unread input still wait for each edge to
+/// end. An already running receiver can learn sooner that its sole producer
+/// has succeeded and has finished forwarding all of its output.
+#[derive(Default)]
+struct Incoming {
+    open: Cell<usize>,
+    multiple: Cell<bool>,
+    produced: Cell<bool>,
+    ready: Notify,
+}
+impl Incoming {
+    fn add(&self) {
+        if self.open.get() > 0 {
+            self.multiple.set(true);
+        }
+        self.open.update(|n| n + 1);
+    }
+
+    fn produced(&self) {
+        // In the draft runner a join still shares a queue. Never infer a
+        // single origin from the number of edges that happen to remain.
+        if !self.multiple.get() {
+            self.produced.set(true);
+            self.ready.notify_one();
+        }
+    }
+}
+
 /// The input of one call.
 pub struct Input {
     first: VecDeque<(JsonValue, Size)>,
     /// What else can come. None where all of it had come before the call began.
     more: Option<mpsc::Receiver<Waiting>>,
-    /// How many edges to the node have not ended.
-    open: Rc<Cell<usize>>,
+    incoming: Rc<Incoming>,
     tells: Arc<Tells>,
 }
 impl Input {
     /// The next value, or none once the input has closed.
     pub async fn next(&mut self) -> Option<JsonValue> {
-        Some(self.take().await?.0)
+        let value = self.next_for_forwarding().await;
+        // Here the supplier itself receives the end, or the entire
+        // remaining value in a call dispatched with complete input.
+        if value.is_none() || self.is_whole() {
+            self.tells.takes_no_more();
+        }
+        value
+    }
+
+    /// A bridge has a further handoff. Its read of the end does not establish
+    /// receiver completion. Check Tells::may_close_input before forwarding it.
+    pub async fn next_for_forwarding(&mut self) -> Option<JsonValue> {
+        let value = self.read().await;
+        if self.tells.stopped() && !self.tells.takes_no_more.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        value
+    }
+
+    async fn read(&mut self) -> Option<JsonValue> {
+        let incoming = self.incoming.clone();
+        if !incoming.produced.get() {
+            tokio::select! { biased;
+                value = self.take() => return value.map(|(value, _)| value),
+                () = incoming.ready.notified() => {}
+            }
+        }
+        // Success was recorded after the last send. Drain any values that
+        // raced the notification, even if a recv yielded for scheduling.
+        if let Some((value, _)) = self.first.pop_front() {
+            return Some(value);
+        }
+        self.more.as_mut()?.try_recv().ok().map(|item| item.value)
     }
     /// The next value, which still counts as one that waits.
     async fn take(&mut self) -> Option<(JsonValue, Size)> {
@@ -102,11 +196,16 @@ impl Input {
             return Some(first);
         }
         let next = self.more.as_mut()?.recv().await;
-        if next.is_none() && self.open.get() > 0 {
+        if next.is_none() && self.incoming.open.get() > 0 {
             // Something went wrong. That does not close the input (OG-033).
             std::future::pending::<()>().await;
         }
         next.map(|waiting| (waiting.value, waiting.size))
+    }
+    /// An open source can still supply a value later. This only rules out
+    /// a known refusal of an already waiting value at this instant.
+    fn nothing_waiting(&self) -> bool {
+        self.first.is_empty() && self.more.as_ref().is_none_or(mpsc::Receiver::is_empty)
     }
     /// Whether it is known now that no other value comes.
     pub fn is_whole(&self) -> bool {
@@ -237,15 +336,16 @@ impl Ledger {
     fn is_open(&self, node: usize) -> bool {
         self.open(node).is_some()
     }
-    /// Tells every open call, here and within, that its run has stopped.
-    fn stops(&self) {
+    /// Once the common stop has been published, let any synchronous close
+    /// already in flight finish before deciding which calls need cancelling.
+    fn settle_handoffs(&self) {
         for (_, open) in &*self.counts.borrow() {
             if let Some(tells) = open {
-                tells.stopped.store(true, SeqCst);
+                tells.settle_handoff();
             }
         }
         for within in self.within.borrow().values() {
-            within.ledger.stops();
+            within.ledger.settle_handoffs();
         }
     }
     /// What the caller hears of a run of `nest` that was dropped.
@@ -353,7 +453,40 @@ impl<'a> Open<'a> {
 }
 
 /// What stopped a run, and at which node.
+#[derive(Clone)]
 struct Fault(Option<usize>, Stop);
+
+/// Retain the cause while the final report is pending. A host deadline
+/// can interrupt the wait, in which case use the counts known at cutoff.
+enum Origin {
+    Here(Box<Fault>),
+    Within(PendingReport),
+}
+#[derive(Clone)]
+struct PendingReport {
+    at: usize,
+    origin: Rc<Origin>,
+}
+impl PendingReport {
+    fn fault(&self, nest: &Nest, ledger: &Ledger) -> Fault {
+        let Supplier::Graph(inner) = &nest.suppliers[self.at] else {
+            unreachable!("only graph calls have nested reports")
+        };
+        let within = ledger.within.borrow();
+        let child = &within[&self.at];
+        let report = child.report.clone().unwrap_or_else(|| {
+            let fault = match &*self.origin {
+                Origin::Here(fault) => fault.as_ref().clone(),
+                Origin::Within(next) => next.fault(inner, &child.ledger),
+            };
+            child.ledger.tell(inner, fault.0, fault.1)
+        });
+        let ending = child.ledger.ending(&report.stop);
+        let mut stop = report.into_stop(ending);
+        stop.no_effect = child.ledger.is_clean();
+        Fault(Some(self.at), stop)
+    }
+}
 /// How a run ended, if not in success, and its report.
 type Ended = Result<(), (Ending, Box<Report>)>;
 
@@ -398,11 +531,22 @@ pub async fn run<C: Calls>(
         own: nest.keeps_one(Comes::CALLER).then_some(&one),
         repeats: nest.graph.each,
         ledger,
+        stopped: Arc::default(),
+        reported: Rc::default(),
         to_caller: true,
         outer: None,
         around: None,
+        parent: None,
     };
     whole.run(input, out).await
+}
+
+/// A nested failure can precede its report while completed calls drain.
+/// Wake each enclosing run with the place that will supply that report.
+struct Parent {
+    at: usize,
+    first_failure: watch::Sender<Option<Rc<Origin>>>,
+    parent: Option<Rc<Parent>>,
 }
 
 /// All of what one call of a graph does.
@@ -421,6 +565,11 @@ struct Whole<'a, C> {
     /// Another run may need the places that are kept for this one.
     repeats: bool,
     ledger: &'a Ledger,
+    /// One stop shared by all workers and nested graphs in this invocation.
+    stopped: Arc<AtomicBool>,
+    /// Dropping a nested future can signal stop before the delivery error
+    /// which caused the drop is handed to the enclosing runner.
+    reported: Rc<Cell<bool>>,
     /// Whether its output goes to the caller and through nothing but graphs, so that no
     /// other call can act on it (OG-031).
     to_caller: bool,
@@ -428,6 +577,7 @@ struct Whole<'a, C> {
     outer: Option<&'a str>,
     /// Tells whether the run stopped that this one is a part of.
     around: Option<watch::Receiver<bool>>,
+    parent: Option<Rc<Parent>>,
 }
 impl<C: Calls> Whole<'_, C> {
     async fn run(
@@ -515,9 +665,9 @@ struct Once<'a, C> {
     whole: &'a Whole<'a, C>,
     nest: &'a Nest,
     ledger: &'a Ledger,
-    /// How many edges to each node have not ended.
-    open: Vec<Rc<Cell<usize>>>,
+    incoming: Vec<Rc<Incoming>>,
     stopped: watch::Sender<bool>,
+    first_failure: watch::Sender<Option<Rc<Origin>>>,
 }
 /// Where the values of an output go. If this is gone without its [end](Self::end),
 /// something went wrong.
@@ -525,15 +675,23 @@ struct Edges<'a> {
     nodes: Vec<(usize, Way)>,
     answers: Option<Way>,
     waits: Waits<'a>,
-    open: &'a [Rc<Cell<usize>>],
+    incoming: &'a [Rc<Incoming>],
     stopped: &'a watch::Sender<bool>,
 }
 impl Edges<'_> {
+    fn produced(&self) {
+        if !*self.stopped.borrow() {
+            for (node, _) in &self.nodes {
+                self.incoming[*node].produced();
+            }
+        }
+    }
+
     /// No value can come any more, and that is no failure (OG-028).
     fn end(self) {
         if !*self.stopped.borrow() {
             for (node, _) in &self.nodes {
-                self.open[*node].update(|open| open - 1);
+                self.incoming[*node].open.update(|open| open - 1);
             }
         }
     }
@@ -560,19 +718,41 @@ impl Edges<'_> {
         }
         Ok(())
     }
+    async fn send(&self, node: usize, way: &Way, value: &JsonValue) -> Result<(), Fault> {
+        let mut stopped = self.stopped.subscribe();
+        // What a call still gives after a stop begins nothing (OG-053).
+        let taken = tokio::select! { biased;
+            _ = stopped.wait_for(|stopped| *stopped) => return Ok(()),
+            sent = way.send(value, value.text().len(), &self.waits) => {
+                sent.map_err(|stop| Fault(Some(node), stop))?
+            }
+        };
+        if !taken {
+            return Err(Fault(Some(node), Stop::not_taken()));
+        }
+        Ok(())
+    }
     async fn feed(&self, value: &JsonValue) -> Result<(), Fault> {
         for (node, way) in &self.nodes {
-            let mut stopped = self.stopped.subscribe();
-            // What a call still gives after a stop begins nothing (OG-053).
-            let taken = tokio::select! { biased;
-                _ = stopped.wait_for(|stopped| *stopped) => return Ok(()),
-                sent = way.send(value, value.text().len(), &self.waits) => {
-                    sent.map_err(|stop| Fault(Some(*node), stop))?
-                }
-            };
-            if !taken {
-                return Err(Fault(Some(*node), Stop::not_taken()));
+            self.send(*node, way, value).await?;
+        }
+        Ok(())
+    }
+    /// The producer succeeded before these held outputs were released.
+    /// Each place can finish as soon as its own final delivery succeeds.
+    async fn last(&self, value: &JsonValue, input: &Input) -> Result<(), Fault> {
+        let sends = self.nodes.iter().map(|(node, way)| async move {
+            self.send(*node, way, value).await?;
+            if !*self.stopped.borrow() && input.nothing_waiting() {
+                self.incoming[*node].produced();
             }
+            Ok::<(), Fault>(())
+        });
+        // A failure stops the run even if an earlier edge is still waiting.
+        // Ordered collection can keep that error behind a blocked delivery.
+        let mut pending: FuturesUnordered<_> = sends.collect();
+        while let Some(sent) = pending.next().await {
+            sent?;
         }
         Ok(())
     }
@@ -584,7 +764,7 @@ impl<'a, C: Calls> Once<'a, C> {
             whole,
             nest: whole.nest,
             ledger: whole.ledger,
-            open: whole
+            incoming: whole
                 .nest
                 .graph
                 .nodes
@@ -592,6 +772,7 @@ impl<'a, C: Calls> Once<'a, C> {
                 .map(|_| Rc::default())
                 .collect(),
             stopped: watch::Sender::new(false),
+            first_failure: watch::Sender::new(None),
         }
     }
 
@@ -605,7 +786,7 @@ impl<'a, C: Calls> Once<'a, C> {
         let (ways, receivers): (Vec<_>, Vec<_>) = graph.nodes.iter().map(|_| Way::new()).unzip();
         let edges = |nodes: &[usize], answer: bool| {
             for to in nodes {
-                self.open[*to].update(|open| open + 1);
+                self.incoming[*to].add();
             }
             Edges {
                 nodes: nodes.iter().map(|to| (*to, ways[*to].clone())).collect(),
@@ -614,13 +795,16 @@ impl<'a, C: Calls> Once<'a, C> {
                     now: self.whole.waiting,
                     most: self.whole.pace.size,
                 },
-                open: &self.open,
+                incoming: &self.incoming,
                 stopped: &self.stopped,
             }
         };
         let from_caller = edges(&graph.first, graph.passes);
         let caller = async move {
             while let Some(value) = input().await.map_err(|stop| Fault(None, stop))? {
+                if self.whole.stopped.load(SeqCst) {
+                    std::future::pending::<()>().await;
+                }
                 from_caller.carry(value).await?;
             }
             from_caller.end();
@@ -643,6 +827,17 @@ impl<'a, C: Calls> Once<'a, C> {
             (node, Some(cut))
         });
         let (mut nodes, mut cuts): (FuturesUnordered<_>, Vec<_>) = nodes.unzip();
+        // Dropping the run is also a stop. Notify workers before dropping
+        // the calls, including those that still have input to forward.
+        struct StopOnDrop<'a, C: Calls>(Option<&'a Once<'a, C>>);
+        impl<C: Calls> Drop for StopOnDrop<'_, C> {
+            fn drop(&mut self) {
+                if let Some(run) = self.0 {
+                    run.stops();
+                }
+            }
+        }
+        let mut on_drop = StopOnDrop(Some(self));
         // From here only what goes on holds the edges open.
         drop((ways, answers));
         let mut around = pin!(self.whole.around_stops().fuse());
@@ -650,10 +845,15 @@ impl<'a, C: Calls> Once<'a, C> {
         let (mut caller, mut caller_gets) = (pin!(caller.fuse()), pin!(caller_gets));
         let (mut came, mut given) = (false, false);
         let (mut fault, mut until) = (None, Instant::now());
+        let mut failure = self.first_failure.subscribe();
+        let mut awaiting = None;
         while !(nodes.is_empty() && came && given) {
-            let waits = fault.is_some();
+            let waits = fault.is_some() || awaiting.is_some();
+            let mut returned_by = None;
+            let mut cancelled = false;
             let found = tokio::select! { biased;
-                () = &mut around => {
+                _ = failure.wait_for(Option::is_some), if !waits => None,
+                () = &mut around, if self.first_failure.borrow().is_none() => {
                     let left = |(at, cut): (usize, &Option<_>)| cut.is_some() && !self.is_at_work(at);
                     let nothing_left = !cuts.iter().enumerate().any(left);
                     if nothing_left {
@@ -666,12 +866,15 @@ impl<'a, C: Calls> Once<'a, C> {
                     given = true;
                     ended.is_break().then(|| {
                         // Without a word, that is how a caller cancels (OG-039).
+                        cancelled = true;
+                        self.stops();
                         nodes.clear();
                         Fault(None, Stop::said(Cause::Cancelled, "nobody takes its output"))
                     })
                 }
                 Some(ended) = nodes.next() => ended.ok().and_then(|(at, ended)| {
                     cuts[at] = None;
+                    returned_by = Some(at);
                     let within_stopped = |Fault(_, stop): &Fault| {
                         let report = stop.report.as_ref();
                         report.is_some_and(|report| report.stop.cause == Cause::Cancelled)
@@ -693,31 +896,78 @@ impl<'a, C: Calls> Once<'a, C> {
                     None
                 }
             };
-            if let Some(found) = found
-                && fault.is_none()
-            {
-                // Before anything is dropped: that must not look like an end.
-                self.stops();
-                self.not_going_on(&cuts).for_each(AbortHandle::abort);
-                caller.set(Fuse::terminated());
-                came = true;
-                until = Instant::now() + self.whole.pace.patience;
-                fault = Some(found);
+            // A delivery or child can fail while a different node returns
+            // in the same poll. Keep the first cause and, for a child, wait
+            // for its report while completed calls drain.
+            if fault.is_none() {
+                let pending = self.first_failure.borrow().clone();
+                let (within, found) = match pending.as_deref() {
+                    Some(Origin::Within(child)) => (Some(child.at), found),
+                    Some(Origin::Here(cause)) if !cancelled => (None, Some(cause.as_ref().clone())),
+                    _ => (None, found),
+                };
+                if awaiting.is_none() && (within.is_some() || found.is_some()) {
+                    until = Instant::now() + self.whole.pace.patience;
+                    if within.is_none()
+                        && let Some(cause) = &found
+                    {
+                        self.publish(cause);
+                    }
+                    self.stops();
+                    self.not_going_on(&cuts).for_each(AbortHandle::abort);
+                    caller.set(Fuse::terminated());
+                    came = true;
+                    awaiting = within;
+                }
+                if let Some(found) = found
+                    && (awaiting.is_none() || returned_by == awaiting || cancelled)
+                {
+                    fault = Some(found);
+                }
             }
+        }
+        on_drop.0 = None;
+        if fault.is_none()
+            && let Some(Origin::Within(child)) = self.first_failure.borrow().as_deref()
+        {
+            return Err(child.fault(self.nest, self.ledger));
         }
         fault.map_or(Ok(()), Err)
     }
 
+    /// Only a real fault can originate a report. Dropping a child because
+    /// forwarding its output failed must not replace the forwarding fault.
+    fn publish(&self, cause: &Fault) {
+        self.whole.stopped.store(true, SeqCst);
+        if self.whole.reported.replace(true) {
+            return;
+        }
+        let mut next = self.whole.parent.as_deref();
+        let mut origin = Rc::new(Origin::Here(Box::new(cause.clone())));
+        self.first_failure.send_replace(Some(origin.clone()));
+        while let Some(parent) = next {
+            let report = PendingReport {
+                at: parent.at,
+                origin,
+            };
+            origin = Rc::new(Origin::Within(report));
+            parent.first_failure.send_replace(Some(origin.clone()));
+            next = parent.parent.as_deref();
+        }
+    }
+
     /// Nothing begins any more, and no supplier is asked again.
     fn stops(&self) {
+        self.whole.stopped.store(true, SeqCst);
         self.stopped.send_replace(true);
-        self.ledger.stops();
+        self.ledger.settle_handoffs();
     }
-    /// Whether the node is called, and has all that it can get or takes no more.
+    /// The receiver has its complete input or has ended input itself.
+    /// Values and an end can still be queued after all edges have ended.
     fn is_at_work(&self, at: usize) -> bool {
-        let has_all = self.open[at].get() == 0;
-        let open = self.ledger.open(at);
-        open.is_some_and(|tells| has_all || tells.takes_no_more.load(SeqCst))
+        self.ledger
+            .open(at)
+            .is_some_and(|tells| tells.takes_no_more.load(SeqCst))
     }
     /// The nodes that a stop ends: those that have not begun, and those that wait for
     /// further values. What is not here is a call that may act already, or a graph,
@@ -746,8 +996,11 @@ impl<'a, C: Calls> Once<'a, C> {
         let mut input = Input {
             first: VecDeque::new(),
             more: Some(values),
-            open: self.open[at].clone(),
-            tells: Arc::default(),
+            incoming: self.incoming[at].clone(),
+            tells: Arc::new(Tells {
+                stopped: self.whole.stopped.clone(),
+                ..Tells::default()
+            }),
         };
         let (whole, kept) = (self.whole, self.whole.needs.kept[at]);
         let first = input.take().await;
@@ -784,6 +1037,11 @@ impl<'a, C: Calls> Once<'a, C> {
             held.clear();
         }
         input.first = held;
+        if whole.stopped.load(SeqCst) {
+            // A failure in another visible graph is still being reported.
+            // No new dispatch. Let that original failure stop this task.
+            std::future::pending::<()>().await;
+        }
         let open = Open::new(self.ledger, at, input.tells());
         let (mut held_back, mut fault) = (Vec::new(), None);
         // The caller does not wait for what is not known, as no call acts on that.
@@ -810,6 +1068,10 @@ impl<'a, C: Calls> Once<'a, C> {
             match given.await {
                 Ok(()) => Continue(()),
                 Err(why) => {
+                    // A supplier can respect Break and still await cleanup.
+                    // Stop new calls and wake the run before returning to it.
+                    self.publish(&why);
+                    self.stops();
                     fault = Some(why);
                     Break(())
                 }
@@ -849,16 +1111,28 @@ impl<'a, C: Calls> Once<'a, C> {
                 return Err(Fault(Some(at), stop));
             }
         }
-        for (value, size) in held_back {
+        // An active receiver need not wait for this call's own input source
+        // to finish. A later rejection still fails the run, even after a receipt.
+        if held_back.is_empty() && input.nothing_waiting() {
+            edges.produced();
+        }
+        let mut held = held_back.into_iter();
+        while let Some((value, size)) = held.next() {
             // It is counted anew at each place where it waits next.
             drop(size);
-            match early {
-                true => edges.feed(&value).await?,
-                false => edges.carry(value).await?,
+            if held.len() == 0 {
+                if early {
+                    edges.last(&value, &input).await?;
+                } else {
+                    tokio::try_join!(biased; edges.answer(&value), edges.last(&value, &input))?;
+                }
+            } else if early {
+                edges.feed(&value).await?;
+            } else {
+                edges.carry(value).await?;
             }
         }
-        // Its own output has ended only when nothing can come for it any more.
-        match input.next().await {
+        match input.take().await {
             Some(_) => Err(Fault(Some(at), Stop::not_taken())),
             None => {
                 edges.end();
@@ -894,9 +1168,16 @@ impl<'a, C: Calls> Once<'a, C> {
             own: own.or(self.whole.own),
             repeats: self.whole.repeats || nest.graph.each,
             ledger: &ledger,
+            stopped: self.whole.stopped.clone(),
+            reported: self.whole.reported.clone(),
             to_caller: self.whole.to_caller && self.nest.graph.nodes[at].feeds.is_empty(),
             outer: (self.whole.outer).or(Some(&self.nest.graph.nodes[at].name)),
             around: Some(self.stopped.subscribe()),
+            parent: Some(Rc::new(Parent {
+                at,
+                first_failure: self.first_failure.clone(),
+                parent: self.whole.parent.clone(),
+            })),
         };
         let (sender, mut values) = mpsc::channel(1);
         let run = whole.within(input, sender);

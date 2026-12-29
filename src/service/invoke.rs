@@ -2046,8 +2046,10 @@ async fn execute(
         agreed = agreed || call.agreed(context.as_ref()).await?;
         held.carry(context.as_ref());
         let request = call.request(context.clone());
-        if let Some(step) = run.step() {
-            step.begins();
+        if let Some(step) = run.step()
+            && !step.begins()
+        {
+            return Err(Error::not_begun("the graph has stopped"));
         }
         let invocation = invoker
             .invoke(request, control.clone())

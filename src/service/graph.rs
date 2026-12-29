@@ -175,8 +175,12 @@ impl Step {
     pub(super) fn saw(&self, seen: Seen) {
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(seen);
     }
-    pub(super) fn begins(&self) {
+    pub(super) fn begins(&self) -> bool {
         self.accepted.store(0, Ordering::Relaxed);
+        self.tells.begin_handoff()
+    }
+    pub(super) fn hand_off_end(&self, close: impl FnOnce()) -> bool {
+        self.tells.hand_off_end(close)
     }
     pub(super) fn accepted(&self) {
         self.accepted.fetch_add(1, Ordering::Relaxed);
@@ -1052,7 +1056,7 @@ impl Session {
         let binding = self.seen.borrow()[&node.names].binding.clone();
         let mut options = vec![format!("--binding={binding}")];
         let (values, stdin) = mpsc::channel(1);
-        let first = input.next().await;
+        let first = input.next_for_forwarding().await;
         let mut given = usize::from(first.is_some());
         match first {
             None => {}
@@ -1099,15 +1103,20 @@ impl Session {
         };
         self.begins();
         let feed = async {
-            while let Some(value) = input.next().await {
+            while let Some(value) = input.next_for_forwarding().await {
                 given += 1;
                 if values.send(Some(value)).await.is_err() {
                     break;
                 }
             }
-            // Only this closes the input. If the call is stopped instead, its
-            // input breaks off, and never looks complete.
-            let _ = values.send(None).await;
+            // The last value can have waited for room through a stop.
+            // This ends the step's stdin. An individual attempt declining
+            // further input does not turn genuine EOF into an interruption.
+            if !input.tells().stopped() {
+                let _ = values.send(None).await;
+            }
+            // An interrupted reader must wake even while the step finishes.
+            drop(values);
             pending::<()>().await;
         };
         let ended = tokio::select! {

@@ -202,7 +202,17 @@ pub(super) async fn feed(inputs: &mut [Input], sink: &mut InvocationInput) -> Re
             Input::Stream(stream) => stream.send(sink).await?,
         }
     }
-    sink.close();
+    // A step can have read its last byte from the graph while the
+    // invocation still has input waiting for room. Recheck at handoff.
+    if !sink.is_closed() {
+        if let Some(step) = Run::here().step() {
+            if !step.hand_off_end(|| sink.close()) {
+                return Err(Error::new(3, "ERR_CANCELLED", "the graph has stopped"));
+            }
+        } else {
+            sink.close();
+        }
+    }
     Ok(())
 }
 
