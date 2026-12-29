@@ -13,7 +13,8 @@ use openbindings::{Document, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_openapi::{
     Diagnostic, OpenApi, OpenApiDiagnostic, Preflight, ResponseDiagnostics, ResponseReason,
-    Transport, diagnostics::Code,
+    Transport,
+    diagnostics::{Code, DiagnosticReason, LimitKind},
 };
 use serde_json::{Map, json};
 use std::{borrow::Cow, collections::BTreeSet, error::Error, ops::Range};
@@ -333,20 +334,26 @@ fn diagnostic_message(
     mask: &MessageMask,
     bound: usize,
 ) -> crate::kinds::Shown {
-    // The adapter describes the host ceiling. Keep the actionable step
-    // with the command's one hint, separate from the reason.
+    // Read the ceiling from the typed client failure. The command supplies
+    // one recovery hint separately from the reason.
     if diagnostic.limit() == Some("limits.redirects")
         && diagnostic.remedy().kind() == "implementationLimit"
         && diagnostic.remedy().target() == "limits.redirects"
+        && diagnostic.response().is_some()
+        && !diagnostic.redirect_not_sent()
+        && let Some(DiagnosticReason::Limit {
+            kind: LimitKind::Redirects,
+            maximum,
+            ..
+        }) = diagnostic
+            .source()
+            .and_then(|error| error.downcast_ref::<Diagnostic>())
+            .and_then(|cause| cause.reason())
     {
-        let reason = "The response would take more than 20 redirects (OA31-113). This adapter sets the host limit at 20.";
-        if diagnostic
-            .to_string()
-            .strip_suffix(" Ask the service to shorten the redirect chain.")
-            == Some(reason)
-        {
-            return mask.sentence(reason, Some(&[]), bound);
-        }
+        let reason = format!(
+            "The response would take more than {maximum} redirects (OA31-113). This is the host limit."
+        );
+        return mask.sentence(&reason, Some(&[]), bound);
     }
     if diagnostic.limit() == Some("limits.redirects") && diagnostic.remedy().target() == "OA31-113"
     {
