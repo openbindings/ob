@@ -1040,6 +1040,7 @@ async fn a_call_that_took_enough_does_not_hold_a_stopped_run_after_its_end() {
 }
 
 /// The next value of the caller can be ready in the very turn that stops the run.
+/// Here no step ends in that turn, so nothing else keeps the run from reading it.
 #[tokio::test(start_paused = true)]
 async fn the_input_is_not_read_in_the_turn_that_stops_the_run() {
     struct Host(tokio::sync::Notify);
@@ -1052,22 +1053,21 @@ async fn the_input_is_not_read_in_the_turn_that_stops_the_run() {
             mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
         ) -> Result<(), Stop> {
             assert_eq!(input.next().await.unwrap().text(), "7");
-            assert!(give(json("1")).await.is_continue());
             tokio::time::sleep(Duration::from_millis(5)).await;
             self.0.notify_one();
-            assert!(give(json("2")).await.is_continue());
+            let _ = give(json("55555")).await;
             assert!(input.next().await.is_none(), "it is cut off here");
             Ok(())
         }
     }
-    let act = Does {
-        gives: Gives::Each,
-        ..stream()
-    };
-    let lab = Lab::of(&[("act", act)]);
-    let edges = [("$input", "act"), ("act", "gate")];
+    let lab = Lab::of(&[("act", stream()), ("s", stream())]);
+    let edges = [("$input", "act"), ("act", "s")];
     let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
     let (host, ledger) = (Host(tokio::sync::Notify::new()), Ledger::default());
+    let pace = Pace {
+        size: (4, "it is too much"),
+        ..pace(5)
+    };
     let mut handed = 0;
     let input = async || {
         if handed > 0 {
@@ -1076,18 +1076,10 @@ async fn the_input_is_not_read_in_the_turn_that_stops_the_run() {
         handed += 1;
         Ok(Some(json("7")))
     };
-    let end = run(
-        &nest,
-        &host,
-        pace(5),
-        &ledger,
-        input,
-        async |_| Continue(()),
-    )
-    .await;
+    let end = run(&nest, &host, pace, &ledger, input, async |_| Continue(())).await;
     assert_eq!(
         plain(&end.unwrap_err().1),
-        r#"{"cause":"several","node":"gate","calls":{"act":{"mayHaveActed":1}}}"#
+        r#"{"cause":"host","node":"s","calls":{"act":{"mayHaveActed":1}}}"#
     );
     assert_eq!(handed, 1);
 }
@@ -1921,6 +1913,7 @@ async fn a_second_value_from_a_binding_that_gives_one_goes_nowhere() {
 #[tokio::test(start_paused = true)]
 async fn a_supplier_that_cleans_up_after_a_break_does_not_hide_why() {
     struct Host {
+        beside: tokio::sync::Notify,
         broken: tokio::sync::Notify,
         cleanup: u64,
     }
@@ -1935,6 +1928,8 @@ async fn a_supplier_that_cleans_up_after_a_break_does_not_hide_why() {
             assert!(input.next().await.is_some());
             match node.name.as_str() {
                 "one" => {
+                    // Else the stop comes before the other call begins.
+                    self.beside.notified().await;
                     assert!(give(json("1")).await.is_continue());
                     assert!(give(json("2")).await.is_break());
                     self.broken.notify_one();
@@ -1942,6 +1937,7 @@ async fn a_supplier_that_cleans_up_after_a_break_does_not_hide_why() {
                     Err(Stop::of(Cause::Host))
                 }
                 "beside" => {
+                    self.beside.notify_one();
                     self.broken.notified().await;
                     let _ = give(json("1")).await;
                     Ok(())
@@ -1958,8 +1954,11 @@ async fn a_supplier_that_cleans_up_after_a_break_does_not_hide_why() {
     for edges in [direct, nested] {
         let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
         for (cleanup, took) in [(20, 20), (500, 100)] {
-            let broken = tokio::sync::Notify::new();
-            let host = Host { broken, cleanup };
+            let host = Host {
+                beside: tokio::sync::Notify::new(),
+                broken: tokio::sync::Notify::new(),
+                cleanup,
+            };
             let (mut one, ledger) = (Some(json("7")), Ledger::default());
             let input = async || Ok(one.take());
             let began = tokio::time::Instant::now();
