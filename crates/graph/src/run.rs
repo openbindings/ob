@@ -731,7 +731,7 @@ struct Once<'a, C> {
 struct Edges<'a> {
     nodes: Vec<(usize, Way)>,
     answers: Option<Way>,
-    /// A value for the caller had no room, so no later one goes there without it.
+    /// A value did not go to the caller, so no later one goes there without it.
     left_out: Cell<bool>,
     waits: Waits<'a>,
     incoming: &'a [Rc<Incoming>],
@@ -781,7 +781,7 @@ impl Edges<'_> {
                         Fault(None, stop)
                     })?;
                 }
-                _ = stopped.wait_for(|stopped| *stopped) => {}
+                _ = stopped.wait_for(|stopped| *stopped) => self.left_out.set(true),
             }
         }
         Ok(())

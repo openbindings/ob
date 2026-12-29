@@ -867,6 +867,43 @@ async fn a_call_whose_values_have_no_room_is_left_to_end() {
     assert_eq!(ran.out, ["1"]);
 }
 
+/// A slow caller has no place for a value that comes after the stop, and a place
+/// again for the one after it. What they get has no gap.
+#[tokio::test(start_paused = true)]
+async fn a_slow_caller_gets_no_value_after_one_that_a_stop_left_out() {
+    // It fills the way to the caller on its own.
+    let large: &'static str = format!(r#""{}""#, "x".repeat(1 << 20)).leak();
+    let feed = Does {
+        between: 10,
+        ..feed(&[large, large, "2", "3"])
+    };
+    let bad = Does {
+        before: 20,
+        ends: failed,
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("feed", feed), ("bad", bad)]);
+    let edges = [("$input", "bad"), ("$input", "feed"), ("feed", "$output")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (mut one, mut sizes, ledger) = (Some(json("7")), Vec::new(), Ledger::default());
+    let input = async || Ok(one.take());
+    let out = async |value: JsonValue| {
+        sizes.push(value.text().len());
+        if sizes.len() == 1 {
+            // Until after the third value, and before the fourth.
+            tokio::time::sleep(Duration::from_millis(28)).await;
+        }
+        Continue(())
+    };
+    let end = run(&nest, &lab, pace(9), &ledger, input, out).await;
+    let report = plain(&end.unwrap_err().1);
+    assert!(
+        report.contains(r#""calls":{"bad":{"mayHaveActed":1},"feed":{"completed":1}}"#),
+        "{report}"
+    );
+    assert_eq!(sizes, [large.len(); 2]);
+}
+
 /// What bounds the wait is the patience of the host, counted once from the stop.
 #[tokio::test(start_paused = true)]
 async fn a_call_that_never_ends_is_cut_off_after_its_values_went_nowhere() {
@@ -1877,6 +1914,75 @@ async fn a_second_value_from_a_binding_that_gives_one_goes_nowhere() {
     let report = r#"{"cause":"host","node":"a","calls":{"a":{"mayHaveActed":1}}}"#;
     assert_eq!(ran.failed(), (Ending::Failed, report.into()));
     assert!(ran.out.is_empty() && lab.said().iter().all(|it| it.starts_with("a ")));
+}
+
+/// A supplier can obey the break and still take its time to clean up. Nothing begins
+/// meanwhile, and the run does not wait longer than the patience of the host.
+#[tokio::test(start_paused = true)]
+async fn a_supplier_that_cleans_up_after_a_break_does_not_hide_why() {
+    struct Host {
+        broken: tokio::sync::Notify,
+        cleanup: u64,
+    }
+    impl Calls for Host {
+        async fn call(
+            &self,
+            node: &Node,
+            _: &str,
+            input: &mut Input,
+            mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        ) -> Result<(), Stop> {
+            assert!(input.next().await.is_some());
+            match node.name.as_str() {
+                "one" => {
+                    assert!(give(json("1")).await.is_continue());
+                    assert!(give(json("2")).await.is_break());
+                    self.broken.notify_one();
+                    tokio::time::sleep(Duration::from_millis(self.cleanup)).await;
+                    Err(Stop::of(Cause::Host))
+                }
+                "beside" => {
+                    self.broken.notified().await;
+                    let _ = give(json("1")).await;
+                    Ok(())
+                }
+                name => unreachable!("{name} begins after the break"),
+            }
+        }
+    }
+    let inner = graph(&[("$input", "one"), ("one", "next")]);
+    let lab = Lab::default().with("inner", inner);
+    let beside = [("$input", "beside"), ("beside", "late")];
+    let direct = [&[("$input", "one"), ("one", "next")][..], &beside].concat();
+    let nested = [&[("$input", "inner")][..], &beside].concat();
+    for edges in [direct, nested] {
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        for (cleanup, took) in [(20, 20), (500, 100)] {
+            let broken = tokio::sync::Notify::new();
+            let host = Host { broken, cleanup };
+            let (mut one, ledger) = (Some(json("7")), Ledger::default());
+            let input = async || Ok(one.take());
+            let began = tokio::time::Instant::now();
+            let end = run(
+                &nest,
+                &host,
+                pace(9),
+                &ledger,
+                input,
+                async |_| Continue(()),
+            )
+            .await;
+            assert_eq!(began.elapsed(), Duration::from_millis(took));
+            let report = plain(&end.unwrap_err().1);
+            for part in [
+                r#""cause":"host","node":"one""#,
+                r#""one":{"mayHaveActed":1}"#,
+                r#""beside":{"completed":1}"#,
+            ] {
+                assert!(report.contains(part), "{part}: {report}");
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
