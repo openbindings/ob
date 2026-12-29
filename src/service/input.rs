@@ -134,6 +134,31 @@ async fn scan(path: &str, name: &str) -> Result<bool> {
         }
     }
 }
+/// Input may have broken off in the very chunk that completed a value.
+/// Keep that error separate from any count of preceding complete values.
+pub(super) fn prepared_error(inputs: &[Input]) -> Option<&values::Unread> {
+    inputs.iter().find_map(|input| match input {
+        Input::Inline(_) => None,
+        Input::Stream(stream) => stream.prepared_error.as_deref(),
+    })
+}
+/// Values already prepared for a graph, capped at two. On successful
+/// traversal the graph takes all of them. A preceding stream may fail
+/// or never end, but cannot erase a later argument from such a traversal.
+/// Never read ahead or count the earlier scan of a file we will reopen.
+pub(super) fn prepared_count(inputs: &[Input]) -> u8 {
+    let mut count = 0;
+    for input in inputs {
+        count += match input {
+            Input::Inline(_) => 1,
+            Input::Stream(stream) => stream.prepared,
+        };
+        if count >= 2 {
+            return 2;
+        }
+    }
+    count
+}
 /// The first value that the call would send, which it still sends.
 pub(super) async fn peek(inputs: &mut [Input]) -> Result<Option<JsonValue>> {
     for input in inputs {
@@ -229,6 +254,9 @@ pub(super) struct Stream {
     /// the call takes before it reads more, and how many, all whitespace,
     /// came before them and are not kept.
     ahead: VecDeque<Vec<u8>>,
+    /// Complete values buffered for this call, capped at two.
+    prepared: u8,
+    prepared_error: Option<Box<values::Unread>>,
     skipped: usize,
     /// Standard input, or the file's path, for messages.
     label: String,
@@ -251,6 +279,8 @@ impl Stream {
             unsaid,
             cache: None,
             ahead: VecDeque::new(),
+            prepared: 0,
+            prepared_error: None,
             skipped: 0,
             label,
             name,
@@ -279,6 +309,8 @@ impl Stream {
                 self.ahead.push_back(bytes);
             }
             if !complete.is_empty() {
+                self.prepared = 1 + u8::from(complete.len() > 1);
+                self.prepared_error = problem.map(Box::new);
                 return Ok(Some(complete.swap_remove(0)));
             }
             // Worded as a file's (STYLE S4): nothing has been sent.
@@ -528,5 +560,65 @@ impl Frame {
     }
     fn finish(&mut self) -> std::result::Result<JsonValue, InputError> {
         JsonValue::parse_owned_with_limits(std::mem::take(&mut self.bytes), JsonLimits::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn count_complete_prepared_values_regardless_of_position() {
+        let value = || Input::Inline(JsonValue::parse("[]").unwrap());
+        let stream = || Stream::new(Source::Open(Some("unopened".into())), "test".into());
+        assert_eq!(prepared_count(&[]), 0);
+        assert_eq!(prepared_count(&[value()]), 1);
+        assert_eq!(prepared_count(&[value(), value()]), 2);
+        assert_eq!(prepared_count(&[value(), value(), value()]), 2);
+        assert_eq!(prepared_count(&[Input::Stream(stream())]), 0);
+        assert_eq!(prepared_count(&[Input::Stream(stream()), value()]), 1);
+        assert_eq!(
+            prepared_count(&[value(), Input::Stream(stream()), value()]),
+            2
+        );
+        let mut empty = stream();
+        empty.source = Source::End;
+        assert_eq!(prepared_count(&[Input::Stream(empty), value()]), 1);
+        for (chunk, known) in [("null [", 1), ("null []", 2), ("null [] []", 2)] {
+            let mut live = stream();
+            live.ahead.push_back(chunk.as_bytes().to_vec());
+            assert!(matches!(live.peek().await, Ok(Some(first)) if first.text() == "null"));
+            assert_eq!(live.ahead.front().unwrap(), chunk.as_bytes());
+            let mut inputs = vec![Input::Stream(live)];
+            assert_eq!(prepared_count(&inputs), known);
+            inputs.push(value());
+            assert_eq!(prepared_count(&inputs), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_known_input_error_stops_at_the_first_ready_chunk() {
+        for (chunks, left, count, broken) in [
+            (vec!["null [] no JSON\n"], 0, 2, true),
+            (vec!["nu", "ll [] no JSON\n"], 0, 2, true),
+            (vec!["null []\n", "no JSON\n"], 1, 2, false),
+            (vec!["null\n", "[] no JSON\n"], 1, 1, false),
+            (vec!["null [", "] no JSON\n"], 1, 1, false),
+        ] {
+            let (tx, rx) = mpsc::channel(2);
+            let mut stream = Stream::new(Source::Open(Some("unused".into())), "--input".into());
+            stream.source = Source::Reader(rx);
+            for chunk in chunks {
+                assert!(tx.try_send(Ok(chunk.as_bytes().to_vec())).is_ok());
+            }
+            let ready =
+                tokio::time::timeout(std::time::Duration::from_secs(1), stream.peek()).await;
+            assert!(matches!(ready, Ok(Ok(Some(first))) if first.text() == "null"));
+            assert_eq!(tx.capacity(), 2 - left);
+            let inputs = [Input::Stream(stream)];
+            assert_eq!(prepared_count(&inputs), count);
+            assert_eq!(prepared_error(&inputs).is_some(), broken);
+            assert!(!tx.is_closed());
+        }
     }
 }

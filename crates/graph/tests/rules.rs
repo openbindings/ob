@@ -2,7 +2,7 @@
 //! those of the candidate text.
 use ob_graph::{
     Calls, Cause, Count, Ending, Found, Gives, Graph, Input, Ledger, Limits, Names, Nest, Node,
-    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, Unsaid, look, run,
+    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, Unsaid, look, look_with_input, run,
 };
 use openbindings::JsonValue;
 use std::{
@@ -2206,4 +2206,279 @@ async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_known_input_returns_by_two_paths_in_one_nested_call() {
+    let outer = graph(&[("$input", "inner"), ("inner", "gate"), ("gate", "$output")]);
+    let inner = graph(&[
+        ("$input", "$output"),
+        ("$input", "child"),
+        ("child", "$output"),
+    ]);
+    let child = graph(&[("$input", "$output"), ("$input", "sink")]);
+    for sink in [does(&[]), does(&["1"])] {
+        let lab = Lab::of(&[("sink", sink)])
+            .with("child", child.clone())
+            .with("inner", inner.clone());
+        // An open caller need not supply a value. Ordinary preparation
+        // remains possible until a host actually has a value.
+        lab.look(outer.clone(), LIMITS).await.unwrap();
+        let report = look_with_input("main", outer.clone(), &lab, LIMITS, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
+        assert!(lab.said().is_empty());
+    }
+
+    // One ordinary reply is only an upper bound. Never count it as
+    // a second direct return. A silent child leaves just the input.
+    for child in [does(&[]), does(&["1"])] {
+        let silent = child.values.is_empty();
+        let lab = Lab::of(&[("child", child), ("gate", does(&["7"]))]).with("inner", inner.clone());
+        let nest = look_with_input("main", outer.clone(), &lab, LIMITS, 1)
+            .await
+            .unwrap();
+        let result = ran_in(&nest, &["7"], &lab, 5).await;
+        if silent {
+            result.end.unwrap();
+            assert_eq!(result.out, ["7"]);
+        } else {
+            assert_eq!(result.end.unwrap_err().1.stop.cause, Cause::Several);
+            assert!(!lab.said().iter().any(|line| line.starts_with("gate ")));
+        }
+    }
+
+    let lab = Lab::of(&[("gate", stream())])
+        .with("inner", inner)
+        .with("child", child);
+    let nest = look_with_input("main", outer, &lab, LIMITS, 1)
+        .await
+        .unwrap();
+    let result = ran_in(&nest, &["7"], &lab, 5).await;
+    result.end.unwrap();
+    assert_eq!(result.out, ["7", "7"]);
+    assert_eq!(lab.said().iter().filter(|s| *s == "gate begins").count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn guaranteed_returns_survive_visible_nesting() {
+    let receiver = graph(&[("$input", "inner"), ("inner", "gate")]);
+    // A pass, with a terminal operation that would be allowed to act.
+    let pass = graph(&[("$input", "$output"), ("$input", "sink")]);
+    let wrapper = graph(&[("$input", "pass"), ("pass", "$output")]);
+    for inner in [
+        graph(&[
+            ("$input", "$output"),
+            ("$input", "wrap"),
+            ("wrap", "$output"),
+        ]),
+        graph(&[
+            ("$input", "pass1"),
+            ("$input", "pass2"),
+            ("pass1", "$output"),
+            ("pass2", "$output"),
+        ]),
+    ] {
+        let lab = Lab::default()
+            .with("pass", pass.clone())
+            .with("wrap", wrapper.clone())
+            .with("inner", inner);
+        let report = look_with_input("main", receiver.clone(), &lab, LIMITS, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
+        assert!(lab.said().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_or_early_shutdown_cannot_make_a_double_return_fit() {
+    let outer = graph(&[("$input", "inner"), ("inner", "gate"), ("gate", "$output")]);
+    let inner = graph(&[
+        ("$input", "$output"),
+        ("$input", "child"),
+        ("child", "$output"),
+    ]);
+    for early in [false, true] {
+        let producer = Does {
+            takes: Takes::Several,
+            closes: early,
+            ends: if early { || Ok(()) } else { failed },
+            ..does(&[])
+        };
+        // If the sink fails the run cannot succeed. If it finishes,
+        // this graph still owes both returns, whatever the sink did.
+        let child = graph(&[("$input", "$output"), ("$input", "sink")]);
+        let lab = Lab::of(&[("sink", producer.clone())])
+            .with("child", child)
+            .with("inner", inner.clone());
+        assert_eq!(
+            look_with_input("main", outer.clone(), &lab, LIMITS, 1)
+                .await
+                .unwrap_err()
+                .stop
+                .cause,
+            Cause::Several
+        );
+        assert!(lab.said().is_empty());
+
+        // Replace the second pass by a real supplier. It might say
+        // nothing, finish early, or fail. None implies a second return.
+        let lab = Lab::of(&[("child", producer.clone())]).with("inner", inner.clone());
+        let nest = look_with_input("main", outer.clone(), &lab, LIMITS, 1)
+            .await
+            .unwrap();
+        let result = ran_in(&nest, &["7"], &lab, 5).await;
+        if early {
+            result.end.unwrap();
+            assert!(lab.said().iter().any(|line| line == "gate gets 7"));
+        } else {
+            assert!(result.end.is_err());
+            assert!(!lab.said().iter().any(|line| line.starts_with("gate ")));
+        }
+        if early {
+            let lab = Lab::of(&[("child", producer)]);
+            let simple = graph(&[("$input", "child")]);
+            let nest = look_with_input("main", simple, &lab, LIMITS, 1)
+                .await
+                .unwrap();
+            let result = ran_in(&nest, &["7", "8"], &lab, 5).await;
+            assert_eq!(result.end.unwrap_err().1.stop.cause, Cause::NotTaken);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_known_double_return_precedes_an_unrelated_context_challenge() {
+    let lab = Lab::default()
+        .with(
+            "inner",
+            graph(&[
+                ("$input", "$output"),
+                ("$input", "child"),
+                ("child", "$output"),
+            ]),
+        )
+        .with("child", graph(&[("$input", "$output"), ("$input", "sink")]));
+    let order = graph(&[("$input", "inner"), ("inner", "gate"), ("$input", "locked")]);
+    let unknown = lab.look(order.clone(), LIMITS).await.unwrap_err();
+    assert!(unknown.challenge().is_some());
+    let report = look_with_input("main", order.clone(), &lab, LIMITS, 1)
+        .await
+        .unwrap_err();
+    assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
+    let locked = graph(&[("$input", "locked")]);
+    let needs = look_with_input("main", locked, &lab, LIMITS, 1)
+        .await
+        .unwrap_err();
+    assert!(needs.challenge().is_some());
+    assert!(lab.said().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_known_pair_can_rule_out_a_single_input() {
+    // Only the receiving gate limits the input in either path.
+    let ignore = Does {
+        takes: Takes::Nothing,
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("sink", ignore)])
+        .with("pass", graph(&[("$input", "$output"), ("$input", "sink")]));
+    for order in [
+        graph(&[("$input", "gate")]),
+        graph(&[("$input", "pass"), ("pass", "gate")]),
+    ] {
+        for minimum in [0, 1, 2, u8::MAX] {
+            let plan = look_with_input("main", order.clone(), &lab, LIMITS, minimum).await;
+            if minimum < 2 {
+                plan.unwrap();
+            } else {
+                let report = plan.unwrap_err();
+                assert_eq!(report.stop.cause, Cause::Several);
+                assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
+            }
+        }
+    }
+    assert!(lab.said().is_empty());
+    for accepts in [
+        stream(),
+        unsaid(),
+        Does {
+            takes: Takes::Nothing,
+            ..does(&[])
+        },
+    ] {
+        let lab = Lab::of(&[("gate", accepts)]);
+        let order = graph(&[("$input", "gate")]);
+        look_with_input("main", order, &lab, LIMITS, 2)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_single_input_inside_a_pass_still_reports_its_own_conflict() {
+    let pass = graph(&[("$input", "$output"), ("$input", "sink")]);
+    let order = graph(&[("$input", "pass"), ("pass", "gate")]);
+    // The inner sink alone conflicts. Then both it and the outer
+    // gate do. The current walk encounters the inner sink first.
+    for lab in [Lab::of(&[("gate", stream())]), Lab::default()] {
+        let lab = lab.with("pass", pass.clone());
+        for minimum in [0, 1, 2, u8::MAX] {
+            let plan = look_with_input("main", order.clone(), &lab, LIMITS, minimum).await;
+            if minimum < 2 {
+                plan.unwrap();
+            } else {
+                let report = plan.unwrap_err();
+                assert_eq!(
+                    plain(&report),
+                    r#"{"cause":"call","node":"pass","outcome":"refused","data":{"cause":"several","node":"sink"}}"#
+                );
+            }
+        }
+        assert!(lab.said().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_join_alone_does_not_prove_two_values_from_one_call() {
+    let pass = graph(&[("$input", "$output"), ("$input", "sink")]);
+    let lab = Lab::default().with("pass", pass);
+    let edges = [
+        ("$input", "pass1"),
+        ("$input", "pass2"),
+        ("pass1", "gate"),
+        ("pass2", "gate"),
+    ];
+    // A value on each of two paths proves nothing about a single
+    // producer giving several. This check neither runs nor groups them.
+    look_with_input("main", graph(&edges), &lab, LIMITS, 1)
+        .await
+        .unwrap();
+    assert!(lab.said().is_empty());
+}
+
+#[tokio::test]
+async fn an_enclosing_call_must_return_both_guaranteed_paths() {
+    // Both paths pass through a shared node. No matter how the host
+    // schedules those paths, the outer gate still receives values
+    // from just one call of inner. No ordinary reply is presumed.
+    let pass = graph(&[("$input", "$output"), ("$input", "sink")]);
+    let lab = Lab::of(&[("sink", stream())]).with("pass", pass).with(
+        "inner",
+        graph(&[
+            ("$input", "pass1"),
+            ("$input", "pass2"),
+            ("pass1", "pass3"),
+            ("pass2", "pass3"),
+            ("pass3", "$output"),
+        ]),
+    );
+    let order = graph(&[("$input", "inner"), ("inner", "gate")]);
+    let report = look_with_input("main", order, &lab, LIMITS, 1)
+        .await
+        .unwrap_err();
+    assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
+    assert!(lab.said().is_empty());
 }

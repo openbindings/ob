@@ -114,6 +114,22 @@ pub async fn look<S: Suppliers>(
     suppliers: &S,
     limits: Limits,
 ) -> Result<Nest, Box<Report>> {
+    look_with_input(binding, graph, suppliers, limits, 0).await
+}
+
+/// As [look], with a lower bound on the values already prepared for
+/// this call. Use zero when unknown. Never read more to obtain a count.
+///
+/// # Errors
+/// As for [look], including a step known to require multiple values
+/// in a single call when its selected supplier accepts at most one.
+pub async fn look_with_input<S: Suppliers>(
+    binding: &str,
+    graph: Graph,
+    suppliers: &S,
+    limits: Limits,
+    minimum: u8,
+) -> Result<Nest, Box<Report>> {
     let mut walk = Walk {
         suppliers,
         limits,
@@ -124,6 +140,9 @@ pub async fn look<S: Suppliers>(
     // First what is wrong with the graph, then what the host does not allow. A
     // missing context comes last, as with it a new run can go on (OG-024).
     nest.flow(false)?;
+    if minimum != 0 {
+        nest.returns(minimum.min(2))?;
+    }
     let calls = nest.needs(Comes::CALLER).least();
     if calls > limits.calls {
         let why = format!(
@@ -230,6 +249,63 @@ impl<S: Suppliers> Walk<'_, S> {
 }
 
 impl Nest {
+    /// How many values a successful call must pass through when it
+    /// receives at least `input`. Only distinguish zero, one and many.
+    fn returns(&self, input: u8) -> Result<u8, Box<Report>> {
+        if self.graph.each {
+            return Ok(0);
+        }
+        // Only a single producer can establish this conflict. Keep a
+        // separate total for values this graph must itself return.
+        // Neither measure changes the runner's plan or starts a call.
+        #[derive(Clone, Copy, Default)]
+        struct Minimum {
+            total: u8,
+            together: u8,
+        }
+        let graph = &self.graph;
+        let mut due = vec![Minimum::default(); graph.nodes.len()];
+        let mut answers = if graph.passes { input } else { 0 };
+        for &at in &graph.first {
+            due[at] = Minimum {
+                total: input,
+                together: input,
+            };
+        }
+        for &at in &graph.order {
+            let Minimum { total, together } = due[at];
+            if total == 0 {
+                continue;
+            }
+            let node = &graph.nodes[at];
+            let returned = match &self.suppliers[at] {
+                Supplier::Binding(Takes::One, _) if together > 1 => {
+                    return Err(Stop::several().at(Some(&node.name)));
+                }
+                // Even a supplier giving at most one can be silent.
+                Supplier::Binding(..) => continue,
+                Supplier::Graph(inner) => {
+                    inner.returns(together).map_err(|r| r.within(&node.name))?
+                }
+            };
+            if returned == 0 {
+                continue;
+            }
+            // A guaranteed path through graphs passes every input. That
+            // includes all paths through this node. Count those paths
+            // together only when this graph itself returns the values.
+            let all = total.max(returned);
+            if node.answers {
+                answers = (answers + all).min(2);
+            }
+            for &to in &node.feeds {
+                due[to].total = (due[to].total + all).min(2);
+                due[to].together = due[to].together.max(returned);
+            }
+        }
+        Ok(answers)
+    }
+
     /// Tells `stop` of the first node that leads deeper than `levels`, of which this
     /// graph is one. It has more.
     fn too_deep(&self, levels: usize, stop: &Stop) -> Box<Report> {

@@ -21,7 +21,7 @@ use crate::{
 };
 use ob_graph::{
     Calls, Cause, Count, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names,
-    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
+    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look_with_input, run,
 };
 use ob_tool::{Code, NotStarted, Together};
 use openbindings::{Binding, ConformantDocument, JsonLimits, JsonRef, JsonValue};
@@ -676,6 +676,13 @@ impl Graphs {
             return Err(refused(Cause::Host, why));
         }
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
+        // If the input already broke off, a count of the complete
+        // values before the break cannot explain why the call stops.
+        let count = invoke::graph_input().map_err(|said| {
+            let stop = Stop::said(Cause::Input, &*said.message);
+            session.failed.borrow_mut().push((None, said));
+            session.end(Ending::Refused, &Report::refused(stop))
+        })?;
         let looked = async {
             // A look that takes a day, on a clock that jumps.
             #[cfg(test)]
@@ -683,7 +690,7 @@ impl Graphs {
                 tokio::time::pause();
                 tokio::time::sleep(TIME.0).await;
             }
-            look(&session.binding, graph, session, limits()).await
+            look_with_input(&session.binding, graph, session, limits(), count).await
         };
         let looked = in_time(looked, (!invoke::has_deadline()).then_some(LOOK)).await;
         let nest = looked.map_err(|report| {
