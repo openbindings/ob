@@ -5358,6 +5358,18 @@ impl kinds::CallHints for Advice<'_> {
     fn stored_context(&self) -> Option<&Context> {
         self.call.stored.get()
     }
+    fn supplied_credential_repair(&self, shown: &str) -> Option<String> {
+        // Once a person answers, the refused member can come from that answer.
+        if self.call.asked.get() != 0 {
+            return None;
+        }
+        let source = match self.call.opts.context? {
+            "-" => "the context supplied with --context -",
+            arg if crate::values::file(arg).is_some() => "the file supplied with --context",
+            _ => return None,
+        };
+        Some(format!("correct {} in {source}", text::visible(shown)))
+    }
     fn destination(&self) -> Option<String> {
         self.call.elsewhere(self.context)
     }

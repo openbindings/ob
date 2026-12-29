@@ -1652,7 +1652,7 @@ fn stopped_redirect(
     let remedy = diagnostic.remedy();
     fields.insert(
         "remedy".into(),
-        json!({"kind": remedy.kind(), "target": mask.words(remedy.target())}),
+        json!({"kind": remedy.kind(), "target": reported_target(remedy.kind(), remedy.target(), mask)}),
     );
     fields.insert(
         "clientCause".into(),
@@ -1667,6 +1667,62 @@ fn stopped_redirect(
     }
 }
 
+// A URI shown without its query values can itself be the name of another
+// member. Keep the exact address for a program, but do not suggest the
+// display name as an edit location when that member exists.
+fn edit_pointer<'a>(
+    pointer: &'a str,
+    hints: Option<&dyn CallHints>,
+    mask: &MessageMask,
+) -> &'a str {
+    let safe = mask.context_pointer(pointer);
+    if safe == pointer
+        && let Cow::Owned(shown) = context_target(pointer)
+        && shown != pointer
+        && let Some(context) = hints.and_then(CallHints::context)
+        && context.at(&mask.words(&shown)).is_some()
+        && let Some((parent, _)) = pointer.rsplit_once('/')
+    {
+        return parent;
+    }
+    safe
+}
+
+// A protected value may render as the literal name of a different
+// member. Keep the cause and let call_remedy name the containing
+// object. Match only the adapter's final instruction. The displayed
+// value can already differ from the raw target, for example in a URI.
+fn without_context_edit(
+    text: &str,
+    diagnostic: &OpenApiDiagnostic,
+    mask: &MessageMask,
+) -> Option<String> {
+    use openbindings_openapi::MessageSpan::{Fixed, Value};
+    const EDIT: &str = "Set context at ";
+    let (cause, spans) = match diagnostic.message_spans()? {
+        [spans @ .., Fixed(EDIT), Value { start, end }, Fixed(".")]
+            if text.get(*end..) == Some(".") && start <= end =>
+        {
+            (text.get(..*start)?.strip_suffix(EDIT)?, spans)
+        }
+        [
+            spans @ ..,
+            Fixed(EDIT),
+            Fixed("\""),
+            Fixed(target),
+            Fixed("\""),
+            Fixed("."),
+        ] => (text.strip_suffix(&format!("{EDIT}\"{target}\"."))?, spans),
+        _ => return None,
+    };
+    Some(
+        masked_reason(cause, 0, Some(spans), mask, usize::MAX)
+            .text
+            .trim_end()
+            .to_owned(),
+    )
+}
+
 fn describe(
     diagnostic: &OpenApiDiagnostic,
     exchange: &Exchange,
@@ -1677,7 +1733,17 @@ fn describe(
     let mut fields = route_diagnostic(exchange, mask, diagnostic.response());
     let raw_message = diagnostic.to_string();
     let status = exchange.hops.last().and_then(|hop| hop.status);
+    let remedy = diagnostic.remedy();
     let message = match (diagnostic.limit(), status) {
+        _ if remedy.kind() == "context"
+            && (mask.context_pointer(remedy.target()) != remedy.target()
+                || (remedy.target().starts_with("/credentials/")
+                    && !raw_message
+                        .ends_with(&format!("Set context at {:?}.", remedy.target()))))
+            && let Some(cause) = without_context_edit(&raw_message, diagnostic, mask) =>
+        {
+            cause
+        }
         (Some("limits.body_bytes"), Some(status)) => body_limit(diagnostic, status),
         _ => diagnostic_message(diagnostic, mask, usize::MAX).text,
     };
@@ -1704,16 +1770,15 @@ fn describe(
                 .push(format!("refusal class: {}", class.as_str()));
         }
     }
-    let remedy = diagnostic.remedy();
     let code = diagnostic.refusal().map_or("", |refusal| refusal.code());
-    // For the program that reads the report. It sets a value at a target in the
-    // context, so that one is exact, also where it names a login by a URI with
-    // userinfo. What a person reads has [context_target].
+    // Keep a real context pointer for a program. A credential match
+    // shortens it to a containing object. URI display alone only affects
+    // the text for people, through [context_target].
     fields.insert(
         "remedy".into(),
         json!({
             "kind": remedy.kind(),
-            "target": mask.words(remedy.target()),
+            "target": reported_target(remedy.kind(), remedy.target(), mask),
         }),
     );
     let omit_optional_body = code == "body-unsendable"
@@ -1925,6 +1990,17 @@ fn describe(
     explanation.diagnostic = Some(fields);
 }
 
+// The pinned adapter gives these rules fixed names. A credential can
+// coincide with part or all of a name. Keep other targets protected,
+// including a context member that happens to be named after a rule.
+fn reported_target(kind: &str, target: &str, mask: &MessageMask) -> String {
+    match (kind, target) {
+        ("context", pointer) => mask.context_pointer(pointer).to_owned(),
+        ("ruledLimit", "OA31-113" | "OA32-026" | "OA32-030" | "OA32-041") => target.to_owned(),
+        _ => mask.words(target),
+    }
+}
+
 /// Render a kind-relative target in the document and command the caller uses.
 fn call_remedy(
     code: &str,
@@ -1934,15 +2010,23 @@ fn call_remedy(
     response: bool,
 ) -> Option<String> {
     let kind = remedy.kind();
+    let pointer = if kind == "context" {
+        edit_pointer(remedy.target(), hints, mask)
+    } else {
+        remedy.target()
+    };
+    let shortened = pointer != remedy.target();
     let target = match kind {
         "resource" => mask.words(&crate::text::resource_url(remedy.target())),
-        // The names of ob's settings and of the rules.
-        "implementationLimit" | "ruledLimit" => remedy.target().to_owned(),
-        "context" => mask.words(&context_target(remedy.target())),
-        _ => mask.words(remedy.target()),
+        // The names of ob's settings.
+        "implementationLimit" => remedy.target().to_owned(),
+        "context" => mask.words(&context_target(pointer)),
+        _ => reported_target(kind, remedy.target(), mask),
     };
-    let left_out = if kind == "context" {
-        context_note(remedy.target())
+    let left_out = if shortened && mask.context_pointer(remedy.target()) == remedy.target() {
+        ". The displayed name matches another context member. Use the exact name in the description or remedy.target with -F json"
+    } else if kind == "context" {
+        context_note(pointer)
     } else {
         ""
     };
@@ -1968,9 +2052,32 @@ fn call_remedy(
     {
         return Some("if the operation needs a bearer token, set server.baseUrl in context to the service's HTTPS base URL".into());
     }
-    if matches!(code, "credential-unsendable" | "credential-form-invalid")
+    // A masked credential pointer can end at the root of the context.
+    let inside;
+    let context_member = if target.is_empty() {
+        "the context object"
+    } else if shortened {
+        inside = format!("the affected member under {target}");
+        &inside
+    } else {
+        &target
+    };
+    if kind == "context"
+        && matches!(
+            code,
+            "credential-form-invalid"
+                | "credential-unsendable"
+                | "credential-collision"
+                | "parameter-value-unsendable"
+        )
+        && let Some(repair) = hints.and_then(|h| h.supplied_credential_repair(context_member))
+    {
+        return Some(repair + left_out);
+    }
+    if kind == "context"
+        && matches!(code, "credential-unsendable" | "credential-form-invalid")
         && let Some(repair) =
-            hints.and_then(|h| h.stored_credential_repair(remedy.target(), &target))
+            hints.and_then(|h| h.stored_credential_repair(remedy.target(), context_member))
     {
         return Some(repair + left_out);
     }
@@ -2028,7 +2135,8 @@ fn call_remedy(
             }
         }
         "context" => {
-            let member = match remedy.target() {
+            let member = match pointer {
+                _ if shortened => context_member.to_owned(),
                 "/server/baseUrl" => "context member server.baseUrl".into(),
                 "/security" => "the security choice".into(),
                 "" => "the context object".into(),
@@ -2071,6 +2179,7 @@ fn call_remedy(
         "implementation" => {
             format!("choose a binding or source description ob can use without {target}")
         }
+        "ruledLimit" if target.is_empty() => return None,
         "ruledLimit" if target == "OA31-113" => {
             "bind directly to the final URI or ask the service to shorten its redirect chain".into()
         }
@@ -2216,6 +2325,58 @@ mod tests {
     use super::*;
     use crate::kinds::Bound;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn only_fixed_rules_keep_a_matching_name_in_the_report() {
+        Exchange::observe(false, async {
+            Exchange::withhold(["OA31".into(), "OA32".into()]);
+            let mask = MessageMask::for_call(None);
+            let show = |kind, target| reported_target(kind, target, &mask);
+            for rule in ["OA31-113", "OA32-026", "OA32-030", "OA32-041"] {
+                assert_eq!(show("ruledLimit", rule), rule);
+                assert_ne!(show("context", rule), rule);
+            }
+            assert_eq!(show("ruledLimit", "OA32-999"), "<masked>-999");
+            assert_eq!(show("ruledLimit", "OA32-030/field"), "<masked>-030/field");
+            assert_eq!(show("context", "/OA32-030"), "");
+            assert_eq!(show("ruledLimit", ""), "");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_context_address_stops_before_a_protected_token() {
+        Exchange::observe(false, async {
+            Exchange::withhold([
+                "secret".into(),
+                "two/words".into(),
+                "/boundary".into(),
+                "two~words".into(),
+            ]);
+            let mask = MessageMask::for_call(None);
+            let show = |target| reported_target("context", target, &mask);
+            assert_eq!(show("/credentials/host/secret"), "/credentials/host");
+            assert_eq!(show("/credentials/host/ésecret"), "/credentials/host");
+            assert_eq!(show("/credentials/host/two/words"), "/credentials/host");
+            assert_eq!(
+                show("/credentials/host/some-two~1words"),
+                "/credentials/host"
+            );
+            assert_eq!(show("/credentials/host/two~0words"), "/credentials/host");
+            assert_eq!(
+                show("/credentials/host/two~01words"),
+                "/credentials/host/two~01words"
+            );
+            assert_eq!(show("/credentials/host/boundary"), "/credentials/host");
+            assert_eq!(show("/credentials/secret/other"), "/credentials");
+            assert_eq!(show("/secret/host/key"), "");
+            for exact in ["", "/credentials/host/<masked>", "/credentials/host/A~1~0"] {
+                assert_eq!(show(exact), exact);
+            }
+            assert_eq!(reported_target("input", "/secret", &mask), "/<masked>");
+        })
+        .await;
+    }
 
     #[test]
     fn a_choice_is_named_by_how_the_call_carries_it() {

@@ -4115,3 +4115,29 @@ fn a_key_in_the_place_of_a_login_name_is_never_shown() {
     assert!(!host.has_received());
     j.finish();
 }
+
+#[test]
+#[ignore = "requires a terminal to distinguish the supplied file from a later answer"]
+fn a_later_credential_answer_is_not_attributed_to_the_initial_file() {
+    let mut j = Journey::new("the refused value came from the answer", 1);
+    j.protect(&[TOKEN]);
+    add_bearer_read(&j);
+    j.file("initial.json", "{}");
+    let invalid = format!("{TOKEN} ");
+    let refusal = j.terminal(
+        &["invoke", DOC, "read", "--context", "@initial.json"],
+        &[("not echoed):", &invalid), ("once used? [Y/n] ", "n")],
+        3,
+    );
+    refusal.says(&[
+        "credential-unsendable",
+        "supply context member /credentials/",
+    ]);
+    for channel in [&refusal.out, &refusal.err] {
+        assert!(!channel.contains("in the file supplied with --context"));
+    }
+    assert_eq!(std::fs::read(j.path("initial.json")).unwrap(), b"{}");
+    let stored = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0).json();
+    assert_eq!(stored["contexts"], json!([]));
+    j.finish();
+}

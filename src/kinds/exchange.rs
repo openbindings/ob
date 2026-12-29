@@ -529,6 +529,35 @@ impl MessageMask {
             .text
     }
 
+    /// Replacing part of a JSON pointer with a marker can point to a
+    /// different member. Stop before the first affected token, even
+    /// when a match starts on a separator or spans multiple tokens.
+    pub(super) fn context_pointer<'a>(&self, pointer: &'a str) -> &'a str {
+        if self.credentials.is_empty() {
+            return pointer;
+        }
+        let matches = |text: &str| diagnosed::match_length(&self.credentials, text) != 0;
+        let mut parent = 0;
+        for (at, ch) in pointer.char_indices() {
+            if ch == '/' {
+                // A reader also has the decoded token. A slash or a tilde
+                // inside the protected text need not occur literally here.
+                let token = pointer[at + 1..].split('/').next().unwrap_or_default();
+                if token.contains('~') {
+                    let name = token.replace("~1", "/").replace("~0", "~");
+                    if name.char_indices().any(|(i, _)| matches(&name[i..])) {
+                        return &pointer[..at];
+                    }
+                }
+                parent = at;
+            }
+            if matches(&pointer[at..]) {
+                return &pointer[..parent];
+            }
+        }
+        pointer
+    }
+
     // The URL parser canonicalizes the host's case. Other parts of an origin
     // and echoed request values retain the usual case-sensitive comparison.
     fn origin(&self, origin: &str, echoed: bool) -> String {
