@@ -955,7 +955,7 @@ and is not kept.
   what it needs, including referenced schemas.
 - A refusal that names a place in the description, the binding or the input
   quotes it, as in `the item at "/q/0"`.
-- `ob` now uses the SDK at `8ae66caf` and the OpenAPI adapter at `4033e2d3`.
+- `ob` now uses the SDK at `8ae66caf` and the OpenAPI adapter at `f3952af6`.
 - A pull from OpenAPI 3.1 or 3.2 keeps `required` and other tests inside `oneOf`,
   `anyOf`, `not`, `if` and `contains`. A schema can then need one version for input
   and one for output, so some OBIs get more schemas. A header named `Content-Type`
