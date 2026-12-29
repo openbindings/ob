@@ -955,9 +955,30 @@ and is not kept.
   what it needs, including referenced schemas.
 - A refusal that names a place in the description, the binding or the input
   quotes it, as in `the item at "/q/0"`.
+- `ob` now uses the SDK at `8ae66caf` and the OpenAPI adapter at `4033e2d3`.
+- A pull from OpenAPI 3.1 or 3.2 keeps `required` and other tests inside `oneOf`,
+  `anyOf`, `not`, `if` and `contains`. A schema can then need one version for input
+  and one for output, so some OBIs get more schemas. A header named `Content-Type`
+  that a 3.x response declares is ignored, as OpenAPI says. For an OBI that you
+  pulled before, `ob source pull --check` can show proposals although the API is the
+  same. Some proposals that were called breaking are now called dangerous.
+- A pull no longer leaves out a parameter that is sent as text when its schema
+  allows a number or a boolean. A value that does not fit is refused with the kinds
+  of value that such a parameter takes.
+- When a response takes more redirects than `ob` follows, the message says that this
+  is a limit of the host. In `-F json`, the `remedy` in the diagnostic is now
+  `implementationLimit` with the target `limits.redirects`, and no longer
+  `ruledLimit` with `OA31-113`. The limit is still 20.
+- With `ob invoke --frames`, `input_closed` comes before every output that follows
+  the end of the input.
 
 ### Fixed
 
+- An error about a security scheme that is not well formed names the place where the
+  description declares it, also in Swagger 2.0 and for a requirement that an
+  operation inherits.
+- An API key for the query whose name has a character that is not allowed there is
+  reported with the rule `OA31-098`.
 - A graph stops as soon as a second value reaches a step that takes one. Before, `ob`
   could still read more input or begin another step, and could then name the wrong
   cause. A step that is already at work with all of its input is left to end.

@@ -355,10 +355,6 @@ fn diagnostic_message(
         );
         return mask.sentence(&reason, Some(&[]), bound);
     }
-    if diagnostic.limit() == Some("limits.redirects") && diagnostic.remedy().target() == "OA31-113"
-    {
-        return mask.sentence(&diagnostic.to_string(), Some(&[]), bound);
-    }
     if diagnostic.limit() == Some("limits.body_bytes")
         && let Some(response) = diagnostic.response()
     {
@@ -2016,10 +2012,9 @@ fn reported_target(kind: &str, target: &str, mask: &MessageMask) -> String {
     match (kind, target) {
         ("context", pointer) => mask.context_pointer(pointer).to_owned(),
         ("implementationLimit", "limits.redirects") => target.to_owned(),
-        (
-            "ruledLimit",
-            "OA31-074" | "OA31-098" | "OA31-113" | "OA32-026" | "OA32-030" | "OA32-041",
-        ) => target.to_owned(),
+        ("ruledLimit", "OA31-074" | "OA31-098" | "OA32-026" | "OA32-030" | "OA32-041") => {
+            target.to_owned()
+        }
         _ => mask.words(target),
     }
 }
@@ -2209,9 +2204,6 @@ fn call_remedy(
             format!("choose a binding or source description ob can use without {target}")
         }
         "ruledLimit" if target.is_empty() => return None,
-        "ruledLimit" if target == "OA31-113" => {
-            "bind directly to the final URI or ask the service to shorten its redirect chain".into()
-        }
         "ruledLimit" => format!("keep the call within OpenBindings rule {target}"),
         // The service's status and the exchange supply the specific response hints.
         "service" => return None,
@@ -2384,9 +2376,7 @@ mod tests {
             Exchange::withhold(["OA31".into(), "OA32".into()]);
             let mask = MessageMask::for_call(None);
             let show = |kind, target| reported_target(kind, target, &mask);
-            for rule in [
-                "OA31-074", "OA31-098", "OA31-113", "OA32-026", "OA32-030", "OA32-041",
-            ] {
+            for rule in ["OA31-074", "OA31-098", "OA32-026", "OA32-030", "OA32-041"] {
                 assert_eq!(show("ruledLimit", rule), rule);
                 assert_ne!(show("context", rule), rule);
             }
